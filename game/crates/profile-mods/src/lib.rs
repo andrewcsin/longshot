@@ -6,16 +6,16 @@
 //! ```text
 //! <profile>/
 //!   profile.json         ... and "mods": its mods in their order with their switches ([`ModEntry`])
-//!   trust.json           the code the player accepted and the unsafe permissions granted (the game's trust file:
-//!                        api::loader::trust names a profile.json's so)
-//!   mods/                its mods (the game reads them, never writes them)
+//!   trust.json           the code the player accepted and the unsafe permissions granted (the game's only trust
+//!                        file, api::loader::trust's)
+//!   mods/                its manual mods, each "mods/<name>" in "mods" (the game reads them, never writes them)
 //!   saves/modstore/      the mods' per-save data (host/save_dir.h makes it with save/ and save-work/)
 //! ```
 //!
 //! What is here: [`ProfileMods`], `"mods"` on a [`Profile`], and [`parse`]/[`read`], a profile whose `"mods"` must
-//! be of the format; [`trust`], [`mods`], [`read_trust`]; [`expand`], the mods' switches a profile stands for, which
-//! the game sets at its start (an explicit one wins); and [`stamp`], the profile's mods and trust as `mods-stamp`
-//! stamps them, which the builder's play names the profile's build by (build_driver::play::mods_stamp).
+//! be of the format; [`trust`], [`mods`], [`read_trust`]; and [`stamp`], the profile's mods and trust as `mods-stamp`
+//! stamps them, which the builder's play names the profile's build by (build_driver::play::mods_stamp). The game
+//! reads the profile `LONGSHOT_PROFILE` names directly (api::loader): no switch stands for its parts.
 
 pub use launcher_profile::{Error, FILE, Layout, Profile, SAVES, SETTINGS, SWITCH};
 
@@ -25,16 +25,10 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// The trust file: the game's rule gives a `profile.json` this one beside it (any other list's is named after it,
-/// `mods.json`'s `mods-trust.json`).
+/// The trust file, the only one the game reads (api::loader::trust's).
 pub const TRUST: &str = "trust.json";
 /// The mods' folder.
 pub const MODS: &str = "mods";
-
-/// `HOS_MODS_LIST`: the list of mods, the profile's `profile.json`.
-pub const MODS_LIST_SWITCH: &str = "HOS_MODS_LIST";
-/// `HOS_MODS`: the mods' folder.
-pub const MODS_SWITCH: &str = "HOS_MODS";
 
 /// The profile's `trust.json`.
 #[must_use]
@@ -260,33 +254,6 @@ pub fn stamp(layout: &Layout, found: &[mods_stamp::Found], switches: &[String]) 
         })
         .collect();
     mods_stamp::stamp(&found, mods_stamp::Choices { list: &list, switches, broken: list_bad || trust_bad })
-}
-
-/// The mods' switches a profile stands for at the game's start ([`expand`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Expansion {
-    /// The switches to set, (name, value), in this order: [`MODS_LIST_SWITCH`], [`MODS_SWITCH`].
-    pub set: Vec<(&'static str, String)>,
-    /// The switches the environment set already, which win over the profile's.
-    pub kept: Vec<&'static str>,
-}
-
-/// The mods' switches the profile in `dir` stands for: its `profile.json` as the list of mods and its `mods/`; each
-/// one `get` (the environment) gives a value already is left to it (an explicit switch wins over the profile). Its
-/// settings, saves and start slot are the host's to take (host/longshot_profile.h).
-#[must_use]
-pub fn expand(dir: &Path, get: impl Fn(&str) -> Option<String>) -> Expansion {
-    let layout = Layout::new(dir);
-    let path = |p: PathBuf| p.to_string_lossy().into_owned();
-    let mut out = Expansion::default();
-    for (name, value) in [(MODS_LIST_SWITCH, path(layout.file())), (MODS_SWITCH, path(mods(&layout)))] {
-        if get(name).is_some_and(|v| !v.is_empty()) {
-            out.kept.push(name);
-        } else {
-            out.set.push((name, value));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

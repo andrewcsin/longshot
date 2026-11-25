@@ -52,7 +52,7 @@ enum {
     BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd; Windows: broker_win_download_put) -> u8 where (0
                                   Downloads, 1 the home folder), u8 0, the folder it was saved in: copied there, the folder
                                   opened when show (broker_download_reply_put) */
-    BROKER_TRUST = 11,         /* (the game's channel only) "<id>\0<key>\0<value>\0" -> a narrowing of mods-trust.json
+    BROKER_TRUST = 11,         /* (the game's channel only) "<id>\0<key>\0<value>\0" -> a narrowing of the profile's trust.json
                                   kept (a grant taken back), which the confined game can read and not write; code accepted
                                   and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
                                   api::loader::trust::record, audit N7) */

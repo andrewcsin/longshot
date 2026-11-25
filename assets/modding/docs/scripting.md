@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../../../docs/user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `064f0a53b12f8ff5`).
+This guide describes API **0.1** (schema sha256 `7880063c07de9491`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -442,7 +442,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/gfx` | Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the upscaler (docs/modding/gfx.md), and the world layer, `gfx.world`: lines, boxes, circles and billboards drawn inside the 3D scene (docs/modding/world.md). | `effect`, `model`, `world` | `gfx.shader`, `gfx.world` | [longshot/gfx](reference.md#longshotgfx) |
 | `longshot/memory` | The unsafe tier (spec 8.3, 12.4): the running game's memory by address. | `read`, `write`, `regions` | `memory.read`, `memory.write` | [longshot/memory](reference.md#longshotmemory) |
 | `longshot/romfs` | The game's own files (its RomFS) as the game is served them, the mods' layers included (spec 6.1, 12.5): read by path, with a size cap. | `read`, `size` | `romfs.read` | [longshot/romfs](reference.md#longshotromfs) |
-| `longshot/hooks` | The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by Rebuild for mods, heard here. | `listen`, `sites`, `setValue` | `hooks.unsafe` | [longshot/hooks](reference.md#longshothooks) |
+| `longshot/hooks` | The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by Restart to apply, heard here. | `listen`, `sites`, `setValue` | `hooks.unsafe` | [longshot/hooks](reference.md#longshothooks) |
 | `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `modelOf`, `place`, `change`, `changeActor`, `text`, `flag`, `tree`, `messages`, `sound`, `patch`, `read` | `content.add`, `content.patch`, `content.read` | [longshot/content](reference.md#longshotcontent) |
 | `longshot/audio` | The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or placed in the world (at a point, or on an actor) and heard from the camera. | `load`, `setGroupVolume`, `duck`, `play`, `playAt`, `playOn` | `audio`, `audio.game` | [longshot/audio](reference.md#longshotaudio) |
 | `longshot/files` | The mod's own files, read-only and with no permission: its data beside its scripts (JSON, text, bytes), read off the game's thread, and the files it has (`list`, `exists`, `size`). | `text`, `bytes`, `json`, `textSync`, `bytesSync`, `list`, `exists`, `size` | `none` | [longshot/files](reference.md#longshotfiles) |
@@ -647,8 +647,8 @@ what the player was doing in the game as it appeared cannot answer it. It asks:
 - when a new version asks for more than the player granted the old one: it waits for those;
 - when the mod asks for an optional permission while it runs (below).
 
-The grants are kept in `mods.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
-`memory.write`, `hooks.unsafe`, `exefs`), which are kept in `mods-trust.json` beside it, where the game cannot write while a script
+The grants are kept in the profile's `profile.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
+`memory.write`, `hooks.unsafe`, `exefs`), which are kept in the profile's `trust.json` beside it, where the game cannot write while a script
 mod runs ([the trust file](../../../docs/dev/reference/mods.md#the-trust-file)). While a script mod runs, a yes to one of those
 lasts the run (it is asked again at the next start) and taking one back is kept; a start with no script mod on keeps
 the yes. The Mods tab lists them on the mod's page: its **Permissions** line opens a page of them, each with its risk.
@@ -834,14 +834,15 @@ of time) cannot be caught at all.
 
 ## Running it in the game
 
-Put the mod's folder in the game's `mods` folder, as it is: there is no build first, since the game compiles `src/` as
+Put the mod's folder in the profile's `mods` folder, as it is (`longshot mod run` loads each folder of the game
+folder's `mods` folder instead, as a development mod): there is no build first, since the game compiles `src/` as
 it loads it. It goes in as `mods/<owner>/<name>/` of its id, as the launcher installs mods, or directly as
 `mods/<name>/` ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `longshot mod pack` (a
 `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
-   for. Turn it on in the Mods tab (or in `mods.json`): a script mod with nothing else
+   for. Turn it on in the Mods tab (or in the profile's `profile.json`): a script mod with nothing else
    starts at once, any other at the next start. The game confines itself at every start ([the
    sandbox](../../../docs/dev/reference/sandbox.md)), and a player's script mod runs only in a confined game: in one the
    system could not confine (the log's `sandbox:` lines say why), every script mod waits
@@ -850,10 +851,10 @@ Insert menu's Mods tab under its id. Then:
    does not load is named in the log (`mods: <id>: not loaded: ...`) and in its Mods tab row, with the reason code.
    A mod written for another API version is one of them (`api`): it never gets as far as an import.
 3. **Its permissions must be granted.** The game asks for them in [its own window](#the-permission-prompt). The grants
-   are kept in `mods.json`, in the mod's entry, where a test setup can also write them by hand:
+   are kept in the profile's `profile.json`, in the mod's entry, where a test setup can also write them by hand:
 
    ```json
-   { "mods": [ { "id": "local/heart-log", "enabled": true, "granted": ["state.read"] } ] }
+   { "mods": [ { "id": "local/heart-log", "path": "mods/heart-log", "on": true, "granted": ["state.read"] } ] }
    ```
 
    A mod whose `permissions` are not all granted does not start, and the log and its Mods tab row say which are

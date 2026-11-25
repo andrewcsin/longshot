@@ -33,6 +33,7 @@
 #include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include "options_path.h"
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
 #include "save_dir.h"   /* (the profile's saves/, chosen and made before the rules: hos_main.c main) */
@@ -226,31 +227,22 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
     if (len) *len = n;
     return t;
 }
-/* the list of mods' place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (a
-   launcher profile's profile.json), else the game folder's mods.json */
-static const char *mods_list_path(const char *game) {
-    return env("HOS_MODS_LIST") ? whole(env("HOS_MODS_LIST"), NULL) : keep("%s/mods.json", game);
+/* a part of the profile (LONGSHOT_PROFILE, as the game side's loader reads it: game/crates/api/src/loader): its
+   profile.json, the list of mods the game writes; its trust.json, read alone; its mods/, the manual mods. NULL without a
+   profile: no player's mods, no list and no trust file */
+static const char *profile_part(const char *name) {
+    char p[PATH_MAX];
+    return longshot_profile_path(env(LONGSHOT_PROFILE), '/', name, p, sizeof p) ? whole(p, NULL) : NULL;
 }
-/* mods-trust.json's place, as the game side has it (game/crates/api/src/loader/trust.rs path): beside the list, named after
-   it (mods.json's is mods-trust.json, x.json's x-trust.json; but a launcher profile's profile.json has trust.json); the
-   game folder's own when the list is in the game folder's user/ folder, which the sandbox lets the game write */
-static const char *trust_path_of(const char *list, const char *game) {
-    if (!list || !*list) return NULL;
-    const char *slash = strrchr(list, '/');
-    const char *name = slash ? slash + 1 : list;
-    size_t stem = strlen(name);
-    if (stem > 5 && !strcmp(name + stem - 5, ".json")) stem -= 5;
-    const char *trust = "-trust.json";   /* (after the stem; a profile's is the whole name) */
-    if (!strcmp(name, "profile.json")) stem = 0, trust = "trust.json";
-    if (slash && slash > list) {
-        const char *part = slash;   /* (the list's folder's own name: list[part, slash)) */
-        while (part > list && part[-1] != '/') part--;
-        size_t g = strlen(game);
-        while (g > 1 && game[g - 1] == '/') g--;
-        if (slash - part == 4 && !strncmp(part, "user", 4) && part > list && (size_t)(part - 1 - list) == g && !strncmp(list, game, g))
-            return keep("%.*s/%.*s%s", (int)g, game, (int)stem, name, trust);
+/* each development mod's folder (LONGSHOT_DEV_MODS: longshot-builder mod run's, or the game's test mode's), read alone */
+static void dev_mods_read(SbxInput *in) {
+    const char *list = env(LONGSHOT_DEV_MODS);
+    for (const char *p = list; p && *p;) {
+        const char *end = strchr(p, ':');
+        const int n = end ? (int)(end - p) : (int)strlen(p);
+        if (n > 0) add_to(in->read_only, SBX_LIST_MAX, whole(keep("%.*s", n, p), NULL));
+        p += n + (end ? 1 : 0);
     }
-    return keep("%.*s%.*s%s", (int)(name - list), list, (int)stem, name, trust);
 }
 /* the player's .nup the RomFS is read from in place: named by the game files' index beside the image (host/romfs.c
    hos_romfs_index_beside; the game folder's when started with nothing), read from its header now, before the game opens it */
@@ -774,9 +766,9 @@ int hos_sandbox_start(int argc, char **argv) {
        does whether or not it was confined) is kept, and this process is taken as confined only when the kernel says the
        run before confined it whole: the domain and the filter came through execve, and applying them again would only
        stack another layer (Landlock allows 16). Else this run confines itself as any start does, its broker kept */
-    /* (the trust file, beside the list: the broker keeps the player's yes there, and the game only reads it) */
+    /* (the profile's trust file: the broker keeps the player's yes there, and the game only reads it) */
     static char trust[PATH_MAX + 16];
-    const char *trust_at = trust_path_of(mods_list_path(game), game);
+    const char *trust_at = profile_part("trust.json");
     snprintf(trust, sizeof trust, "%s", trust_at ? trust_at : "");
     hos_broker_trust_file(trust);
     const int broker = hos_broker_launch(game);
@@ -822,19 +814,19 @@ int hos_sandbox_start(int argc, char **argv) {
     if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
 
     /* the files the game writes at the top of folders it may not write: the settings (host/options_path.c, the renderer's
-       writer), mods.json (the loader's, game/crates/api/src/loader), the mods' items journal (the user folder's,
+       writer), the profile's profile.json (the loader's list, game/crates/api/src/loader), the mods' items journal (the user folder's,
        game/crates/api/src/services/items.rs), language.txt, mouse_sens.txt. Each written in place where no stand-in can be
        made beside it (host/hos_atomic_file.h), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
     prepare_file(options, keep("%s/longshot_options.ini", game), has_settings, "");
     writable_file(&in, options);
-    const char *mods_list = mods_list_path(game);
+    const char *mods_list = profile_part("profile.json");
     const char *items = in.user_dirs[0] ? keep("%s/longshot_mod_items.txt", in.user_dirs[0]) : NULL;
     prepare_file(mods_list, NULL, NULL, "{\n  \"mods\": []\n}\n");
     prepare_file(items, NULL, NULL, "");
     writable_file(&in, mods_list);
     writable_file(&in, items);
-    /* (mods-trust.json, read and never written: the unsafe tier's grants and the code the player accepted, which only the
+    /* (the profile's trust.json, read and never written: the unsafe tier's grants and the code the player accepted, which only the
        launcher or an unconfined game writes (the broker keeps a grant taken back alone), so a game taken over cannot grant
        itself the unsafe tier for the next start. Made first, so a restart can tell from it whether Landlock holds) */
     if (trust[0]) prepare_file(trust, NULL, NULL, "{\n  \"mods\": []\n}\n");
@@ -844,7 +836,8 @@ int hos_sandbox_start(int argc, char **argv) {
     for (int i = 0; i < 4 && in.user_dirs[i]; i++) writable_file(&in, keep("%s/mouse_sens.txt", in.user_dirs[i]));
 
     add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_ENV_FILE"), NULL));
-    add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_MODS"), NULL));
+    add_to(in.read_only, SBX_LIST_MAX, profile_part("mods"));   /* (the profile's manual mods) */
+    dev_mods_read(&in);
     add_to(in.read_only, SBX_LIST_MAX, whole(env("SDL_GAMECONTROLLERCONFIG_FILE"), NULL));
     add_to(in.writable, SBX_LIST_MAX, whole(env("LONGSHOT_NFC_DIR"), NULL));
     in.control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));

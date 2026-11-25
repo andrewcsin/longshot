@@ -54,9 +54,10 @@ compiler (...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
 - `new <name> [--owner NAME] [--title TEXT]`: a mod in `mods/<owner>/<name>/` (owner `local` unless given): `mod.json`,
   `src/main.ts`, a test, `tsconfig.json` with the SDK's types copied into `.longshot/types/`, `.longshot-mod.json`
   naming the game, `.gitignore`, a README, and `AGENTS.md` (with `CLAUDE.md`) for [a coding agent](agents.md).
-- `run [--no-seed] [--eval] [--wait SECONDS]`: the game in its Dev profile: its own list and trust file
-  (`dev/mods.json`, `dev/mods-trust.json`), its own user folder (`dev/user/`, seeded once with a copy of the player's
-  newest save and settings), dev mode (`--mod-dev`), `HOS_SANDBOX=1`, the control bridge on a private socket, and the
+- `run [--no-seed] [--eval] [--wait SECONDS]`: the game in its Dev profile, the profile folder `dev/` of the game
+  folder (`LONGSHOT_PROFILE`): its own list and trust file (`dev/profile.json`, `dev/trust.json`), its own user folder
+  (`dev/user/`, seeded once with a copy of the player's newest save and settings), each folder in the game folder's
+  `mods/` as a development mod (`LONGSHOT_DEV_MODS`: on, never written into the list), dev mode (`--mod-dev`), `HOS_SANDBOX=1`, the control bridge on a private socket, and the
   switches of the launcher's start from the game folder's `launch.json` (never a `HOS_CONTROL` one: `run` sets those
   itself). `--eval` sets `HOS_CONTROL_EVAL=1` too, which [`eval`](#eval) needs. It waits until the game answers.
 - `attach`, `status [--json]`: the game `run` started, its mods' state and faults, a question that waits for the player.
@@ -241,7 +242,7 @@ never its menu, where those are asked. They take the player's own keys, mouse an
 longshot mod allow local/my-mod
 ```
 
-For a person at a terminal, with the game closed: turns the mod on in the Dev profile's list (`dev/mods.json` in the
+For a person at a terminal, with the game closed: turns the mod on in the Dev profile's list (`dev/profile.json` in the
 game folder) and grants it the permissions its `mod.json` lists that are neither of the unsafe tier nor a system mod's,
 once they type the mod's id back. It refuses with no terminal (a coding agent's tool, a pipe) and while the game runs,
 and writes nothing then. It never writes the trust file, never grants an unsafe permission and never accepts a code
@@ -313,7 +314,7 @@ review, not a withdrawn one) that is for your mod's `api` and fits the version y
 comes with Longshot, so nothing is fetched or locked, and its types are `@longshot/api`'s already. In the fake game a mod
 that depends on a system mod runs beside this checkout's copy of it (`game/mods/<name>`), as in the game:
 `game.systemMod("discord")` is its game, `game.systemMod("discord", { off: true })` the player having switched it off
-(`game.addMod(dir, { off: true })` for any mod). `game.switches` are `mods.json`'s switches the mods start by (a system
+(`game.addMod(dir, { off: true })` for any mod). `game.switches` are the list's switches (`profile.json`'s `"on"`) the mods start by (a system
 mod's `legacySwitch` line of `game.optionsFile` carried in once); a mod whose required dependency is off does not start
 (`game.mod(id).notLoaded` says why, and `start()` throws for the test's own mod).
 

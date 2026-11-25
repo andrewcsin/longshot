@@ -115,8 +115,8 @@ What makes two runs comparable:
   second apart, and its own sample must be calm too, or it is taken again. A teleport's arrival scene starts a few frames
   after the map changes: one calm sample then was taken mid-arrival, with Link's facing still the last map's. A load
   takes as many frames as the disk and the CPU make it, so frame numbers are recorded but never compared.
-- **The same settings.** A fresh options file (the test profile's), no mods (`HOS_MODS` names an empty folder of the
-  run's), no window, sound or controller, the smallest output, text at once, no frame generation. These change how
+- **The same settings.** A fresh options file (the test profile's), no mods (the run's own profile, whose `mods/` is
+  empty), no window, sound or controller, the smallest output, text at once, no frame generation. These change how
   fast and how big frames are, not what the game does in one.
 - **The flags of both sides.** The bridge's `oot` subscription with `changes` reports each changed flag by hash; at each
   checkpoint the run also reads the current value of every flag it saw change, and of every flag the other build's runs
@@ -213,8 +213,8 @@ the game's threads and child processes (`/proc`).
 
 | What | Rule |
 |---|---|
-| the mods loader | the log has `mods: none in <folder>` (the loader's `Loader::scan`, `game/crates/api/src/loader`, at `game_init`; the run's `HOS_MODS` is an empty folder). A line for a mod found (`mods: N mods from`, `mods: <path> <- <file>`, `mods: <mod>: N RomFS files`) makes the run not one with no mods: inconclusive |
-| the mods' folder | `modcache` (the loader's note of the list's place and its unpacked packages, with mods only): no `modcache: ` log line, and no such folder in the game folder, the run's user folder or its working folder |
+| the mods loader | the log has `mods: none in <folder>` (the loader's `Loader::scan`, `game/crates/api/src/loader`, at `game_init`; the run's profile's `mods/` is empty). A line for a mod found (`mods: N mods from the profile`, `mods: <path> <- <file>`, `mods: <mod>: N RomFS files`) makes the run not one with no mods: inconclusive |
+| the mods' folder | `modcache` (the loader's unpacked packages and source mods, with mods only): no `modcache: ` log line, and no such folder in the game folder, the run's user folder or its working folder |
 | reserved names | a log line beginning with one of `RESERVED_LOG`'s names, a thread named `lsmod-<what>` (`RESERVED_THREADS`) or a child process of `RESERVED_PROCESSES`' names: none. Nothing in the game uses them yet; they are held for parts to come, whose pull requests say when they start in these words |
 
 A child process of another name is listed and does not fail the gate; so is the sandbox's broker (`longshot-broker`, `SANDBOX_PROCESSES`), which every confined run starts before it confines itself, mods or none (crash reports, links and folders opened go through it too). Threads and children that could not be read (a

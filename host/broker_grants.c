@@ -12,6 +12,7 @@
 #endif
 
 #include "broker_grants.h"
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's mods/ and the development mods) */
 #include "../game/game.h"   /* (game_mod_id_valid, game_manifest_net, game_package_manifest: the loader's readers) */
 /* (bnet_origin_of: an origin as the grant holds it; host/broker_net.c comes with mods' network, and without it there is no
    grant to bound and no origin is taken) */
@@ -35,20 +36,23 @@
 #define PATH_CAP 4096
 
 static char mods_root[PATH_CAP], system_root[PATH_CAP];
+static char dev_mods[PATH_CAP * 4];   /* (LONGSHOT_DEV_MODS: each a mod's folder, joined by the system's separator) */
 
 void bgr_roots(const char *mods, const char *system) {
     snprintf(mods_root, sizeof mods_root, "%s", mods ? mods : "");
     snprintf(system_root, sizeof system_root, "%s", system ? system : "");
 }
 
+void bgr_dev_mods(const char *list) { snprintf(dev_mods, sizeof dev_mods, "%s", list ? list : ""); }
+
 void bgr_roots_of_game(const char *game_dir) {
-    char mods[PATH_CAP], system[PATH_CAP];
-    const char *env = getenv("HOS_MODS");
+    char mods[PATH_CAP] = "", system[PATH_CAP];
+    const char *profile = getenv(LONGSHOT_PROFILE);
     const char *game = game_dir && *game_dir ? game_dir : ".";
-    if (env && *env) snprintf(mods, sizeof mods, "%s", env);
-    else snprintf(mods, sizeof mods, "%s/mods", game);
+    if (!longshot_profile_path(profile, '/', "mods", mods, sizeof mods)) mods[0] = 0;
     snprintf(system, sizeof system, "%s/system_mods", game);
-    bgr_roots(mods, system);
+    bgr_roots(mods[0] ? mods : NULL, system);
+    bgr_dev_mods(getenv(LONGSHOT_DEV_MODS));
 }
 
 int bgr_have_roots(void) { return mods_root[0] || system_root[0]; }
@@ -96,7 +100,7 @@ static void take_one(void *ctx, int kind, const char *p) {
 }
 /* one manifest's text, for id: what it declares added to b (nothing when it does not parse or is another id's). Its required
    permissions alone: the player is asked those when the mod is switched on. An optional one is asked only when the mod
-   asks, and the yes is mods.json's, which a confined game taken over writes: the broker cannot tell it from one made up,
+   asks, and the yes is the profile's profile.json's, which a confined game taken over writes: the broker cannot tell it from one made up,
    so it is not in the bound (audit N6) */
 static void take(const char *text, size_t len, const char *id, int system, BgrBound *b) {
     if (game_manifest_net(text, len, id, system, take_one, b)) b->copies++;
@@ -246,8 +250,27 @@ int bgr_bound_of(const char *id, BgrBound *b) {
                          ? read_file(path, MANIFEST_MAX, &len) : NULL;
         if (text) take(text, len, id, 1, b);
         free(text);
-    } else if (mods_root[0] && strncmp(id, "local/", 6)) {
-        walk(mods_root, "", 0, id, b);
+    } else if (strncmp(id, "local/", 6)) {
+        if (mods_root[0]) walk(mods_root, "", 0, id, b);
+#ifdef _WIN32
+        const char sep = ';';
+#else
+        const char sep = ':';
+#endif
+        /* (each development mod's folder, as the loader reads it: the folder itself is the mod, by its own name) */
+        for (const char *p = dev_mods; *p;) {
+            const char *end = strchr(p, sep);
+            const size_t n = end ? (size_t)(end - p) : strlen(p);
+            char dir[PATH_CAP];
+            if (n && n < sizeof dir) {
+                memcpy(dir, p, n);
+                dir[n] = 0;
+                const char *base = dir + n;
+                while (base > dir && base[-1] != '/' && base[-1] != '\\') base--;
+                if (*base) walk(dir, base, 1, id, b);
+            }
+            p += n + (end ? 1 : 0);
+        }
     }
     if (!b->copies) bgr_bound_free(b);
     return b->copies > 0;

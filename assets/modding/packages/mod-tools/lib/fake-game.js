@@ -254,7 +254,7 @@ export class FakeGame {
     /** longshot_options.ini's lines a system mod's settings were before they were its own ("legacyOption"): taken once,
      *  at start(), by each such setting with nothing stored (host/modapi/settings.c modrt_settings_migrate) */
     this.optionsFile = { ...(options.optionsFile ?? {}) };
-    /** mods.json's switches (id -> on) the world's mods start by: a mod without an entry takes its default (a system
+    /** profile.json's switches (id -> on) the world's mods start by: a mod without an entry takes its default (a system
      *  mod: its legacySwitch line of optionsFile first, once). The game the test made holds them for every mod */
     this.switches = { ...(options.switches ?? {}) };
     /** longshot/time gameStarted(): when this game started, Unix seconds */
@@ -1434,7 +1434,7 @@ export class FakeGame {
             echo: this.echo, optionsFile: this.optionsFile }));
     this.started = true;
     this._t.order = loadOrder(this._t.mods);
-    // (the switches, as the game's are at its start: mods.json's, else a system mod's legacySwitch line once, else the
+    // (the switches, as the game's are at its start: profile.json's, else a system mod's legacySwitch line once, else the
     //  default; then what does not load for a required mod that is off, host/mod_resolve.c's dependency-disabled)
     for (const m of this._t.mods)
       if (m instanceof FakeGame && !(m.manifest.id in this.switches)) {
@@ -1443,7 +1443,7 @@ export class FakeGame {
         const line = sys.legacySwitch ? this.optionsFile[sys.legacySwitch] ?? m.optionsFile[sys.legacySwitch] : undefined;
         const was = line === "0" || line === "false" ? false : line === "1" || line === "true" ? true : null;
         if (was !== null && was !== def)
-          this.switches[m.manifest.id] = was;   // (carried over once: mods.json's entry from now on)
+          this.switches[m.manifest.id] = was;   // (carried over once: profile.json's entry from now on)
         else if (!def)
           m._defaultOff = true;
       }
@@ -1906,7 +1906,7 @@ export class FakeGame {
     this._stopMod();
     this.turnedOff = true;
     if (reason === "disabled")
-      (this._world ?? this).switches[this.manifest.id] = false;   // (the Mods tab's switch: mods.json's entry)
+      (this._world ?? this).switches[this.manifest.id] = false;   // (the Mods tab's switch: profile.json's entry)
     return this;
   }
 
@@ -1921,7 +1921,7 @@ export class FakeGame {
     this.stopped = false;
     this.turnedOff = false;
     this.notLoaded = null;
-    (this._world ?? this).switches[this.manifest.id] = true;   // (the Mods tab's switch: mods.json's entry)
+    (this._world ?? this).switches[this.manifest.id] = true;   // (the Mods tab's switch: profile.json's entry)
     this._subscribers.clear();
     this._timers = [];
     this._callbackCount = 0;

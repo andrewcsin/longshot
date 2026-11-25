@@ -209,7 +209,7 @@ mod tests {
     fn the_trust_file_is_narrowed_in_place_and_never_widened() {
         let dir = std::env::temp_dir().join(format!("longshot-broker-trust-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("mods-trust.json");
+        let path = dir.join("trust.json");
         let had = trust::edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
         std::fs::write(&path, &had).unwrap();
         let (r, why) = trust_record(&path, &trust::request("mooki/x", "granted", "[\"memory.read\"]"));

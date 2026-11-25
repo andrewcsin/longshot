@@ -140,7 +140,7 @@ by path, with a size cap. Raw game data: a mod holding it cannot hold the networ
 [[module]]
 name = "longshot/hooks"
 doc = """The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by \
-Rebuild for mods, heard here. Only for mods players trust (docs/modding/unsafe.md)."""
+Restart to apply, heard here. Only for mods players trust (docs/modding/unsafe.md)."""
 
 [[module]]
 name = "longshot/content"

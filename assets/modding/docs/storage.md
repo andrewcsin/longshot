@@ -51,8 +51,7 @@ starts, so `storage.global.get(k)` reads the same in Lua as in JavaScript (faili
 `storage["global"]`). Each scope is a table there, its functions called with `.`, no `self`.
 
 A **profile** is the launcher's: each launcher profile has its own list of mods (its `profile.json`), so `profile`
-data is one profile's. An older launcher's list is the file it starts the game with (`HOS_MODS_LIST`, one per
-instance); a game started without one shares the profile "default".
+data is one profile's. A game started without a profile (no `LONGSHOT_PROFILE`) shares the profile "default".
 
 Every call answers at once: reads come from memory, and writes go to the disk in the background. `global` and `profile`
 are written about a second after their last change, and when the game closes; `save` is written when the game saves
@@ -291,8 +290,8 @@ the keys, in byte order, one a line (the empty key `""`, first, is the [save fla
 not at all (written beside itself as `.hosnew`, flushed, then moved over the old one). One that cannot be read as such
 a file is kept aside as `<file>.bad` and the scope starts empty, with a warning in the game's log.
 
-The `<list>` of a profile is `list-` and the FNV-1a 64-bit hash, in hex, of the path `HOS_MODS_LIST` named (with `/`
-for `\`), and the file says the path.
+The `<list>` of a profile is `list-` and the FNV-1a 64-bit hash, in hex, of the path of the profile's `profile.json`
+(with `/` for `\`), and the file says the path.
 
 ## For the launcher
 

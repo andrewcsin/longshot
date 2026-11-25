@@ -1,7 +1,9 @@
-//! The loader: the mods folder found, `mods.json`'s order and switches, the manifests resolved, the mods started and
-//! stopped, and the Mods tab's rows (`host/mods.c`'s list and `host/modapi/loader.c`).
+//! The loader: the profile's mods found (`LONGSHOT_PROFILE`'s `profile.json` and `mods/`, and the development mods of
+//! `LONGSHOT_DEV_MODS`), the list's order and switches, the manifests resolved, the mods started and stopped, and the
+//! Mods tab's rows (`host/mods.c`'s list and `host/modapi/loader.c`). A run without a profile has the system mods alone.
 //!
-//! - [`list`]: `mods.json`'s text; [`trust`]: `mods-trust.json`'s; [`resolve`]: which mods load and in which order;
+//! - [`list`]: `profile.json`'s `"mods"`; [`source`]: where an entry's files are (a manual mod's folder, the mod
+//!   store); [`trust`]: the profile's `trust.json`; [`resolve`]: which mods load and in which order;
 //!   [`switch`]: the ExeFS patches' switches at a start; [`Loader::mods_stamp`]: the mods as a build would take them
 //!   now, as the builder's stamp has them.
 //! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
@@ -13,10 +15,8 @@
 //!   and the mods with code are prepared to start. Each frame at the acquire phase ([`Loader::frame`]): the Mods tab's
 //!   edits, the permission prompt's answers, one mod's start (in load order), the native mods' frames, the switches
 //!   that take effect at once, and the mods that stopped reaped.
-//! - What `game/mods.c` did besides the list, the loader's now: `mods.json` carried from the game folder into the user
-//!   folder once, and `modcache/mods_json.txt` naming the list's place for the builder. `mods.json` is the only list:
-//!   `longshot_mods.txt` (the list of builds before it) is read by neither the game nor the build, as main's
-//!   `game/mods.c` left it.
+//! - The profile's `profile.json` is the only list: no `mods.json` (nor `longshot_mods.txt` before it) is read, and the
+//!   builder reads the profile it was given.
 //!
 //! What a row's files are served as (the RomFS layers, archives, the size table) is the content layer's: the loader
 //! publishes the start's layers from the mods that load ([`Loader::publish_layers`]), in the list's order. Cheats are
@@ -31,6 +31,7 @@
 mod hot;
 pub mod list;
 pub mod resolve;
+pub mod source;
 pub mod stage;
 mod stamp;
 pub mod switch;
@@ -53,7 +54,7 @@ use crate::settings::options::{self, OptionsFile};
 use crate::system::{self, SystemTable};
 use crate::watch::{Due, Mode, Reason, Watch};
 pub use hot::LayersHost;
-use list::{ListMod, ModsList, SwitchKey};
+use list::{ListMod, ModsList};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 
@@ -61,10 +62,8 @@ pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 pub const MANIFEST_MAX: usize = crate::json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
-/// The build's note's most bytes read, and the ExeFS list's.
+/// The ExeFS list's most bytes read, and the modules list's.
 const NOTE_MAX: usize = 16 << 20;
-/// The build's note of where the list is, in the game folder's `modcache/`.
-pub const LIST_NOTE: &str = "mods_json.txt";
 /// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
 pub const EXEFS_LIST: &str = "exefs_patches.txt";
 /// The build's list of the mods' own hook sites, in the game folder (a line a site: mod, hash, ...; `api::services::hooks`).
@@ -211,10 +210,14 @@ pub struct LoaderConfig {
     pub options: Arc<dyn OptionsFile>,
     /// The game folder.
     pub game_dir: PathBuf,
-    /// The mods folder (`HOS_MODS`, else `<game>/mods`).
-    pub mods_dir: PathBuf,
-    /// `mods.json` ([`list_path`]).
-    pub list_path: PathBuf,
+    /// The profile the run plays (`LONGSHOT_PROFILE`): its `profile.json` is the list, its `mods/` the manual mods, its
+    /// `trust.json` the trust file. `None`: no player's mods (the system mods alone).
+    pub profile: Option<PathBuf>,
+    /// The development mods' folders (`LONGSHOT_DEV_MODS`: `longshot-builder mod run`, or the game's test mode's),
+    /// each a mod's folder, loaded beside the profile's mods and never written into its list.
+    pub dev_mods: Vec<PathBuf>,
+    /// The mod store, the source mods' files ([`source::NoStore`] until the modtool's `mod-store` is in).
+    pub store: Arc<dyn source::ModStore>,
     /// The game folder's `modcache/`.
     pub cache_dir: PathBuf,
     /// This Longshot's release, `None` when its version is not one.
@@ -229,23 +232,56 @@ pub struct LoaderConfig {
     pub system_table: SystemTable,
     /// The native system mods, compiled in.
     pub native: Vec<ModCtor>,
-    /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and `mods.json` read, never written.
+    /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and the list read, never written.
     pub safe_start: bool,
-    /// The run has a list of its own (`HOS_MODS_LIST`: a test, a script, a launcher's profile): the game folder's `mods.json` is not carried, and the build's note is left as it is.
-    pub own_list: bool,
     /// An environment switch's value (`host_sys::paths::switch`).
     pub switch: fn(&str) -> Option<String>,
     /// Whether a player's script may start now: the game is confined, or its sandbox was turned off on purpose.
     pub confined: fn() -> bool,
     /// Why a player's script is held when it may not start, as the host's sandbox says it (empty: no reason given).
     pub held_why: fn() -> String,
+    /// The host's sandbox confines the game: it cannot write the profile's `trust.json` (the launcher and `Longshot.exe
+    /// mod` do), so a mod's code is not accepted in the Mods tab unless [`LoaderConfig::trust_request`] asks for it.
+    pub sandboxed: fn() -> bool,
+    /// The builder channel's `request_trust` (the player accepts in a window the builder owns), when the game has one:
+    /// `(id, key, value)`, `true` when it was asked. `None` in this build (the modtool's game side fills it).
+    pub trust_request: Option<fn(&str, &str, &str) -> bool>,
 }
 
-/// Where the list of mods is: `HOS_MODS_LIST` when it is set (a launcher profile's `profile.json`); else the game
-/// folder's `mods.json`.
+impl LoaderConfig {
+    /// The profile's `mods/`, its manual mods (`None`: no profile, or the game's test mode, which loads its own).
+    #[must_use]
+    pub fn mods_dir(&self) -> Option<PathBuf> {
+        self.profile.as_ref().filter(|_| !tests_switch(self.switch)).map(|p| p.join(profile_mods::MODS))
+    }
+
+    /// The profile's `profile.json`, the list (`None`: no profile, or the game's test mode, whose list is its own and
+    /// never written).
+    #[must_use]
+    pub fn list_path(&self) -> Option<PathBuf> {
+        self.profile.as_ref().filter(|_| !tests_switch(self.switch)).map(|p| p.join(profile_mods::FILE))
+    }
+
+    /// The profile's `trust.json` (also in the game's test mode, read and never written).
+    #[must_use]
+    pub fn trust_path(&self) -> Option<PathBuf> {
+        self.profile.as_deref().map(trust::path)
+    }
+}
+
+/// The switch that names the development mods' folders (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).
+pub const DEV_MODS_SWITCH: &str = "LONGSHOT_DEV_MODS";
+
+/// `LONGSHOT_DEV_MODS`'s folders: joined by the system's path separator (`:` on Linux, `;` on Windows), empty parts
+/// left out.
 #[must_use]
-pub fn list_path(game_dir: &Path, named: Option<&str>) -> PathBuf {
-    named.filter(|n| !n.is_empty()).map_or_else(|| game_dir.join("mods.json"), PathBuf::from)
+pub fn dev_mods(value: Option<&str>) -> Vec<PathBuf> {
+    value.map(|v| std::env::split_paths(v).filter(|p| !p.as_os_str().is_empty()).collect()).unwrap_or_default()
+}
+
+/// Whether the game runs its test mode, by the switch (`HOS_MOD_TESTS` set and not 0).
+fn tests_switch(switch: fn(&str) -> Option<String>) -> bool {
+    switch("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Where the game's test mode's next tested mod is ([`Loader::test_row`]).
@@ -350,21 +386,23 @@ pub struct Row {
     pub path: PathBuf,
     /// What it is.
     pub kind: RowKind,
-    /// Its switch in the Mods tab (what `mods.json` keeps).
+    /// Its switch in the Mods tab (what `profile.json` keeps).
     pub enabled: bool,
     /// Its switch at the start.
     pub start_enabled: bool,
     /// A system mod: first in the list, never moved.
     pub system: bool,
+    /// A development mod (`LONGSHOT_DEV_MODS`, the test mode's): on, and never written into the profile's list.
+    pub dev: bool,
     /// The player cannot switch it off.
     pub required: bool,
     /// Its state.
     pub state: State,
     /// What its state says.
     pub why: String,
-    /// The version `mods.json` pins.
+    /// The version `profile.json` pins.
     pub version: Option<String>,
-    /// `mods.json` had a `"granted"` list for it (a prompt for more is an update's).
+    /// `profile.json` had a `"granted"` list for it (a prompt for more is an update's).
     pub had_granted: bool,
     /// Why it is held back this start.
     pub held: Option<String>,
@@ -394,7 +432,7 @@ pub struct Row {
     pub asks: bool,
     /// Its code is accepted and not in the game's build as it is now: it waits for a build.
     pub waits_build: bool,
-    /// Its `"granted"` list as the start read it (`mods.json`'s merged with the trust file's unsafe ones), given to the
+    /// Its `"granted"` list as the start read it (`profile.json`'s merged with the trust file's unsafe ones), given to the
     /// permissions service at the first acquire phase.
     listed_granted: Option<String>,
     chosen: Option<usize>,
@@ -418,6 +456,7 @@ impl Row {
             enabled,
             start_enabled: enabled,
             system: false,
+            dev: false,
             required: false,
             state: State::Off,
             why: String::new(),
@@ -494,7 +533,7 @@ pub struct Loader {
     edits_done: u64,
     /// The system mods found, before the list puts them first (with their `legacySwitch`).
     pending_systems: Vec<(Row, Option<String>)>,
-    /// Hot reload's watch of the mods folder and `mods.json`.
+    /// Hot reload's watch of the mods folder and `profile.json`.
     watch: Arc<Watch>,
     /// Shift+F8 was down at the last frame.
     reload_key_was: bool,
@@ -512,9 +551,29 @@ pub struct Loader {
     start_sizes: Option<Option<Vec<u8>>>,
 }
 
-/// Why a mod with its own hook sites is held back while the game's build does not have them as they are now.
-const WAITS_BUILD: &str =
-    "it waits for a build: Rebuild for mods in Longshot Builder puts its own hook sites into the game";
+/// Why a mod with code of its own is held back while the game's build does not have it as it is now.
+const WAITS_BUILD: &str = "it waits for a build: its code goes into the game when the game is built again (Restart to \
+                           apply in the Mods tab; a game Longshot Builder did not start, at its next start from the builder)";
+
+/// Where a confined game's player accepts a mod's code when the game has no builder channel to ask through.
+pub const ACCEPT_ELSEWHERE: &str = "Accept this mod's code in the launcher or with `Longshot.exe mod`.";
+
+/// What code of its own a mod brings, as the player reads it: from its code files' names (`sites.toml`, `exefs/...`)
+/// and whether it has code modules (`exefs/subsdk*`). Empty when it has none.
+#[must_use]
+pub fn code_parts(files: &[String], modules: bool) -> String {
+    let mut parts = Vec::new();
+    if files.iter().any(|f| f == "sites.toml") {
+        parts.push("hook sites (sites.toml)");
+    }
+    if files.iter().any(|f| f.starts_with("exefs/")) {
+        parts.push("ExeFS patches");
+    }
+    if modules {
+        parts.push("code modules");
+    }
+    parts.join(", ")
+}
 
 /// The order and the switches with no row: FNV-1a's offset basis (`game/mods.c`'s `MODS_KEY_NONE`).
 const KEY_NONE: u64 = 0xcbf2_9ce4_8422_2325;
@@ -579,7 +638,7 @@ impl Loader {
     pub fn new(cfg: LoaderConfig) -> Self {
         let natives = cfg.native.iter().map(|&ctor| Native { ctor, instance: None }).collect();
         let watch = Watch::new(Mode::from_switch((cfg.switch)("HOS_MODS_WATCH").as_deref()));
-        let list = ModsList::empty(SwitchKey::of_path(&cfg.list_path));
+        let list = ModsList::default();
         Loader {
             cfg,
             found: Vec::new(),
@@ -665,21 +724,13 @@ impl Loader {
         })
     }
 
-    /// Whether the game runs its test mode (`--mod-tests`, `HOS_MOD_TESTS` set and not 0): every mod of the mods
-    /// folder is tested, on, and granted what its manifest lists (of the unsafe tier only what the player's trust
-    /// file grants it); the list is the run's own (`HOS_MODS_LIST`), and the player's trust file is read, never
-    /// written.
+    /// Whether the game runs its test mode (`--mod-tests`, `HOS_MOD_TESTS` set and not 0): the mods tested are the
+    /// development mods it was given (`LONGSHOT_DEV_MODS`), each on, and granted what its manifest lists (of the unsafe
+    /// tier only what the profile's trust file grants it); the profile's own mods are not looked at, its list is
+    /// neither read nor written, and its trust file is read, never written.
     #[must_use]
     pub fn tests_on(&self) -> bool {
-        (self.cfg.switch)("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
-    }
-
-    /// The one folder of the mods folder a test run of one mod looks at (`HOS_MOD_TESTS_ONLY`), `None`: every one.
-    fn tests_only(&self) -> Option<String> {
-        if !self.tests_on() {
-            return None;
-        }
-        (self.cfg.switch)("HOS_MOD_TESTS_ONLY").filter(|v| !v.is_empty())
+        tests_switch(self.cfg.switch)
     }
 
     /// The game's test mode's `k`-th tested mod (each mod that is not a system mod, in the list's order) and where it
@@ -723,21 +774,8 @@ impl Loader {
         if std::mem::replace(&mut self.scanned, true) {
             return;
         }
-        self.carry_list();
-        self.note_list();
-        let dir_there = !self.cfg.safe_start && self.cfg.disk.kind(&self.cfg.mods_dir) == Some(EntryKind::Dir);
-        if dir_there {
-            let dir = self.cfg.mods_dir.clone();
-            self.find_mods(&dir, "", 0);
-            self.merge_ids();
-            if self.rows.is_empty() {
-                log(&format!(
-                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
-                    self.cfg.mods_dir.display()
-                ));
-            } else {
-                log(&format!("mods: {} mods from {}", self.rows.len(), self.cfg.mods_dir.display()));
-            }
+        if !self.cfg.safe_start {
+            self.find_player_mods();
         }
         let player_mods = !self.rows.is_empty();
         self.scan_systems(player_mods);
@@ -1024,12 +1062,28 @@ impl Loader {
     /// The player accepted a mod's code warning (the Mods tab, op 4): its hash kept in the trust file (a confined
     /// game that cannot write it keeps the yes for this run). Its code is fixed at the start, so the mod stays held
     /// until the game is built with its sites and started again.
+    /// Whether the Mods tab can accept a mod's code: the game writes the trust file (it is not confined), or the
+    /// builder's channel asks the player for it.
+    #[must_use]
+    pub fn accepts_here(&self) -> bool {
+        !(self.cfg.sandboxed)() || self.cfg.trust_request.is_some()
+    }
+
     fn accept(&mut self, id: &str) {
         let Some(i) = self.row(id) else { return };
         let Some(hash) = self.rows[i].code_hash.clone().filter(|_| self.rows[i].asks) else { return };
+        if (self.cfg.sandboxed)() {
+            match self.cfg.trust_request {
+                Some(ask) if ask(id, "accepted", &hash) => {
+                    log(&format!("mods: {id}: its code's acceptance asked of the builder ({hash})"));
+                }
+                _ => log(&format!("mods: {id}: the confined game cannot keep a yes to its code: {ACCEPT_ELSEWHERE}")),
+            }
+            return;
+        }
         let kept = self.trust_keep(id, "accepted", &hash);
         log(&format!(
-            "mods: {id}: the player accepted its code's warning ({hash}){}: its sites go into the game at the next Rebuild for mods",
+            "mods: {id}: the player accepted its code's warning ({hash}){}: its code goes into the game when the game is built again",
             if kept { "" } else { ", for this run" }
         ));
         let r = &mut self.rows[i];
@@ -1288,6 +1342,85 @@ impl Loader {
         self.watch_begin();
     }
 
+    /// The player's mods: the profile's manual mods (its `mods/`), its source mods (the mod store's, as its list names
+    /// them) and the development mods, one row per id.
+    fn find_player_mods(&mut self) {
+        if self.cfg.profile.is_none() && self.cfg.dev_mods.is_empty() {
+            log("mods: no profile (LONGSHOT_PROFILE): no player's mods, the system mods alone");
+            return;
+        }
+        if let Some(dir) = self.cfg.mods_dir() {
+            if self.cfg.disk.kind(&dir) == Some(EntryKind::Dir) {
+                self.find_mods(&dir, "", 0);
+            }
+            self.find_sources();
+            if self.rows.is_empty() {
+                log(&format!(
+                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
+                    dir.display()
+                ));
+            } else {
+                log(&format!("mods: {} mods from the profile ({})", self.rows.len(), dir.display()));
+            }
+        }
+        for dir in self.cfg.dev_mods.clone() {
+            let before = self.rows.len();
+            let rel = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if self.cfg.disk.kind(&dir) == Some(EntryKind::Dir) && !rel.is_empty() {
+                self.find_mods(&dir, &rel, 1);
+            }
+            if self.rows.len() == before {
+                warn(&format!(
+                    "mods: {}: a development mod's folder (LONGSHOT_DEV_MODS) with no mod in it",
+                    dir.display()
+                ));
+            }
+            for r in &mut self.rows[before..] {
+                r.dev = true;
+                r.enabled = true;
+            }
+        }
+        self.merge_ids();
+    }
+
+    /// The profile's source mods (an entry with a version and a hash: [`source::Entry::Source`]), each read from the
+    /// mod store and unpacked once into the cache (`modcache/sources/<hash>`), then found there as a folder. One the
+    /// store cannot give is said in the log and left out (its entry kept). A manual mod's entry whose folder is not in
+    /// `mods/`, and an entry of neither kind, are said too.
+    fn find_sources(&mut self) {
+        let Some(profile) = self.cfg.profile.clone() else { return };
+        let Ok(text) = self.cfg.disk.read(&profile.join(profile_mods::FILE), list::LIST_MAX - 1) else { return };
+        let Ok(l) = ModsList::parse(&text) else { return };
+        for m in &l.mods {
+            match source::Entry::of(m) {
+                source::Entry::Manual { name } => {
+                    let dir = profile.join(profile_mods::MODS).join(&name);
+                    if self.cfg.disk.kind(&dir).is_none() {
+                        warn(&format!("mods: {}: its folder mods/{name} is not in the profile", m.id));
+                    }
+                }
+                source::Entry::Source { version, hash } => {
+                    let Some(to) = source::unpacked_dir(&self.cfg.cache_dir, &hash) else {
+                        warn(&format!("mods: {} {version}: its hash is not one", m.id));
+                        continue;
+                    };
+                    let got = self.cfg.store.open(&m.id, &version, &hash).and_then(|files| {
+                        source::unpack(self.cfg.disk.as_ref(), files.as_ref(), &to, source::FILE_MAX)
+                    });
+                    match got {
+                        Ok(()) => self.find_mods(&to, &m.id, 1),
+                        Err(why) => warn(&format!("mods: {} {version}: a source mod, left out: {why}", m.id)),
+                    }
+                }
+                // (a system mod's entry, or a mod's the scan found, holds its switch alone: no more is needed)
+                source::Entry::Bad(why) if !m.id.starts_with("system/") && !self.rows.iter().any(|r| r.id == m.id) => {
+                    warn(&format!("mods: {}: the profile's entry is not a mod's: {why}", m.id));
+                }
+                source::Entry::Bad(_) => {}
+            }
+        }
+    }
+
     fn find_mods(&mut self, dir: &Path, rel: &str, depth: usize) {
         let disk = Arc::clone(&self.cfg.disk);
         let is_dir = |p: PathBuf| disk.kind(&p) == Some(EntryKind::Dir);
@@ -1334,17 +1467,9 @@ impl Loader {
         }
         let Some(mut entries) = disk.list(dir) else { return };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        let only = self.tests_only();
         for e in entries {
             let Some(name) = e.name else { continue };
             if name.starts_with('.') {
-                continue;
-            }
-            // (a test run of one mod: its folder alone)
-            if depth == 0
-                && let Some(only) = &only
-                && &name != only
-            {
                 continue;
             }
             let folder = e.kind == EntryKind::Dir;
@@ -1577,21 +1702,12 @@ impl Loader {
         self.pending_systems = systems;
     }
 
-    /// `mods-trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a list.
+    /// The profile's `trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a
+    /// list. In the game's test mode too (read, never written): an unsafe permission is granted a tested mod only when
+    /// the player granted it there.
     fn read_trust(&mut self) {
         self.trust = ModsList::default();
-        // (the game's test mode: its list is the run's own, but the trust file is the player's, beside the list the run
-        // was started with (HOS_MOD_TESTS_PLAYER_LIST, else the game folder's), read and never written: an unsafe
-        // permission is granted a tested mod only when the player granted it there)
-        let list = if self.tests_on() {
-            list_path(&self.cfg.game_dir, (self.cfg.switch)("HOS_MOD_TESTS_PLAYER_LIST").as_deref())
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            self.cfg.list_path.to_string_lossy().into_owned()
-        };
-        let game = self.cfg.game_dir.to_string_lossy().into_owned();
-        self.trust_path = trust::path(&list, Some(&game)).map(PathBuf::from);
+        self.trust_path = self.cfg.trust_path();
         let Some(p) = &self.trust_path else { return };
         let Ok(text) = self.cfg.disk.read(p, list::LIST_MAX - 1) else { return };
         match ModsList::parse(&text) {
@@ -1603,27 +1719,25 @@ impl Loader {
         }
     }
 
-    /// `mods.json` read: the rows in its order (an id twice: its first entry counts), the others after it by name and
+    /// The profile's list read: the rows in its order (an id twice: its first entry counts), the others after it by name and
     /// on (a manifest mod it does not name: off, the player has not seen what it asks for).
     fn read_state(&mut self) {
         self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
-        let path = self.cfg.list_path.clone();
+        let Some(path) = self.cfg.list_path() else {
+            self.sync_tab();
+            return;
+        };
         match self.cfg.disk.read(&path, list::LIST_MAX - 1) {
-            Ok(text) => match ModsList::parse_as(&text, SwitchKey::of_path(&path)) {
+            Ok(text) => match ModsList::parse(&text) {
                 Ok(l) => {
                     self.list = l;
                     log(&format!("mods: the list (the order and the switches) is {}", path.display()));
                 }
                 Err(why) => {
                     self.list_bad = true;
-                    let then = if SwitchKey::of_path(&path) == SwitchKey::On {
-                        "the launcher writes the profile again (the Mods tab leaves a profile's file as it is)"
-                    } else {
-                        "the Mods tab changes something, which keeps this file as mods.json.bad and writes a new one"
-                    };
                     log(&format!(
-                        "mods: {} is not a list of mods ({why}): every mod is on, in the order of the folders' names, until \
-                         {then}",
+                        "mods: {} is not a profile's list of mods ({why}): every mod is on, in the order of the folders' \
+                         names, until the launcher writes the profile again (the Mods tab leaves it as it is)",
                         path.display()
                     ));
                 }
@@ -1651,84 +1765,7 @@ impl Loader {
         self.sync_tab();
     }
 
-    /// The game folder's `mods.json` copied into the user folder once (`game/mods.c`'s `carry_state`), as the settings
-    /// are (`host/options_path.c`): a player who started the game by itself and starts it through the launcher keeps
-    /// their order and switches. Only when the list is elsewhere and not there yet, only a file that is a list, and the
-    /// game folder's copy is left as it is (the list again when the game is started by itself). A user folder that
-    /// cannot be written: this run reads and keeps the game folder's.
-    fn carry_list(&mut self) {
-        let beside = self.cfg.game_dir.join("mods.json");
-        let disk = Arc::clone(&self.cfg.disk);
-        let to = self.cfg.list_path.clone();
-        if self.cfg.own_list
-            || self.cfg.safe_start
-            || same_path(&beside, &to)
-            || disk.kind(&to).is_some()
-            || disk.kind(&beside).is_none()
-        {
-            return;
-        }
-        let text = match disk.read(&beside, list::LIST_MAX - 1) {
-            Ok(t) => t,
-            Err(e) => {
-                log(&format!("mods: {} is not a list of mods ({e}): not copied to {}", beside.display(), to.display()));
-                return;
-            }
-        };
-        if let Err(why) = ModsList::parse(&text) {
-            log(&format!("mods: {} is not a list of mods ({why}): not copied to {}", beside.display(), to.display()));
-            return;
-        }
-        if disk.write_atomic(&to, &text) {
-            log(&format!(
-                "mods: the list in {} was copied to {}, where every build the launcher starts reads it now (the game folder's copy \
-                 is left as it is: it is the list when the game is started by itself)",
-                beside.display(),
-                to.display()
-            ));
-        } else {
-            log(&format!(
-                "mods: {} could not be copied to {}: this run keeps the game folder's",
-                beside.display(),
-                to.display()
-            ));
-            self.cfg.list_path = beside;
-        }
-    }
-
-    /// `modcache/mods_json.txt`: where the list is, for a build of the game, which is given the game folder only
-    /// (`game/mods.c`'s `note_state_file`; the builder's `game-files` `list_file` follows it). Written when the list is
-    /// elsewhere and there; taken away when it is the game folder's, or not there yet (no mods, none switched: a start
-    /// with no mods writes nothing into the game folder). Left as it is with a list of the run's own.
-    fn note_list(&self) {
-        if self.cfg.own_list {
-            return;
-        }
-        let disk = &self.cfg.disk;
-        let note = self.cfg.cache_dir.join(LIST_NOTE);
-        let list = &self.cfg.list_path;
-        let text = list.to_str().map(|p| format!("{p}\n"));
-        let Some(text) =
-            text.filter(|_| !same_path(&self.cfg.game_dir.join("mods.json"), list) && disk.kind(list).is_some())
-        else {
-            if disk.kind(&note).is_some() {
-                disk.remove_file(&note);
-            }
-            return;
-        };
-        if disk.read(&note, NOTE_MAX).is_ok_and(|now| now == text.as_bytes()) {
-            return;
-        }
-        if !(disk.make_dirs(&self.cfg.cache_dir) && disk.write_atomic(&note, text.as_bytes())) {
-            log(&format!(
-                "mods: cannot write {}: a build of the game that is not told the user folder does not find {}",
-                note.display(),
-                list.display()
-            ));
-        }
-    }
-
-    /// The system mods first in the tab's list, each on as `mods.json` says; else, once, as its `legacySwitch`'s line
+    /// The system mods first in the tab's list, each on as `profile.json` says; else, once, as its `legacySwitch`'s line
     /// of the options file says (an entry is written then, when that is not its default); else as its manifest does.
     fn put_systems(&mut self) {
         let systems = std::mem::take(&mut self.pending_systems);
@@ -1782,22 +1819,20 @@ impl Loader {
         self.synced.iter().find(|s| s.0 == r.id).is_none_or(|s| s.1 != r.enabled)
     }
 
-    /// `mods.json` written again: the file as it is now (the launcher may have written it since the start) with what
+    /// `profile.json` written again: the file as it is now (the launcher may have written it since the start) with what
     /// the Mods tab changed in this run, and nothing else of the tab's: a switch the tab changed is the tab's, the
     /// others stay the file's; the order is the tab's when the tab moved a mod, else the file's. An entry of a mod
     /// that is not there stays in its place, with what else it holds; a mod the file did not name gets an entry, after
-    /// the others. A file that is not a list is kept aside as `mods.json.bad` first. `true` when written; else the
+    /// the others. A file that is not a list is left as it is, the change not saved. `true` when written; else the
     /// change is kept for the next write.
     fn write_state(&mut self) -> bool {
         if self.cfg.safe_start {
             return false;
         }
-        let path = self.cfg.list_path.clone();
+        let Some(path) = self.cfg.list_path() else { return false };
         let disk = Arc::clone(&self.cfg.disk);
-        let key = SwitchKey::of_path(&path);
-        self.list.switch_key = key;
         if disk.kind(&path).is_some() {
-            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse_as(&t, key)) {
+            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
                 Ok(Ok(now)) => self.list = now,
                 Err(crate::disk::DiskError::Io(why)) => {
                     log(&format!(
@@ -1807,8 +1842,8 @@ impl Loader {
                     self.unsaved = true;
                     return false;
                 }
-                Ok(Err(why)) if key == SwitchKey::On => {
-                    // (a launcher profile's file is more than the list: never put aside for one of the tab's own)
+                Ok(Err(why)) => {
+                    // (a profile's file is more than the list: never put aside for one of the tab's own)
                     log(&format!(
                         "mods: {} is not a profile's list of mods ({why}): left as it is, the change is not saved",
                         path.display()
@@ -1816,23 +1851,13 @@ impl Loader {
                     self.unsaved = true;
                     return false;
                 }
-                Ok(Err(_)) | Err(_) => {
-                    let bad = PathBuf::from(format!("{}.bad", path.display()));
-                    if !disk.rename(&path, &bad) {
-                        log(&format!(
-                            "mods: {} is not a list of mods and cannot be kept aside as {}: left as it is, the change is not saved",
-                            path.display(),
-                            bad.display()
-                        ));
-                        self.unsaved = true;
-                        return false;
-                    }
+                Err(e) => {
                     log(&format!(
-                        "mods: {} was not a list of mods: kept as {}, and a new list is written",
-                        path.display(),
-                        bad.display()
+                        "mods: {} cannot be read ({e}): left as it is, the change is not saved",
+                        path.display()
                     ));
-                    self.list = ModsList::empty(key);
+                    self.unsaved = true;
+                    return false;
                 }
             }
         }
@@ -1848,13 +1873,28 @@ impl Loader {
                 entry[i] = Some(e);
                 owner[e] = Some(i);
             }
-            // (a system mod gets an entry only once the player switched it: until then its manifest's default holds)
-            if self.rows[i].system && entry[i].is_none() && !self.tab_switched(&self.rows[i]) {
+            // (a system mod gets an entry only once the player switched it: until then its manifest's default holds; a
+            // development mod never gets one, it is not the profile's)
+            if (self.rows[i].system && entry[i].is_none() && !self.tab_switched(&self.rows[i])) || self.rows[i].dev {
                 named[i] = false;
             }
         }
+        let mods_dir = self.cfg.mods_dir();
         let written = |l: &Self, i: usize, e: Option<usize>| -> ListMod {
-            let mut m = e.map_or_else(|| ListMod::new(l.rows[i].id.clone(), true), |e| old[e].clone());
+            let mut m = e.map_or_else(
+                || {
+                    let mut m = ListMod::new(l.rows[i].id.clone(), true);
+                    // (a manual mod new to the list: where it is, "mods/<its folder>")
+                    let name = mods_dir.as_deref().and_then(|d| l.rows[i].path.strip_prefix(d).ok());
+                    if let Some(name) =
+                        name.and_then(Path::to_str).filter(|n| !n.is_empty() && !n.contains(['/', '\\']))
+                    {
+                        m.set_string("path", &format!("{}/{name}", profile_mods::MODS));
+                    }
+                    m
+                },
+                |e| old[e].clone(),
+            );
             if e.is_none() || l.tab_switched(&l.rows[i]) {
                 m.enabled = l.rows[i].enabled;
             }
@@ -1908,8 +1948,6 @@ impl Loader {
         self.sync_tab();
         self.list_bad = false;
         self.unsaved = false;
-        // (a list this write made first: the build is told now, not at the next start)
-        self.note_list();
         true
     }
 
@@ -1942,7 +1980,7 @@ impl Loader {
     }
 
     /// A grant of the player's (the prompt's yes, a switch on the mod's page): its `"granted"` list kept for every
-    /// write from now on, and written now: the unsafe tier's in the trust file, the rest in `mods.json`.
+    /// write from now on, and written now: the unsafe tier's in the trust file, the rest in `profile.json`.
     fn grants_save(&mut self, id: &str, all: &str) {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
         let had =
@@ -2051,7 +2089,7 @@ impl Loader {
     /// load, the resolver's choice and load order, and the rows with code marked to start ([`State::Pending`], prepared
     /// by [`Loader::start`]).
     fn resolve_scan(&mut self) {
-        // (each manifest row listed: its pin and its grants, mods.json's merged with the trust file's unsafe ones)
+        // (each manifest row listed: its pin and its grants, profile.json's merged with the trust file's unsafe ones)
         for i in 0..self.rows.len() {
             if !self.rows[i].is_manifest() {
                 continue;
@@ -2065,7 +2103,7 @@ impl Loader {
             let r = &mut self.rows[i];
             r.version = entry.as_ref().and_then(|e| e.string("version")).flatten();
             if r.system {
-                // (a system mod: granted what its manifest lists, whatever mods.json says, never pinned)
+                // (a system mod: granted what its manifest lists, whatever profile.json says, never pinned)
                 r.version = None;
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m.all_permissions().map(|(p, _)| format!("\"{p}\"")).collect();
@@ -2222,9 +2260,9 @@ impl Loader {
         }
         if !missing.is_empty() {
             let asks = if services.perms.borrow().prompts_drawn() {
-                "The game asks; they can be granted in mods.json too"
+                "The game asks; they can be granted in profile.json too"
             } else {
-                "This Longshot cannot ask for them yet: grant them in mods.json"
+                "This Longshot cannot ask for them yet: grant them in profile.json"
             };
             let why = format!(
                 "it waits for the player to grant: {}. {asks}, in the mod's entry: \"granted\": [{}]",
@@ -2366,7 +2404,7 @@ impl Loader {
     /// the native mods' frames, the switches, the mods that stopped reaped, and the tab's snapshot.
     pub fn frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
         if services.start.borrow().is_none() {
-            services.set_start(&self.cfg.mods_dir, !self.cfg.safe_start, self.legacy_cheats());
+            services.set_start(&self.cfg.mods_dir().unwrap_or_default(), !self.cfg.safe_start, self.legacy_cheats());
         }
         for e in self.tab.take_edits() {
             self.edit(main, services, e);
@@ -2775,7 +2813,7 @@ impl Loader {
     // ---- hot reload (api::watch) ----
 
     /// The watch started at the end of the start, with no mods too (one the launcher adds is found): the mods folder,
-    /// `mods.json` and each loaded folder whose files are served. Not in the game's test mode (it runs the files it
+    /// `profile.json` and each loaded folder whose files are served. Not in the game's test mode (it runs the files it
     /// started with), at a safe start, or with `HOS_MODS_WATCH=0`; a folder script mod is still known to the watch, so
     /// the inspector's Reload and Shift+F8 reload it.
     fn watch_begin(&mut self) {
@@ -2797,8 +2835,9 @@ impl Loader {
                 self.watch.content(&r.path, module);
             }
         }
-        let (mods, list) = (self.cfg.mods_dir.clone(), self.cfg.list_path.clone());
-        self.watch.start(&mods, Some(list.as_path()));
+        let Some(mods) = self.cfg.mods_dir() else { return };
+        let list = self.cfg.list_path();
+        self.watch.start(&mods, list.as_deref(), &self.cfg.dev_mods);
     }
 
     /// Whether hot reload watches the mods folder: not in the game's test mode (it runs the files it started with), at
@@ -2820,7 +2859,7 @@ impl Loader {
         if due.is_empty() {
             return;
         }
-        self.files_changed(&due);
+        self.files_changed(main, services, &due);
         if !due.content.is_empty() {
             self.hot_layers(services, &due.content);
         }
@@ -2839,23 +2878,65 @@ impl Loader {
         self.reload_key_was = down;
     }
 
-    /// What changed in the mods folder besides scripts and served files (those rebuild the layers: [`Loader::hot_layers`]).
-    /// The mods folder looked at again and `mods.json` read again while the game runs are not in this build: the log
-    /// says it applies at the next start.
-    fn files_changed(&self, due: &Due) {
-        let mut what = Vec::new();
+    /// What changed besides scripts and served files (those rebuild the layers: [`Loader::hot_layers`]): the profile's
+    /// `profile.json` read again, its switches applied ([`Loader::list_switches`]); the mods looked at again, their code
+    /// checked against the build's (a mod whose code changed asks for its warning again, or waits for a build: the
+    /// Mods tab offers Restart to apply). A mod added or taken away applies at the next start, as the log says.
+    fn files_changed(&mut self, main: &MainThread, services: &mut Services, due: &Due) {
+        if due.list
+            && let Some(path) = self.cfg.list_path()
+        {
+            match self.cfg.disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
+                Ok(Ok(now)) => {
+                    let (switches, later) = self.list_switches(&now);
+                    for (i, on) in switches {
+                        self.edit_one(main, services, i, u8::from(on));
+                    }
+                    if !later.is_empty() {
+                        log(&format!(
+                            "mods: {} changed: {} apply at the next start (a mod added or taken away)",
+                            path.display(),
+                            later.join(", ")
+                        ));
+                    }
+                }
+                Ok(Err(why)) => log(&format!("mods: {} changed and is not a list of mods ({why})", path.display())),
+                Err(e) => log(&format!("mods: {} changed and cannot be read ({e})", path.display())),
+            }
+        }
         if due.rescan {
-            what.push("the mods folder".to_owned());
+            self.read_trust();
+            self.code_status();
+            self.publish(services);
+            log("mods: the mods' files changed: their code is checked against the build's; a mod added or taken away \
+                 applies at the next start");
         }
-        if due.list {
-            what.push(self.cfg.list_path.display().to_string());
+    }
+
+    /// What the profile's list `now` changes while the game runs: each row whose switch it changed (not a system mod's
+    /// or a development mod's: theirs are the tab's), with its switch; and the ids it names that have no row, or rows
+    /// it no longer names, which apply at the next start.
+    #[must_use]
+    pub fn list_switches(&self, now: &ModsList) -> (Vec<(usize, bool)>, Vec<String>) {
+        let mut switches = Vec::new();
+        let mut later = Vec::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            if r.system || r.dev {
+                continue;
+            }
+            match now.entry(&r.id) {
+                Some(e) if e.enabled != r.enabled => switches.push((i, e.enabled)),
+                Some(_) => {}
+                None if self.list.entry(&r.id).is_some() => later.push(r.id.clone()),
+                None => {}
+            }
         }
-        if !what.is_empty() {
-            log(&format!(
-                "mods: {} changed: it applies at the next start (while the game runs, this build reloads folder mods' scripts and files only)",
-                what.join(", ")
-            ));
+        for e in &now.mods {
+            if self.row(&e.id).is_none() && self.list.entry(&e.id).is_none() {
+                later.push(e.id.clone());
+            }
         }
+        (switches, later)
     }
 
     /// A reload of the folder script mod `id` (its files changed, or it was asked for), at the end of a frame: its
@@ -2995,7 +3076,7 @@ impl Loader {
         }
     }
 
-    /// The menu's change of row `i`: op 0 off, 1 on, 2 up a place, 3 down a place; kept in `mods.json` at once. A
+    /// The menu's change of row `i`: op 0 off, 1 on, 2 up a place, 3 down a place; kept in `profile.json` at once. A
     /// script mod turned on that lacks a grant waits for the player's answer to the prompt.
     fn edit_one(&mut self, _main: &MainThread, services: &mut Services, i: usize, op: u8) {
         let r = &self.rows[i];
@@ -3136,6 +3217,35 @@ impl Loader {
             .collect()
     }
 
+    /// What a manifest mod has, for the Mods tab's "Has" row (never its description): its script, its own code (hook
+    /// sites, ExeFS patches, code modules), its served files (`romfs/`, `patches/`), its content module, its textures.
+    fn has_parts(&self, i: usize, m: &ModManifest, package: bool) -> Vec<String> {
+        let r = &self.rows[i];
+        let mut has = Vec::new();
+        if m.runtime.is_some() {
+            has.push(format!("a script ({})", m.entry.as_deref().unwrap_or("?")));
+        }
+        let files: Vec<String> = self.code_files(i).into_iter().map(|(n, _)| n).collect();
+        let code = code_parts(&files, !r.modules.is_empty());
+        if !code.is_empty() {
+            has.push(code);
+        }
+        if !package {
+            let dir = |d: &str| self.cfg.disk.kind(&r.path.join(d)) == Some(EntryKind::Dir);
+            for (d, what) in
+                [("romfs", "RomFS files"), ("patches", "file patches (patches/)"), ("textures", "textures")]
+            {
+                if dir(d) {
+                    has.push(what.to_owned());
+                }
+            }
+        }
+        if m.content.is_some() {
+            has.push("a content module".to_owned());
+        }
+        has
+    }
+
     /// The Mods tab's two lines of a row: what it is, and what keeps it off or what it does.
     #[must_use]
     pub fn texts(&self, i: usize, services: Option<&Services>) -> (String, String) {
@@ -3193,19 +3303,16 @@ impl Loader {
                     if m.all_permissions().any(|(p, _)| permission::info(p).is_some_and(|i| i.is_unsafe())) {
                         detail.push_str("Unsafe: full access to the running game, only for mods you trust. ");
                     }
-                    detail.push_str(&format!(
-                        "{} {}{}. ",
-                        m.name,
-                        m.version,
-                        if f.package { " (package)" } else { "" }
-                    ));
-                    if f.native.is_some() {
-                        detail.push_str("Built into Longshot. ");
-                    } else if m.runtime.is_some() {
-                        detail.push_str(&format!("Script: {}. ", m.entry.as_deref().unwrap_or("?")));
+                    let has = if f.native.is_some() {
+                        vec!["built into Longshot".to_owned()]
                     } else {
-                        detail.push_str("No script. ");
-                    }
+                        self.has_parts(i, m, f.package)
+                    };
+                    detail.push_str(&format!(
+                        "Has: {}{}. ",
+                        if has.is_empty() { "nothing that loads".to_owned() } else { has.join(", ") },
+                        if f.package { " (a package)" } else { "" }
+                    ));
                     if !m.permissions.is_empty() {
                         detail.push_str(&format!("Permissions: {}.", m.permissions.join(", ")));
                     }
@@ -3241,10 +3348,10 @@ impl Loader {
     fn list_note(&self) -> String {
         let mut n = String::new();
         if self.list_bad {
-            n.push_str("mods.json is not a list of mods, so every mod is on (the log says why). ");
+            n.push_str("The profile's profile.json is not a list of mods, so every mod is on (the log says why). ");
         }
         if self.unsaved {
-            n.push_str("The last change is not saved yet: mods.json could not be written. ");
+            n.push_str("The last change is not saved yet: the profile's profile.json could not be written. ");
         }
         n
     }

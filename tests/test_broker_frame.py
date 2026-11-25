@@ -294,10 +294,10 @@ static void broker_c(const char *game_dir) {
     CHECK("broker a NUL", open_thing((const uint8_t *)"https://x\0y", 11) == BROKER_E_FRAME);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
-    /* mods-trust.json: for the game's own channel alone, in the file named at the start, handed to the game side's reader
+    /* the profile's trust.json: for the game's own channel alone, in the file named at the start, handed to the game side's reader
        whole, its answer the broker's (kept, refused, failed), at most BROKER_TRUST_RECORDS_MAX kept a run; shown to nobody */
     char trust[4200], treq[1024];
-    snprintf(trust, sizeof trust, "%s/mods-trust.json", game_dir);
+    snprintf(trust, sizeof trust, "%s/trust.json", game_dir);
     hos_broker_trust_file(trust);
     size_t rn = broker_trust_request(treq, sizeof treq, "mooki/x", "granted", "[\"memory.read\"]");
     CHECK("broker trust: the request's three strings", rn == 8 + 8 + 16 && !memcmp(treq, "mooki/x\0granted\0[", 17));

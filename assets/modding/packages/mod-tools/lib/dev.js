@@ -15,8 +15,9 @@
 // that takes a restart. Lines of the game's log that name the mod are printed as they come (logs/longshot_log.txt in the
 // game folder), so its log.info lines and faults show in the terminal.
 //
-// Where the game is: --game <runtime folder> (its mods/ folder; HOS_MODS when the game is started with it is
-// --mods <folder>), else LONGSHOT_GAME, else .longshot-mod.json's "game" in the mod's folder.
+// Where the game is: --game <runtime folder> (its mods/ folder, whose mods `longshot mod run` loads as development mods,
+// LONGSHOT_DEV_MODS; --mods <folder> names another), else LONGSHOT_GAME, else .longshot-mod.json's "game" in the mod's
+// folder.
 
 import fs from "node:fs";
 import path from "node:path";

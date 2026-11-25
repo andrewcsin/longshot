@@ -9,7 +9,7 @@ list and its order, the size table and the code mods.
 The game's data is a read-only file system, the RomFS. Longshot serves it as layers:
 
 - **Layer 0** is the game's own RomFS, extracted from your dump. A mod never ships it.
-- **Each mod that is on is a layer above it**, in the order of the Insert menu's Mods tab (`mods.json`). The mod lowest
+- **Each mod that is on is a layer above it**, in the order of the Insert menu's Mods tab (the profile's `profile.json`). The mod lowest
   in the list is the top layer.
 - A path that no mod has is the game's own file.
 

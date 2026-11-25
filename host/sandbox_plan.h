@@ -312,7 +312,7 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
    staged saves' work copies, locks and journals in save-work\, temp, cache\<n>), NFC tags' data (host/nn_nfp.c nfc\), the
    input recordings (host/input_movie.c recordings/) and the script mods' stores, their data and settings
    (game/crates/api/src/storage.rs modstore/). The folder itself is listed but not written: the launcher keeps its own files
-   there (launcher/: settings.json, builds.json, toolchains/, work/); the game's files at its top (the settings, mods.json,
+   there (launcher/: settings.json, builds.json, toolchains/, work/); the game's files at its top (the settings, the profile's profile.json,
    the mods' items journal, mouse_sens.txt) are rules of their own (SbxInput.writable_files). A new folder the game writes
    in the user folder goes here */
 static const char *const sbx_user_subdirs[] = {"save", "save-work", "temp", "cache", "nfc", "recordings", "modstore"};
@@ -340,8 +340,8 @@ typedef struct {
     const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
     const char *save_dir;                     /* the profile's saves/ (host/save_dir.h): its save/ and save-work/ written,
                                                  itself listed; NULL when the saves are the user folder's */
-    const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, the items journal, language.txt */
-    const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, the DLSS folder, Steam's, ... */
+    const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, the profile's profile.json, the items journal, language.txt */
+    const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, the profile's mods/, the development mods, the DLSS folder, Steam's, ... */
     const char *nup;                          /* the player's .nup the RomFS is read from in place (the index's), read alone */
     const char *writable[SBX_LIST_MAX];       /* folders written: LONGSHOT_NFC_DIR, a private /tmp, diagnostics' folders */
     const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */

@@ -1,14 +1,14 @@
-/* (longshot) The mods folder and mods.json watched by the system's change notices, for hot reload (Modding API spec 7.6;
+/* (longshot) The profile's mods/ and profile.json watched by the system's change notices, for hot reload (Modding API spec 7.6;
    the game side's api::watch, game/crates/api/src/watch.rs, is what reacts): inotify on Linux, ReadDirectoryChangesW on
    Windows. Game-free: no thread of its own (the caller's waits in mod_watch_wait), nothing of the game's. game_host.h
    re-exports it; game/crates/host-sys binds it as host_sys::watch.
 
-   - The root (the mods folder) is watched whole: on Windows one handle for the tree (bWatchSubtree); on Linux one inotify
+   - The root (the profile's mods/) is watched whole: on Windows one handle for the tree (bWatchSubtree); on Linux one inotify
      watch a folder, added for every folder under it at the open and for each folder that appears later (made, or moved
      in), taken off a folder moved away. Folders and files whose names start with '.' are neither watched nor told (the
      launcher stages a mod in mods/.adding-<n>/ and moves it into place at the end: the move is the one notice), and
      neither are node_modules folders (a script mod's build tools; the game loads what is built).
-   - The list (mods.json, or HOS_MODS_LIST's file): its folder watched alone (not what is in its folders), notices of
+   - The list (the profile's profile.json): its folder watched alone (not what is in its folders), notices of
      other names in it dropped here.
    - A notice is what changed (a file written and closed, made, deleted, moved, its times), never its bytes: the caller
      waits until the folder has been quiet, then looks.

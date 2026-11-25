@@ -1,17 +1,17 @@
 //! JSON as the mods' own files hold it, read strictly and written back the way the C wrote it.
 //!
-//! Three files of the mod API keep JSON that people and other programs write: `mod.json` (by hand), `mods.json` and
-//! `mods-trust.json` (by the game and the launcher), and the mods' stores (by the game). Each is read by the same
+//! Three files of the mod API keep JSON that people and other programs write: `mod.json` (by hand), `profile.json` and
+//! `trust.json` (by the game and the launcher), and the mods' stores (by the game). Each is read by the same
 //! rules (RFC 8259, UTF-8 throughout, a byte order mark before the value allowed, escapes decoded, surrogate pairs
 //! joined, a lone surrogate and `\u0000` refused), with the limits each file's reader chose ([`Rules`]).
 //!
 //! [`check`] only judges a text, for the readers that take their tree from serde (`mod.json`); [`parse`] also gives
 //! the tree with each value's place in the text, for the readers that keep what they do not know byte for byte
-//! (`mods.json`'s unknown keys, a store's values).
+//! (`profile.json`'s unknown keys, a store's values).
 
 use std::fmt::Write as _;
 
-/// How deep arrays and objects may sit inside each other in `mod.json` and `mods.json` (`MOD_JSON_DEPTH`).
+/// How deep arrays and objects may sit inside each other in `mod.json` and `profile.json` (`MOD_JSON_DEPTH`).
 pub const DEPTH: usize = 64;
 /// How many values one array or object of `mod.json` may hold (`MOD_JSON_MEMBERS`).
 pub const MEMBERS: usize = 4096;
@@ -55,7 +55,7 @@ impl Rules {
         refuse_duplicate_keys: true,
         strict_numbers: true,
     };
-    /// `mods.json`'s and `mods-trust.json`'s reader (`host/mods_list.c`): keys twice are kept, any count, any number.
+    /// `profile.json`'s and `trust.json`'s reader (`host/mods_list.c`): keys twice are kept, any count, any number.
     pub const LIST: Rules =
         Rules { depth: DEPTH, members: None, max_bytes: None, refuse_duplicate_keys: false, strict_numbers: false };
     /// A mod's value (a store's, a setting's): `LSAPI_VALUE_DEPTH` deep, keys twice kept as `JSON.parse` keeps them.

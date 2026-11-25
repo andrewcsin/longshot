@@ -53,17 +53,19 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/`, `bug-reports/`, `modcache/`, `perf_pending/`, `perf_sent/`, `user/` |
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
 | the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With a launcher profile (`LONGSHOT_PROFILE`), its `saves/` folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
-| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | single files, written in place: the settings file, `mods.json` (the game folder's; `HOS_MODS_LIST`'s, a launcher profile's `profile.json`, when it is set), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt`. Each is made at the start when missing (`mods.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
+| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | single files, written in place: the settings file, the list of mods (a launcher profile's `profile.json`; none without a profile), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt`. Each is made at the start when missing (`profile.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
-| `--romfs`, the image, `HOS_ENV_FILE`, `HOS_MODS`; `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; `mods-trust.json` beside `mods.json` (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the broker only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
+| `--romfs`, the image, `HOS_ENV_FILE`; the profile's `mods/` (its manual mods) and each `LONGSHOT_DEV_MODS` folder (the development mods); `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; the profile's `trust.json`, read alone (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the broker only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
 
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
-profile's switches before the sandbox looks, so `<p>/mods/` is `HOS_MODS` (read), `<p>/saves/` is the saves' folder (host/save_dir.h: its
+profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
 `save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings.ini` and `<p>/profile.json` are the
 settings file and the list (written in place), and `<p>/trust.json` is the trust file (read; the broker
-narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`).
+narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a
+profile there is no list, no trust file and no mods folder to grant. The source mods' store (the builder cache's
+`mods/`) has no switch naming it yet, so it has no read grant: a confined game could not read a source mod there.
 
 **Devices**, by class, with their ioctls: the GPU (`/dev/dri`, NVIDIA's nodes, `/dev/dma_heap`, `/dev/udmabuf`),
 controllers (`/dev/input`; the `/dev/hidraw*` there at the start), sound (`/dev/snd`) and USB (`/dev/bus/usb`).
@@ -138,7 +140,7 @@ game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its me
 not, and nothing more:
 
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
-- **Taking a grant back** (`BROKER_TRUST`) in `mods-trust.json` ([below](#the-trust-file)).
+- **Taking a grant back** (`BROKER_TRUST`) in the profile's `trust.json` ([below](#the-trust-file)).
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): https links under
   the issue address the version's stamp names (`crash_issue=`) and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
   folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused); one a second.
@@ -147,8 +149,8 @@ not, and nothing more:
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own `mod.json` requires (an
-  optional permission is never in the bound: its yes is `mods.json`'s, which the game writes). The broker reads those
-  manifests itself from the mods folder and `system_mods/` (the game cannot write them), with the game side's own readers
+  optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
+  manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
   (`game/game.h` `game_manifest_net`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
   declares ([ipc.md](../../../assets/modding/docs/ipc.md)). libcurl is loaded only when a mod first uses the network. A
@@ -182,8 +184,7 @@ same limits ([below](#windows)).
 
 ## The trust file
 
-`mods-trust.json` (beside `mods.json`, named after it, but `trust.json` beside a profile's `profile.json`; the game
-folder's own when the list is in the game folder's `user/`) keeps the unsafe tier's grants and the code a player accepted
+The profile's `trust.json` (beside its `profile.json`; the only trust file, and none without a profile) keeps the unsafe tier's grants and the code a player accepted
 ([unsafe mods](../../../assets/modding/docs/unsafe.md)). The confined game can read it and never write it, so a game taken
 over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the broker
 (`game_host.h` `hos_trust_set`, `host/broker.h` `hos_broker_trust_set`), and the broker keeps only what narrows the file: a
@@ -322,8 +323,8 @@ again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything).
 | Read (and run) | Written |
 |---|---|
 | the game folder, and what is in it (`bin\`, `system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
-| your `.nup`, read alone; a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with a launcher profile, its `saves\` folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
-| what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, `mods.json` (as on Linux), the mods' items journal in the user folder and the game folder's `language.txt`, written in place (made first when missing) |
+| your `.nup`, read alone; a `--romfs`, an image elsewhere; the profile's `mods\` and up to 4 `LONGSHOT_DEV_MODS` folders; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; the profile's `trust.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with a launcher profile, its `saves\` folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
+| what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, the profile's `profile.json` (as on Linux), the mods' items journal in the user folder and the game folder's `language.txt`, written in place (made first when missing) |
 | | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the renderer's shader store (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`); the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
@@ -339,7 +340,7 @@ folder once to set its grant (a few seconds on a slow disk); later starts find i
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
-the container alone and that only a process in the game's job and container may use: opening links and the log folders, taking a grant back in `mods-trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+the container alone and that only a process in the game's job and container may use: opening links and the log folders, taking a grant back in the profile's `trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
 its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
 
 - **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as

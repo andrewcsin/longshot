@@ -15,7 +15,7 @@
      confined game's exit code.
    - Files: the container's SID is granted, by an ACE this process adds with SetNamedSecurityInfoW (the confined game cannot
      grant itself anything), read on the game folder, write on the game's own folders, the user folder's, the drivers' shader
-     caches and the NFC tags', and write in place on the settings file, mods.json, the mods' items journal and language.txt
+     caches and the NFC tags', and write in place on the settings file, the profile's profile.json, the mods' items journal and language.txt
      (host/sandbox_win_plan.h has the list and its rules). An ACE there already is left; one added is written to
      %LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt (a folder no grant reaches, so the container cannot change the
      record), and `longshot --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
@@ -59,6 +59,7 @@
 #include "hos_atomic_file.h"
 #include "options_path.h"
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
 #include "save_dir.h"
 #include "sandbox_win_plan.h"
 
@@ -189,35 +190,25 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
 }
 
 /* ---- the files the game keeps its lists in ---- */
-/* the list of mods' place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (a
-   launcher profile's profile.json), else the game folder's mods.json */
-static const char *mods_list_path(const char *game) {
-    return env("HOS_MODS_LIST") ? whole(env("HOS_MODS_LIST")) : keep("%s\\mods.json", game);
-}
-static const char *mods_root(const char *game) { return env("HOS_MODS") ? whole(env("HOS_MODS")) : keep("%s\\mods", game); }
 static int is_sep(char c) { return c == '\\' || c == '/'; }
-/* mods-trust.json's place, as the game side has it (game/crates/api/src/loader/trust.rs path): beside the list, named after
-   it (but a launcher profile's profile.json, in any case, has trust.json); the game folder's own when the list is in
-   the game folder's user\ folder, which the sandbox lets the game write */
-static const char *trust_path_of(const char *list, const char *game) {
-    if (!list || !*list) return NULL;
-    const char *name = list;
-    for (const char *q = list; *q; q++)
-        if (is_sep(*q)) name = q + 1;
-    size_t stem = strlen(name);
-    if (stem > 5 && !_stricmp(name + stem - 5, ".json")) stem -= 5;
-    const char *trust = "-trust.json";   /* (after the stem; a profile's is the whole name) */
-    if (!_stricmp(name, "profile.json")) stem = 0, trust = "trust.json";
-    if (name > list + 1) {
-        const char *slash = name - 1, *part = slash;
-        while (part > list && !is_sep(part[-1])) part--;
-        size_t g = strlen(game);
-        while (g > 3 && is_sep(game[g - 1])) g--;
-        int same = part > list && (size_t)(part - 1 - list) == g;
-        for (size_t i = 0; same && i < g; i++) same = sbxw_fold(list[i]) == sbxw_fold(game[i]) || (is_sep(list[i]) && is_sep(game[i]));
-        if (same && slash - part == 4 && !_strnicmp(part, "user", 4)) return keep("%.*s\\%.*s%s", (int)g, game, (int)stem, name, trust);
+/* a part of the profile (LONGSHOT_PROFILE, as the game side's loader reads it: game/crates/api/src/loader): its
+   profile.json, the list of mods the game writes; its trust.json, read alone; its mods\, the manual mods. NULL without a
+   profile: no player's mods, no list and no trust file */
+static const char *profile_part(const char *name) {
+    char p[SBXW_PATH_MAX];
+    return longshot_profile_path(env(LONGSHOT_PROFILE), '\\', name, p, sizeof p) ? whole(p) : NULL;
+}
+/* the development mods' folders (LONGSHOT_DEV_MODS, joined by ';'), at most four, into out */
+static void dev_mods_of(const char *out[4]) {
+    const char *list = env(LONGSHOT_DEV_MODS);
+    int k = 0;
+    for (const char *p = list; p && *p && k < 4;) {
+        const char *end = strchr(p, ';');
+        const int n = end ? (int)(end - p) : (int)strlen(p);
+        const char *d = n > 0 ? keep("%.*s", n, p) : NULL;
+        if (d && is_dir(whole(d))) out[k++] = whole(d);
+        p += n + (end ? 1 : 0);
     }
-    return keep("%.*s%.*s%s", (int)(name - list), list, (int)stem, name, trust);
 }
 /* the player's .nup the RomFS is read from in place: named by the game files' index beside the image (the game folder's
    when started with nothing), read from its header now */
@@ -628,14 +619,14 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         *why = "the SIDs could not be written as text";
         goto done;
     }
-    /* the files the game writes at the top of folders it may not write, made first: the settings, mods.json, the items
-       journal (the user folder's), language.txt; and mods-trust.json, which it reads */
+    /* the files the game writes at the top of folders it may not write, made first: the settings, the profile's
+       profile.json, the items journal (the user folder's), language.txt; and the profile's trust.json, which it reads */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
     prepare_file(options, keep("%s\\longshot_options.ini", game), has_settings, "");
-    const char *mods_list = mods_list_path(game);
+    const char *mods_list = profile_part("profile.json");
     char items[SBXW_PATH_MAX];   /* (the mods' items journal, the user folder's: sbxw_plan grants it, once it is there) */
-    static char trust[SBXW_PATH_MAX + 16];   /* (mods-trust.json: read by the game alone; the broker keeps it) */
-    const char *trust_at = trust_path_of(mods_list, game);
+    static char trust[SBXW_PATH_MAX + 16];   /* (trust.json: read by the game alone; the broker keeps it) */
+    const char *trust_at = profile_part("trust.json");
     snprintf(trust, sizeof trust, "%s", trust_at ? trust_at : "");
     hos_broker_trust_file(trust);
     make_dirs(f.user);   /* (the user folder first, for the journal: the game makes it at its start, which is now inside) */
@@ -653,7 +644,8 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         goto done;
     }
     in.options_file = if_there(options), in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
-    in.mods_dir = is_dir(mods_root(game)) ? mods_root(game) : NULL;
+    in.mods_dir = is_dir(profile_part("mods")) ? profile_part("mods") : NULL;
+    dev_mods_of(in.dev_mods);
     in.romfs = is_dir(f.romfs) ? f.romfs : NULL;
     in.image = f.image && exists(f.image) ? f.image : NULL;
     in.nup = nup_of(f.image, game);

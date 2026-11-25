@@ -44,7 +44,7 @@ int hos_broker_perf_send(const char *path);
    file; Windows writes them to a file of the confined game's own temp folder first, which the broker reads as the game */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 
-/* (host/sandbox_linux.c and sandbox_windows.c, before the broker starts) the trust file (the game's list's mods-trust.json:
+/* (host/sandbox_linux.c and sandbox_windows.c, before the broker starts) the trust file (the profile's trust.json:
    game/crates/api/src/loader/trust.rs) the broker keeps the player's yes in: named before the game is confined, so the confined game cannot
    name another */
 void hos_broker_trust_file(const char *path);

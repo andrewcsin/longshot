@@ -14,9 +14,9 @@ checking that they loaded.
 
 ## Install a mod
 
-1. **Open the game folder.** In the launcher, select the version and choose **Open folder**. Each version has its
-   own game folder, so each has its own mods.
-2. **Make a `mods` folder** there, beside `image.bin`, if there isn't one yet.
+1. **Open your profile's folder.** The game plays a profile (the launcher's, or the builder's default `profile/`),
+   and loads only that profile's mods: each profile has its own. A `mods` folder in the game folder is not read.
+2. **Open its `mods` folder**, beside its `profile.json`, or make it if there isn't one yet.
 3. **Put each mod in a folder of its own** inside `mods`, with the mod's `romfs` folder in it (and its `exefs` and
    `cheats` folders, when it has them):
 
@@ -34,7 +34,7 @@ checking that they loaded.
    layouts work too, such as `mods/contents/<title id>/<name>/romfs`.
 4. **Start the game.**
 
-An update of the game keeps your `mods` folder. A mod made for an older version of the game files may need an update
+An update of the game keeps your profile and its `mods` folder. A mod made for an older version of the game files may need an update
 of its own.
 
 ## Turn a mod off
@@ -51,13 +51,12 @@ With the game closed you can also rename a mod's folder so that it starts with `
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it
 back. Delete the folder to remove the mod for good.
 
-The tab's switches and order are kept in `mods.json`, beside your settings file (`longshot_options.ini`),
-so an update of the game keeps them. Played from a launcher profile, they are the profile's own: its `profile.json`,
-in the profile's folder with its `mods/` and its saves.
+The tab's switches and order are kept in your profile's `profile.json`, in the profile's folder with its `mods/` and
+its saves, so an update of the game keeps them. A game started without a profile loads none of your mods (only
+Longshot's own).
 
-`longshot_mods.txt`, where much older builds kept the list, is no longer read. If your game folder still has one and
-no `mods.json` was ever made from it (no `longshot_mods.txt.imported` beside it), its order and switches are not
-carried over: every mod starts on, in the order of the mods' paths. Set them again on the Mods tab once.
+`mods.json` and `longshot_mods.txt`, where older builds kept the list, are no longer read: their order and switches
+are not carried over. Set them again on the Mods tab once.
 
 ## When two mods change the same file
 
@@ -85,8 +84,8 @@ Open `longshot_log.txt` in the game folder's `logs` folder after a start:
 
 | The log says | It means |
 |---|---|
-| `mods: 2 mods from ...` | The mods found, and the folder they came from |
-| `mods: the list (the order and the switches) is ...` | Which `mods.json` this start read |
+| `mods: 2 mods from the profile (...)` | The mods found, and the folder they came from |
+| `mods: the list (the order and the switches) is ...` | Which `profile.json` this start read |
 | `mods: 01-hd-textures: 154 RomFS files (...)` | That mod is on, with this many files |
 | `mods: ... <- ...` | The game read that file from a mod |
 | `mods: none in ...` | A `mods` folder with no mod in it: check that each mod has its `romfs` folder |
@@ -96,7 +95,7 @@ Open `longshot_log.txt` in the game folder's `logs` folder after a start:
 | `mods: ...: ExeFS ...: built into the game` | That code patch is in this build of the game |
 | `mods: ...: ExeFS ...: not in the game yet: ...` | That code patch waits for a build (below) |
 
-No `mods:` lines at all means there is no `mods` folder in this version's game folder.
+`mods: no profile (LONGSHOT_PROFILE): ...` means the game was started without a profile, so none of your mods load.
 
 ## Mods that change the game's code
 
@@ -115,8 +114,7 @@ Longshot.exe mod import <the mod's folder>
    change is rebuilt, so this takes seconds to a minute or two.
 3. The Mods tab says for each mod whether its patches are built into the game.
 
-A mod's patches in a game folder's `mods` folder are never built in: their files and cheats load, their code does
-not, so such a mod can look half there (a menu page that does nothing). Import it.
+A mod in a game folder's `mods` folder is not loaded at all: put it in your profile's `mods` folder, and import it.
 
 The build notes which mods' code it built in, so the builder can tell when your mods need another build. When the
 builder started the game and you turn on, or accept, a mod in the Mods tab whose code waits for a build, the restart
@@ -166,5 +164,4 @@ disabling and what the loader does not provide, with an example checked without 
 - **Cheats** run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3), from
   `mods/<name>/cheats/E0F3CCFAF50065AE.txt`. `{Master}` codes are always on.
 - **The size table** Longshot makes at each start is written to `modcache/rsizetable.zs` in the game folder.
-- **Elsewhere:** `HOS_MODS=<folder>` in `longshot_env.txt` names the folder that holds the mods, not one mod's
-  `romfs`. `HOS_TEXTS=0` shows the game's own texts instead of the ones reworded for a PC.
+- **Elsewhere:** no switch names another mods folder: the mods are the profile's. `HOS_TEXTS=0` shows the game's own texts instead of the ones reworded for a PC.

@@ -1,4 +1,4 @@
-/* (longshot) The mods folder and mods.json watched by the system's change notices: host/mod_watch.h has the rules. */
+/* (longshot) The profile's mods/ and profile.json watched by the system's change notices: host/mod_watch.h has the rules. */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -247,7 +247,7 @@ struct ModWatch {
     char list_name[256];
     int list_wd;
     int parent_wd;        /* (the root is not there: its parent's watch, for the root's name; -1 none). The game folder holds
-                             both the mods folder and mods.json: then the parent is the list's folder, and inotify gives the
+                             both mods/ and profile.json (a profile's): then the parent is the list's folder, and inotify gives the
                              one folder one watch, so parent_wd is list_wd. Each is added with IN_MASK_ADD (neither takes
                              the other's events away), each notice is looked at for both, and neither role takes off a
                              watch the other still has (rm_watch) */

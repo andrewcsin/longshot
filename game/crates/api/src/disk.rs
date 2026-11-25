@@ -1,4 +1,4 @@
-//! The files the mod API reads and writes: the mods folder, `mods.json` and its trust file, the system mods' folders,
+//! The files the mod API reads and writes: the mods folder, `profile.json` and its trust file, the system mods' folders,
 //! the mods' stores. All of it goes through [`Disk`], so the loader and the stores are tested over [`MemDisk`] (and
 //! from any thread: the stores' writer is one of its own), and the game runs over [`OsDisk`].
 //!

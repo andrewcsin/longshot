@@ -256,9 +256,9 @@ class Run(unittest.TestCase):
                 self.assertEqual(code, 2, "%s: taken as a whole report" % why)
 
     def test_inherited_switches_left_out(self):
-        # (a shell's game switches reach the run only as the run declares them: HOS_MOD_TESTS_ONLY would drop most of a
-        # suite, HOS_HEADLESS defeat --window. The queue's settings and the development folder's stay)
-        shell = {"HOS_HEADLESS": "1", "HOS_MOD_TESTS_ONLY": "other", "HOS_MOD_TESTS_OUT": "/elsewhere",
+        # (a shell's game switches reach the run only as the run declares them: HOS_NO_MODS would leave the
+        # suite out, HOS_HEADLESS defeat --window. The queue's settings and the development folder's stay)
+        shell = {"HOS_HEADLESS": "1", "HOS_NO_MODS": "1", "HOS_MOD_TESTS_OUT": "/elsewhere",
                  "RX_VK_NO_STATE_LIST": "1", "A64_HOT_CHUNK": "0", "OOT_WORK": "/w", "LONGSHOT_TRACY": "1",
                  "LONGSHOT_QUEUE_GPU_SHARED": "2"}
         code, _, err = self.run_tests(self.reports, environ=shell, window=True)
@@ -271,7 +271,7 @@ class Run(unittest.TestCase):
         self.assertNotIn("HOS_HEADLESS", s["kw"]["env"])
         self.assertEqual(s["kw"]["env"]["HOS_MOD_TESTS"], os.path.abspath(self.mod))
         self.assertTrue(s["kw"]["env"]["HOS_MOD_TESTS_OUT"].startswith(os.path.dirname(s["kw"]["run"])))
-        self.assertIn("HOS_MOD_TESTS_ONLY", err, "what was left out is not said")
+        self.assertIn("HOS_NO_MODS", err, "what was left out is not said")
         self.assertEqual(s["kw"]["wrapper"][3:8], ["queue", "run", "game-tests", "--mode", "shared"],
                          "the game was not started as a job of the queue")
         self.assertEqual({k: self.after.get(k) for k in shell}, shell, "the caller's environment was not given back")

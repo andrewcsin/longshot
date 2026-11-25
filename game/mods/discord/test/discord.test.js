@@ -8,7 +8,7 @@
 //     the map's own name;
 //   - the mod against a fake Discord: game.ipc (lib/fake-ipc.js) puts a program at Discord's endpoint that speaks its
 //     IPC (the handshake answered by Ready, SET_ACTIVITY answered, Ping, Close), as a Discord client on the PC would;
-//   - its switch (the Mods tab's, mods.json; discord_status= carried over once), its settings, the texts and a player's
+//   - its switch (the Mods tab's, profile.json; discord_status= carried over once), its settings, the texts and a player's
 //     old longshot_options.ini lines carried over once;
 //   - other mods setting the status (setActivity, clearActivity): slots, priority, a stopped mod's slot gone, the limits,
 //     the player's modsMaySet (off until the player turns it on), the caller's discord.status, a caller with raw game
@@ -332,7 +332,7 @@ export default {
 
   // ---- its settings ----
 
-  "one switch: the Mods tab's (mods.json); off, it does not run and tries no connection; on, it connects": async (game, assert) => {
+  "one switch: the Mods tab's (profile.json); off, it does not run and tries no connection; on, it connects": async (game, assert) => {
     assert.equal(game.manifest.settings.some((s) => s.id === "enabled"), false, "no setting of its own for it");
     const d = fakeDiscord(game);
     game.switches["system/discord"] = false;
@@ -349,7 +349,7 @@ export default {
     assert.equal(game.switches["system/discord"], false);
   },
 
-  "a player's old discord_status=0 is its switch, carried over once into mods.json": async (game, assert) => {
+  "a player's old discord_status=0 is its switch, carried over once into profile.json": async (game, assert) => {
     assert.equal(game.manifest.system.legacySwitch, "discord_status");
     game.optionsFile.discord_status = "0";
     const d = fakeDiscord(game);
@@ -358,7 +358,7 @@ export default {
     assert.equal(game.switches["system/discord"], false, "written as its entry");
     await seconds(game, 20);
     assert.equal(d.handshakes.length, 0);
-    await game.turnOn();   // (the player turns it on in the Mods tab: mods.json's entry wins from now on)
+    await game.turnOn();   // (the player turns it on in the Mods tab: profile.json's entry wins from now on)
     assert.equal(game.switches["system/discord"], true);
     await game.frames(3);
     assert.equal(d.handshakes.length, 1);
@@ -371,7 +371,7 @@ export default {
     assert.equal("system/discord" in game.switches, false);
   },
 
-  "mods.json's entry wins over the old line": async (game, assert) => {
+  "profile.json's entry wins over the old line": async (game, assert) => {
     game.optionsFile.discord_status = "0";
     game.switches["system/discord"] = true;
     const d = fakeDiscord(game);

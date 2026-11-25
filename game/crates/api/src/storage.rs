@@ -4,7 +4,8 @@
 //! ```text
 //! <user>/modstore/global/<owner>~<name>.json                  storage.global: with the mod
 //! <user>/modstore/profile/<list>/<owner>~<name>.json          storage.profile: with the mod list ("default", or
-//!                                                             "list-" and the FNV-1a hash of HOS_MODS_LIST's path)
+//!                                                             "list-" and the FNV-1a hash of the profile's
+//!                                                             profile.json's path)
 //! <user>/modstore/save/<user id>/slot_NN/<owner>~<name>.json  storage.save: with save slot NN
 //! ```
 //!
@@ -290,7 +291,7 @@ pub struct StorageConfig {
     /// Where the per-save stores go (`save/<uid>/slot_NN/`) when not under `root`: `<profile>/saves/modstore`, a
     /// launcher profile's, so two profiles' slot 0 never share a mod's save data. `None`: under `root`, as before.
     pub save_root: Option<PathBuf>,
-    /// `HOS_MODS_LIST`'s path, when the launcher names one (the profile's).
+    /// The profile's `profile.json`'s path (`LONGSHOT_PROFILE`'s), when the run has a profile.
     pub mods_list: Option<String>,
     /// The save folder's last part (the user id), `None` before the game mounted its saves ("default").
     pub save_user: Box<dyn Fn() -> Option<String> + Send + Sync>,

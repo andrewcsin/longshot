@@ -256,7 +256,7 @@ declare module "longshot/mods" {
   /** (mods.control) A mod stopped by its faults, or whose entry failed, started again at the next frame: false when it
    *  is neither. */
   export function restart(id: string): boolean;
-  /** (mods.control) A mod switched as the Mods tab switches it (kept in mods.json): false when it cannot be (a required
+  /** (mods.control) A mod switched as the Mods tab switches it (kept in the profile's profile.json): false when it cannot be (a required
    *  system mod off, a mod whose code waits for the player's acceptance). */
   export function setEnabled(id: string, on: boolean): boolean;
   /** (mods.control) A reload of a folder mod, dev mode or not: false when there is none to make. */

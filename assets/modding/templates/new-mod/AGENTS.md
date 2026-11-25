@@ -34,7 +34,7 @@ from this folder it is three folders up (`../../../longshot mod check`). `longsh
 
 - **No game files leave the PC**, nor anything made from them: no dumps, models, textures, sounds or text of the game in
   this folder's history or anywhere you post. Tests use made-up map names.
-- **Never edit `mods.json`, `mods-trust.json` or anything in the game folder outside this mod's folder.** The player
+- **Never edit a profile's `profile.json` or `trust.json`, or anything in the game folder outside this mod's folder.** The player
   turns mods on, accepts their code and grants their permissions in the game, by their own hand. No tool does it for
   them, and neither do you.
 - **Ask before you add a permission**, and never add an unsafe one (`native`, `memory.read`, `memory.write`,

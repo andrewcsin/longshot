@@ -81,7 +81,7 @@ pub struct ServicesConfig {
     /// `<profile>/saves/modstore` when the run keeps its saves in a launcher profile: the per-save stores' root (`StorageConfig`'s
     /// `save_root`); `None` under `storage_root`.
     pub save_storage_root: Option<PathBuf>,
-    /// `HOS_MODS_LIST`'s path (the storage profile's), when the launcher names one.
+    /// The profile's `profile.json`'s path (the storage profile's), when the run has a profile.
     pub mods_list: Option<String>,
     /// The save folder's last part, `None` before the game mounted its saves.
     pub save_user: Box<dyn Fn() -> Option<String> + Send + Sync>,

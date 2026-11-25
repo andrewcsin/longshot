@@ -19,7 +19,7 @@ In these docs "profile" means this alone. A mod that keeps saves of its own play
 <profile>/
   profile.json          which profile it is (below), and its mods
   trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
-  mods/                 its mods (the mod store's links, or the mods themselves)
+  mods/                 its manual mods, a folder or package each (source mods are in the builder's mod store)
   settings.ini          the game's settings (longshot_options.ini's lines)
   saves/                the saves alone: save/<uid>/slot_NN/, save-work/; and what mods keep for each save,
                         modstore/save/<uid>/slot_NN/, and a mod's own save folders, save/.profiles/<name>/
@@ -66,7 +66,7 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `last_played` | When it last played, ISO 8601 |
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
-| `mods` | Its mods in their order, each `{ "id", "on" }` and the loader's own keys (`"granted"`, `"version"`): [below](#mods) |
+| `mods` | Its mods in their order: a manual mod `{ "id", "path", "on" }` or a source mod `{ "id", "version", "hash", "on" }`, and the loader's own keys (`"granted"`): [below](#mods) |
 | `upscalers` | The upscalers its build includes: `"dlss"`, `"fsr4"`, `"xess"` (the builder's `--upscaler` names, [the build](build.md)) |
 | `licenses` | The vendors' licences the player accepted, by the builder's `--accept-licenses` names, each for the pin of the files it covers: `{"nvidia": "9981c63..."}`. The builder writes it (`--accept-licenses` with `--profile`) and downloads a vendor's files only when it holds that vendor at the builder's pin ([the build](build.md#the-upscalers-runtimes)) |
 
@@ -114,36 +114,40 @@ game's, never a fall back to another profile's saves.
 A profile's mods are the Mod API's (`game/crates/profile-mods`): `launcher-profile` keeps `"mods"` as a key it does not
 read, and the game and the builder read and write it through this layer.
 
-`"mods"` is the profile's list of mods, in their order: each `{ "id", "on" }` and the loader's own keys (`"granted"`,
-`"version"`), kept as written. A mod lower in the list wins a file two mods have. An entry without `"on"` is on; a mod
-the list does not name is on, after the named ones (a manifest mod off until the player has seen what it asks for).
-A `"mods"` that is not an array of objects with one string `"id"` and at most one `true`/`false` `"on"` is not read:
-the game plays every mod on, in the folders' order, says so in its log, and leaves the file as it is (it never puts a
-profile's file aside as it does `mods.json`). The confined game cannot make a file in the folder, so its Mods tab
-writes `profile.json` in place (as it writes `mods.json`). No profile has a `"cheats"`: the cheats' switches are the
-cheats mod's own storage (an older `mods.json`'s `"cheats"` is taken from there once, and left in the file for an older
-build).
+`"mods"` is the profile's list of mods, in their order, and the game's only list: no `mods.json` is read. A mod lower
+in the list wins a file two mods have. Each entry is one of two kinds (`api::loader::source`):
 
-The trust file is named by the game's rule for a list: `<list name without .json>-trust.json` beside it, but
-`trust.json` for a `profile.json`. The trust record never sits where the confined game can write it: a list in the
-game folder's `user/` (which the game writes) has its trust file in the game folder itself, so a `profile.json` there
-keeps it at the game folder's `trust.json`, as `user/mods.json` keeps `mods-trust.json` there.
-
-At its start (`game_start_args`, `game/crates/longshot-game/src/profile.rs`) the game sets the mods' switches the
-profile stands for, each one the environment did not set already, before the sandbox and the loader look:
-
-| Switch | Set to |
+| Entry | What it is |
 |---|---|
-| `HOS_MODS_LIST` | `<folder>/profile.json`: the list of mods is its `"mods"` |
-| `HOS_MODS` | `<folder>/mods` |
+| `{ "id", "path": "mods/<name>", "on" }` | A **manual mod**: the folder or package `<folder>/mods/<name>` the player put there. A manual mod new to the list is written with its `"path"`, after the named ones |
+| `{ "id", "version", "hash", "on" }` | A **source mod**: a version the builder installed in its mod store (the builder cache's `mods/`), read through the loader's `ModStore`. This build has no store (`NoStore`): a source mod is said in the log to be not readable yet and left out, its entry kept. A store that has it unpacks it once into `modcache/sources/<hash>` |
+
+An entry without `"on"` is on. Keys the game does not know (`"granted"` is the loader's own) and entries of mods that
+are not there are kept as written, in their places. A `"mods"` that is not an array of objects with one string `"id"`
+and at most one `true`/`false` `"on"` is not read: the game plays every mod on, says so in its log, and leaves the file
+as it is (it never puts the file aside). The confined game cannot make a file in the folder, so its Mods tab writes
+`profile.json` in place. No new profile has a `"cheats"`: the cheats' switches are the cheats mod's own storage (a
+list's older `"cheats"` is taken from there once, and left in the file).
+
+`trust.json` beside `profile.json` is the profile's trust file, and the only one: the code the player accepted and the
+unsafe permissions granted. The confined game reads it and never writes it ([the sandbox](sandbox.md#the-trust-file)).
+
+The game reads the profile `LONGSHOT_PROFILE` names directly (`api::loader`); no other switch stands for its list, its
+trust file or its mods folder. A game started without a profile has no player's mods: the system mods alone, and it
+writes no list. `LONGSHOT_DEV_MODS` (mod folders joined by the OS's path separator; `longshot-builder mod run`, and the
+game's test mode) adds development mods: loaded beside the profile's, on, and never written into its list. A test run
+(`--mod-tests`) loads the mods it tests that way alone: the profile's own mods are not loaded and its `profile.json` is
+neither read nor written; its `trust.json` is read for the unsafe tier and never written.
 
 ### The sandbox
 
 The profile needs no rule of its own ([the sandbox](sandbox.md)): `mods/` is read, `saves/`'s `save/`, `save-work/` and
 `modstore/` are written (the folder listed), `settings.ini` and `profile.json` are written in place, and `trust.json`
-is read (the broker takes a grant back in it, as for `mods-trust.json`). Nothing else of the folder is granted, on
-Linux and on Windows (`tests/test_sandbox_profile.py`). The sandbox grants the settings file and the save folder the
-host chose from `LONGSHOT_PROFILE` before it starts (`host/options_path.c`, `host/nn_fs.c`).
+is read (the broker takes a grant back in it). Each `LONGSHOT_DEV_MODS` folder is read (on Windows, up to 4). Nothing
+else of the folder is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a profile there is no
+list, trust file or mods folder to grant. The builder cache's `mods/` (the source mods' store) has no switch naming it
+yet, so the sandbox grants it nothing. The sandbox grants the settings file and the save folder the host chose from
+`LONGSHOT_PROFILE` before it starts (`host/options_path.c`, `host/nn_fs.c`).
 
 ### The build: the mods stamp
 

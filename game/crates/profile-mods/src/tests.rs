@@ -66,22 +66,6 @@ fn the_layout() {
     assert_eq!(mods(&l), l.dir().join("mods"));
 }
 
-#[test]
-fn the_switches_a_profile_stands_for() {
-    let d = scratch("expand");
-    let s = |p: PathBuf| p.to_string_lossy().into_owned();
-    let e = expand(&d, |_| None);
-    assert_eq!(e.set, [("HOS_MODS_LIST", s(d.join("profile.json"))), ("HOS_MODS", s(d.join("mods")))]);
-    assert!(e.kept.is_empty());
-    // (each switch the environment set wins, alone)
-    for name in [MODS_LIST_SWITCH, MODS_SWITCH] {
-        let e = expand(&d, |k| (k == name).then(|| "/mine".to_owned()));
-        assert_eq!(e.kept, [name]);
-        assert_eq!(e.set.len(), 1, "{name}: the other still the profile's");
-        assert!(expand(&d, |k| (k == name).then(String::new)).kept.is_empty(), "{name} empty: unset");
-    }
-}
-
 /// A manifest mod with code (its `accepted` the caller's guess, which the profile's trust file replaces).
 fn manifest(id: &str, hash: &str) -> mods_stamp::Found {
     mods_stamp::Found {

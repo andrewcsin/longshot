@@ -90,7 +90,7 @@ bool is_dir(const std::string& p) {
     const DWORD a = GetFileAttributesA(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
-/// The mods the game loaded, by game/mods.c's rule: under the game folder's mods (or HOS_MODS), a folder holding romfs or exefs,
+/// The mods the game loaded, by game/mods.c's rule: under the profile's mods (LONGSHOT_PROFILE), a folder holding romfs or exefs,
 /// up to four folders deep; names starting with '-' or '_' are off
 void share_find_mods(const std::string& dir, const std::string& name, int depth, std::vector<std::string>& out) {
     if (depth > 0 && (is_dir(dir + "/romfs") || is_dir(dir + "/exefs"))) {
@@ -346,8 +346,8 @@ std::vector<std::string> share_values(long long pipelines, bool v2, long long co
     v[3] = std::string(tx_upscaler(opts.dlss)) + ", " + tx_resolution(opts.resolution);
     v[4] = std::string(tx_framegen(std::clamp(opts.framegen, 0, 8))) + " / " + tx_hdr(opts.hdr);
     std::vector<std::string> mods;
-    const char* env = getenv("HOS_MODS");
-    share_find_mods(env && *env ? std::string(env) : game_folder() + "mods", "", 0, mods);
+    const char* profile = getenv("LONGSHOT_PROFILE");
+    if (profile && *profile) share_find_mods(std::string(profile) + "/mods", "", 0, mods);
     std::sort(mods.begin(), mods.end(), [](const std::string& a, const std::string& b) {   // (case-insensitive, as the builders sort)
         return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
                                             [](char x, char y) { return tolower((unsigned char)x) < tolower((unsigned char)y); });

@@ -601,7 +601,7 @@ unsafe extern "C" {
     pub fn hos_net_event_free(ev: *mut HosNetEvent);
 }
 
-/// `ModWatch` of `host/mod_watch.h`: the mods folder's and `mods.json`'s change notices, opaque.
+/// `ModWatch` of `host/mod_watch.h`: the mods folder's and `profile.json`'s change notices, opaque.
 #[repr(C)]
 pub struct ModWatch {
     _private: [u8; 0],

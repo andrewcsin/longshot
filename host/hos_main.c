@@ -704,7 +704,7 @@ static int env_line_allowed(const char *name, const char *value) {
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
     static const char *const by_name[] = {
-        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_INPUT_LIVE",
+        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_INPUT_LIVE",
         "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME",
         "LONGSHOT_BUILDER_CHANNEL", "LONGSHOT_DEV_MODS", "LONGSHOT_PROFILE", "LONGSHOT_SHADER_CACHE",
         "RX_VK_SHOTS", "RX_VK_SHOT_GO",
@@ -1359,7 +1359,7 @@ static int game_main(int argc, char **argv) {
     memory_notice();
 #endif
     /* (longshot) the game side (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mods found (the
-       mods folder, mods.json, the system mods: the loader's scan) and their RomFS files published, and the mod runtime's
+       profile's mods and profile.json, the system mods: the loader's scan) and their RomFS files published, and the mod runtime's
        step added to the acquire phase (it starts the mods at its first run). After the RomFS index, before the guest's
        first instruction */
     game_init();

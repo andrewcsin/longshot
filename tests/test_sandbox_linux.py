@@ -16,9 +16,10 @@ kernel call:
   calls are a stand-in that refuses what Landlock refuses (a folder's right on a file, a right the ruleset does not handle)
   and records the rules. Checked: it confines every run with no mod at all, and not with HOS_SANDBOX=0; the files the game
   writes under the launcher's --user and in an installed bin/ layout against the rules (the mods' stores' modstore/, the
-  input recordings' recordings/; the settings, mods.json (the game folder's, as the loader finds it), the items' journal in
-  the user folder and language.txt written in place, each made first; HOS_MODS_LIST's list in place of the game folder's;
-  mods-trust.json beside the list, read alone); the user folder main() chose when started with nothing; the .nup the game
+  input recordings' recordings/; the settings, the profile's profile.json (LONGSHOT_PROFILE's, as the loader reads it),
+  the items' journal in the user folder and language.txt written in place, each made first; the profile's trust.json read
+  alone, its mods/ and each LONGSHOT_DEV_MODS folder read; none of them with no profile); the user folder main() chose when
+  started with nothing; the .nup the game
   files' index names; what it must not write or read (launcher/, longshot_env.txt, the executable, the stamp), TSYNC asked
   on ABI 8 and the fallback when refused, a refused socket rule skipped alone, a restart's broker meaning no second layer
   only when the kernel says the run before confined the process whole (else it confines itself again), and the folders made
@@ -791,11 +792,16 @@ def test_bpf(exe):
     check(run(exe, "bpf", I386)[0] == "n 0", "no filter for an architecture the game is not built for")
 
 
+def profile_of(home):
+    """The layout's profile (LONGSHOT_PROFILE)"""
+    return home / ".local/share/longshot-launcher/profiles/ana"
+
+
 def layout(tmp, trust=False, nup=False):
     """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
-    folder with bin/longshot and a mod (whatever mods are on, every run is confined). nup: the game's files read in place
-    from a .nup in ~/Downloads, which the game folder's index names. trust: mods-trust.json there already, as the run before
-    a restart made it (the game folder's, beside its mods.json)"""
+    folder with bin/longshot, and a profile with a mod (whatever mods are on, every run is confined). nup: the game's files
+    read in place from a .nup in ~/Downloads, which the game folder's index names. trust: the profile's trust.json there
+    already, as the run before a restart made it"""
     home = tmp / "home"
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
@@ -805,11 +811,13 @@ def layout(tmp, trust=False, nup=False):
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
     game = tmp / "game"
-    for sub in ("bin", "cache", "logs", "system_mods/discord", "mods/heart"):
+    for sub in ("bin", "cache", "logs", "system_mods/discord"):
         (game / sub).mkdir(parents=True, exist_ok=True)
     for f in ("image.bin", "bin/longshot", "longshot_env.txt", "longshot_version.txt"):
         (game / f).write_text("x", encoding="utf-8")
-    (game / "mods/heart/mod.json").write_text(json.dumps({"id": "a/heart", "name": "Heart", "runtime": "js"}), encoding="utf-8")
+    profile = profile_of(home)
+    (profile / "mods/heart").mkdir(parents=True, exist_ok=True)
+    (profile / "mods/heart/mod.json").write_text(json.dumps({"id": "a/heart", "name": "Heart", "runtime": "js"}), encoding="utf-8")
     if nup:
         (home / "Downloads").mkdir(exist_ok=True)
         (home / "Downloads/game.nup").write_bytes(b"NUP\x01" + bytes(124))
@@ -827,17 +835,19 @@ def layout(tmp, trust=False, nup=False):
     (run_dir / "wayland-0").write_text("", encoding="utf-8")   # (a file standing in for the socket)
     (run_dir / "bus").write_text("", encoding="utf-8")
     if trust:
-        (game / "mods-trust.json").write_text('{\n  "mods": []\n}\n', encoding="utf-8")
+        (profile / "trust.json").write_text('{\n  "mods": []\n}\n', encoding="utf-8")
     return home, user, game, run_dir
 
 
-def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
+def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=False, **kw):
     home, user, game, run_dir = layout(tmp, **kw)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_", "LONGSHOT_", "XDG_", "VK_", "LD_", "MESA_",
                                                                        "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE",
                                                                        "DBUS_", "T_"))}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
                T_GAME=str(game), T_OPTIONS=str(user / "longshot_options.ini"), T_ABI=str(abi))
+    if not no_profile:
+        env["LONGSHOT_PROFILE"] = str(profile_of(home))
     if sandbox is not None:
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
@@ -894,7 +904,7 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
     check(info["broker"] == [str(game)], "the broker started with the game folder (bin/ layout: the folder above bin)")
     check(info["restrict"] == ["8"] and info["seccomp"] == ["1"], "ABI 9: Landlock and seccomp both with TSYNC")
-    G, U = str(game), str(user)
+    G, U, P = str(game), str(user), str(profile_of(home))
     writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", U + "/recordings/a.lsrec",
               U + "/modstore/global/a~heart.json", G + "/cache/longshot_vk_pipelines.bin", G + "/cache/prompts/Common.bntx.zs",
               G + "/logs/longshot_log.txt", G + "/bug-reports/pending/r.txt", G + "/modcache/content/k/x",
@@ -902,29 +912,30 @@ def test_apply(cc, tmp_root):
               str(home / ".cache/longshot/shaders/spirv.pack")]
     for path in writes:
         check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
-    for path in (U + "/longshot_options.ini", G + "/mods.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
+    for path in (U + "/longshot_options.ini", P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
         check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
-    # (mods.json is the game folder's (the loader's list_path: no HOS_MODS_LIST), made before its
-    # rule an empty list; the items' journal is the user folder's (the mods' stores' parent), made before its rule)
-    check(json.loads((game / "mods.json").read_text(encoding="utf-8")) == {"mods": []}, "mods.json made before its rule, a list")
+    # (the list is the profile's profile.json (the loader's), made before its rule an empty list when the profile has none;
+    # the items' journal is the user folder's (the mods' stores' parent), made before its rule)
+    check(json.loads((profile_of(home) / "profile.json").read_text(encoding="utf-8")) == {"mods": []},
+          "the profile's profile.json made before its rule, a list")
     check((user / "longshot_mod_items.txt").exists(), "the items' journal made before its rule, in the user folder")
-    check(not (user / "mods.json").exists(), "no mods.json made in the user folder")
+    check(not (user / "mods.json").exists() and not (game / "mods.json").exists(), "no mods.json made")
     for sub in ("modstore", "recordings", "save", "save-work", "temp", "cache", "nfc"):
         check((user / sub).is_dir(), "the user folder's %s/ made before its rule" % sub)
     check((game / "modcache").is_dir() and (home / ".cache/longshot/shaders").is_dir(), "modcache/ and the shader store made first")
-    # (mods-trust.json beside the list: the unsafe tier's grants, read and never written, made before its rule; the broker is
-    # told it before the game is confined, and keeps a grant taken back there)
-    trust = G + "/mods-trust.json"
+    # (the profile's trust.json: the unsafe tier's grants, read and never written, made before its rule; the broker is told
+    # it before the game is confined, and keeps a grant taken back there)
+    trust = P + "/trust.json"
     check(allowed(rules, trust) & FS_READ_FILE and not allowed(rules, trust) & (W | FS_MAKE_REG | FS_TRUNCATE) and
-          json.loads((game / "mods-trust.json").read_text(encoding="utf-8")) == {"mods": []} and info["trust"] == [trust],
-          "mods-trust.json is not read alone, made before its rule and named to the broker: %r" % info["trust"])
+          json.loads((profile_of(home) / "trust.json").read_text(encoding="utf-8")) == {"mods": []} and info["trust"] == [trust],
+          "the profile's trust.json is not read alone, made before its rule and named to the broker: %r" % info["trust"])
     for path in (U + "/launcher/settings.json", U + "/launcher/work/x", U + "/new.txt", G + "/longshot_env.txt",
                  G + "/bin/longshot", G + "/longshot_version.txt", G + "/image.bin", G + "/new.txt",
-                 G + "/mods/heart/main.js", G + "/system_mods/discord/mod.json", str(home / ".ssh/id_ed25519")):
+                 P + "/mods/heart/main.js", P + "/new.txt", G + "/system_mods/discord/mod.json", str(home / ".ssh/id_ed25519")):
         check(not allowed(rules, path) & (W | FS_MAKE_REG), "the game does not write %s" % path)
-    check(allowed(rules, G + "/mods/heart/mod.json") & FS_READ_FILE and allowed(rules, G + "/system_mods/discord/x") & FS_READ_FILE,
-          "the mods and the system mods read")
+    check(allowed(rules, P + "/mods/heart/mod.json") & FS_READ_FILE and allowed(rules, G + "/system_mods/discord/x") & FS_READ_FILE,
+          "the profile's mods and the system mods read")
     check(not allowed(rules, U + "/launcher/settings.json") & FS_READ_FILE and not allowed(rules, str(home / ".ssh/id_ed25519")) & FS_READ_FILE,
           "the launcher's files and the home's are not read")
     check(allowed(rules, G + "/bin/longshot") & FS_EXECUTE, "the executable run")
@@ -1072,33 +1083,23 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
     check(not any("the profile's saves/" in s for s in said), "no profile: no rule of its saves")
 
-    # HOS_MODS_LIST (the launcher's list for an instance): that file is the one read and written in place, not the game
-    # folder's; made when it is not there
+    # no profile: no list, no trust file and no player's mods (the loader has none either); the game folder's mods.json and
+    # mods-trust.json of before profiles neither made nor granted
+    rules, said, info, (home, user, game, run_dir) = apply(exe, fresh(), no_profile=True)
+    check(info["trust"] == [""] and not (game / "mods.json").exists() and not (game / "mods-trust.json").exists() and
+          not allowed(rules, str(game / "mods.json")) & W and not (profile_of(home) / "profile.json").exists(),
+          "no profile: no list or trust file made or granted (%r)" % info["trust"])
+    check(not allowed(rules, str(profile_of(home) / "mods/heart/mod.json")) & FS_READ_FILE, "no profile: its mods not read")
+    # LONGSHOT_DEV_MODS (mod run's, the test mode's): each folder read, never written
     case = fresh()
-    named = case / "home/.local/share/longshot/launcher/instances/one/mods.json"
-    named.parent.mkdir(parents=True)
-    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
-    check(allowed(rules, str(named)) & W and not allowed(rules, str(named.parent / "x")) & (W | FS_MAKE_REG) and
-          json.loads(named.read_text(encoding="utf-8")) == {"mods": []}, "HOS_MODS_LIST: that file made and written in place")
-    check(allowed(rules, str(named.parent / "mods-trust.json")) & FS_READ_FILE and
-          not allowed(rules, str(named.parent / "mods-trust.json")) & W, "HOS_MODS_LIST: its mods-trust.json read alone")
-    check(not (game / "mods.json").exists() and not allowed(rules, str(game / "mods.json")) & W,
-          "HOS_MODS_LIST: the game folder's mods.json neither made nor written")
-    # (a list in the game folder's user/: its trust file is the game folder's own, which the game does not write)
-    case = fresh()
-    named = case / "game/user/mods.json"
-    named.parent.mkdir(parents=True)
-    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
-    check(info["trust"] == [str(game / "mods-trust.json")] and not allowed(rules, str(game / "mods-trust.json")) & W,
-          "a list in the game folder's user/: the trust file is the game folder's, read alone (%r)" % info["trust"])
-    # (a launcher profile's list, profile.json: its trust file is trust.json beside it, not profile-trust.json)
-    case = fresh()
-    named = case / "home/.local/share/longshot-launcher/profiles/ana/profile.json"
-    named.parent.mkdir(parents=True)
-    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
-    trust = str(named.parent / "trust.json")
-    check(info["trust"] == [trust] and allowed(rules, trust) & FS_READ_FILE and not allowed(rules, trust) & W,
-          "a profile's profile.json: its trust file is trust.json beside it, read alone (%r)" % info["trust"])
+    one, two = case / "dev/hud", case / "dev/map"
+    for d in (one, two):
+        d.mkdir(parents=True)
+    rules, said, info, _ = apply(exe, case, extra={"LONGSHOT_DEV_MODS": "%s:%s" % (one, two)})
+    for d in (one, two):
+        check(allowed(rules, str(d / "main.js")) & FS_READ_FILE and not allowed(rules, str(d / "main.js")) & (W | FS_MAKE_REG),
+              "LONGSHOT_DEV_MODS: %s read alone" % d)
+    check(not allowed(rules, str(case / "dev/other.txt")) & FS_READ_FILE, "LONGSHOT_DEV_MODS: nothing beside its folders")
     # a restart's broker (adopted): the kernel says whether the run before confined this process whole (a network socket and
     # a write of the trust file refused). Then no second layer; else this run confines itself, and what it cannot confine
     # holds a player's script mod, as at any start (audit N1: adopting the broker alone never counts as confined)

@@ -21,9 +21,9 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 | | A mod the player installs | A system mod |
 |---|---|---|
 | Where it comes from | the portal, a file, a folder in `mods/` | Longshot's own build |
-| Where it is | `mods/<owner>/<name>/` or a package | `<game folder>/system_mods/<name>/`, never `mods/` |
+| Where it is | the profile's `mods/` (a folder or a package), or the builder's mod store | `<game folder>/system_mods/<name>/`, never `mods/` |
 | Id | `owner/name`, `local/...` | `system/<name>`. A mod the player installs that names a `system/` id is refused |
-| `mods.json` | its entry: order, switch, version, grants | its switch only, and only once the player changes it. Its files are never named there |
+| The profile's `profile.json` | its entry: order, switch, version, grants | its switch only, and only once the player changes it. Its files are never named there |
 | Permissions | asked for at the prompt | granted without a prompt: everything its manifest lists |
 | System-only permissions | never | `mods.inspect`, `mods.control`, `ipc` |
 | Order | the player's | first, before every mod of the player's. It cannot be moved |
@@ -102,17 +102,18 @@ Mods tab keeps the player's). Both are system-only, the build's table's (`api::s
 
 `required: true` means the player cannot switch it off. No system mod is required yet. The player switches a system mod
 in the Mods tab's **Built in** group, which comes before their own mods (under **Your mods**). The switch takes effect
-at once, as for any script mod with nothing a start makes ([lifecycle](lifecycle.md)). `mods.json` gets the mod's entry
-(`{ "id": "system/mod-inspector", "enabled": false }`) only once the player changes the switch. Until then the manifest's
+at once, as for any script mod with nothing a start makes ([lifecycle](lifecycle.md)). The profile's `profile.json` gets the
+mod's entry (`{ "id": "system/mod-inspector", "on": false }`) only once the player changes the switch. Until then the manifest's
 default holds, including a later release's.
 
-A system mod's switch is `mods.json`'s entry in every game, with mods of the player's or none: a game with none reads
-`mods.json` for the system mods' entries alone (2026-11-20; before, it took the defaults, so a player who switched the
-Discord status off in a game with no mods had it on again at the next start).
+A system mod's switch is `profile.json`'s entry in every game with a profile, with mods of the player's or none: a
+game with none reads `profile.json` for the system mods' entries alone (2026-11-20; before, it took the defaults, so a
+player who switched the Discord status off in a game with no mods had it on again at the next start). A game started
+without a profile (no `LONGSHOT_PROFILE`) has the system mods alone, as their defaults say, and writes nothing.
 
 Safe start (`HOS_NO_MODS=1`) is a game with no mods: it loads the `"always"` system mods, and no other and none of the
 player's (today that is `system/discord`, which kept the Discord status there as it was before it was a mod).
-`mods.json` is read for their switches only, so a status the player switched off stays off there, and it is never
+The profile's `profile.json` is read for their switches only, so a status the player switched off stays off there, and it is never
 written. A safe start for one start comes from the builder: `LONGSHOT_SAFE_START=1` (`Longshot.exe play --safe-start`,
 the launcher's Safe start) starts no player mods that run, system mods still start, and the Mods tab's **Safe start**
 line says "Started without mods (safe start)"; otherwise the line says how to ask for one
@@ -134,7 +135,7 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 | `inspect()` | `mods.inspect` | A frozen `ModsSnapshot`: every mod the game has a row of (system mods first), each with its state, its script's time (the last frame, over a second, the most, the budget used, its last 120 frames), faults and warnings, the last fault and where its time went, `lastSlow` (its last frame over the 2 ms warning, warned or faulted, as numbers: `frame`, `faulted`, `cpuMs`, `wallMs`, `apiMs`, `apiCalls`, `calls` (the costliest 8 of the API's calls by name: `{ name, ms, count }`), `gcMs`, `gcRuns`, `ownMs`, `pageFaults` (null where not counted); null before one), heap and collector, subscriptions, its UI's nodes and ops, and its claims; and `native`, a native mod's time (its main-thread callbacks' CPU time in the last frame, over a second and the most, its hook sites' time and count, all of it since the start; `null` without native code), with the snapshot's `nativeMs`, every native mod's last frame together. There is one snapshot per frame: the same object for the rest of that frame |
 | `logs(id)` | `mods.inspect` | That mod's last 50 lines: its log, its faults, its stop (`{ frame, level, text }`) |
 | `restart(id)` | `mods.control` | Starts again a mod that was stopped by its faults, or whose entry failed (true), at the next frame |
-| `setEnabled(id, on)` | `mods.control` | The Mods tab's switch, kept in `mods.json`. It returns false for a required system mod switched off, and for a mod whose code waits for the player's acceptance. A mod that lacks a grant gets the prompt first, as from the tab |
+| `setEnabled(id, on)` | `mods.control` | The Mods tab's switch, kept in the profile's `profile.json`. It returns false for a required system mod switched off, and for a mod whose code waits for the player's acceptance. A mod that lacks a grant gets the prompt first, as from the tab |
 | `reload(id)` | `mods.control` | A reload of a folder mod, dev mode or not (true when there is one to make) |
 
 An id that is no mod's is `ArgumentError`. A call without the permission is `PermissionError`. The types are in
@@ -235,10 +236,10 @@ the PC itself, over [`longshot/ipc`](ipc.md):
 | The rate | `src/main.ts` | a change sent at once, but never sooner than 15 s after the last send (then when those 15 s are up); the last again every 60 s (the keep-alive). A send that fails, or Discord closing, ends the connection |
 | Reconnecting | `src/main.ts` | a sweep of the endpoints every 15 s while none answers; while disconnected it does nothing else |
 
-**Its switch** is its switch in the Mods tab (Built in > Discord status), the one every mod has, kept in `mods.json`:
+**Its switch** is its switch in the Mods tab (Built in > Discord status), the one every mod has, kept in the profile's `profile.json`:
 off, the mod does not run at all, and tries no connection. It was the Insert menu's Gameplay > Discord status and its
 line `discord_status=`, which is the mod's [`legacySwitch`](#a-switch-that-was-an-options-line): a player's
-`discord_status=0` switches it off once, at the first start of this version, written then as its `mods.json` entry.
+`discord_status=0` switches it off once, at the first start of this version, written then as its `profile.json` entry.
 (Until 2026-11-20 it also had a setting of its own, Show what I am playing, carrying that line: two switches for one
 thing. The setting is gone.)
 
@@ -351,9 +352,9 @@ ever had a line there. The fake game takes the lines from `game.optionsFile` ([t
 
 A system mod's `"system"` may name `"legacySwitch"`: a key of `longshot_options.ini` (a-z, 0-9 and `_`, at most 64)
 whose line, `0`/`1` (or `false`/`true`), was its switch before it was a mod: the Discord status's
-`"legacySwitch": "discord_status"`. At the start, while `mods.json` has no entry for the mod, the loader
+`"legacySwitch": "discord_status"`. At the start, while `profile.json` has no entry for the mod, the loader
 (`api::loader`'s `put_systems`) reads that line; when it is not the manifest's default, it is the mod's switch, and it is written as its
-`mods.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
+`profile.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
 the default changes nothing and writes nothing; one that is not a switch is left. Safe start takes the line for that
 start alone (it writes nothing). It is system-only: the key is in the build's table (`api::system::built`'s `SYSTEM_MODS`, its
 `legacy_switch`), made by the schema crate at `api`'s build from the trusted manifest, never from a player's `mod.json` (whose
@@ -390,7 +391,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   (`scan_systems`) makes the row: its grants, its required flag, the system-only refusal for every other row, no dev
   watch; native system mods come from the compile-time list in `longshot-game`. The loader puts system mods first,
   keeps them from being moved, and writes their switch only once changed (or carried over from its `legacySwitch` line,
-  `put_systems`); it reads `mods.json` for their switches with no mod of the player's and in Safe start too (Safe start
+  `put_systems`); it reads `profile.json` for their switches with no mod of the player's and in Safe start too (Safe start
   never writing). The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/`
   id: only the loader gives one.
 - **The Discord status.** All of it is `game/mods/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
@@ -402,5 +403,5 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
   `test/fake-discord.js` the fake Discord client a dependent's tests use too.
 - **Tests.** `api::system`'s: the tree hash's vectors, a system mod trusted only when its tree is the build's (a file
-  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `mods.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

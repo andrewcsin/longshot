@@ -44,7 +44,7 @@
 #include "broker.h"
 #include "broker_frame.h"
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
-#include "broker_trust.h"    /* (mods-trust.json: a grant the confined game takes back, kept by the broker) */
+#include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
 #include "../game/game.h"    /* (game_trust_record: the change checked and written by the game side's reader) */
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC"; without them no net
    channel is served) */
@@ -279,7 +279,7 @@ static int trust_record(const void *payload, size_t n) {
     AcquireSRWLockExclusive(&one);
     const int r = game_trust_record(trust_file, payload, n, why, sizeof why);
     ReleaseSRWLockExclusive(&one);
-    fprintf(stderr, "broker: mods-trust: %s\n", why);
+    fprintf(stderr, "broker: trust: %s\n", why);
     if (r) InterlockedDecrement(&trust_records);
     return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
 }

@@ -705,13 +705,20 @@ and `ui_post`, after the Mods tab's and the cheats' members). Where it differs f
 
 **The watch.** `api::watch` (`watch.rs`), from `host/modapi/watch.c`. `HOS_MODS_WATCH` stays a switch (an A/B one,
 `gpu/vk/switches.def`): `0` off, `poll` a walk every 2 s, else the system's notices. One thread, `lsmod-watch`, made
-at the loader's start (with no mods too, so a mod the launcher adds is found), waits on the notices of the mods folder
-and `mods.json`'s folder and sleeps while nothing changes. It places each notice by its path in a table under a
+at the loader's start (with no mods too, so a mod the launcher adds is found), waits on the notices of the profile's `mods/`
+and its `profile.json` and sleeps while nothing changes (2026-11-24: the profile's, `LONGSHOT_PROFILE`; the
+development mods' folders, `LONGSHOT_DEV_MODS`, are outside it and walked every 2 s: their scripts, served files and
+each one's shape; the source mods in the builder's cache never change in place and are not watched, an install or an
+update reaching the game through `profile.json`). It places each notice by its path in a table under a
 `Mutex` (256 folders): a script folder mod's files (`dev.md`'s rule: not dot files, `node_modules`, nor `src/` or
 `test/` at the top unless the entry is there; due once quiet 0.3 s and its files' hash (name, size, time; 4096 files)
 changed); a served folder's `romfs/` or `patches/`, or any file of one with a content module (the layers rebuilt);
 anything else (a folder made, moved or deleted, a package, `mod.json`, `exefs/`, `native/`, `sites.toml`, `cheats/`:
-the mods folder looked at again); `mods.json` (read again). An overflow is a look at everything once.
+the mods looked at again: their code checked against the build's, `code_status`, so a changed code mod asks for
+acceptance again or waits for a build, and the Mods tab offers Restart to apply); `profile.json` (read again: the
+switches it changed applied while the game runs, mods it adds or removes at the next start). The builder channel's
+`profile_changed` event is not read: the game side reads no channel events (only `bc_restart_to_apply`,
+`bc_has_channel`), and the watched `profile.json` covers it. An overflow is a look at everything once.
 `Watch::frame(&self, main) -> Due` hands the main thread what is due; `Watch::request(id)` (the inspector's Reload,
 `mod_reload`), `Watch::all()` (Shift+F8: every watched folder mod; read at the acquire phase from `key_down`, an edge,
 never while the input is not the game's) and `Watch::hold(on)` (a co-op room holding the mods) are any thread's.
@@ -805,8 +812,9 @@ content reader). What the design said and the build does otherwise:
   (`reload::Game`, `OotGame` over `oot::travel`, `oot::player`, `oot::state`), stepped at the loader's frame; the
   map loads reach it through `services::game`'s poll, which polls them for it with no listener. Link's move back is
   an `oot::actors` write of his position and facing (`reload::rotation_of`).
-- **Not built (stand-ins, `game/README.md`):** a rescan, `mods.json` and a package replaced are logged and apply at
-  the next start: the loader's rescan, the list read again and a package's reload are not ported, and the Mods tab
+- **Not built (stand-ins, `game/README.md`):** a mod added or removed and a package replaced are logged and apply
+  at the next start: the loader's rescan and a package's reload are not ported (a changed `profile.json`'s switches
+  and the mods' code status are, `Loader::files_changed`), and the Mods tab
   does not draw the map reload's offer. The watch still places and debounces them, so each joins at `Due`.
 - **The host's part.** `host/mod_watch.c` and `.h` are the branch's but for the header's comment; `game_host.h`
   includes it. The thread is a Rust thread (`std::thread`, 256 KiB), so `mod_watch_thread` has no binding. Where no
@@ -937,14 +945,14 @@ time: a live `mod_test` in the test mode is refused, "the game runs its test mod
 - **The start.** `game.h` gains `int game_start_args(int argc, char **argv);`: the host's main calls it after
   `game_mod_tool` returned -1, before the options file, the sandbox and the mods are looked at. It reads `--mod-tests
   <folder>` (else `HOS_MOD_TESTS`) and `--mod-dev`, and sets, through a new host function, the switches the rest of
-  the start follows, as `modrt_tests_args` did: `HOS_MOD_TESTS` (the folder made whole), `HOS_MODS` (the folder, or
-  its parent with `HOS_MOD_TESTS_ONLY` its name when it holds `mod.json`), `HOS_MODS_LIST`
-  (`<game>/modcache/mod-tests/mods.json`, written empty), `HOS_MOD_TESTS_PLAYER_LIST` (the list the run was started
-  with, whose trust file grants the unsafe tier), and the results' folder (`HOS_MOD_TESTS_OUT`, else
+  the start follows, as `modrt_tests_args` did: `HOS_MOD_TESTS` (the folder made whole), `LONGSHOT_DEV_MODS` (the
+  mods tested as development mods: the folder itself when it holds `mod.json`, else each folder in it; 2026-11-24, in
+  place of `HOS_MODS`, `HOS_MODS_LIST`, `HOS_MOD_TESTS_ONLY` and `HOS_MOD_TESTS_PLAYER_LIST`), and the results' folder (`HOS_MOD_TESTS_OUT`, else
   `<game>/logs/mod-tests`), made and emptied of `results.json` and `junit.xml`. It returns -1 to go on, or 2 for a
   path too long (said on stderr; the host exits with it before starting anything).
 - **The rows.** Every mod tested is on and granted what its manifest lists (unsafe-tier permissions only as the
-  player's trust file grants them); system mods run as configured, and Skip title's `skip_title_screen` is on for the
+  profile's `trust.json` grants them, read and never written); the profile's own mods are not loaded, and its
+  `profile.json` is neither read nor written; system mods run as configured, and Skip title's `skip_title_screen` is on for the
   run (the loader's `setting_switch`), so the newest save loads. `Loader::test_row(k) -> TestRow::{Starting,
   Started { id, root }, Failed { id, why }, End}` walks the tested rows in load order.
 - **Each mod.** Its runner `tests:<id>` (grants `testing::RUNNER_GRANTS`) is started once it runs; a mod that did not
@@ -956,9 +964,10 @@ time: a live `mod_test` in the test mode is refused, "the game runs its test mod
   failed, 2 the run did not finish (no mod found, `HOS_MOD_TESTS_TIMEOUT` seconds passed (3600 unset), results lost,
   or the report not written). The runtime records it, and `runtime::frame` quits after it lets the runtime go:
   `hos_quit(code)`.
-- **Switches** (`gpu/vk/switches.def`, `tune`): `HOS_MOD_TESTS`, `HOS_MOD_TESTS_ONLY`, `HOS_MOD_TESTS_OUT`,
-  `HOS_MOD_TESTS_TIMEOUT`, `HOS_MOD_TESTS_SAVE`, `HOS_MOD_TESTS_PLAYER_LIST` are kept: `HOS_MOD_TESTS`, `_TIMEOUT`
-  and `_SAVE` are the guide's, `_OUT` a runner's (`dev.py game-tests`), the others set by `game_start_args`.
+- **Switches** (`gpu/vk/switches.def`, `tune`): `HOS_MOD_TESTS`, `HOS_MOD_TESTS_OUT`, `HOS_MOD_TESTS_TIMEOUT`,
+  `HOS_MOD_TESTS_SAVE` are kept: `HOS_MOD_TESTS`, `_TIMEOUT` and `_SAVE` are the guide's, `_OUT` a runner's
+  (`dev.py game-tests`). `HOS_MOD_TESTS_ONLY` and `HOS_MOD_TESTS_PLAYER_LIST` are gone (2026-11-24, `GONE` rows):
+  `game_start_args` sets `LONGSHOT_DEV_MODS`.
 
 `game_host.h` gains:
 
@@ -981,13 +990,11 @@ switch_set` and `quit`). As designed, but:
 - **The batch's report** is `script::testing::Batch` (each mod's `Report`, or `keep_error`'s one error): `finish`
   gives the exit code and both files' texts, written by `host_sys::files::atomic_write`, `junit.xml` first. The C's
   "results lost to memory" case is gone (an allocation that fails aborts the game).
-- **The switches** keep the mod API branch's rows (`diag`, not `tune`): `HOS_MOD_TESTS_ONLY` (read by the loader),
-  `HOS_MOD_TESTS_OUT`, `HOS_MOD_TESTS_PLAYER_LIST` (read by the loader for the trust file's list) and
-  `HOS_MOD_TESTS_TIMEOUT`. *Changed from the C:* `HOS_MOD_TESTS=0` is no test run, as `runtime::dev_mode` already read
+- **The switches** keep the mod API branch's rows (`diag`, not `tune`): `HOS_MOD_TESTS_OUT` and
+  `HOS_MOD_TESTS_TIMEOUT` (`HOS_MOD_TESTS_ONLY` and `HOS_MOD_TESTS_PLAYER_LIST` are gone, 2026-11-24). *Changed from the C:* `HOS_MOD_TESTS=0` is no test run, as `runtime::dev_mode` already read
   it; the C took any value that was not empty.
-- **The trust file's list** with no `HOS_MOD_TESTS_PLAYER_LIST` is the player's list as the runtime names it
-  (`loader::list_path`: `HOS_MODS_LIST`, else the game folder's `mods.json`), not the host's chosen settings
-  file's folder, which the game side does not see.
+- **The trust file** is the profile's `trust.json` (`LONGSHOT_PROFILE`), the only one; without a profile there is
+  none, and no unsafe permission is granted.
 - The game's test mode's step runs after the loader's frame, before the workers and the services' frame (the C's
   `modrt_tests_frame` ran at the loader's frame too). A live `mod_test` in the test mode is refused ("the game runs its
   test mode").
@@ -1066,8 +1073,8 @@ port departs from the design below:
   runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).
 - `changed` counts a live row as neither on nor off (its switch takes effect at once, so it asks for no restart).
-- The game folder's list is not carried and the build's note is left as it is with a list of the run's own, `HOS_MODS_LIST` (a launcher profile's
-  `profile.json`, which the C did not know); nor in Safe start, which never writes the list.
+- The list is the profile's `profile.json` alone (2026-11-24): no game folder's list is carried and no note of the
+  list's place is written for the builder (which reads the profile it was given); Safe start never writes the list.
 - A mod's own sites (`sites.toml`) are its code: hashed as `sha256:` and the hex of the file, accepted into the trust
   file's `"accepted"`, found built when the build's `mod_sites.txt` names the mod with that hash; held back whole until
   both (docs `unsafe.md`). The C of this tree had no such acceptance; the hash's form is the trust file's.
@@ -1077,15 +1084,16 @@ port departs from the design below:
 One list: the loader's. `game/mods.c`, `mods_list.c` and `mods_list.h` are deleted, with `hos_mods_init`,
 `hos_mod_info`, `hos_mod_edit` and `hos_mods_changed` (the `(C)` lines of `game.h`).
 
-- **The list at the start.** The loader's finding part (the folders, `mods.json`, packages, the resolve, the layers
+- **The list at the start.** The loader's finding part (the folders, the profile's `profile.json`, packages, the resolve, the layers
   published, the cheats' files) needs no `MainThread`: it moves to `Loader::scan`, run by `game_init` on the host's
   main thread where `hos_mods_init` ran (after the RomFS index, before the guest's first instruction), so the mods'
   files are served from the game's first read and the tab has rows before the first frame. The runtime, made at the
   first acquire phase, takes the scanned loader and starts its mods.
 - **What `mods.c` did besides**, now the loader's: the ExeFS patches' state against the build's
   `exefs_patches.txt` (a patch the list lacks with the same contents waits for the next build, and the row says so),
-  `modcache/mods_json.txt` naming the list's place for the builder, the game folder's `mods.json` carried into the user
-  folder once, and a list that is not one (said, never written over). `longshot_mods.txt` is not read, as main's
+  and a list that is not one (said, never written over). (`modcache/mods_json.txt`, the note of the list's place for
+  the builder, and carrying the game folder's `mods.json` into the user folder were the loader's too until 2026-11-24,
+  when the profile's `profile.json` became the only list.) `longshot_mods.txt` is not read, as main's
   `mods.c` stopped reading it.
 - **The snapshot.** `TabSnapshot` gains `changed: u64` (0 while the order and switches are the start's, else a number
   for them: the restart question), each row `asks`/`warning` (code waiting for the player's acceptance) and `build`

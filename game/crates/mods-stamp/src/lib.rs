@@ -94,7 +94,7 @@ pub struct Found {
 /// What the build takes of the mods, and what the list's order and switches are.
 #[derive(Clone, Copy, Debug)]
 pub struct Choices<'a> {
-    /// `mods.json`'s (id, on), in its order (an id twice: its first entry counts).
+    /// `profile.json`'s (id, on), in its order (an id twice: its first entry counts).
     pub list: &'a [(String, bool)],
     /// The build's switches (`exefs_switch.txt`'s mods: a manifest mod's id, an emulator mod's folder without
     /// `local/`).

@@ -23,8 +23,8 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
-- **No C of the game's own:** the Insert menu's Mods page is the loader's rows (`crates/api`'s `loader`: the mods
-  folder, `mods.json`, the ExeFS patches' state), which the renderer reads through `game_mods_snapshot`
+- **No C of the game's own:** the Insert menu's Mods page is the loader's rows (`crates/api`'s `loader`: the
+  profile's `mods/` and `profile.json`, the ExeFS patches' state), which the renderer reads through `game_mods_snapshot`
   (`gpu/vk/vk_menu.cpp`). The game's rows of the Insert menu are the system mods' settings, which the renderer draws
   from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`, published
   by the loader at `game_init`).
@@ -155,7 +155,7 @@ What stands in for something not in this tree yet, or binds what will move:
   saved flags only while the run plays in its own save folder that is not vanilla-compatible
   (`Services::plays_in_flags_profile`). They do not record the mod-owned ids' table the spec names (mod-owned ids are
   derived the same on every PC, `content.md`), and the items' grant queue is still one a mod, not one a slot.
-  `storage.profile` is the launcher profile's (its list, `HOS_MODS_LIST`: a profile's `profile.json`), not the mod's
+  `storage.profile` is the launcher profile's (its list, the `profile.json` of `LONGSHOT_PROFILE`), not the mod's
   own save folder's.
 - Camera rigs (`oot::camera::View`): a view on Link is his feet plus an offset turned by his facing, and
   `camera.follow` puts it on any actor the same way (its address published, checked each update with
@@ -217,9 +217,11 @@ What stands in for something not in this tree yet, or binds what will move:
   change (`Loader::hot_layers`: its content stage run again, the merged files made again where they changed, a path
   needing a larger size-table entry held to the next start), offering the map's reload when the map loaded a changed
   path (`api::services::reload`, made at once in dev mode). The offer is in `RELOAD.offer()`/`now()`, but the Mods
-  tab does not draw its line yet (the Mods tab's page is another change's). Not ported: a mod added, removed or
-  changed in what a start makes, `mods.json` changed and a package replaced are logged and apply at the next start
-  (the loader's rescan and the list read again), and the Mods tab's "Changed while the game runs" note. A rebuild
+  tab does not draw its line yet (the Mods tab's page is another change's). A changed `profile.json` is read
+  again and the switches it changed are applied (`Loader::files_changed`); a change of a mod's `mod.json`, `exefs/`,
+  `sites.toml`, `native/` or `cheats/` checks the mods' code against the build again (`code_status`), and the Mods tab
+  offers Restart to apply. Not ported: a mod added or removed (on disk or in `profile.json`) and a package replaced
+  are logged and apply at the next start, and the Mods tab's "Changed while the game runs" note. A rebuild
   needs the start's order and switches; one changed in the Mods tab waits for the next start (the C still rebuilt
   when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
   position and facing, not tried in a game run.

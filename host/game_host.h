@@ -14,7 +14,7 @@
    - the switches' one rule (env_on: gpu/vk/compat/longshot_env.h);
    - the widescreen picture's size (hos_wide_size.h);
    - the input recording's clock and its menu choices (input_movie.h), the control bridge's watches (control.h);
-   - the mods folder's and mods.json's change notices, for hot reload (mod_watch.h: mod_watch_open, _wait, _wake,
+   - the profile's mods/ and profile.json's change notices, for hot reload (mod_watch.h: mod_watch_open, _wait, _wake,
      _stats, _close, and the walk's mod_watch_hash and mod_watch_file_sig; the game side's thread waits in it);
    - and, declared below, the host's functions and values the game's code declared one by one where it used them:
      the options' changes, the frame's clock, input, the recordings, files, the zstd streams and the button prompts;
@@ -193,7 +193,7 @@ extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 const char *hos_switch(const char *name);
 int hos_write_whole(const char *path, const void *data, size_t size);
 /* (host/game_host.c, over the process sandbox's broker: host/broker.h hos_broker_trust_set) a change of the trust file
-   (mods-trust.json; key "granted" with a JSON array, or "accepted" with a hash) asked of the broker, for a confined game,
+   (the profile's trust.json; key "granted" with a JSON array, or "accepted" with a hash) asked of the broker, for a confined game,
    which cannot write the file: 1 kept, 0 refused or failed (the broker keeps only a narrowing, a grant taken back), -1 no
    broker (the game writes the file itself). The calling thread waits for the answer, at most 5 s */
 int hos_trust_set(const char *id, const char *key, const char *value);

@@ -75,14 +75,19 @@ fn confined() -> bool {
     true
 }
 
+fn not_sandboxed() -> bool {
+    false
+}
+
 fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
     LoaderConfig {
         disk: Arc::clone(disk) as Arc<dyn Disk>,
         packages: Arc::new(NoPackages),
         options: Arc::new(MemOptions::default()),
         game_dir: "/g".into(),
-        mods_dir: "/g/mods".into(),
-        list_path: "/u/mods.json".into(),
+        profile: Some("/p".into()),
+        dev_mods: Vec::new(),
+        store: Arc::new(source::NoStore),
         cache_dir: "/g/modcache".into(),
         longshot: Some(Version::new(0, 9, 0)),
         api: (0, 3),
@@ -91,10 +96,11 @@ fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
         system_table: SystemTable::default(),
         native,
         safe_start: false,
-        own_list: false,
         switch: no_switch,
         confined,
         held_why: String::new,
+        sandboxed: not_sandboxed,
+        trust_request: None,
     }
 }
 
@@ -116,9 +122,9 @@ fn prompting(services: &Services) {
 #[test]
 fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/lib/mod.json", script_mod("a/lib", ""));
-    disk.put("/g/mods/a/lib/main.js", "");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/lib\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/p/mods/a/lib/main.js", "");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/lib\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(LoaderConfig {
@@ -139,14 +145,14 @@ fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
 #[test]
 fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/g/mods/a/lib/mod.json", script_mod("a/lib", ""));
-    disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put("/g/mods/elsewhere/mod.json", script_mod("b/other", "")); // (directly in mods/: any id)
-    disk.put("/g/mods/c/wrong/mod.json", script_mod("c/right", "")); // (misplaced)
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/elsewhere/mod.json", script_mod("b/other", "")); // (directly in mods/: any id)
+    disk.put("/p/mods/c/wrong/mod.json", script_mod("c/right", "")); // (misplaced)
     disk.put(
-        "/u/mods.json",
-        "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true,\"granted\":[\"storage\"]},{\"id\":\"a/lib\",\"enabled\":true}],\"later\":1}",
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"storage\"]},{\"id\":\"a/lib\",\"on\":true}],\"later\":1}",
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -172,8 +178,8 @@ fn rows_follow_the_list_and_scripts_start_one_a_frame() {
 #[test]
 fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     prompting(&services);
@@ -189,7 +195,7 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     l.frame(&main, &mut services, &mut s);
     l.frame(&main, &mut services, &mut s);
     assert_eq!(s.started, ["a/hud"]);
-    let written = disk.text("/u/mods.json").unwrap();
+    let written = disk.text("/p/profile.json").unwrap();
     assert!(written.contains("\"granted\": [\"storage\"]"), "{written}");
 }
 
@@ -198,8 +204,8 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
 #[test]
 fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, Vec::new()));
@@ -214,11 +220,11 @@ fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
 #[test]
 fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put("/g/mods/trees/romfs/y.bin", "y");
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/trees/romfs/y.bin", "y");
     disk.put(
-        "/u/mods.json",
-        "{\"mods\":[{\"id\":\"gone/away\",\"x\":[1]},{\"id\":\"local/trees\",\"enabled\":true}],\"keep\":true}",
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"gone/away\",\"x\":[1]},{\"id\":\"local/trees\",\"on\":true}],\"keep\":true}",
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -227,17 +233,17 @@ fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    let text = disk.text("/u/mods.json").unwrap();
+    let text = disk.text("/p/profile.json").unwrap();
     assert_eq!(
         text,
-        "{\n  \"mods\": [\n    { \"id\": \"gone/away\", \"enabled\": true, \"x\": [1] },\n    { \"id\": \"local/trees\", \
-         \"enabled\": false },\n    { \"id\": \"local/grass\", \"enabled\": true }\n  ],\n  \"keep\": true\n}\n"
+        "{\n  \"mods\": [\n    { \"id\": \"gone/away\", \"on\": true, \"x\": [1] },\n    { \"id\": \"local/trees\", \
+         \"on\": false },\n    { \"id\": \"local/grass\", \"on\": true, \"path\": \"mods/grass\" }\n  ],\n  \"keep\": true\n}\n"
     );
     assert_eq!(l.tab().snapshot(false).edits, 1);
 }
 
-/// A launcher profile's list (`LONGSHOT_PROFILE`: `HOS_MODS_LIST` its `profile.json`): the tab's switch is written
-/// under `"on"`, every other key of the profile kept in its place, and its trust file is `trust.json` beside it.
+/// A profile's list (`LONGSHOT_PROFILE`'s `profile.json`): the tab's switch is written under `"on"`, every other key
+/// of the profile kept in its place, a manual mod new to it with its `"path"`; its trust file is `trust.json` beside it.
 #[test]
 fn the_mods_tab_writes_a_profiles_mods() {
     let disk = Arc::new(MemDisk::new());
@@ -245,16 +251,12 @@ fn the_mods_tab_writes_a_profiles_mods() {
     disk.put("/p/mods/trees/romfs/y.bin", "y");
     disk.put(
         "/p/profile.json",
-        "{\"v\": 1, \"name\": \"Ana\", \"mods\": [{\"id\": \"local/trees\", \"on\": true, \"enabled\": 7}], \"game\": \
+        "{\"v\": 1, \"name\": \"Ana\", \"mods\": [{\"id\": \"local/trees\", \"on\": true, \"x\": 7}], \"game\": \
          \"/games/oot.nup\", \"upscalers\": [\"dlss\"]}",
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut cfg = config(&disk, Vec::new());
-    cfg.mods_dir = "/p/mods".into();
-    cfg.list_path = "/p/profile.json".into();
-    cfg.own_list = true;
-    let mut l = Loader::new(cfg);
+    let mut l = Loader::new(config(&disk, Vec::new()));
     l.start(&main, &mut services);
     assert!(l.rows().iter().all(|r| r.enabled), "{:?}", l.rows().iter().map(|r| &r.id).collect::<Vec<_>>());
     l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
@@ -263,8 +265,8 @@ fn the_mods_tab_writes_a_profiles_mods() {
     let text = disk.text("/p/profile.json").unwrap();
     assert_eq!(
         text,
-        "{\n  \"v\": 1,\n  \"name\": \"Ana\",\n  \"mods\": [\n    { \"id\": \"local/trees\", \"on\": false, \"enabled\": 7 },\n    \
-         { \"id\": \"local/grass\", \"on\": true }\n  ],\n  \"game\": \"/games/oot.nup\",\n  \"upscalers\": [\"dlss\"]\n}\n"
+        "{\n  \"v\": 1,\n  \"name\": \"Ana\",\n  \"mods\": [\n    { \"id\": \"local/trees\", \"on\": false, \"x\": 7 },\n    \
+         { \"id\": \"local/grass\", \"on\": true, \"path\": \"mods/grass\" }\n  ],\n  \"game\": \"/games/oot.nup\",\n  \"upscalers\": [\"dlss\"]\n}\n"
     );
     use profile_mods::ProfileMods as _;
     let p = profile_mods::parse(&text).unwrap();
@@ -272,9 +274,8 @@ fn the_mods_tab_writes_a_profiles_mods() {
         p.mods().iter().map(|m| (m.id.as_str(), m.on)).collect::<Vec<_>>(),
         [("local/trees", false), ("local/grass", true)]
     );
-    assert_eq!(super::trust::path("/p/profile.json", Some("/g")).as_deref(), Some("/p/trust.json"));
-    assert_eq!(profile_mods::TRUST, super::trust::PROFILE_TRUST, "the profile's trust file is the game's rule's");
-    assert_eq!(profile_mods::FILE, super::trust::PROFILE_LIST, "the profile's list is the one the rule knows");
+    assert_eq!(l.cfg.trust_path().as_deref(), Some(Path::new("/p/trust.json")));
+    assert_eq!(l.cfg.mods_dir().as_deref(), Some(Path::new("/p/mods")));
 }
 
 /// `mods.json`'s older `"cheats"` reach the cheats mod at the start (each key once, its last switch; a value that is
@@ -282,9 +283,9 @@ fn the_mods_tab_writes_a_profiles_mods() {
 #[test]
 fn an_older_lists_cheats_reach_the_cheats_mod() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/inf/cheats/0123456789abcdef.txt", "[Infinite]\n");
+    disk.put("/p/mods/inf/cheats/0123456789abcdef.txt", "[Infinite]\n");
     disk.put(
-        "/u/mods.json",
+        "/p/profile.json",
         "{\"mods\":[],\"cheats\":{\"cheat_a\":true,\"cheat_b\":[1],\"cheat_a\":false,\"cheat_c\":true}}",
     );
     let main = MainThread::for_tests();
@@ -306,11 +307,7 @@ fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
     disk.put("/p/profile.json", bad);
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut cfg = config(&disk, Vec::new());
-    cfg.mods_dir = "/p/mods".into();
-    cfg.list_path = "/p/profile.json".into();
-    cfg.own_list = true;
-    let mut l = Loader::new(cfg);
+    let mut l = Loader::new(config(&disk, Vec::new()));
     l.start(&main, &mut services);
     l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
     let mut s = Scripts::default();
@@ -353,15 +350,15 @@ fn native_system_mods_come_first_and_their_legacy_switch_carries_over_once() {
     let disk = Arc::new(MemDisk::new());
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    disk.make_dirs(Path::new("/u"));
+    disk.make_dirs(Path::new("/p"));
     let mut cfg = config(&disk, vec![clock as ModCtor]);
     cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
     let mut l = Loader::new(cfg);
     l.start(&main, &mut services);
     assert_eq!(l.rows()[0].id, "system/clock");
     assert!(!l.rows()[0].enabled, "the options line said off");
-    let text = disk.text("/u/mods.json").unwrap();
-    assert!(text.contains("{ \"id\": \"system/clock\", \"enabled\": false }"), "{text}");
+    let text = disk.text("/p/profile.json").unwrap();
+    assert!(text.contains("{ \"id\": \"system/clock\", \"on\": false }"), "{text}");
 }
 
 #[test]
@@ -389,21 +386,18 @@ fn folders_and_their_ids() {
     assert!(folder_matches("contents/x/mooki/hd-grass", "mooki/hd-grass"));
     assert!(!folder_matches("other/hd-grass", "mooki/hd-grass"));
     assert!(!folder_matches("xmooki/hd-grass", "mooki/hd-grass"));
-    assert_eq!(list_path(Path::new("/g"), None), Path::new("/g/mods.json"));
-    assert_eq!(list_path(Path::new("/g"), Some("")), Path::new("/g/mods.json"));
-    assert_eq!(list_path(Path::new("/g"), Some("/l/inst.json")), Path::new("/l/inst.json"));
 }
 
 fn files_mod(disk: &MemDisk, name: &str) {
-    disk.put(format!("/g/mods/{name}/romfs/x.bin"), "x");
+    disk.put(format!("/p/mods/{name}/romfs/x.bin"), "x");
 }
 
 #[test]
 fn the_scan_needs_no_services_and_the_start_prepares_what_it_chose() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
     files_mod(&disk, "grass");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true,\"granted\":[\"storage\"]}]}");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"storage\"]}]}");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let snap = l.tab().snapshot(false);
@@ -425,79 +419,20 @@ fn the_scan_needs_no_services_and_the_start_prepares_what_it_chose() {
 }
 
 #[test]
-fn the_game_folders_list_is_carried_into_the_user_folder_once() {
-    let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "grass");
-    disk.make_dirs(Path::new("/u"));
-    let text = "{\"mods\":[{\"id\":\"local/grass\",\"enabled\":false}]}";
-    disk.put("/g/mods.json", text);
-    let mut l = Loader::new(config(&disk, Vec::new()));
-    l.scan();
-    assert_eq!(disk.text("/u/mods.json").as_deref(), Some(text));
-    assert_eq!(disk.text("/g/mods.json").as_deref(), Some(text), "the game folder's copy is left as it is");
-    assert!(!l.rows()[0].enabled, "and its switches are read");
-    // (the note tells a build where the list is now)
-    assert_eq!(disk.text("/g/modcache/mods_json.txt").as_deref(), Some("/u/mods.json\n"));
-}
-
-#[test]
-fn a_list_of_the_runs_own_carries_nothing_and_leaves_the_note() {
-    let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "grass");
-    disk.make_dirs(Path::new("/u"));
-    disk.put("/g/mods.json", "{\"mods\":[]}");
-    disk.put("/g/modcache/mods_json.txt", "/elsewhere/mods.json\n");
-    let mut cfg = config(&disk, Vec::new());
-    cfg.own_list = true;
-    let mut l = Loader::new(cfg);
-    l.scan();
-    assert!(disk.get("/u/mods.json").is_none());
-    assert_eq!(disk.text("/g/modcache/mods_json.txt").as_deref(), Some("/elsewhere/mods.json\n"));
-}
-
-#[test]
-fn a_game_folder_that_is_not_a_list_is_not_carried() {
-    let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "grass");
-    disk.make_dirs(Path::new("/u"));
-    disk.put("/g/mods.json", "not json");
-    let mut l = Loader::new(config(&disk, Vec::new()));
-    l.scan();
-    assert!(disk.get("/u/mods.json").is_none());
-}
-
-#[test]
-fn the_note_goes_when_the_list_is_the_game_folders_or_not_there() {
-    let disk = Arc::new(MemDisk::new());
-    disk.make_dirs(Path::new("/g/mods"));
-    disk.put("/g/modcache/mods_json.txt", "/u/mods.json\n");
-    let mut l = Loader::new(config(&disk, Vec::new()));
-    l.scan();
-    assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "no list yet: nothing to name");
-    let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "grass");
-    disk.put("/g/mods.json", "{\"mods\":[]}");
-    disk.put("/g/modcache/mods_json.txt", "/u/mods.json\n");
-    let mut cfg = config(&disk, Vec::new());
-    cfg.list_path = "/g/mods.json".into();
-    let mut l = Loader::new(cfg);
-    l.scan();
-    assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "the list is beside the game");
-}
-
-#[test]
 fn the_old_list_is_never_read() {
-    // (mods.json is the only list: longshot_mods.txt, the list of builds before it, is read by neither the game nor the
-    // build, and left as it is)
+    // (the profile's list is the only one: the game folder's mods.json and longshot_mods.txt, the lists before it, are
+    // read by neither the game nor the build, and left as they are)
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "a");
-    disk.make_dirs(Path::new("/u"));
     disk.put("/g/longshot_mods.txt", "off a\n");
+    disk.put("/g/mods.json", "{\"mods\":[{\"id\":\"local/a\",\"enabled\":false}]}");
+    disk.put("/g/mods-trust.json", "{\"mods\":[]}");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     assert!(l.rows()[0].enabled);
-    assert!(disk.get("/u/mods.json").is_none());
-    assert!(disk.get("/g/longshot_mods.txt").is_some());
+    assert!(disk.get("/p/profile.json").is_none());
+    assert!(disk.get("/g/longshot_mods.txt").is_some() && disk.get("/g/mods.json").is_some());
+    assert_eq!(l.trust_path.as_deref(), Some(Path::new("/p/trust.json")), "never the game folder's trust file");
 }
 
 #[test]
@@ -540,9 +475,9 @@ fn no_mods_folder_publishes_an_empty_tab() {
 fn exefs_patches_from_the_builders_own_writer() {
     use game_files::patches::{Kind, PatchFile, fnv32 as builder_fnv, list_text};
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
-    disk.put("/g/mods/fps/exefs/b.pchtxt", "BBBB");
-    disk.put("/g/mods/fps/exefs/c.IPS", "CCCC");
+    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/p/mods/fps/exefs/b.pchtxt", "BBBB");
+    disk.put("/p/mods/fps/exefs/c.IPS", "CCCC");
     let file = |m: &str, f: &str, data: &str, kind, note: &str| PatchFile {
         mod_name: m.into(),
         file: f.into(),
@@ -570,11 +505,11 @@ fn exefs_patches_from_the_builders_own_writer() {
 #[test]
 fn exefs_patches_against_the_builds_list() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
-    disk.put("/g/mods/fps/exefs/b.pchtxt", "BBBB");
-    disk.put("/g/mods/fps/exefs/c.IPS", "CCCC");
-    disk.put("/g/mods/fps/exefs/readme.txt", "not a patch");
-    disk.put("/g/mods/old/exefs/x.ips", "XXXX");
+    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/p/mods/fps/exefs/b.pchtxt", "BBBB");
+    disk.put("/p/mods/fps/exefs/c.IPS", "CCCC");
+    disk.put("/p/mods/fps/exefs/readme.txt", "not a patch");
+    disk.put("/p/mods/old/exefs/x.ips", "XXXX");
     let line = |m: &str, f: &str, data: &str, kind: &str, note: &str| {
         format!("{m}\t{f}\t{:08x}\t{kind}\t{note}\n", fnv32(data.as_bytes()))
     };
@@ -586,7 +521,7 @@ fn exefs_patches_against_the_builds_list() {
         line("gone", "y.ips", "YYYY", "code", ""),
     );
     disk.put("/g/exefs_patches.txt", list);
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"local/old\",\"enabled\":false}]}");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/old\",\"on\":false}]}");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let fps = &l.rows()[l.row("local/fps").unwrap()];
@@ -618,9 +553,9 @@ fn exefs_notes() {
 #[test]
 fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", ""));
-    disk.put("/g/mods/a/hook/sites.toml", "[sites.one]\n");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hook\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/p/mods/a/hook/sites.toml", "[sites.one]\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let hash = format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"[sites.one]\n")));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -634,7 +569,7 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     l.tab().edit(Edit::Accept { id: "a/hook".into() });
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    let trust = disk.text("/u/mods-trust.json").expect("the yes is kept");
+    let trust = disk.text("/p/trust.json").expect("the yes is kept");
     assert!(trust.contains(&hash), "{trust}");
     let row = l.tab().snapshot(false).rows[0].clone();
     assert!(!row.asks && row.build && row.warning.is_empty());
@@ -655,8 +590,8 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
 #[test]
 fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     prompting(&services);
@@ -674,14 +609,14 @@ fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
 #[test]
 fn the_starts_layers_follow_the_list_and_leave_out_links() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/romfs/UI/x.bin", "a's");
-    disk.put("/g/mods/a/romfs/UI/only_a.bin", "a");
-    disk.put("/g/mods/b/romfs/UI/x.bin", "b's");
-    disk.put_link("/g/mods/b/romfs/up");
-    disk.put("/g/mods/off/romfs/UI/x.bin", "off");
+    disk.put("/p/mods/a/romfs/UI/x.bin", "a's");
+    disk.put("/p/mods/a/romfs/UI/only_a.bin", "a");
+    disk.put("/p/mods/b/romfs/UI/x.bin", "b's");
+    disk.put_link("/p/mods/b/romfs/up");
+    disk.put("/p/mods/off/romfs/UI/x.bin", "off");
     disk.put(
-        "/u/mods.json",
-        "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"enabled\":false}]}",
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"on\":false}]}",
     );
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
@@ -689,7 +624,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
     assert_eq!(l.publish_layers(&layers, None, None), 3, "a's two and b's one; not the link, not the mod that is off");
     let table = layers.live();
     let x = table.find(&content::layers::key("UI/x.bin")).unwrap();
-    assert_eq!(x.served(), Some(Path::new("/g/mods/a/romfs/UI/x.bin")), "the mod lower in the list wins");
+    assert_eq!(x.served(), Some(Path::new("/p/mods/a/romfs/UI/x.bin")), "the mod lower in the list wins");
     assert_eq!(x.copies().len(), 2);
     assert_eq!(x.top().unwrap().size, 3);
     assert!(table.find("up").is_none());
@@ -699,7 +634,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
 #[test]
 fn no_romfs_publishes_nothing() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
@@ -720,47 +655,152 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["system/clock"], "an always system mod alone");
     assert!(!l.rows()[0].enabled, "its legacy switch read");
-    assert!(disk.get("/u/mods.json").is_none(), "read again at the next start, never written");
+    assert!(disk.get("/p/profile.json").is_none(), "read again at the next start, never written");
 }
 
 fn one_mod_tested(name: &str) -> Option<String> {
-    match name {
-        "HOS_MOD_TESTS" => Some("/g/mods/hud".into()),
-        "HOS_MOD_TESTS_ONLY" => Some("hud".into()),
-        _ => None,
-    }
+    (name == "HOS_MOD_TESTS").then(|| "/t/hud".into())
 }
 
+/// The test mode's mods are the development mods it was given (`LONGSHOT_DEV_MODS`): each on and granted, the
+/// profile's own mods not looked at, its list neither read nor written.
 #[test]
-fn a_test_run_of_one_mod_tests_its_folder_alone_on_and_granted() {
+fn a_test_run_tests_its_development_mods_alone_on_and_granted() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/g/mods/other/mod.json", script_mod("b/other", ""));
-    disk.put("/u/mods.json", "{\"mods\":[]}");
+    disk.put("/t/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/other/mod.json", script_mod("b/other", ""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"b/other\",\"path\":\"mods/other\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(LoaderConfig { switch: one_mod_tested, ..config(&disk, Vec::new()) });
+    let mut cfg = config(&disk, Vec::new());
+    cfg.switch = one_mod_tested;
+    cfg.dev_mods = vec!["/t/hud".into()];
+    let mut l = Loader::new(cfg);
     assert!(l.tests_on());
+    assert_eq!(l.cfg.list_path(), None, "the profile's list is not the test run's");
     l.start(&main, &mut services);
     let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["a/hud"], "only the folder tested is looked at");
     assert_eq!(l.test_row(0), TestRow::Starting, "on, though the list does not name it, and granted storage");
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(l.test_row(0), TestRow::Started { id: "a/hud".into(), root: "/g/mods/hud".into() });
+    assert_eq!(l.test_row(0), TestRow::Started { id: "a/hud".into(), root: "/t/hud".into() });
     assert_eq!(l.test_row(1), TestRow::End);
+}
+
+// ---- the profile's mods
+
+/// No profile (`LONGSHOT_PROFILE` unset): the system mods alone, nothing read or written.
+#[test]
+fn no_profile_has_no_players_mods() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    cfg.profile = None;
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["system/clock"]);
+    assert_eq!((l.cfg.list_path(), l.cfg.trust_path(), l.cfg.mods_dir()), (None, None, None));
+}
+
+/// A development mod (`LONGSHOT_DEV_MODS`, `mod run`'s) loads beside the profile's mods, on, and a switch of it is
+/// never written into the profile's list.
+#[test]
+fn a_development_mod_loads_and_is_never_the_profiles() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.put("/dev/hud/mod.json", script_mod("a/hud", ""));
+    disk.put(
+        "/p/profile.json",
+        "{\"v\": 1, \"mods\": [{\"id\": \"local/grass\", \"path\": \"mods/grass\", \"on\": true}]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, Vec::new());
+    let joined = std::env::join_paths(["/dev/hud", ""]).unwrap();
+    cfg.dev_mods = dev_mods(joined.to_str());
+    assert_eq!(cfg.dev_mods, [PathBuf::from("/dev/hud")], "an empty part left out");
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let hud = l.row("a/hud").expect("the development mod's row");
+    assert!(l.rows()[hud].dev && l.rows()[hud].enabled);
+    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let text = disk.text("/p/profile.json").unwrap();
+    assert!(text.contains("\"on\": false") && !text.contains("a/hud"), "{text}");
+}
+
+/// A store that has one source mod, from a folder of the test's disk.
+struct OneStore(Arc<MemDisk>);
+
+impl source::ModStore for OneStore {
+    fn open(&self, id: &str, version: &str, hash: &str) -> Result<Box<dyn source::ModFiles>, String> {
+        if (id, version, hash) != ("a/hud", "1.0.0", "sha256:aa") {
+            return Err("not installed".into());
+        }
+        Ok(Box::new(source::Folder::new(Arc::clone(&self.0) as Arc<dyn Disk>, "/store/hud")))
+    }
+}
+
+/// A source mod (`{id, version, hash, on}`) is read through the mod store: none in this build, so it is left out and
+/// its entry kept; a store that has it unpacks it into the cache once, where it loads as a folder.
+#[test]
+fn a_source_mod_is_read_through_the_store() {
+    let list = "{\"mods\": [{\"id\": \"a/hud\", \"version\": \"1.0.0\", \"hash\": \"sha256:aa\", \"on\": true}]}";
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/profile.json", list);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert!(l.rows().is_empty(), "not readable yet: left out");
+    assert_eq!(disk.text("/p/profile.json").as_deref(), Some(list), "its entry kept");
+
+    let store = Arc::new(MemDisk::new());
+    store.put("/store/hud/mod.json", script_mod("a/hud", ""));
+    store.put("/store/hud/main.js", "");
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/profile.json", list);
+    let mut cfg = config(&disk, Vec::new());
+    cfg.store = Arc::new(OneStore(store));
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a/hud"]);
+    assert!(l.rows()[0].enabled);
+    assert!(disk.get("/g/modcache/sources/sha256aa/main.js").is_some(), "unpacked into the cache");
+}
+
+/// The profile's list changed while the game runs (the launcher's, the builder's `set_mods`): a switch it changed is
+/// applied, a mod it adds or takes away waits for the next start.
+#[test]
+fn a_changed_profile_list_switches_its_mods() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    files_mod(&disk, "trees");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"local/grass\",\"on\":true},{\"id\":\"local/trees\",\"on\":true}]}",
+    );
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let now = ModsList::parse(
+        b"{\"mods\":[{\"id\":\"local/grass\",\"on\":false},{\"id\":\"new/one\",\"version\":\"1.0.0\",\"hash\":\"h\"}]}",
+    )
+    .unwrap();
+    let grass = l.row("local/grass").unwrap();
+    let (switches, later) = l.list_switches(&now);
+    assert_eq!(switches, [(grass, false)]);
+    assert_eq!(later, ["local/trees", "new/one"]);
 }
 
 // ---- hot reload
 
 /// A folder script mod `a/hud` running after two frames, with the services and the script host.
 fn running_hud(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
-    disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put(
-        "/u/mods.json",
-        "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true},{\"id\":\"local/grass\",\"enabled\":true}]}",
-    );
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true},{\"id\":\"local/grass\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(disk, Vec::new()));
@@ -938,7 +978,7 @@ impl crate::script::ContentRunner for Declares {
 }
 
 fn content_mod(disk: &MemDisk, id: &str, module: &str, perms: &str) {
-    let dir = format!("/g/mods/{id}");
+    let dir = format!("/p/mods/{id}");
     disk.put(
         format!("{dir}/mod.json"),
         format!(
@@ -991,7 +1031,7 @@ fn served(layers: &content::layers::Layers, disk: &MemDisk, rel: &str) -> Option
 fn a_content_mod_s_item_is_declared_its_outputs_served_and_its_name_resolves() {
     let disk = Arc::new(MemDisk::new());
     content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
@@ -1048,8 +1088,8 @@ fn a_content_sound_is_made_the_games_stream_and_served() {
     const STREAM: &str = "Sound/Resource/Stream/BGM_Field.bwav";
     let disk = Arc::new(MemDisk::new());
     content_mod(&disk, "mooki/tune", "sound {\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}", "\"content.add\"");
-    disk.put("/g/mods/mooki/tune/tune.wav", wav(24_000, 2400));
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
+    disk.put("/p/mods/mooki/tune/tune.wav", wav(24_000, 2400));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
     let mut rom = boots_game(&disk);
     // (the game's stream: stereo, looping from its start)
     let game_pcm = vec![0i16; 2 * 4800];
@@ -1070,7 +1110,7 @@ fn a_content_sound_is_made_the_games_stream_and_served() {
 fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
     let disk = Arc::new(MemDisk::new());
     content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
     let rom = boots_game(&disk);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
     let start = |run: &mut Declares| {
@@ -1088,7 +1128,7 @@ fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
     assert_eq!(out, out2);
     assert_eq!(disk.get(out2.join("plan.json")), Some(plan));
     // (a changed module runs again)
-    disk.put("/g/mods/mooki/boots/content.js", "item {\"id\": \"shoes\", \"from\": \"Item_Boots_Iron\"}");
+    disk.put("/p/mods/mooki/boots/content.js", "item {\"id\": \"shoes\", \"from\": \"Item_Boots_Iron\"}");
     start(&mut run);
     assert_eq!(run.ran.len(), 2);
 }
@@ -1099,7 +1139,7 @@ fn a_content_module_that_fails_or_lacks_its_grant_adds_nothing() {
     content_mod(&disk, "a/fails", "throw it broke", "\"content.add\"");
     content_mod(&disk, "a/ungranted", "item {\"id\": \"x\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
     disk.put(
-        "/u/mods.json",
+        "/p/profile.json",
         "{\"mods\":[{\"id\":\"a/fails\",\"granted\":[\"content.add\"]},{\"id\":\"a/ungranted\"}]}",
     );
     let rom = boots_game(&disk);
@@ -1117,7 +1157,7 @@ fn a_mods_patches_folder_rebalances_a_served_file() {
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "tougher");
     disk.put(
-        "/g/mods/tougher/patches/octorok.json",
+        "/p/mods/tougher/patches/octorok.json",
         "{\"target\": \"RSDB/ActorInfo.Product.100.rstbl.byml.zs\", \"rows\": [{\"op\": \"set\", \"key\": \"Enemy_Octorok\", \"path\": \"Size\", \"value\": 3}]}",
     );
     let rom = boots_game(&disk);
@@ -1167,8 +1207,8 @@ impl super::LayersHost for TestLayers {
 fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     static LAYERS: content::layers::Layers = content::layers::Layers::new();
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/romfs/UI/x.bin", "one");
-    disk.put("/g/mods/a/romfs/UI/kept.bin", "same");
+    disk.put("/p/mods/a/romfs/UI/x.bin", "one");
+    disk.put("/p/mods/a/romfs/UI/kept.bin", "same");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
@@ -1177,13 +1217,13 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"one"[..]));
     // (the game opened it in this map: a change of it offers the map's reload)
     let _ = LAYERS.resolve("UI/x.bin");
-    disk.put("/g/mods/a/romfs/UI/x.bin", "three");
-    disk.put("/g/mods/a/romfs/UI/new.bin", "added");
+    disk.put("/p/mods/a/romfs/UI/x.bin", "three");
+    disk.put("/p/mods/a/romfs/UI/new.bin", "added");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     l.start(&main, &mut services);
     let offered = crate::services::reload::RELOAD.offer().paths;
-    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/a")]), Some(2), "the changed file and the new one");
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(2), "the changed file and the new one");
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"three"[..]), "served anew from its next load");
     assert_eq!(served(&LAYERS, &disk, "UI/new.bin").as_deref(), Some(&b"added"[..]));
     assert!(crate::services::reload::RELOAD.offer().paths > offered, "the map's reload is offered");
@@ -1191,8 +1231,8 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     l.tab().edit(Edit::Switch { id: "local/a".into(), on: false });
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    disk.put("/g/mods/a/romfs/UI/gone.bin", "x");
-    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/a")]), None);
+    disk.put("/p/mods/a/romfs/UI/gone.bin", "x");
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), None);
     assert!(served(&LAYERS, &disk, "UI/gone.bin").is_none(), "the start's layers stay as they were");
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_some());
 }
@@ -1202,7 +1242,7 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     static LAYERS: content::layers::Layers = content::layers::Layers::new();
     let disk = Arc::new(MemDisk::new());
     content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
@@ -1217,10 +1257,10 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     let first = services.content_resolve(&ModId::new("x/y"), "mooki/boots:boots").unwrap();
     // (a second item: the module runs again, and its new actor's pack is served)
     disk.put(
-        "/g/mods/mooki/boots/content.js",
+        "/p/mods/mooki/boots/content.js",
         "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}\nitem {\"id\": \"more\", \"from\": \"Item_Boots_Iron\"}",
     );
-    assert!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/mooki/boots")]).is_some_and(|n| n > 0));
+    assert!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/mooki/boots")]).is_some_and(|n| n > 0));
     let more = services.content_resolve(&ModId::new("x/y"), "mooki/boots:more").expect("its new declaration resolves");
     assert_eq!(services.content_resolve(&ModId::new("x/y"), "mooki/boots:boots"), Some(first));
     assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{more}.pack.zs")).is_some(), "its pack served anew");
@@ -1229,12 +1269,12 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
 #[test]
 fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", ""));
-    disk.put("/g/mods/a/hook/sites.toml", "format = 1\n");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hook\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let hash = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
     assert_eq!(hash, format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"format = 1\n"))));
-    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hash}\"}}]}}"));
+    disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hash}\"}}]}}"));
     disk.put(
         "/g/mod_sites.txt",
         format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t-\tworker\tevent\tafter\t0\t-\t-\t-\tone: not found in this game's code\n"),
@@ -1252,11 +1292,11 @@ fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
 #[test]
 fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/code/mod.json", script_mod("a/code", "\"exefs\""));
-    disk.put("/g/mods/a/code/exefs/E0.ips", "PATCHEOF");
-    disk.put("/g/mods/a/bare/mod.json", script_mod("a/bare", ""));
-    disk.put("/g/mods/a/bare/exefs/E0.ips", "PATCHEOF");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/code\",\"enabled\":true},{\"id\":\"a/bare\",\"enabled\":true}]}");
+    disk.put("/p/mods/a/code/mod.json", script_mod("a/code", "\"exefs\""));
+    disk.put("/p/mods/a/code/exefs/E0.ips", "PATCHEOF");
+    disk.put("/p/mods/a/bare/mod.json", script_mod("a/bare", ""));
+    disk.put("/p/mods/a/bare/exefs/E0.ips", "PATCHEOF");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/code\",\"on\":true},{\"id\":\"a/bare\",\"on\":true}]}");
     let hash = code_hash(&[("exefs/E0.ips".into(), b"PATCHEOF".to_vec())]);
     let main = MainThread::for_tests();
     let start = |disk: &Arc<MemDisk>| {
@@ -1269,7 +1309,7 @@ fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     let rows = l.tab().snapshot(false).rows.clone();
     assert!(rows[0].asks, "its patches are its code: the warning first");
     assert!(!rows[1].asks && l.rows()[1].code_hash.is_none(), "without the permission its exefs/ is not its code");
-    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}"));
+    disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}"));
     let l = start(&disk);
     assert!(l.tab().snapshot(false).rows[0].build, "accepted: it waits for a build that takes its patches");
     disk.put("/g/exefs_patches.txt", format!("# test\na/code\tE0.ips\t{:08x}\tcode\t\n", fnv32(b"PATCHEOF")));
@@ -1282,9 +1322,9 @@ fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
 #[test]
 fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/fps/exefs/subsdk0", "AAAA");
-    disk.put("/g/mods/fps/exefs/subsdk1", "BBBB");
-    disk.put("/g/mods/fps/exefs/subsdk2", "CCCC");
+    disk.put("/p/mods/fps/exefs/subsdk0", "AAAA");
+    disk.put("/p/mods/fps/exefs/subsdk1", "BBBB");
+    disk.put("/p/mods/fps/exefs/subsdk2", "CCCC");
     disk.put(
         "/g/exefs_modules.txt",
         format!(
@@ -1356,8 +1396,7 @@ fn the_mods_stamp_is_the_builders() {
         let mut l = Loader::new(LoaderConfig {
             disk: Arc::new(crate::disk::OsDisk),
             game_dir: d.clone(),
-            mods_dir: d.join("mods"),
-            list_path: d.join("profile.json"),
+            profile: Some(d.clone()),
             cache_dir: d.join("modcache"),
             ..config(&Arc::new(MemDisk::new()), Vec::new())
         });
@@ -1397,20 +1436,20 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     let disk = Arc::new(MemDisk::new());
     // (code patches the build left out while the mod was off; a data-only mod built in behind a switch; a sites mod
     // accepted and built in; one not accepted yet)
-    disk.put("/g/mods/code/exefs/C0.ips", "PATCHEOF");
-    disk.put("/g/mods/data/exefs/D0.ips", "DATA");
-    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
-    disk.put("/g/mods/a/hook/sites.toml", "format = 1\n");
-    disk.put("/g/mods/a/ask/mod.json", script_mod("a/ask", ""));
-    disk.put("/g/mods/a/ask/sites.toml", "format = 2\n");
+    disk.put("/p/mods/code/exefs/C0.ips", "PATCHEOF");
+    disk.put("/p/mods/data/exefs/D0.ips", "DATA");
+    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
+    disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
+    disk.put("/p/mods/a/ask/mod.json", script_mod("a/ask", ""));
+    disk.put("/p/mods/a/ask/sites.toml", "format = 2\n");
     let hook = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
-    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hook}\"}}]}}"));
+    disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hook}\"}}]}}"));
     disk.put(
         "/g/mod_sites.txt",
         format!("# mod_sites.txt 2: test\na/hook\t{hook}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),
     );
     // (and code patches built in behind a switch, their mod off: the build translated their functions both ways)
-    disk.put("/g/mods/swcode/exefs/S0.ips", "SWCODE");
+    disk.put("/p/mods/swcode/exefs/S0.ips", "SWCODE");
     disk.put(
         "/g/exefs_patches.txt",
         format!(
@@ -1420,11 +1459,11 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
         ),
     );
     // (each start from this list: the tab writes its edits into it)
-    let list = "{\"mods\":[{\"id\":\"local/code\",\"enabled\":false},{\"id\":\"local/data\",\"enabled\":true},\
-         {\"id\":\"a/hook\",\"enabled\":true},{\"id\":\"a/ask\",\"enabled\":true},\
-         {\"id\":\"local/swcode\",\"enabled\":false}]}";
+    let list = "{\"mods\":[{\"id\":\"local/code\",\"on\":false},{\"id\":\"local/data\",\"on\":true},\
+         {\"id\":\"a/hook\",\"on\":true},{\"id\":\"a/ask\",\"on\":true},\
+         {\"id\":\"local/swcode\",\"on\":false}]}";
     let started = |edits: &[Edit]| {
-        disk.put("/u/mods.json", list);
+        disk.put("/p/profile.json", list);
         started(&disk, edits)
     };
     let l = started(&[]);
@@ -1451,9 +1490,9 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
 #[test]
 fn a_folder_with_cheats_names_its_folder_for_its_page() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/infinite/cheats/0123456789abcdef.txt", "[Rupees]\n");
-    disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/infinite/cheats/0123456789abcdef.txt", "[Rupees]\n");
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, Vec::new()));
@@ -1463,4 +1502,50 @@ fn a_folder_with_cheats_names_its_folder_for_its_page() {
     assert_eq!(folder("local/infinite").as_deref(), Some("infinite"));
     assert_eq!(folder("local/grass").as_deref(), Some(""));
     assert_eq!(folder("a/hud").as_deref(), Some(""));
+}
+
+#[test]
+fn a_mods_code_is_named_by_what_it_has() {
+    let f = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(code_parts(&f(&["exefs/E0.ips"]), false), "ExeFS patches", "no hook sites named for patches alone");
+    assert_eq!(code_parts(&f(&["sites.toml"]), false), "hook sites (sites.toml)");
+    assert_eq!(
+        code_parts(&f(&["exefs/E0.ips", "sites.toml"]), true),
+        "hook sites (sites.toml), ExeFS patches, code modules"
+    );
+}
+
+/// The Mods tab's "Has" row lists what the mod has, never its name and version again (the description's).
+#[test]
+fn the_has_row_lists_what_the_mod_has() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/a/hud/romfs/x.bin", "x");
+    disk.put("/p/mods/a/hud/sites.toml", "format = 1\n");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let i = l.row("a/hud").unwrap();
+    let (has, _) = l.texts(i, None);
+    assert!(has.contains("Has: a script (main.js), hook sites (sites.toml), RomFS files"), "{has}");
+    assert!(!has.contains("1.0.0"), "{has}");
+}
+
+/// A confined game with no builder channel cannot keep a yes to a mod's code: the warning says where to accept it,
+/// and the Mods tab's Accept keeps nothing.
+#[test]
+fn a_confined_game_sends_the_player_elsewhere_to_accept_code() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
+    disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
+    let mut cfg = config(&disk, Vec::new());
+    cfg.sandboxed = confined;
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert!(!l.accepts_here());
+    let row = l.tab().snapshot(false).rows.iter().find(|r| r.id == "a/hook").unwrap().clone();
+    assert!(row.warning.ends_with(ACCEPT_ELSEWHERE), "{}", row.warning);
+    l.accept("a/hook");
+    assert!(disk.get("/p/trust.json").is_none(), "nothing kept");
+    assert!(l.rows()[l.row("a/hook").unwrap()].asks, "still asks");
 }

@@ -10,7 +10,7 @@ sources read.
   NTFS's ASCII case folding, and not by a common prefix ("C:\\Games2" is not under "C:\\Games");
 - the ACL plan for a launcher's layout: the game folder read and first, its own folders written, the user folder listed
   and its folders written (the mods' stores' modstore\\ and the input recordings' recordings\\ too), the four files
-  written in place (the settings, mods.json, language.txt, the items' journal in the user folder), the drivers' shader
+  written in place (the settings, the profile's profile.json, language.txt, the items' journal in the user folder), the drivers' shader
   caches, the renderer's shader store and the NFC tags written, DLSS's runtime read, the player's .nup read alone, an
   image and a RomFS from elsewhere read, one under another with as much left out, nothing at or above the player's own folders
   (the profile, %APPDATA%, %LOCALAPPDATA%, the Windows and Program Files folders), no drive's root, no share; the access
@@ -129,8 +129,8 @@ static SbxwInput layout(void) {
     in.game_dir = "C:\\Games\\Longshot";
     in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
     in.options_file = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_options.ini";
-    in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods.json";
-    in.mods_trust = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods-trust.json";
+    in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\profile.json";
+    in.mods_trust = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\trust.json";
     in.mods_dir = "C:\\Games\\Longshot\\mods";
     in.romfs = "C:\\Games\\Longshot\\romfs";
     in.local_appdata = "C:\\Users\\p\\AppData\\Local";
@@ -168,8 +168,8 @@ static void plan(void) {
     CHECK("plan: the user folder's folders written", all);
     CHECK("plan: no launcher folder", !find(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher"));
     CHECK("plan: the settings written in place", has(&p, in.options_file, SBXW_FILE_RW));
-    CHECK("plan: mods.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
-    CHECK("plan: mods-trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
+    CHECK("plan: the profile's profile.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
+    CHECK("plan: the profile's trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
     CHECK("plan: the items' journal in the user folder written in place",
           has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_mod_items.txt", SBXW_FILE_RW));
     CHECK("plan: language.txt written in place", has(&p, "C:\\Games\\Longshot\\language.txt", SBXW_FILE_RW));
@@ -219,10 +219,12 @@ static void plan(void) {
 
     in = layout();
     in.romfs = "D:\\Dumps\\romfs", in.image = "D:\\Dumps\\image.bin", in.mods_dir = "E:\\Mods";
+    in.dev_mods[0] = "F:\\Dev\\hud";
     sbxw_plan(&in, &p);
     CHECK("plan: a RomFS elsewhere read", has(&p, "D:\\Dumps\\romfs", SBXW_READ));
     CHECK("plan: an image elsewhere read as a file", has(&p, "D:\\Dumps\\image.bin", SBXW_FILE_READ));
-    CHECK("plan: HOS_MODS elsewhere read", has(&p, "E:\\Mods", SBXW_READ));
+    CHECK("plan: the profile's mods elsewhere read", has(&p, "E:\\Mods", SBXW_READ));
+    CHECK("plan: a development mod's folder read", has(&p, "F:\\Dev\\hud", SBXW_READ));
 
     in = layout();
     in.user_dir = "C:\\Games\\Longshot\\user";

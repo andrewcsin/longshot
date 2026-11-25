@@ -52,7 +52,7 @@ cargo test -p game-files
 The .nup listed and verified, the romfs index written and read, NSO loading and its bounds, zstd and ZBIC frames
 (against frames the zstd command made, `testdata/`), the patch formats, the checks, the title, the
 disk. The examples: `nup`, a .nup listed, verified, extracted or indexed by hand; `mods`, for parity checks (it compared
-the build's reading of `mods.json` with game/mods.c's, in a test that went with that C; the game's reader is
+the build's reading of the old `mods.json` with game/mods.c's, in a test that went with that C; the game's reader is
 `game/crates/api/src/loader/list.rs` now).
 
 See [the romfs, read in place](../../../docs/dev/reference/builder.md#the-romfs-read-in-place),

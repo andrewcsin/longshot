@@ -395,7 +395,7 @@ impl Services {
         Ok(Value::Bool(ok))
     }
 
-    /// `setEnabled(id, on)`: the Mods tab's switch of a mod, kept in `mods.json`.
+    /// `setEnabled(id, on)`: the Mods tab's switch of a mod, kept in `profile.json`.
     pub fn inspect_set_enabled(&self, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
         self.inspect_allowed(cx, "mods.control", "setEnabled()")?;
         let Some(Value::Bool(on)) = args.get(1) else {

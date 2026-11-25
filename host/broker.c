@@ -38,7 +38,7 @@
 #ifdef __linux__
 #include "broker_dbus.h"   /* (the session bus's filter) */
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
-#include "broker_trust.h"    /* (mods-trust.json: a grant the confined game takes back, kept by the broker) */
+#include "broker_trust.h"    /* (the profile's trust.json: a grant the confined game takes back, kept by the broker) */
 #include "../game/game.h"    /* (game_trust_record: the trust file's change checked and written by the game side's reader) */
 #include "broker_frame.h"
 #include <dirent.h>
@@ -370,7 +370,7 @@ static int trust_record(int c, const void *payload, size_t n) {
     if (c != game_channel) return BROKER_E_POLICY;
     if (trust_records >= BROKER_TRUST_RECORDS_MAX) return BROKER_E_BUSY;
     const int r = game_trust_record(trust_file, payload, n, why, sizeof why);
-    fprintf(stderr, "broker: mods-trust: %s\n", why);
+    fprintf(stderr, "broker: trust: %s\n", why);
     if (r == 0) trust_records++;
     return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
 }

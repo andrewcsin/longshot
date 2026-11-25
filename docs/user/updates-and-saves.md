@@ -26,7 +26,7 @@ The launcher updates itself the same way. What changed in each version is on
 | Your saves | The game itself (`longshot.exe` or `longshot`, the renderer and their libraries) |
 | Your menu choices and controls (`longshot_options.ini`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
-| Your `mods` folder, and `mods.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
+| Your profile, with its `mods` folder and its `profile.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
 | | `exefs_patches.txt`, the list of the mods' code patches the build applied |
 
 The first start after an update prepares the game's shaders again, so it's slower than the next ones.
@@ -75,7 +75,7 @@ The build reads your game and never changes it.
 | The game | The folder you chose (`Games\Longshot` in your user folder by default) | The folder you chose (`~/Games/Longshot` by default) |
 | Your copy of the game (`.nup`) | Where you keep it: the game reads its files from it, so leave it there | The same |
 | Your saves | `%APPDATA%\Longshot\save`, also when you start the game yourself ([details](saves.md#where-longshot-keeps-them)) | `~/.local/share/longshot` |
-| Your settings (`longshot_options.ini`) and mods' order (`mods.json`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's `LongshotLauncher-data\user`); the game folder when you start it yourself | The game folder |
+| Your settings (`longshot_options.ini`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's `LongshotLauncher-data\user`); the game folder when you start it yourself | The game folder |
 | The shader caches and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
 | The launcher, each version's builder and its tools, and the build files (about 2 GB, kept for quick updates, in `longshot-builder`) | `%LOCALAPPDATA%\LongshotLauncher` (the portable launcher's `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` |
 | NFC tags | `%LOCALAPPDATA%\Longshot\nfc` | `~/.local/share/longshot/nfc` |

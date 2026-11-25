@@ -137,7 +137,7 @@ pub struct TabSnapshot {
     /// The mods on whose code waits for a build ([`super::Loader::rebuild_needed`]): a restart to apply the changes
     /// goes through the builder.
     pub rebuild: Vec<String>,
-    /// `mods.json` is not a list (every mod is on until the tab changes something).
+    /// `profile.json` is not a list (every mod is on until the tab changes something).
     pub list_bad: bool,
     /// The last change could not be written (it is kept for the next write).
     pub unsaved: bool,
@@ -361,11 +361,21 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
     });
     let warning = if r.asks {
         let name = l.found_of(i).map_or_else(|| r.id.clone(), |(m, _)| m.name.clone());
-        format!(
-            "{name} brings code of its own (its hook sites, in sites.toml): it changes the game's code as an ExeFS patch \
-             does, with full access to the running game. Accept it only for a mod whose source you trust. Its sites go into \
-             the game at the next Rebuild for mods in Longshot Builder; you are asked again whenever they change."
-        )
+        let files: Vec<String> = l.code_files(i).into_iter().map(|(n, _)| n).collect();
+        let parts = super::code_parts(&files, !r.modules.is_empty());
+        if l.accepts_here() {
+            format!(
+                "{name} brings code of its own ({parts}): it changes the game's code, with full access to the running \
+                 game. Accept it only for a mod whose source you trust. Its code goes into the game when the game is \
+                 built again (Restart to apply); you are asked again whenever it changes."
+            )
+        } else {
+            format!(
+                "{name} brings code of its own ({parts}): it changes the game's code, with full access to the running \
+                 game. {}",
+                super::ACCEPT_ELSEWHERE
+            )
+        }
     } else {
         String::new()
     };

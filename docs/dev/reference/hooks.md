@@ -419,7 +419,7 @@ table is a `vslot` site yet, and none has run in the game.
 A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`: one
 file, `format = 1`, each row both a definition and where it is (the keys of the two files above, with the mods' rules:
 [unsafe.md](../../../assets/modding/docs/unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)). The build takes
-the table of each mod whose code the player accepted as it is now (the hash the Mods tab keeps in `mods-trust.json`;
+the table of each mod whose code the player accepted as it is now (the hash the Mods tab keeps in the profile's `trust.json`;
 `build-driver`'s `modsites::collect`, over `game_files::code_mods`), on or off, and hands them to the lift in the
 list's order (`LiftOptions::mod_sites`; their ids, hashes and tables are in the lift's key, so a mod accepted, edited
 or moved lifts again, and none changes nothing).

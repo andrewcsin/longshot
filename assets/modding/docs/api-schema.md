@@ -67,10 +67,10 @@ game/crates/api/                         the mod API (game/DESIGN.md, "The crate
                                          following the game's save slots (storage.md); its service in services/store.rs
   src/settings/, perms.rs, claims.rs     settings (the game's own too), permissions and the prompt, claims (spec 9.8)
   src/journal.rs                         the undo journal: what turning a mod off undoes (lifecycle.md)
-  src/loader/                            mods.json, the trust file, the resolver, the Mods tab's rows, starts and stops
+  src/loader/                            profile.json's list, trust.json, the resolver, the Mods tab's rows, starts and stops
   src/manifest/                          mod.json read and checked, permissions' names and patterns
   src/system.rs                          the system mods: their trust by the hash of their files (the table generated)
-  src/watch.rs                           hot reload: the mods folder watched, its changes handed to the main thread
+  src/watch.rs                           hot reload: the profile's mods/ and profile.json watched, its changes handed to the main thread
   src/mods.rs, script.rs                 the Mod trait of native system mods; ScriptHost, the loader's view of the engine
 game/crates/script/                      script mods
   src/engine.rs, runtime.rs, host.rs     the Engine trait; one QuickJS-ng runtime per mod, its heap, budgets and faults;

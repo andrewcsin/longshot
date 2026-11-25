@@ -43,7 +43,7 @@ SAVES = os.path.join(common.ROOT, "assets", "saves")
 # (what every run sets: no sound, the window behind the one in front)
 COMMON_ENV = {"HOS_AUDIO_MUTE": "1", "HOS_WINDOW_NOACTIVATE": "1"}
 # (the game's switches, which a run takes only as it declares them (plan_of's env, the bridge's headless): a shell's
-# HOS_MOD_TESTS_ONLY would drop most of a folder of mods, HOS_HEADLESS defeat --window, an RX_ one change the renderer
+# HOS_NO_MODS would leave every mod tested out, HOS_HEADLESS defeat --window, an RX_ one change the renderer
 # unsaid. The development folder's and the queue's own (its settings, a job's marks) stay: the queue and this folder
 # need them)
 SWITCHES = ("HOS_", "RX_", "A64_", "OOT_", "LONGSHOT_")

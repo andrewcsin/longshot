@@ -25,7 +25,7 @@ struct HosControlGameWatch;   /* (host/control.h) */
 
 /* ---- the start (host/hos_main.c) */
 /* The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, the mods found
-   (the loader's scan: the mods folder, mods.json, the system mods, the Mods tab's rows) and their RomFS files published,
+   (the loader's scan: the profile's mods and profile.json, the system mods, the Mods tab's rows) and their RomFS files published,
    and the mod runtime's step added to the acquire phase (the runtime itself is made at its first run, on the game's main
    thread, and starts the mods). Once, on the host's main thread, after the RomFS index is read and before the guest's
    first instruction. 1, or 0 when it was made before (a second call does nothing) */
@@ -46,11 +46,10 @@ void hos_game_layout_log(void);             /* what it moved or made, once the l
    for mods") */
 int game_mod_tool(int argc, char **argv);
 /* The start's own arguments, after game_mod_tool returned -1 and before the options file, the sandbox and the mods are
-   looked at: LONGSHOT_PROFILE=<folder>, a launcher profile, sets its mods' switches (HOS_MODS_LIST, HOS_MODS; one set
-   already wins: docs/dev/reference/profiles.md; its settings, saves and start slot are the host's: longshot_profile.h);
-   --mod-tests <folder> (else HOS_MOD_TESTS) sets the switches the rest of the start follows for the game's
-   test mode (HOS_MOD_TESTS made whole, HOS_MODS, HOS_MOD_TESTS_ONLY, HOS_MODS_LIST, HOS_MOD_TESTS_PLAYER_LIST; the
-   results' folder made and emptied), and --mod-dev dev mode. -1: the game starts; else the run did not start (a path
+   looked at (the mods are the profile's, LONGSHOT_PROFILE, read by the loader itself: docs/dev/reference/profiles.md):
+   --mod-tests <folder> (else HOS_MOD_TESTS) sets the switches the rest of the start follows for the game's test mode
+   (HOS_MOD_TESTS made whole, LONGSHOT_DEV_MODS the mods tested; the results' folder made and emptied), and --mod-dev
+   dev mode. -1: the game starts; else the run did not start (a path
    too long: said on stderr) and this is the exit code. The host's main thread, before any other thread */
 int game_start_args(int argc, char **argv);
 /* longshot mod format: the mod at dir's JavaScript and TypeScript formatted (check 1: nothing written), its lines on the
@@ -238,7 +237,7 @@ typedef struct GameModsSnapshot {
     uint64_t serial;                           /* one more each one published */
     uint64_t edits;                            /* the menu's edits taken when it was built */
     uint64_t changed;                          /* 0, or a number for the order and switches (restart to apply) */
-    int list_bad, unsaved;                     /* mods.json is not a list; the last change could not be written */
+    int list_bad, unsaved;                     /* the profile's profile.json is not a list; the last change could not be written */
     int count; const GameModRow *rows;         /* the list's order, system mods first */
     int has_prompt; GameModPrompt prompt;      /* the permission prompt waiting, drawn above everything */
     int nkeybinds; const GameModKeybind *keybinds;   /* the Keybinds page: every running mod's, in load order */

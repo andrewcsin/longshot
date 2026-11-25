@@ -818,7 +818,7 @@ impl Services {
         }
         if mine.is_empty() || old {
             return Err(format!(
-                "waits for a build: the game is not built with {} sites yet (Rebuild for mods, in Longshot Builder)",
+                "waits for a build: the game is not built with {} sites yet (Restart to apply in the Mods tab builds it)",
                 if mine.is_empty() { "its" } else { "its new" }
             ));
         }

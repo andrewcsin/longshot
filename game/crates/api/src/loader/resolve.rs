@@ -5,7 +5,7 @@
 
 use crate::manifest::{DepKind, ModManifest, Version};
 
-/// One entry of the list the resolver is given: `mods.json`'s, in its order.
+/// One entry of the list the resolver is given: `profile.json`'s, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListEntry<'a> {
     /// The mod's id.
@@ -90,7 +90,7 @@ impl OffReason {
     pub fn text(self) -> &'static str {
         match self {
             OffReason::NotInstalled => "it is not installed",
-            OffReason::VersionNotInstalled => "the version mods.json pins is not installed",
+            OffReason::VersionNotInstalled => "the version profile.json pins is not installed",
             OffReason::Api => "it was written for an API version this Longshot does not run",
             OffReason::Longshot => "it needs another Longshot release",
             OffReason::GameBuild => "it is not for this game's build",
@@ -443,7 +443,7 @@ impl<'a> R<'a, '_> {
 /// Which of the list's enabled mods load, and in which order.
 #[must_use]
 pub fn resolve(input: &Input<'_>) -> Resolution {
-    // (the enabled entries; an id's first entry is the mod's, a later one ignored, as mods.json's reader does)
+    // (the enabled entries; an id's first entry is the mod's, a later one ignored, as profile.json's reader does)
     let mut c: Vec<Cand<'_>> = Vec::new();
     for (i, e) in input.list.iter().enumerate() {
         if !e.enabled || input.list[..i].iter().any(|p| p.id == e.id) {

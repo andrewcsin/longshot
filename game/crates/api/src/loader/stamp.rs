@@ -3,7 +3,7 @@
 //! tests hold the two the same).
 //!
 //! The facts are the scan's: each manifest mod's code files and hash ([`Loader::code_status`]'s), the trust file's
-//! acceptances, `mods.json`'s order and switches, and the build's switch table (`exefs_switch.txt`). `mods-stamp` makes
+//! acceptances, `profile.json`'s order and switches, and the build's switch table (`exefs_switch.txt`). `mods-stamp` makes
 //! the list from them as the builder's `game_files::code_mods::stamp` does from its own. Only manifest mods count, as
 //! the builder builds no other: a mod of the emulators' layout still loads as before, but no build takes its code.
 

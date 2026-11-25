@@ -66,7 +66,7 @@ def caption(jpeg, scene=b"KokiriForest", year=2026, second=7):
 
 
 PROGRESS = bytes(range(256)) * 4
-NONE = "[hos main] mods: none in /x/run/no-mods (a mod: <name>\\romfs)\n[hos main] vk: 10 presents\n"
+NONE = "[hos main] mods: none in /x/run/profile/mods (a mod: <name>\\romfs)\n[hos main] vk: 10 presents\n"
 GOOD = {"read": True, "threads": ["Game", "sead::MainThread"], "children": []}
 
 
@@ -583,7 +583,7 @@ class Scenario(unittest.TestCase):
     def test_the_lines_relied_on_are_the_sources(self):
         loader = (ROOT / "game" / "crates" / "api" / "src" / "loader" / "mod.rs").read_text(encoding="utf-8")
         self.assertIn('"mods: none in {}', loader)
-        self.assertIn('"mods: {} mods from {}"', loader)
+        self.assertIn('"mods: {} mods from the profile ({})"', loader)
         self.assertIn('"save trace: reason=', (ROOT / "game" / "crates" / "oot" / "src" / "session.rs").read_text(encoding="utf-8"))
 
 

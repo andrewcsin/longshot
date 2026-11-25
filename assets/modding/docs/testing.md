@@ -115,7 +115,8 @@ mode with no window (`HOS_HEADLESS=1`; `--window` to watch it) and prints the re
 In its test mode the game:
 
 - loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md) (`dev.enabled()` true), granted what its
-  manifest lists, with a mod list of the run's own (`modcache/mod-tests/mods.json`: your own `mods.json` is not touched);
+  manifest lists, as development mods (`LONGSHOT_DEV_MODS`): your profile's own mods are not loaded, and its
+  `profile.json` is neither read nor written;
 - loads your newest save, as Skip title screen does, and waits until Link is in play;
 - runs each test file of `test/` (`*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`), as it is, in a script runtime of the runner's own,
   beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs;
@@ -156,8 +157,9 @@ has `HOS_MOD_TESTS_SAVE` naming it).
 
 A test run grants each mod it tests the permissions its manifest lists, with no prompt, but of the unsafe tier
 (`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `exefs`) only those the player's trust file grants that mod: running
-someone else's tests never gives their mod your PC. The trust file is the one of the list the game was started with
-(`HOS_MODS_LIST`, else beside the settings); a test run reads it and never writes it.
+someone else's tests never gives their mod your PC. The trust file is the `trust.json` of the profile the game was started
+with (`LONGSHOT_PROFILE`); a test run reads it and never writes it. Without a profile there is none, and no unsafe
+permission is granted.
 
 ## What a result says
 

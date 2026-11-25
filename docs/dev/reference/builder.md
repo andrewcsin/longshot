@@ -67,7 +67,7 @@ flowchart TD
    otherwise) and the game folder too (`.longshot-builder.lock` in it, `game_folder_busy`: two work folders building
    into one game folder), the PC kept awake, the game folder apart from the work folder, the stores and the tools
    (`game_folder_overlaps`) and writable, warnings for a hard drive (`slow_disk`) or little room (`low_disk_space`).
-2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
+2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (the profile's list's order, clashes with
    hook sites refused), the image (`image::build`). Once the exefs is read, the romfs's index is written on a thread of
    its own, beside the patches, the image, the lift and the compile: it reads the .nup, they compute. Then, on that
    thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`. The
@@ -171,7 +171,7 @@ starts the game whether the mods still match the build (the game makes the same 
 "mods": {"v": 1, "hash": "<sha256 hex>", "mods": [{"id": "a/code", "code_hash": "sha256:...", "parts": ["patches", "sites"]}], "trust": "<sha256 hex>"}
 ```
 
-- `mods`: each mod whose code the build takes, in `mods.json`'s order (the mods it does not name after it, by id in
+- `mods`: each mod whose code the build takes, in the profile's list's order (`profile.json`'s `"mods"`; the mods it does not name after it, by id in
   lower case): a manifest mod whose code the player accepted as it is now (`code_hash`, the hash its acceptance keeps),
   and a mod of the emulators' layout with ExeFS patches or code modules (`local/<folder>`, its `exefs/` files hashed
   by the same rule). `parts`, sorted: `sites` (its `sites.toml`, on or off), `patches` (when it is on, or the build made

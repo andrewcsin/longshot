@@ -22,7 +22,6 @@
 //! - [`broker`]: what the sandbox's broker process asks of the game side (manifests, packages, the trust file);
 //! - [`mod_tests`]: the game's test mode (`--mod-tests`): its start's switches, each mod's tests, the results and the
 //!   exit;
-//! - [`profile`]: the launcher profile the run plays (`LONGSHOT_PROFILE`), as the switches it stands for.
 #![allow(unsafe_code)]
 
 pub mod broker;
@@ -44,7 +43,6 @@ pub mod options;
 pub mod packages;
 pub mod perf;
 pub mod post;
-pub mod profile;
 pub mod reader;
 pub mod rebuild;
 pub mod romfs;

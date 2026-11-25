@@ -11,7 +11,7 @@
 // sends a change at once, but never sooner than 15 s after the last send (then when those 15 s are up), and the last
 // one again every 60 s (the keep-alive). Its texts are its settings (mod.json), longshot_options.ini's discord_*= lines
 // before it: each setting's legacyOption carries a player's old line over once. Its switch is its switch in the Mods
-// tab, the one every mod has (mods.json); the old discord_status= line is that switch's "system"."legacySwitch", which
+// tab, the one every mod has (profile.json); the old discord_status= line is that switch's "system"."legacySwitch", which
 // the engine carries over once.
 //
 // Other mods set the status through its exports, setActivity and clearActivity (mods.ts: a slot each, the highest

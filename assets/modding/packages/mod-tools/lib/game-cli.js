@@ -29,8 +29,8 @@ import { connectBridge, needCommand } from "./control-client.js";
 import { MOD_COMMANDS, USAGE as MOD_USAGE, UsageError } from "./mod-commands.js";
 import { schema } from "./manifest.js";
 import { DataError, dataCommand, LISTS as DATA_LISTS } from "./game-data.js";
-import { controlOf, devProfile, devSocket, exeOf, findGame, isGameFolder, launcherBuilds, launcherHome, onPath, playerUser,
-  readJson, readStamp, sdkOf } from "./game-find.js";
+import { controlOf, devMods, devProfile, devSocket, exeOf, findGame, isGameFolder, launcherBuilds, launcherHome, onPath,
+  playerUser, readJson, readStamp, sdkOf } from "./game-find.js";
 import { confineCommand } from "./fence.js";
 
 const USAGE = `usage: longshot mod <command> [options]
@@ -78,7 +78,7 @@ const USAGE = `usage: longshot mod <command> [options]
                                     (in_play, loading_start, loading_end, change, map [NAME], frames N).
   raw <JSON> [--timeout S]          One request of the bridge's protocol ({"cmd": "status"}); the reply printed.
   allow <id> [--mod DIR]            For a person at a terminal, with the game closed: the mod on in the Dev profile's
-                                    list (dev/mods.json), granted the permissions its mod.json lists that are not of
+                                    list (dev/profile.json), granted the permissions its mod.json lists that are not of
                                     the unsafe tier, after they type its id back. Never the trust file: an unsafe
                                     permission and a code mod's acceptance stay the game's own questions.
   stop                              Close the running game.
@@ -323,7 +323,8 @@ async function cmdRun(rest) {
   const launch = readJson(path.join(g.folder, "launch.json"));
   const env = { ...process.env, ...(launch?.env && typeof launch.env === "object" ? launch.env : {}) };
   for (const k of Object.keys(env)) if (k.startsWith("HOS_CONTROL")) delete env[k];
-  Object.assign(env, { HOS_CONTROL: sock.path, HOS_SANDBOX: "1", HOS_MODS_LIST: dev.list },
+  Object.assign(env, { HOS_CONTROL: sock.path, HOS_SANDBOX: "1", LONGSHOT_PROFILE: dev.dir,
+    LONGSHOT_DEV_MODS: devMods(g.folder).join(path.delimiter) },
     o["--eval"] ? { HOS_CONTROL_EVAL: "1" } : {});
   const args = ["--user", dev.user, "--mod-dev"];
   fs.mkdirSync(path.join(g.folder, "logs"), { recursive: true });
@@ -676,7 +677,7 @@ async function cmdAllow(rest) {
   }
   let entry = list.mods.find((e) => e && e.id === id);
   if (!entry) list.mods.push(entry = { id });
-  entry.enabled = true;
+  entry.on = true;
   const had = Array.isArray(entry.granted) ? entry.granted.filter((p) => typeof p === "string" && safePermission(p)) : [];
   entry.granted = [...new Set([...had, ...safe])];
   delete entry.accepted;   // (a code mod's acceptance is the trust file's alone; one here counts for nothing anyway)

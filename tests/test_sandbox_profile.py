@@ -3,15 +3,15 @@ game as the profile needs it and no more: its mods/ read, its saves/ save tree w
 folder itself listed), its settings.ini and profile.json written in place, its trust.json read alone (the broker
 writes it), and nothing else of <p>.
 
-The game sets the profile's mods' switches before the sandbox looks (game/crates/longshot-game/src/profile.rs, at
-game_start_args), and the host chooses the settings file and the save folder from LONGSHOT_PROFILE before it
-(host/options_path.c, host/nn_fs.c, by host/longshot_profile.h), so the sandbox finds the profile through what it
-already reads. This checks both halves:
+The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
+(game/crates/api/src/loader), and so does the sandbox (host/sandbox_linux.c, host/sandbox_windows.c: profile_part, by
+host/longshot_profile.h), with each development mod's folder (LONGSHOT_DEV_MODS) read; the host chooses the settings file
+and the save folder from LONGSHOT_PROFILE before it (host/options_path.c, host/nn_fs.c). This checks both halves:
 
-- the sources: profile-mods' constants name HOS_MODS_LIST and HOS_MODS, which the sandbox (host/sandbox_linux.c,
-  host/sandbox_windows.c) reads; the settings file's and the save folder's choices take the profile's settings.ini and
-  saves/ from longshot_profile.h, and both come before the sandbox, which grants what they chose (hos_options_file,
-  hos_save_dir_chosen); the profile's trust file is the one the sandbox puts beside the list;
+- the sources: the profile's names (launcher-profile's, profile-mods', the loader's trust file) are the ones the sandbox
+  grants; both sandboxes take the list, the trust file and mods/ from the profile and read the development mods; the
+  settings file's and the save folder's choices take the profile's settings.ini and saves/ from longshot_profile.h, and
+  both come before the sandbox, which grants what they chose (hos_options_file, hos_save_dir_chosen);
 - the plans: Linux's sbx_rules_build (host/sandbox_plan.h) and Windows' sbxw_plan (host/sandbox_win_plan.h), compiled here
   with the host's gcc over a made-up profile, grant exactly the above under <p>.
 
@@ -108,37 +108,31 @@ def run_c(cc, source, tmp, name):
 def test_sources():
     lib = (ROOT / "game/crates/profile-mods/src/lib.rs").read_text(encoding="utf-8")
     consts = dict(re.findall(r'pub const (\w+): &str = "([^"]*)";', lib))
-    check(consts.get("MODS_LIST_SWITCH") == "HOS_MODS_LIST" and consts.get("MODS_SWITCH") == "HOS_MODS",
-          "profile-mods' switches are not the two the sandbox reads: %s" % consts)
     base = (ROOT / "builder/crates/launcher-profile/src/lib.rs").read_text(encoding="utf-8")
     consts.update(re.findall(r'pub const (\w+): &str = "([^"]*)";', base))
-    check(consts.get("FILE") == "profile.json" and consts.get("TRUST") == "trust.json"
+    check(consts.get("FILE") == "profile.json" and consts.get("TRUST") == "trust.json" and consts.get("MODS") == "mods"
           and consts.get("SETTINGS") == "settings.ini" and consts.get("SAVES") == "saves",
-          "the profile's list, trust file, settings and saves: %s" % consts)
-    rule = (ROOT / "game/crates/api/src/loader/trust.rs").read_text(encoding="utf-8")
-    check('pub const PROFILE_LIST: &str = "profile.json";' in rule
-          and 'pub const PROFILE_TRUST: &str = "trust.json";' in rule,
-          "the game's trust rule no longer gives profile.json trust.json")
+          "the profile's list, trust file, mods, settings and saves: %s" % consts)
+    check('pub const FILE: &str = "trust.json";' in (ROOT / "game/crates/api/src/loader/trust.rs").read_text(encoding="utf-8"),
+          "the game's trust file is no longer the profile's trust.json")
     for f in ("host/sandbox_linux.c", "host/sandbox_windows.c"):
         text = (ROOT / f).read_text(encoding="utf-8")
-        check('env("HOS_MODS_LIST")' in text and 'env("HOS_MODS")' in text, f + " no longer reads HOS_MODS_LIST and HOS_MODS")
-        check("-trust.json" in text, f + " no longer puts the trust file beside the list, named after it")
-        check('"profile.json")) stem = 0, trust = "trust.json";' in text,
-              f + " no longer gives profile.json trust.json")
+        for part in ("profile.json", "trust.json", "mods"):
+            check('profile_part("%s")' % part in text, "%s no longer takes the profile's %s" % (f, part))
+        check("env(LONGSHOT_DEV_MODS)" in text, f + " no longer reads the development mods' folders")
+        check("HOS_MODS" not in text and "-trust.json" not in text, f + " reads a list or trust file of before profiles")
         check("hos_options_file()" in text and "hos_save_dir_chosen()" in text,
               f + " no longer grants the settings file and the save folder the host chose")
     check("longshot_profile_settings(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/options_path.c").read_text(encoding="utf-8"),
           "host/options_path.c no longer takes the profile's settings.ini")
     check("longshot_profile_saves(getenv(LONGSHOT_PROFILE)" in (ROOT / "host/nn_fs.c").read_text(encoding="utf-8"),
           "host/nn_fs.c no longer takes the profile's saves/")
-    start = (ROOT / "game/crates/longshot-game/src/mod_tests.rs").read_text(encoding="utf-8")
-    check("crate::profile::expand()" in start, "game_start_args no longer sets the profile's mods' switches")
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     for body in (main[main.rindex("int main(int argc, char **argv) {"):], main[main.index("static int game_main("):]):
         sandbox = body.index("hos_sandbox_start(argc, argv)")
         check(body.index("game_start_args(argc, argv)") < sandbox and
               body.index("game_start_args(argc, argv)") < body.index("hos_options_choose()"),
-              "game_start_args (the profile's switches) no longer comes before the settings file and the sandbox")
+              "game_start_args (the test mode's switches) no longer comes before the settings file and the sandbox")
         check(body.index("hos_options_choose()") < sandbox and body.index("hos_save_dir_choose()") < sandbox,
               "the settings file and the save folder are no longer chosen before the sandbox grants them")
 
@@ -187,8 +181,8 @@ def main():
     test_sources()
     with tempfile.TemporaryDirectory() as tmp:
         n = test_linux(args.cc, Path(tmp)) + test_windows(args.cc, Path(tmp))
-    print("PASS: a launcher profile's folder: %d grants on Linux and Windows, exactly the profile's; the switches the "
-          "game sets are the ones the sandbox reads" % n)
+    print("PASS: a launcher profile's folder: %d grants on Linux and Windows, exactly the profile's; the parts the "
+          "loader reads are the ones the sandbox grants" % n)
 
 
 if __name__ == "__main__":

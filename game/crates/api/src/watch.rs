@@ -1,6 +1,8 @@
-//! Hot reload's watch (`host/modapi/watch.c`): the mods folder and `mods.json` watched while the game runs, every
-//! player's, and what changed handed to the main thread once it has been quiet (game/DESIGN.md, Still to port 4;
-//! `assets/modding/docs/dev.md`).
+//! Hot reload's watch (`host/modapi/watch.c`): the profile's `mods/` (its manual mods), its `profile.json` and the
+//! development mods' folders (`LONGSHOT_DEV_MODS`) watched while the game runs, every player's, and what changed
+//! handed to the main thread once it has been quiet (game/DESIGN.md, Still to port 4; `assets/modding/docs/dev.md`).
+//! The source mods, the mod store's in the builder's cache, are never changed in place: an install or an update is
+//! written into `profile.json`, which is watched.
 //!
 //! `HOS_MODS_WATCH` is an A/B switch: `0` watches nothing (the inspector's Reload and Shift+F8 still reload), `poll`
 //! walks every [`POLL_MS`] instead of asking the system, anything else asks the system for its change notices
@@ -16,12 +18,14 @@
 //! - in the `romfs/` or `patches/` of a folder whose files the start serves ([`Watch::content`]), or anywhere in one
 //!   with a content module (but what a start makes): its file layers to be rebuilt;
 //! - anything else (a folder made, moved or deleted, a package, a mod's `mod.json`, `exefs/`, `native/`,
-//!   `sites.toml`, `cheats/`): the mods folder to be looked at again;
-//! - `mods.json`: to be read again.
+//!   `sites.toml`, `cheats/`): the mods to be looked at again (their code against the build's: a change there offers
+//!   Restart to apply);
+//! - `profile.json`: the list to be read again.
 //!
-//! Lost notices are a look at everything once. Where notices cannot be had the thread walks what it would have been
-//! told of every [`POLL_MS`] (the folders' hashes, the mods folder's shape, the list's size and time), and a change
-//! counts once two walks agree.
+//! The development mods' folders are outside `mods/`: they are walked every [`POLL_MS`] (their scripts' and served
+//! files' hashes as above, and each one's shape, whose change is a look at the mods again). Lost notices are a look at
+//! everything once. Where notices cannot be had the thread walks what it would have been told of every [`POLL_MS`]
+//! (the folders' hashes, the mods folder's shape, the list's size and time), and a change counts once two walks agree.
 //!
 //! The main thread takes what is due at the acquire phase ([`Watch::frame`]); a co-op room that holds the mods
 //! ([`Watch::hold`]) keeps it waiting. [`Watch::request`] (the inspector's Reload, the control bridge's `mod_reload`)
@@ -115,9 +119,10 @@ impl Reason {
 pub struct Due {
     /// Script mods to reload, by id, each once.
     pub reloads: Vec<(String, Reason)>,
-    /// `mods.json` to be read again.
+    /// The profile's `profile.json` to be read again.
     pub list: bool,
-    /// The mods folder to be looked at again (a mod added, removed or changed in what a start makes).
+    /// The mods to be looked at again (a mod added, removed or changed in what a start makes, in `mods/` or a
+    /// development mod's folder).
     pub rescan: bool,
     /// Folders whose served files changed: their file layers to be rebuilt.
     pub content: Vec<PathBuf>,
@@ -164,6 +169,8 @@ pub trait Walk: Send + Sync {
     /// The mods folder's shape: each mod's start parts (`mod.json`, `exefs/`, `native/`, `sites.toml`, `cheats/`) and
     /// every other file's name, size and time, down to the depth the loader finds mods at.
     fn shape(&self, root: &Path) -> u64;
+    /// One development mod's folder's shape: as [`Walk::shape`]'s for a mod in the mods folder.
+    fn mod_shape(&self, dir: &Path) -> u64;
 }
 
 /// The host's walk (`host_sys::watch`), the shape over the file system.
@@ -235,6 +242,13 @@ impl Walk for HostWalk {
     fn shape(&self, root: &Path) -> u64 {
         let mut h = 0;
         self.shape_walk(root, "", 0, &mut h);
+        h
+    }
+
+    fn mod_shape(&self, dir: &Path) -> u64 {
+        let mut h = 0;
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.shape_walk(dir, &name, 1, &mut h);
         h
     }
 }
@@ -325,6 +339,8 @@ struct Walked {
     looks: Vec<(String, Option<u64>, Option<u64>)>,
     shape: Option<u64>,
     list: Option<u64>,
+    /// Each development mod's folder's shape, in [`Table::dev`]'s order (walked with the others, else empty).
+    dev: Vec<u64>,
 }
 
 /// What a settle walks, worked out under the lock.
@@ -332,9 +348,11 @@ struct Plan {
     looks: Vec<Look>,
     walk_root: bool,
     walk_list: bool,
+    walk_dev: bool,
     next: Option<i64>,
     mods_root: String,
     list_path: String,
+    dev: Vec<String>,
 }
 
 impl Plan {
@@ -355,6 +373,7 @@ impl Plan {
             list: self
                 .walk_list
                 .then(|| if self.list_path.is_empty() { 0 } else { w.file_sig(Path::new(&self.list_path)) }),
+            dev: if self.walk_dev { self.dev.iter().map(|d| w.mod_shape(Path::new(d))).collect() } else { Vec::new() },
         }
     }
 }
@@ -365,6 +384,9 @@ struct Table {
     folders: Vec<Folder>,
     mods_root: String,
     list_path: String,
+    /// The development mods' folders, `/` between.
+    dev: Vec<String>,
+    dev_sigs: Vec<Option<u64>>,
     started: bool,
     root_at: Option<i64>,
     list_at: Option<i64>,
@@ -544,7 +566,16 @@ impl Table {
                 looks.push(Look { root: f.root.clone(), top: f.entry_top.clone(), script, content: polled });
             }
         }
-        Plan { looks, walk_root, walk_list, next, mods_root: self.mods_root.clone(), list_path: self.list_path.clone() }
+        Plan {
+            looks,
+            walk_root,
+            walk_list,
+            walk_dev: walk_all && !self.dev.is_empty(),
+            next,
+            mods_root: self.mods_root.clone(),
+            list_path: self.list_path.clone(),
+            dev: self.dev.clone(),
+        }
     }
 
     /// What the walks found applied: a script folder whose hash changed is due (where it was walked, once two walks
@@ -602,6 +633,14 @@ impl Table {
                 self.list_due = true;
             }
             self.list_sig = Some(h);
+        }
+        if walked.dev.len() == self.dev_sigs.len() {
+            for (sig, &h) in self.dev_sigs.iter_mut().zip(&walked.dev) {
+                if sig.is_some_and(|s| s != h) {
+                    self.root_due = true;
+                }
+                *sig = Some(h);
+            }
         }
         if self.root_at.is_some_and(|at| now - at >= QUIET_NS) {
             self.root_at = None;
@@ -726,10 +765,11 @@ impl Watch {
         self.lock().started
     }
 
-    /// The watching started: the mods folder `root` and the list `list` watched by the system's notices (walked where
-    /// there are none), and the thread `lsmod-watch` made. `false` (said in the log) with the watch off, started
-    /// already, or when the notices or the thread cannot be had: what changes then waits for the next start.
-    pub fn start(self: &Arc<Self>, root: &Path, list: Option<&Path>) -> bool {
+    /// The watching started: the profile's `mods/` `root` and its `profile.json` `list` watched by the system's
+    /// notices (walked where there are none), the development mods' folders `dev` walked, and the thread
+    /// `lsmod-watch` made. `false` (said in the log) with the watch off, started already, or when the notices or the
+    /// thread cannot be had: what changes then waits for the next start.
+    pub fn start(self: &Arc<Self>, root: &Path, list: Option<&Path>, dev: &[PathBuf]) -> bool {
         if !self.mode.on() || self.started() {
             return false;
         }
@@ -750,6 +790,8 @@ impl Watch {
             let mut t = self.lock();
             t.mods_root.clone_from(&mods_root);
             t.list_path.clone_from(&list_path);
+            t.dev = dev.iter().map(|d| slashes(&d.to_string_lossy())).collect();
+            t.dev_sigs = vec![None; t.dev.len()];
             t.started = true;
             let mut folders = std::mem::take(&mut t.folders);
             for f in &mut folders {
@@ -780,8 +822,9 @@ impl Watch {
             return false;
         }
         host_sys::log::info(&format!(
-            "mods: watching {mods_root}{}{list_path} for changes while the game runs ({}{})",
+            "mods: watching {mods_root}{}{list_path}{} for changes while the game runs ({}{})",
             if list_path.is_empty() { "" } else { " and " },
+            if dev.is_empty() { String::new() } else { format!(" and {} development mods' folders", dev.len()) },
             if st.root_notify {
                 "the system's notices"
             } else {
@@ -820,7 +863,10 @@ impl Watch {
     fn needs_walk(&self, host: &ModWatch) -> bool {
         let st = host.stats();
         let t = self.lock();
-        !st.root_notify || (!st.list_notify && !t.list_path.is_empty()) || t.folders.iter().any(|f| f.outside)
+        !st.root_notify
+            || (!st.list_notify && !t.list_path.is_empty())
+            || !t.dev.is_empty()
+            || t.folders.iter().any(|f| f.outside)
     }
 
     /// One settle on the thread: planned under the lock, walked outside it, applied under it.
@@ -848,10 +894,12 @@ impl Watch {
 
     /// The table placed under `root` and `list` as a start would, with no thread (a test's).
     #[cfg(test)]
-    pub(crate) fn start_for_tests(&self, root: &str, list: &str) {
+    pub(crate) fn start_for_tests(&self, root: &str, list: &str, dev: &[&str]) {
         let mut t = self.lock();
         t.mods_root = root.to_owned();
         t.list_path = list.to_owned();
+        t.dev = dev.iter().map(|&d| d.to_owned()).collect();
+        t.dev_sigs = vec![None; dev.len()];
         t.started = true;
         let mut folders = std::mem::take(&mut t.folders);
         for f in &mut folders {
@@ -972,6 +1020,7 @@ mod tests {
         hashes: Mutex<HashMap<String, u64>>,
         shape: Mutex<u64>,
         list: Mutex<u64>,
+        mod_shapes: Mutex<HashMap<String, u64>>,
     }
 
     impl FakeWalk {
@@ -990,6 +1039,9 @@ mod tests {
         fn shape(&self, _root: &Path) -> u64 {
             *self.shape.lock().unwrap()
         }
+        fn mod_shape(&self, dir: &Path) -> u64 {
+            *self.mod_shapes.lock().unwrap().get(&*dir.to_string_lossy()).unwrap_or(&0)
+        }
     }
 
     const MS: i64 = 1_000_000;
@@ -997,7 +1049,7 @@ mod tests {
     fn watch() -> (Arc<Watch>, Arc<FakeWalk>) {
         let walk = Arc::new(FakeWalk::default());
         let w = Watch::with_walk(Mode::Notices, Arc::clone(&walk) as Arc<dyn Walk>);
-        w.start_for_tests("/g/mods", "/u/mods.json");
+        w.start_for_tests("/p/mods", "/p/profile.json", &[]);
         (w, walk)
     }
 
@@ -1008,13 +1060,13 @@ mod tests {
     #[test]
     fn a_change_is_due_once_its_folder_is_quiet_and_its_hash_moved() {
         let (w, walk) = watch();
-        walk.set("/g/mods/a/hud", 1);
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
+        walk.set("/p/mods/a/hud", 1);
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
         // (its first walk: what it started with, not a change)
         assert_eq!(w.settle_for_tests(0), -1);
         assert!(due(&w).is_empty());
         // (an editor's writes: each notice pushes the quiet time on)
-        walk.set("/g/mods/a/hud", 2);
+        walk.set("/p/mods/a/hud", 2);
         w.notice_for_tests(100 * MS, "a/hud/main.js");
         assert_eq!(w.settle_for_tests(200 * MS), 201, "the ms to the quiet time, and one");
         assert!(due(&w).is_empty());
@@ -1029,8 +1081,8 @@ mod tests {
     #[test]
     fn a_notice_whose_files_hash_the_same_reloads_nothing() {
         let (w, walk) = watch();
-        walk.set("/g/mods/a/hud", 7);
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("dist/main.js"));
+        walk.set("/p/mods/a/hud", 7);
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("dist/main.js"));
         w.settle_for_tests(0);
         // (src/ with the entry in dist/: the host's walk leaves it out, so the hash holds)
         w.notice_for_tests(10 * MS, "a/hud/src/main.ts");
@@ -1041,12 +1093,12 @@ mod tests {
     #[test]
     fn what_changed_is_placed_by_its_path() {
         let (w, walk) = watch();
-        walk.set("/g/mods/a/hud", 1);
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
-        w.content(Path::new("/g/mods/grass"), false);
+        walk.set("/p/mods/a/hud", 1);
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
+        w.content(Path::new("/p/mods/grass"), false);
         w.settle_for_tests(0);
         // (a manifest: what a start makes, the mods folder looked at again, no reload)
-        walk.set("/g/mods/a/hud", 2);
+        walk.set("/p/mods/a/hud", 2);
         w.notice_for_tests(MS, "a/hud/mod.json");
         w.settle_for_tests(400 * MS);
         let d = due(&w);
@@ -1056,7 +1108,7 @@ mod tests {
         w.notice_for_tests(500 * MS, "grass/readme.txt");
         w.settle_for_tests(900 * MS);
         let d = due(&w);
-        assert_eq!(d.content, [PathBuf::from("/g/mods/grass")]);
+        assert_eq!(d.content, [PathBuf::from("/p/mods/grass")]);
         assert!(!d.rescan && !d.list);
         // (a folder made beside the mods: the mods folder looked at again; the list read again)
         w.notice_for_tests(1000 * MS, "new-mod");
@@ -1069,10 +1121,10 @@ mod tests {
     #[test]
     fn lost_notices_look_at_everything_once() {
         let (w, walk) = watch();
-        walk.set("/g/mods/a/hud", 1);
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
+        walk.set("/p/mods/a/hud", 1);
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
         w.settle_for_tests(0);
-        walk.set("/g/mods/a/hud", 2);
+        walk.set("/p/mods/a/hud", 2);
         w.lock().notice(10 * MS, &Notice::Overflow);
         w.settle_for_tests(400 * MS);
         let d = due(&w);
@@ -1084,11 +1136,11 @@ mod tests {
     fn a_walked_folder_counts_a_change_once_two_walks_agree() {
         let walk = Arc::new(FakeWalk::default());
         let w = Watch::with_walk(Mode::Poll, Arc::clone(&walk) as Arc<dyn Walk>);
-        w.start_for_tests("/g/mods", "/u/mods.json");
-        walk.set("/g/mods/a/hud", 1);
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
+        w.start_for_tests("/p/mods", "/p/profile.json", &[]);
+        walk.set("/p/mods/a/hud", 1);
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
         w.settle_at(0, true, false, false);
-        walk.set("/g/mods/a/hud", 2);
+        walk.set("/p/mods/a/hud", 2);
         w.settle_at(2000 * MS, true, false, false);
         assert!(due(&w).is_empty(), "a build may still be writing");
         w.settle_at(4000 * MS, true, false, false);
@@ -1105,8 +1157,8 @@ mod tests {
     fn a_request_names_a_watched_folder_mod_and_waits_once() {
         let (w, _) = watch();
         assert_eq!(w.request("a/hud"), Err(RequestError::NotWatched("a/hud".into())));
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
-        w.script("b/map", Some(Path::new("/g/mods/b/map")), Some("main.js"));
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
+        w.script("b/map", Some(Path::new("/p/mods/b/map")), Some("main.js"));
         assert_eq!(w.request("a/hud"), Ok(()));
         assert_eq!(w.request("a/hud"), Ok(()), "asked again: the same reload");
         w.all();
@@ -1121,7 +1173,7 @@ mod tests {
     fn requests_past_the_limit_are_refused() {
         let (w, _) = watch();
         for i in 0..=ASKED {
-            w.script(&format!("m/m{i}"), Some(Path::new(&format!("/g/mods/m/m{i}"))), Some("main.js"));
+            w.script(&format!("m/m{i}"), Some(Path::new(&format!("/p/mods/m/m{i}"))), Some("main.js"));
         }
         for i in 0..ASKED {
             assert_eq!(w.request(&format!("m/m{i}")), Ok(()));
@@ -1132,7 +1184,7 @@ mod tests {
     #[test]
     fn a_hold_keeps_what_is_due_waiting() {
         let (w, _) = watch();
-        w.script("a/hud", Some(Path::new("/g/mods/a/hud")), Some("main.js"));
+        w.script("a/hud", Some(Path::new("/p/mods/a/hud")), Some("main.js"));
         w.request("a/hud").unwrap();
         w.hold(true);
         assert!(due(&w).is_empty());
@@ -1143,15 +1195,61 @@ mod tests {
     #[test]
     fn a_mod_in_a_mods_folder_is_its_own() {
         let (w, walk) = watch();
-        walk.set("/g/mods/pack", 1);
-        walk.set("/g/mods/pack/inner", 1);
-        w.script("p/outer", Some(Path::new("/g/mods/pack")), Some("main.js"));
-        w.script("p/inner", Some(Path::new("/g/mods/pack/inner")), Some("main.js"));
+        walk.set("/p/mods/pack", 1);
+        walk.set("/p/mods/pack/inner", 1);
+        w.script("p/outer", Some(Path::new("/p/mods/pack")), Some("main.js"));
+        w.script("p/inner", Some(Path::new("/p/mods/pack/inner")), Some("main.js"));
         w.settle_for_tests(0);
-        walk.set("/g/mods/pack/inner", 2);
+        walk.set("/p/mods/pack/inner", 2);
         w.notice_for_tests(MS, "pack/inner/main.js");
         w.settle_for_tests(400 * MS);
         assert_eq!(due(&w).reloads, [("p/inner".to_owned(), Reason::Files)]);
+    }
+
+    /// The profile's layout: a manual mod's script edit reloads it, a served file rebuilds its layers, its code
+    /// (`exefs/`, `sites.toml`) is a look at the mods again (whose code check offers Restart to apply), `profile.json`
+    /// is read again, and a development mod's folder is walked: its script reloads, its code is a look again.
+    #[test]
+    fn the_profiles_mods_and_the_development_mods_are_watched() {
+        let walk = Arc::new(FakeWalk::default());
+        let w = Watch::with_walk(Mode::Notices, Arc::clone(&walk) as Arc<dyn Walk>);
+        w.start_for_tests("/p/mods", "/p/profile.json", &["/dev/hud"]);
+        walk.set("/p/mods/grass", 1);
+        walk.set("/dev/hud", 1);
+        w.script("a/grass", Some(Path::new("/p/mods/grass")), Some("main.js"));
+        w.content(Path::new("/p/mods/grass"), false);
+        w.script("a/hud", Some(Path::new("/dev/hud")), Some("main.js"));
+        w.settle_at(0, true, true, true);
+        assert!(due(&w).is_empty(), "the first walks: what it started with");
+        // (a manual mod's script)
+        walk.set("/p/mods/grass", 2);
+        w.notice_for_tests(MS, "grass/main.js");
+        w.settle_at(400 * MS, false, true, true);
+        assert_eq!(due(&w).reloads, [("a/grass".to_owned(), Reason::Files)]);
+        // (its served files)
+        w.notice_for_tests(500 * MS, "grass/romfs/Model/x.bfres");
+        w.settle_at(900 * MS, false, true, true);
+        assert_eq!(due(&w).content, [PathBuf::from("/p/mods/grass")]);
+        // (its code)
+        for code in ["grass/exefs/main.ips", "grass/sites.toml"] {
+            w.notice_for_tests(1000 * MS, code);
+            w.settle_at(1400 * MS, false, true, true);
+            let d = due(&w);
+            assert!(d.rescan && d.reloads.is_empty(), "{code}: {d:?}");
+        }
+        // (the profile's list)
+        w.lock().notice(1500 * MS, &Notice::List);
+        w.settle_at(1900 * MS, false, true, true);
+        assert!(due(&w).list);
+        // (a development mod: its script walked, two walks alike)
+        walk.set("/dev/hud", 2);
+        w.settle_at(2000 * MS, true, true, true);
+        w.settle_at(4000 * MS, true, true, true);
+        assert_eq!(due(&w).reloads, [("a/hud".to_owned(), Reason::Files)]);
+        // (its code: its shape)
+        walk.mod_shapes.lock().unwrap().insert("/dev/hud".into(), 5);
+        w.settle_at(6000 * MS, true, true, true);
+        assert!(due(&w).rescan, "the development mod's code changed");
     }
 
     #[test]

@@ -22,7 +22,7 @@ progress and its game.
 
 run: one game, the scenario below, from a save in the repository (assets/saves; kokiri-start by default) in a test profile of
 its own (scripts/longshot_bridge.py start_session: a profile and --user in the run folder, so the player's saves and options
-are never read or written), with no mods (HOS_MODS names an empty folder of the run's) and none of the caller's own HOS_, RX_, A64_ or OOT_
+are never read or written), with no mods (the profile's mods/ is empty) and none of the caller's own HOS_, RX_, A64_ or OOT_
 switches. It refuses to start a game outside a --mode shared job of the queue, on Windows, and with a run or game folder on a
 RAM file system. It writes <out>/<name>/: result.json (each checkpoint, the save files as they were when the game had stopped
 writing them, the process's threads and children for gate 5), saves/ (a copy of those files, made before the game was told
@@ -166,8 +166,9 @@ MAX_NOISY_SAVE_BYTES = 64     # (a save file's bytes that differed between two r
 # ---- gate 5: nothing started (docs/dev/reference/parity-gates.md#gate-5-nothing-started) ----
 
 # With no mods the game loads none and makes nothing for them. What a run shows of it:
-#   - the log says the mods loader looked and found none: Loader::scan's "mods: none in <HOS_MODS>" (game/crates/api's
-#     loader; the run's HOS_MODS is an empty folder of its own) is REQUIRED, and its lines for mods found are MODS_LOADED;
+#   - the log says the mods loader looked and found none: Loader::scan's "mods: none in <the profile's mods/>"
+#     (game/crates/api's loader; the run's profile is its own, with no mods) is REQUIRED, and its lines for mods found are
+#     MODS_LOADED;
 #   - no log line begins with one of RESERVED_LOG's names: "modcache: ", and names nothing in the game uses yet, held for
 #     parts to come, whose pull requests say when they start in these words;
 #   - the mods' folder is modcache in the game folder (CACHE_NAMES: the loader's list note and packages, with mods only):
@@ -181,7 +182,7 @@ CACHE_NAMES = ("modcache",)
 RESERVED_THREADS = ("lsmod",)
 RESERVED_PROCESSES = ("lsmod",)
 # (the sandbox's broker: every confined run starts it before it confines itself, mods or none, for crash reports,
-# links and folders opened as well as mods' network; listed, never a fail. Its mods' lines, "broker: mods-trust: ",
+# links and folders opened as well as mods' network; listed, never a fail. Its mods' lines, "broker: trust: ",
 # stay RESERVED_LOG's)
 SANDBOX_PROCESSES = ("longshot-broker",)
 CACHE_WALK_SKIP = ("romfs", "exefs")   # (the game's own files: large, read-only, never a cache)
@@ -628,9 +629,6 @@ def run(args):
         print("parity_gates: %s is not empty: give another --name or --out" % run_dir, file=sys.stderr)
         return 2
     os.makedirs(run_dir, exist_ok=True)
-    no_mods = os.path.join(run_dir, "no-mods")
-    os.makedirs(no_mods, exist_ok=True)
-    env["HOS_MODS"] = no_mods
     options = os.path.join(run_dir, "longshot_options.ini")
     with open(options, "w", encoding="utf-8", newline="\n") as f:
         f.write(BASE_OPTIONS)
@@ -1271,7 +1269,7 @@ def plan(_args):
                                              cap["facing"], tol["camera"], cap["camera"]))
     print("  then the save folder once it has settled, copied and hashed (gate 4), the game's threads and children "
           "(gate 5), quit")
-    print("environment: %s, HOS_MODS=<an empty folder of the run's>; the caller's other %s variables dropped" % (
+    print("environment: %s, a profile of the run's own with no mods; the caller's other %s variables dropped" % (
         " ".join("%s=%s" % kv for kv in sorted(BASE_ENV.items())), "/".join(SWITCH_PREFIXES)))
     print("gate 5 log: required %s; forbidden %s and %s" % (
         ", ".join(p.pattern for _, p in REQUIRED_LOG), MODS_LOADED.pattern, RESERVED_LOG.pattern))

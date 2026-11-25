@@ -140,7 +140,7 @@ A mod you never publish can use any owner, by convention `local/`.
 | `system/mod-inspector` | refused: reserved (Longshot's own [system mods](system-mods.md)) |
 
 **Where the folder goes.** A mod from the portal is installed by the launcher into `mods/<owner>/<name>/`, its id's
-own path, and named `owner/name` in `mods.json`. A folder with `mod.json` inside another folder of the `mods` folder
+own path, and named `owner/name` in the profile's list (`profile.json`). A folder with `mod.json` inside another folder of the `mods` folder
 must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
 it ends so); one that does not is refused, with the reason in the log and its Mods tab row (`its folder mods/... is
 not where its id ... goes`), and nothing of it is served. A folder directly in `mods/` (`mods/heart-tracker/`) may hold
@@ -196,7 +196,7 @@ a version on `!`; a prefix on `longshot`; `==` or any other operator; an operato
 parts.
 
 **Load order** is dependencies first; mods that do not depend on each other keep **the order of your mod list**
-(`mods.json`, the list the launcher and the game's Mods tab show). A mod lower in that list wins a file two mods both
+(the profile's `profile.json`, the list the launcher and the game's Mods tab show). A mod lower in that list wins a file two mods both
 replace.
 
 ## Permissions
@@ -265,7 +265,7 @@ The JSON rules are strict, so that every reader of your file sees the same thing
 Before the game starts (and in the launcher, before it downloads anything), the resolver takes:
 
 - **the installed mods**: every manifest found in the `mods` folder, possibly several versions of one mod;
-- **the mod list**, `mods.json`: which mods are on, in which order, and optionally a pinned version for each;
+- **the mod list**, the profile's `profile.json`: which mods are on, in which order, and optionally a pinned version for each;
 - **this Longshot**: its release, its API version, the game's build id and the API features it has.
 
 It answers with the mods that load, in load order, and every enabled mod that does not, with a

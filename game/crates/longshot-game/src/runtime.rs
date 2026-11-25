@@ -234,24 +234,23 @@ fn confined() -> bool {
 }
 
 /// What the loader is given, at `game_init` (on the host's main thread, before the services are made): the folders,
-/// the list's place (`HOS_MODS_LIST`, a launcher profile's, else the game folder's), this Longshot's release and API, the game's build and
-/// features, the system mods, the switches.
+/// the profile (`LONGSHOT_PROFILE`: its list, manual mods and trust file) and the development mods
+/// (`LONGSHOT_DEV_MODS`), this Longshot's release and API, the game's build and features, the system mods, the
+/// switches.
 #[must_use]
 pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     let release = host_sys::info::version();
     let build = host_sys::info::build_id().to_ascii_lowercase();
     let groups = hosts.audio.as_ref().is_some_and(|a| a.groups_known());
-    let mods_dir = paths::dir(Dir::Mods).unwrap_or_else(|| game_dir.join("mods"));
-    let named = paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty());
     let no_mods = switch_on("HOS_NO_MODS");
-    let list_path = api::loader::list_path(game_dir, named.as_deref());
     LoaderConfig {
         disk: Arc::new(api::disk::OsDisk),
         packages: Arc::new(crate::packages::ArchivePackages),
         options: crate::options::options(),
         game_dir: game_dir.to_path_buf(),
-        mods_dir,
-        list_path,
+        profile: profile_dir(),
+        dev_mods: api::loader::dev_mods(paths::switch(api::loader::DEV_MODS_SWITCH).as_deref()),
+        store: Arc::new(api::loader::source::NoStore),
         cache_dir: game_dir.join("modcache"),
         longshot: release_of(&release),
         api: api_of(api::bindings::API_VERSION),
@@ -261,11 +260,17 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
         // (the switch, or the Mods tab's Safe start asked for this start: taken, so the next start has its mods)
         safe_start: crate::safe_start::take(no_mods) || no_mods,
-        own_list: named.is_some(),
         switch: paths::switch,
         confined,
         held_why: crate::host::held_why,
+        sandboxed: crate::host::confined,
+        trust_request: None,
     }
+}
+
+/// The profile the run plays (`LONGSHOT_PROFILE`, as the builder gave it), `None` without one.
+fn profile_dir() -> Option<PathBuf> {
+    paths::switch(profile_mods::SWITCH).filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
 /// The mods' per-save stores' root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
@@ -284,7 +289,7 @@ fn services_config() -> ServicesConfig {
         disk: Arc::new(api::disk::OsDisk),
         storage_root: user.join("modstore"),
         save_storage_root: save_storage_root(),
-        mods_list: paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty()),
+        mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
         options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
         setting_switch: Box::new(move |id, setting| {

@@ -1,26 +1,25 @@
-//! `mods.json`, the one list of which mods are on and in which order: its text read and written, no files (the
-//! loader has those; the game's build reads the same file by the same rules).
+//! A profile's list of mods, `"mods"` of its `profile.json` (docs/dev/reference/profiles.md): which mods are on and in
+//! which order; its text read and written, no files (the loader has those; the game's build reads the same file by the
+//! same rules).
 //!
 //! ```json
-//! { "mods":   [ { "id": "owner/name", "enabled": true }, ... ],
-//!   "cheats": { "<a cheat's key>": true, ... } }
+//! { "v": 1, "name": "...",
+//!   "mods": [ { "id": "owner/name", "path": "mods/<name>", "on": true },
+//!             { "id": "owner/other", "version": "1.2.0", "hash": "sha256:...", "on": false }, ... ] }
 //! ```
 //!
-//! The array's order is the list's order: a mod lower in it wins a file two mods have. The launcher writes this file
-//! too, so what this code does not know is kept exactly as it is written, in its place: other keys beside `"mods"` and
-//! `"cheats"`, other keys in a mod's object (`"version"`, `"granted"`), entries of mods that are not there, a cheat
-//! whose value is not `true` or `false`.
+//! The array's order is the list's order: a mod lower in it wins a file two mods have. The launcher and the builder
+//! write this file too, so what this code does not know is kept exactly as it is written, in its place: the profile's
+//! other keys (its name, its game, its start slot), other keys in a mod's object (`"path"`, `"version"`, `"hash"`,
+//! `"granted"`), entries of mods that are not there. Which kind an entry is (a manual mod in the profile's `mods/`, a
+//! source mod in the mod store) is [`super::source`]'s.
 //!
-//! A launcher profile's `profile.json` is the same list with each mod's switch under `"on"` ([`SwitchKey`]; the
-//! profile's other keys, its name, its game, are kept as above): docs/dev/reference/profiles.md.
-//!
-//! `"cheats"` is read only to be kept: the cheats' switches are the cheats mod's own storage now, which takes an older
-//! list's switches once (`api::services::native`'s `legacy_cheats`). A profile never gets one.
+//! `"cheats"` is read only to be kept (an older list's; the cheats' switches are the cheats mod's own storage).
 //!
 //! Read strictly: the text is one JSON object (RFC 8259) in UTF-8, a byte order mark before it allowed; `"mods"` an
-//! array of objects, each with one `"id"` that is a string and at most one `"enabled"` that is `true` or `false`
-//! (none: on); `"cheats"` an object; `"mods"` and `"cheats"` at most once. Anything else is not a list, and nothing of
-//! it is used. An id twice: its first entry is the mod's. A cheat's key twice: the later one counts, and both are kept.
+//! array of objects, each with one `"id"` that is a string and at most one `"on"` that is `true` or `false` (none: on);
+//! `"cheats"` an object; `"mods"` and `"cheats"` at most once. Anything else is not a list, and nothing of it is used.
+//! An id twice: its first entry is the mod's. A cheat's key twice: the later one counts, and both are kept.
 
 use crate::json::{self, Kind, Node, Rules};
 
@@ -46,33 +45,6 @@ impl ListError {
             ListError::Json(_) => 1,
             ListError::Shape(_) => 2,
         }
-    }
-}
-
-/// The key of a mod's switch in its entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SwitchKey {
-    /// `"enabled"`: `mods.json`.
-    #[default]
-    Enabled,
-    /// `"on"`: a launcher profile's `profile.json`.
-    On,
-}
-
-impl SwitchKey {
-    /// The key's name.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            SwitchKey::Enabled => "enabled",
-            SwitchKey::On => "on",
-        }
-    }
-
-    /// The list file's key: `"on"` for a file named `profile.json` (a launcher profile's), else `"enabled"`.
-    #[must_use]
-    pub fn of_path(path: &std::path::Path) -> SwitchKey {
-        if path.file_name().is_some_and(|n| n == profile_mods::FILE) { SwitchKey::On } else { SwitchKey::Enabled }
     }
 }
 
@@ -154,38 +126,19 @@ pub struct ModsList {
     /// The other top-level keys, in order.
     pub extra: Vec<Extra>,
     /// How many of [`ModsList::extra`] come before `"mods"` (`"cheats"` follows it): `None` when the file has no
-    /// `"mods"` (written first in `mods.json`, last in a profile's file).
+    /// `"mods"` (written after the profile's other keys).
     pub mods_at: Option<usize>,
-    /// The key of a mod's switch.
-    pub switch_key: SwitchKey,
 }
 
 impl ModsList {
-    /// An empty list whose mods' switches are under `switch_key`.
-    #[must_use]
-    pub fn empty(switch_key: SwitchKey) -> ModsList {
-        ModsList { switch_key, ..ModsList::default() }
-    }
-
-    /// The list of a `mods.json`'s text, or why it is not one.
+    /// The list of a profile's `profile.json` (or a trust file's) text, or why it is not one.
     pub fn parse(text: &[u8]) -> Result<ModsList, ListError> {
-        ModsList::parse_as(text, SwitchKey::Enabled)
-    }
-
-    /// The list of a file's text whose mods' switches are under `switch_key`, or why it is not one.
-    pub fn parse_as(text: &[u8], switch_key: SwitchKey) -> Result<ModsList, ListError> {
         let root = json::parse_bytes(text, Rules::LIST)?;
         // (the tree's spans are into the bytes; every value's text is UTF-8, as the scan checked)
         let raw = |n: &Node| String::from_utf8_lossy(&text[n.start..n.end]).into_owned();
         let Kind::Object(top) = &root.kind else { return Err(ListError::Shape("it is not a JSON object")) };
-        let mut list = ModsList::empty(switch_key);
+        let mut list = ModsList::default();
         let (mut had_mods, mut had_cheats) = (false, false);
-        let (twice, not_bool) = match switch_key {
-            SwitchKey::Enabled => {
-                ("an entry of \"mods\" has \"enabled\" twice", "a mod's \"enabled\" is not true or false")
-            }
-            SwitchKey::On => ("an entry of \"mods\" has \"on\" twice", "a mod's \"on\" is not true or false"),
-        };
         for (key, v) in top {
             match key.as_str() {
                 "mods" => {
@@ -215,12 +168,14 @@ impl ModsList {
                                     };
                                     m.id.clone_from(s);
                                 }
-                                k if k == switch_key.name() => {
+                                "on" => {
                                     switches += 1;
                                     if switches > 1 {
-                                        return Err(ListError::Shape(twice));
+                                        return Err(ListError::Shape("an entry of \"mods\" has \"on\" twice"));
                                     }
-                                    let Kind::Bool(on) = f.kind else { return Err(ListError::Shape(not_bool)) };
+                                    let Kind::Bool(on) = f.kind else {
+                                        return Err(ListError::Shape("a mod's \"on\" is not true or false"));
+                                    };
                                     m.enabled = on;
                                 }
                                 _ => m.extra.push(Extra { key: k.clone(), raw: raw(f) }),
@@ -293,8 +248,7 @@ impl ModsList {
         self.write_with(true)
     }
 
-    /// The list as the trust file's text (`mods-trust.json`): the same, without an entry's `"enabled"` or the
-    /// `"cheats"`.
+    /// The list as the trust file's text (`trust.json`): the same, without an entry's `"on"` or the `"cheats"`.
     #[must_use]
     pub fn write_trust(&self) -> String {
         self.write_with(false)
@@ -308,9 +262,7 @@ impl ModsList {
             mods.push_str("    { \"id\": ");
             json::push_string(&mut mods, &m.id);
             if switches {
-                mods.push_str(", \"");
-                mods.push_str(self.switch_key.name());
-                mods.push_str(if m.enabled { "\": true" } else { "\": false" });
+                mods.push_str(if m.enabled { ", \"on\": true" } else { ", \"on\": false" });
             }
             for e in &m.extra {
                 mods.push_str(", ");
@@ -337,11 +289,7 @@ impl ModsList {
             put_extra(&mut t, e);
             t
         };
-        let at = match self.mods_at {
-            Some(at) => at.min(self.extra.len()),
-            None if self.switch_key == SwitchKey::On => self.extra.len(),
-            None => 0,
-        };
+        let at = self.mods_at.map_or(self.extra.len(), |at| at.min(self.extra.len()));
         let all: Vec<String> =
             self.extra[..at].iter().map(extra).chain(members).chain(self.extra[at..].iter().map(extra)).collect();
         format!("{{\n  {}\n}}\n", all.join(",\n  "))
@@ -366,7 +314,7 @@ mod tests {
 
     #[test]
     fn what_is_not_known_is_kept_byte_for_byte() {
-        let text = "\u{feff}{\"mods\":[{\"id\":\"a/b\",\"version\":  \"1.0.0\",\"enabled\":false},{\"id\":\"gone/x\"}],\
+        let text = "\u{feff}{\"mods\":[{\"id\":\"a/b\",\"version\":  \"1.0.0\",\"on\":false},{\"id\":\"gone/x\"}],\
                     \"cheats\":{\"inf\":true,\"odd\":[1, 2],\"inf\":false},\"later\":{ \"x\" : 1 }}";
         let mut l = ModsList::parse(text.as_bytes()).unwrap();
         assert_eq!(l.mods[0].raw("version"), Some("\"1.0.0\""));
@@ -377,17 +325,17 @@ mod tests {
         let out = l.write();
         assert_eq!(
             out,
-            "{\n  \"mods\": [\n    { \"id\": \"a/b\", \"enabled\": false, \"version\": \"1.0.0\" },\n    { \"id\": \
-             \"gone/x\", \"enabled\": true }\n  ],\n  \"cheats\": {\n    \"inf\": true,\n    \"odd\": [1, 2],\n    \
+            "{\n  \"mods\": [\n    { \"id\": \"a/b\", \"on\": false, \"version\": \"1.0.0\" },\n    { \"id\": \
+             \"gone/x\", \"on\": true }\n  ],\n  \"cheats\": {\n    \"inf\": true,\n    \"odd\": [1, 2],\n    \
              \"inf\": false,\n    \"new\": true\n  },\n  \"later\": { \"x\" : 1 }\n}\n"
         );
         assert_eq!(ModsList::parse(out.as_bytes()).unwrap().write(), out, "written again: the same");
     }
 
     #[test]
-    fn a_profiles_list_is_on_and_keeps_its_keys_in_place() {
+    fn a_profiles_list_keeps_its_keys_in_place() {
         let text = "{\"v\": 1, \"name\": \"Ana\", \"mods\": [{\"id\": \"a/b\", \"on\": false, \"granted\": []}], \"game\": \"/g.nup\"}";
-        let mut l = ModsList::parse_as(text.as_bytes(), SwitchKey::On).unwrap();
+        let mut l = ModsList::parse(text.as_bytes()).unwrap();
         assert!(!l.mods[0].enabled);
         assert_eq!(l.mods_at, Some(2));
         l.mods.push(ListMod::new("c/d", true));
@@ -397,23 +345,17 @@ mod tests {
             "{\n  \"v\": 1,\n  \"name\": \"Ana\",\n  \"mods\": [\n    { \"id\": \"a/b\", \"on\": false, \"granted\": [] },\n    \
              { \"id\": \"c/d\", \"on\": true }\n  ],\n  \"game\": \"/g.nup\"\n}\n"
         );
-        assert_eq!(ModsList::parse_as(out.as_bytes(), SwitchKey::On).unwrap().write(), out, "written again: the same");
-        // (no "mods" yet: after the profile's keys; "enabled" is no switch of a profile's)
-        let mut l = ModsList::parse_as(b"{\"v\": 1, \"name\": \"A\"}", SwitchKey::On).unwrap();
+        assert_eq!(ModsList::parse(out.as_bytes()).unwrap().write(), out, "written again: the same");
+        // (no "mods" yet: after the profile's keys)
+        let mut l = ModsList::parse(b"{\"v\": 1, \"name\": \"A\"}").unwrap();
         l.mods.push(ListMod::new("a/b", false));
         assert_eq!(
             l.write(),
             "{\n  \"v\": 1,\n  \"name\": \"A\",\n  \"mods\": [\n    { \"id\": \"a/b\", \"on\": false }\n  ]\n}\n"
         );
-        let l = ModsList::parse_as(b"{\"mods\": [{\"id\": \"a\", \"enabled\": false}]}", SwitchKey::On).unwrap();
+        // ("enabled", mods.json's switch, is no switch now: a key kept as it is)
+        let l = ModsList::parse(b"{\"mods\": [{\"id\": \"a\", \"enabled\": false}]}").unwrap();
         assert!(l.mods[0].enabled && l.mods[0].raw("enabled") == Some("false"));
-        assert_eq!(
-            ModsList::parse_as(b"{\"mods\": [{\"id\": \"a\", \"on\": 1}]}", SwitchKey::On),
-            Err(ListError::Shape("a mod's \"on\" is not true or false"))
-        );
-        assert_eq!(SwitchKey::of_path(std::path::Path::new("/p/profile.json")), SwitchKey::On);
-        assert_eq!(SwitchKey::of_path(std::path::Path::new("/u/mods.json")), SwitchKey::Enabled);
-        // (mods.json: "mods" where the file has it, too)
         let l = ModsList::parse(b"{\"keep\": 1, \"mods\": []}").unwrap();
         assert_eq!(l.write(), "{\n  \"keep\": 1,\n  \"mods\": []\n}\n");
     }
@@ -426,7 +368,8 @@ mod tests {
             ("{\"mods\":[1]}", "an entry of \"mods\" is not an object"),
             ("{\"mods\":[{}]}", "an entry of \"mods\" has no \"id\""),
             ("{\"mods\":[{\"id\":\"a\",\"id\":\"b\"}]}", "an entry of \"mods\" has \"id\" twice"),
-            ("{\"mods\":[{\"id\":\"a\",\"enabled\":1}]}", "a mod's \"enabled\" is not true or false"),
+            ("{\"mods\":[{\"id\":\"a\",\"on\":1}]}", "a mod's \"on\" is not true or false"),
+            ("{\"mods\":[{\"id\":\"a\",\"on\":true,\"on\":true}]}", "an entry of \"mods\" has \"on\" twice"),
             ("{\"mods\":[],\"mods\":[]}", "\"mods\" twice"),
             ("{\"cheats\":[]}", "\"cheats\" is not an object"),
         ] {

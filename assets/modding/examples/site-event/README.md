@@ -10,7 +10,7 @@ What it shows:
   instead of `function` and the mods' rules (a worker site is an event, told at the next frame);
 - `listen(site, fn)` and `sites()` of `longshot/hooks`, behind `hooks.unsafe`;
 - that such a mod changes the game's code: the Mods tab asks the player to accept its warning, marks it **Unsafe**, and
-  the game takes its sites at the next build (Rebuild for mods). Until then it is held back, and says why.
+  the game takes its sites at the next build (Restart to apply). Until then it is held back, and says why.
 
 Its tests ([test/site.test.ts](test/site.test.ts)) reach the site in the fake game (`game.sites.reach`). Run them from
 the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm

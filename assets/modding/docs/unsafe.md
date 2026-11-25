@@ -40,7 +40,7 @@ What that means, plainly:
   AppContainer on Windows; [the sandbox](../../../docs/dev/reference/sandbox.md)): its own folders, and no network of its own.
   A player's script mod runs only in a confined game, so an unsafe mod can do what the game can and no more. With the
   sandbox turned off (`HOS_SANDBOX=0`, for debugging) it can do what you can.
-- **A yes to the unsafe tier lasts the run.** The grants are kept in `mods-trust.json`, which the confined game may read
+- **A yes to the unsafe tier lasts the run.** The grants are kept in the profile's `trust.json`, which the confined game may read
   and never write: the game cannot grant itself the unsafe tier for a later start. A grant you take back is kept (the
   sandbox's broker writes it); one you give lasts until the game closes, and you are asked again at the next start.
 
@@ -48,7 +48,7 @@ A mod with **its own hook sites** (a `sites.toml` in its folder) changes the gam
 
 1. It is off until you accept its warning: turn it on in the Mods tab and read it. You are asked again whenever its sites
    change.
-2. Its sites go into the game at the next build: **Rebuild for mods** in Longshot Builder (a few minutes). Until then
+2. Its sites go into the game at the next build: **Restart to apply** in the Mods tab (the builder builds and starts it again, a few minutes). Until then
    the Mods tab says "Waits for a build", and none of the mod loads (a mod with its script and without its hooks is a
    broken mod).
 3. If the build cannot find one of its sites in your game version, the Mods tab says "Not available for your game
@@ -211,12 +211,12 @@ callback answers there): the row says why, and the mod is "not available for you
 row hooks (`engine`), and each one's place in its chain (`place` of `chain`, 1 of 1 when it is alone there).
 
 **The life of such a mod.** Your sites are your mod's code: hashed (the SHA-256 of `sites.toml`; with ExeFS patches as
-well, of every code file, below), off until the player accepts the warning, built in by Rebuild for mods, held back
+well, of every code file, below), off until the player accepts the warning, built in by Restart to apply, held back
 whole while the game's build of them is not the `sites.toml` as it is now. The build takes a mod's sites only when its
 `mod.json` asks for `hooks.unsafe` and the player accepted it; it takes every such mod, on or off, so switching it
 needs no build (a site nobody listens to costs one byte load). A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at
 its root is read from the copy the game unpacked into `modcache/packages/` (start the game once after adding it, then
-Rebuild for mods); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a folder of the same
+Restart to apply); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a folder of the same
 id wins over its package). The lift's key holds the taken mods' ids, hashes and tables, so a mod accepted, edited or
 moved lifts again. The licence: a mod built into the game carries a GPL-compatible one (the spec's 15.4).
 
@@ -254,7 +254,7 @@ The other unsafe code route is the one emulator mods already use, and it needs n
   for a build" or "left out" (`exefs_modules.txt` in the game folder).
 
 The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
-"Waits for a build" and Rebuild for mods ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that
+"Waits for a build" and Restart to apply ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that
 needs both a script and code may hold `hooks.unsafe` and `exefs` together: its sites and its patches are one code,
 accepted once.
 

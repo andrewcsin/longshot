@@ -124,11 +124,12 @@ typedef struct {
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
     const char *save_dir;        /* the profile's saves folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
     const char *options_file;    /* the settings file (host/options_path.c), written in place */
-    const char *mods_list;       /* the list of mods: HOS_MODS_LIST's (a profile's profile.json), else the game folder's mods.json
-                                    (the game side's loader, game/crates/api/src/loader list_path) */
-    const char *mods_trust;      /* mods-trust.json beside it (game/crates/api/src/loader/trust.rs): read, never written (the
+    const char *mods_list;       /* the list of mods: the profile's profile.json (LONGSHOT_PROFILE; the game side's loader,
+                                    game/crates/api/src/loader) */
+    const char *mods_trust;      /* the profile's trust.json (game/crates/api/src/loader/trust.rs): read, never written (the
                                     broker keeps it) */
-    const char *mods_dir;        /* HOS_MODS, else the game folder's mods\ */
+    const char *mods_dir;        /* the profile's mods\, its manual mods */
+    const char *dev_mods[4];     /* the development mods' folders (LONGSHOT_DEV_MODS: mod run's, the test mode's), read */
     const char *romfs;           /* --romfs, else the game folder's romfs\ */
     const char *image;           /* the image's file, when it is not the game folder's image.bin */
     const char *nup;             /* the player's .nup the RomFS is read from in place (the index's), read alone */
@@ -227,8 +228,8 @@ static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLC
                                                   "AMD\\DxcCache", "Intel\\ShaderCache", "D3DSCache"};
 
 /* The plan: the game folder read; its own folders, the user folder's and the drivers' caches written; the four files written in
-   place (the settings, mods.json, the mods' items journal, language.txt); mods-trust.json read alone; what the game reads from
-   elsewhere (an image, a RomFS folder, the player's .nup, mods given by HOS_MODS). The user folder itself is not written:
+   place (the settings, the profile's profile.json, the mods' items journal, language.txt); its trust.json read alone; what the
+   game reads from elsewhere (an image, a RomFS folder, the player's .nup, the profile's mods, the development mods). The user folder itself is not written:
    the launcher keeps its own launcher\ there, which the game neither reads nor writes. 1 when it has
    the game folder's grant (without it there is nothing to confine the game to) */
 static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
@@ -263,13 +264,14 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
         sbxw_drop(p, in->save_dir, "the save folder is not a drive's whole path");
     }
     sbxw_add(p, in, in->options_file, SBXW_FILE_RW, 0, "the settings file, written in place");
-    sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "mods.json, written in place");
-    sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "mods-trust.json, read (the broker writes it)");
+    sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "the profile's profile.json, written in place");
+    sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "the profile's trust.json, read (the broker writes it)");
     char items[SBXW_PATH_MAX];
     if (sbxw_items_file(in->user_dir, items, sizeof items))
         sbxw_add(p, in, items, SBXW_FILE_RW, 0, "the mods' items journal, written in place");
     sbxw_add_in(p, in, game, "language.txt", SBXW_FILE_RW, 0, "the game's language, written in place");
     sbxw_add(p, in, in->mods_dir, SBXW_READ, 0, "the mods");
+    for (int i = 0; i < 4; i++) sbxw_add(p, in, in->dev_mods[i], SBXW_READ, 0, "a development mod");
     sbxw_add(p, in, in->romfs, SBXW_READ, 0, "the RomFS");
     sbxw_add(p, in, in->image, SBXW_FILE_READ, 0, "the image");
     sbxw_add(p, in, in->nup, SBXW_FILE_READ, 0, "the player's .nup, its files read in place");

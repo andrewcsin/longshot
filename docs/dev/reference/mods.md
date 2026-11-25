@@ -23,7 +23,7 @@ Nothing else reads that layout from a profile:
 
 | Code | What it does |
 |---|---|
-| [`game/crates/api/src/loader`](../../../game/crates/api/src/loader) | Finds mods and reads their order and switches from `mods.json` at `game_init` (`Loader::scan`), with the ExeFS patches' state, the build's note (`modcache/mods_json.txt`) and the carry into the user folder; publishes the start's RomFS layers (`Loader::publish_layers`); gives the Mods tab its rows (`tab`) and takes its edits; `list.rs` reads and writes `mods.json` |
+| [`game/crates/api/src/loader`](../../../game/crates/api/src/loader) | Finds mods (the profile's `mods/`, its source mods, `LONGSHOT_DEV_MODS`) and reads their order and switches from the profile's `profile.json` at `game_init` (`Loader::scan`), with the ExeFS patches' state; `source.rs` says where an entry's files are (a manual mod's folder, the mod store); `trust.rs` reads the profile's `trust.json`; publishes the start's RomFS layers (`Loader::publish_layers`); gives the Mods tab its rows (`tab`) and takes its edits; `list.rs` reads and writes `profile.json`'s `"mods"` |
 | [`game/crates/content/src/layers.rs`](../../../game/crates/content/src/layers.rs) | The RomFS layers: which mod's file each RomFS path is served, through `hos_mods_romfs` (`game/crates/longshot-game/src/romfs.rs`) |
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
@@ -53,36 +53,43 @@ type, and no host code runs from a mod.
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on their
   mod's page in the Mods tab and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
-  Their switches are the cheats mod's own (its global storage, a key a cheat); an older `mods.json`'s `"cheats"` is
-  taken from there for a key the storage has not got yet, and left in the file.
+  Their switches are the cheats mod's own (its global storage, a key a cheat); a list's older `"cheats"` (`api::services::native`'s
+  `legacy_cheats`) is taken from there for a key the storage has not got yet, and left in the file.
 
 ## Discovery and order
 
-- **Root.** `mods` beside the game executable, or `HOS_MODS=<folder>` (a launcher profile's `mods/`:
-  [profiles](profiles.md)). Either names the folder that holds mods, not one mod's `romfs`.
+- **Root.** The profile's `mods/` (`LONGSHOT_PROFILE`: [profiles](profiles.md)), the folder that holds its manual
+  mods. A run without a profile has no player's mods: the system mods alone, and nothing is written (the log says
+  `mods: no profile (LONGSHOT_PROFILE): ...`). `LONGSHOT_DEV_MODS` (mod folders joined by the OS's path separator; set
+  by `longshot-builder mod run`, `longshot mod run` and the game's test mode) adds development mods: loaded beside the
+  profile's, on, never written into its list. The game folder's `mods/` is not read by the loader.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
   with `.` is skipped silently. Prefixes inside a mod's `romfs` mean nothing. The Mods tab switches a mod off too.
-- **Order.** The order is `mods.json`'s: the Mods tab's, the last to supply a path wins. A mod the file does not name is
-  on and goes after the named ones, by its path below the root, ignoring case. With no `mods.json` the order is the
-  paths', so numbering mods (`01-...`, `02-...`) at one level still sets it.
-- **The list.** `mods.json` sits beside the settings file (the profile's `settings.ini`, else the game folder's
-  `longshot_options.ini`):
-  `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }` (`"cheats"`
-  is an older build's, kept as it is). The game writes only what the tab changed, onto the file as it is then; keys it
-  doesn't know and entries of mods that aren't there are kept, in their places. A file that isn't a list leaves every
-  mod on for that start and is kept as `mods.json.bad` once the player changes something; files of 1 MB or more are
-  refused. A launcher profile's list is its `profile.json` (`HOS_MODS_LIST`, from `LONGSHOT_PROFILE`): the same list,
-  each mod's switch under `"on"`, the profile's other keys kept, and never put aside ([profiles](profiles.md)). It is the only list: `longshot_mods.txt`, the list of
-  builds before it, is not read. The builder reads no `mods.json`: it builds in manifest mods alone.
+- **Order.** The order is the list's: the Mods tab's, the last to supply a path wins. A mod the list does not name
+  goes after the named ones, by its path below the root, ignoring case, and is written into the list (a manual mod
+  with `"path": "mods/<its folder>"`). With an empty list the order is the paths', so numbering mods (`01-...`,
+  `02-...`) at one level still sets it.
+- **The list.** The profile's `profile.json` is the only list: its `"mods"`, each entry's switch under `"on"`
+  ([profiles](profiles.md#mods)). An entry is a manual mod, `{ "id", "path": "mods/<name>", "on" }`, the folder
+  `<profile>/mods/<name>`, or a source mod, `{ "id", "version", "hash", "on" }`, a version the builder installed in
+  its mod store, read through `source.rs`'s `ModStore`. This build has no store (`NoStore`): a source mod is logged as
+  not readable yet (`mods: <id> <version>: a source mod, left out: ...`) and left out, its entry kept. A store that has
+  it unpacks it once into `modcache/sources/<hash>`. The game writes only what the tab changed, onto the file as it is
+  then, written in place; the profile's other keys, keys of an entry it doesn't know and entries of mods that aren't
+  there are kept, in their places, and the file is never put aside. Files of 1 MB or more are refused. No `mods.json`
+  (nor `longshot_mods.txt`, the list of builds before it) is read, and the builder reads the profile it was given.
+- **The trust file.** The profile's `trust.json` is the only one ([the sandbox](sandbox.md#the-trust-file)): the code
+  a player accepted and the unsafe tier's grants. A run without a profile has none.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding
   the mods does not check for links: a mod folder, or a folder above it, that is a link is followed.
 - **Limits.** At most 32 folder levels inside a `romfs`; a RomFS path is bounded by `HOS_ROMFS_PATH` (1024 bytes,
   `host/romfs.h`), and a mod's file whose host path does not fit `MAX_PATH` is left out, with a log line.
-- **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start.
+- **Once.** Mods are indexed at start. A mod added or removed, on disk or in `profile.json`, applies at the next start;
+  a switch `profile.json` changed while the game runs is applied then ([hot reload](../../../assets/modding/docs/dev.md)).
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them. Last, a texture an incomplete dump damages (zeros where its zstd frame
@@ -126,7 +133,7 @@ switches) is <file>`, `mods: <mod>: ExeFS <file>: <state>`, `mods: resource size
 The files below show the order the mods' files are served in (`content::layers`, through `hos_mods_romfs`). A test
 built them and ran the old `game/mods.c` and `host/prompts.c` against them; that C's RomFS part is the Rust now and the
 block is no longer read by a test (the layers' own tests are `game/crates/content/src/layers.rs`'s). Its markers are
-kept for one that reads it again. The paths are invented; this is test input, not a format Longshot reads. There is no `mods.json`, so
+kept for one that reads it again. The paths are invented; this is test input, not a format Longshot reads. There is no list, so
 the order is the paths'.
 
 <!-- romfs-example -->
@@ -149,8 +156,8 @@ the order is the paths'.
 | `Example/only-first.txt` | The first mod's |
 | `Example/off.txt`, `ignored.txt`, `Example`, `Example/missing.txt` | No replacement |
 
-It also disables mods one by one, runs with and without `HOS_MODS`, and checks that `HOS_MODS` pointed at one mod
-loads nothing. On Windows and macOS the file-system part is skipped.
+The old test also disabled mods one by one, ran with and without a mods folder, and checked that a mods folder
+pointed at one mod loaded nothing. On Windows and macOS the file-system part is skipped.
 
 ## Not part of the contract
 

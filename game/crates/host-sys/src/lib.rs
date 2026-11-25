@@ -801,7 +801,7 @@ pub mod paths {
         Saves,
         /// The game folder.
         Game,
-        /// The player's mods folder: `HOS_MODS`, else `mods/` in the game folder (as game/mods.c finds it).
+        /// The profile's manual mods: `mods/` in the folder `LONGSHOT_PROFILE` names (none without a profile).
         Mods,
         /// The game folder's `cache/`.
         Cache,
@@ -825,10 +825,9 @@ pub mod paths {
                 Dir::Game => crate::host_str(unsafe { crate::ffi::hos_game_folder() })
                     .filter(|g| !g.is_empty())
                     .map(PathBuf::from),
-                Dir::Mods => switch("HOS_MODS")
-                    .filter(|m| !m.is_empty())
-                    .map(PathBuf::from)
-                    .or_else(|| dir(Dir::Game).map(|g| g.join("mods"))),
+                Dir::Mods => {
+                    switch("LONGSHOT_PROFILE").filter(|p| !p.is_empty()).map(|p| PathBuf::from(p).join("mods"))
+                }
                 Dir::Cache => dir(Dir::Game).map(|g| g.join("cache")),
                 Dir::SystemMods => dir(Dir::Game).map(|g| g.join("system_mods")),
             }
@@ -2386,7 +2385,7 @@ pub mod files {
         }
     }
 
-    /// A change of the trust file (`mods-trust.json`) asked of the process sandbox's broker, for a confined game that
+    /// A change of the trust file (`trust.json`) asked of the process sandbox's broker, for a confined game that
     /// cannot write it: `Some(true)` kept, `Some(false)` refused or failed (the broker keeps only a narrowing, a grant
     /// taken back), `None` no broker (the game writes the file itself). Waits for the answer, at most 5 s.
     #[must_use]
@@ -2790,7 +2789,7 @@ pub mod run {
     }
 }
 
-/// The mods folder's and `mods.json`'s change notices (`host/mod_watch.c`, re-exported by `game_host.h`), for hot
+/// The mods folder's and `profile.json`'s change notices (`host/mod_watch.c`, re-exported by `game_host.h`), for hot
 /// reload: what the game side's watch thread (`api::watch`) waits in, and the walks it makes where no notice comes.
 ///
 /// The stand-in host (feature `fake`) has no notices: [`ModWatch::open`] gives `None`, and the walks' numbers are 0.
@@ -2867,7 +2866,7 @@ pub mod watch {
     }
 
     impl ModWatch {
-        /// Watches `root` (the mods folder) and `list` (`mods.json`), each by the system's notices where it can be
+        /// Watches `root` (the mods folder) and `list` (`profile.json`), each by the system's notices where it can be
         /// (else [`Stats`] says so, and the caller walks it): `None` only when out of memory, or in the stand-in host.
         /// `max_dirs`: the most folders watched one by one ([`MAX_DIRS`]); `force_poll`: no notices at all.
         #[must_use]

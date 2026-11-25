@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "064f0a53b12f8ff5efc2231fcc47846d1892500ba5fc6e6a1d8870cbd4450c77",
+ "schemaSha256": "7880063c07de9491273f17c942c74919103952b65c099dbe096db256a765c9c2",
  "version": "0.1",
  "modules": [
   {

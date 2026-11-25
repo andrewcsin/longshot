@@ -1,9 +1,9 @@
 # Hot reload and dev mode
 
-A script mod that is a **folder** in the game's `mods` folder reloads by itself when its files change, for every player
+A script mod that is a **folder** in the profile's `mods` folder (or a development mod of `longshot mod run`) reloads by itself when its files change, for every player
 and with no setting: edit, save, and the game compiles and runs the new code a moment later (no build step), without a
 restart and without leaving the place you were testing. The same watch picks up what the launcher does while the game
-runs (a mod added, updated or removed, a switch changed in `mods.json`). The example is
+runs (a mod added, updated or removed, a switch changed in the profile's `profile.json`). The example is
 [rupee-alarm](../examples/rupee-alarm).
 
 The [mod inspector](system-mods.md#the-mod-inspector) (F8) reloads a folder mod by hand: its **Reload** button.
@@ -31,8 +31,11 @@ runtime, behind its gates.
 
 ## What a reload does
 
-The game watches the `mods` folder with the system's change notices (inotify on Linux, ReadDirectoryChangesW on
-Windows; where the system gives none, a walk every 2 s), so it does nothing while nothing changes. A change to a folder
+The game watches the profile's `mods` folder and its `profile.json` with the system's change notices (inotify on
+Linux, ReadDirectoryChangesW on Windows; where the system gives none, a walk every 2 s), so it does nothing while
+nothing changes. The development mods `longshot mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
+are walked every 2 s. Mods the launcher installed from the portal (source mods, kept in the builder's cache) never
+change in place and are not watched: an install or an update reaches the game through `profile.json`. A change to a folder
 mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is
 checked against what the mod started with (by name, size and time; dot files and `node_modules/` anywhere, and `src/` and
 `test/` at the top unless the entry is in them, are left out: a mod whose entry is `src/main.ts` has `src/` watched). Changed, at the end of a frame:
@@ -67,10 +70,12 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 
 ## Files, content and patches
 
-> **Not in this Longshot yet.** The mods folder looked at again while the game runs (a mod added or removed, its
-> `mod.json` changed, a package replaced) and `mods.json` read again: those are logged and apply at the next start.
-> The Mods tab does not show the map's reload line yet; dev mode makes the reload by itself, and the log says when one
-> is offered.
+> **Not in this Longshot yet.** A mod added to or removed from the mods folder or the profile's list, or a package
+> replaced, while the game runs: those are logged and apply at the next start. `profile.json` is read again when it
+> changes: a switch it changed is applied while the game runs. A change of a mod's `mod.json`, `exefs/`, `native/`,
+> `sites.toml` or `cheats/` checks the mods' code against the build again, and the Mods tab offers **Restart** to
+> apply it. The Mods tab does not show the map's reload line yet; dev mode makes the reload by itself, and the log says
+> when one is offered.
 
 A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
 [typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a

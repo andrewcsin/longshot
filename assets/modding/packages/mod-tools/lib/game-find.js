@@ -140,10 +140,24 @@ export function playerUser(gameFolder, env = process.env) {
   return { folder: path.join(env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "longshot"), how: "the launcher's" };
 }
 
-/** The Dev profile of `longshot mod run`: its own list, trust file and user folder, in the game folder */
+/** The Dev profile of `longshot mod run`, a profile of its own (LONGSHOT_PROFILE) in the game folder: its list
+ *  (profile.json), trust file (trust.json) and user folder */
 export function devProfile(gameFolder) {
   const dir = path.join(gameFolder, "dev");
-  return { dir, list: path.join(dir, "mods.json"), trust: path.join(dir, "mods-trust.json"), user: path.join(dir, "user") };
+  return { dir, list: path.join(dir, "profile.json"), trust: path.join(dir, "trust.json"), user: path.join(dir, "user") };
+}
+
+/** The mods a dev run loads (LONGSHOT_DEV_MODS): each folder of the game folder's mods/ (where `dev` copies a mod), but
+ *  those whose names start with ".", "-" or "_" */
+export function devMods(gameFolder) {
+  const dir = path.join(gameFolder, "mods");
+  let names = [];
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !/^[._-]/.test(e.name)).map((e) => e.name);
+  } catch {
+    return [];
+  }
+  return names.sort().map((n) => path.join(dir, n));
 }
 
 /** The control bridge's private socket (Linux) or pipe (Windows) of `run`, named after the game folder */

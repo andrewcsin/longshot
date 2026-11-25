@@ -327,7 +327,7 @@ pub struct GameModsSnapshot {
     pub edits: u64,
     /// 0, or a number for the order and switches (restart to apply).
     pub changed: u64,
-    /// `mods.json` is not a list.
+    /// `profile.json` is not a list.
     pub list_bad: c_int,
     /// The last change could not be written.
     pub unsaved: c_int,

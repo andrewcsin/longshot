@@ -314,7 +314,7 @@ export interface FakeGameOptions {
   romfs?: Partial<Pick<FakeRomfs, "mals" | "tables" | "flags" | "actors" | "maps">>;
   /** longshot_options.ini's lines a system mod's "legacyOption" settings and "legacySwitch" take once (key -> text). */
   optionsFile?: { [key: string]: string };
-  /** mods.json's switches (id -> on) the game's mods start by; a mod with none takes its default. */
+  /** profile.json's switches (id -> on) the game's mods start by; a mod with none takes its default. */
   switches?: { [id: string]: boolean };
   /** (addMod) the player has switched it off: it is there, never started, and a mod that needs it does not load. */
   off?: boolean;
@@ -894,7 +894,7 @@ export declare class FakeGame {
   turnOn(): Promise<this>;
   /** It was stopped by turnOff() (not by its faults or stop()), or its switch was off at the start. */
   readonly turnedOff: boolean;
-  /** mods.json's switches (id -> on) of the game the test made: what start() takes (a system mod's legacySwitch line
+  /** profile.json's switches (id -> on) of the game the test made: what start() takes (a system mod's legacySwitch line
    *  of optionsFile carried in once), and what turnOff() and turnOn() write. */
   switches: { [id: string]: boolean };
   /** Why the game's resolver keeps this mod off ("dependency-disabled: system/discord"), or null. */

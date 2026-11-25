@@ -151,21 +151,21 @@ and is refused the same way.
 
 The game sends the grants, and a confined game taken over could send any. So the broker's engine (never the in-process
 one, whose game is not confined) holds each `GRANT` to what the mod's own `mod.json` declares, which the broker reads
-itself (`host/broker_grants.c`) each time a grant comes: from the mods folder (`HOS_MODS`'s, else the game folder's
-`mods/`) and the game folder's `system_mods/`, which the confined game can read and never write. The copies of the id it
+itself (`host/broker_grants.c`) each time a grant comes: from the profile's `mods/` (`LONGSHOT_PROFILE`), each
+`LONGSHOT_DEV_MODS` folder and the game folder's `system_mods/`, which the confined game can read and never write. The copies of the id it
 reads are the ones the loader could load (a folder directly in `mods/`, or at `<owner>/<name>/` of its id in an owner's
 folder; a `.lsmod` or `.zip` package anywhere; at most 4 deep, nothing whose name starts with `.`, `-` or `_`), and what
 any of them requires is the most the grant may hold: `net:*`, `net.lan`, its `net:<origin>`s, and, for a system mod
 (`system/<name>`) that requires the permission `ipc`, its `"ipc"` patterns. Required means in `permissions`, or a `"net"`
 origin that `optionalPermissions` does not list: the player is asked those when the mod is switched on. An optional one
-is not in the bound: the player is asked it only when the mod asks, the yes is `mods.json`'s, and a game taken over
+is not in the bound: the player is asked it only when the mod asks, the yes is the profile's `profile.json`'s, and a game taken over
 could claim a yes no player saw. So in a confined game a mod's optional network permission is refused by the broker,
 granted or not; it works in a game that is not confined. A grant wider than that, or for an id no manifest has, grants
 nothing: the broker says so on its standard error (`broker: refused mod <n>'s network grant`), the mod's connections
 close, and each open is refused with `refused` and the reason ("the broker refused the mod's grant: net:* is not among
 its mod.json's required permissions"). A mod installed while the game runs is read when its grant comes, so hot reload
 needs nothing more; a grant that takes everything back reads nothing. What it does not hold: which of the required
-permissions the player said yes to, and whether the mod is on. Those are `mods.json`'s, which the confined game writes,
+permissions the player said yes to, and whether the mod is on. Those are the profile's `profile.json`'s, which the confined game writes,
 so a game taken over can still use what an installed mod requires (and the shipped `system/discord`'s Discord sockets,
 over which it can speak Discord's RPC with its own text), never more.
 

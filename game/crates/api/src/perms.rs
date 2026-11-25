@@ -2,7 +2,7 @@
 //! `longshot/permissions` (`has`, `request`, `changed`).
 //!
 //! What a mod holds is its manifest's permissions and optional permissions that the player granted, kept in
-//! `mods.json` as the mod's `"granted"` list (the unsafe tier's in `mods-trust.json`: the loader writes both). The
+//! `profile.json` as the mod's `"granted"` list (the unsafe tier's in `trust.json`: the loader writes both). The
 //! prompt asks, in the schema's words, when:
 //!
 //! - **Enable**: the player turns a script mod on in the Mods tab and has not granted everything its manifest requires
@@ -163,7 +163,7 @@ impl Inner {
         Some(self.mods.entry(id.to_owned()).or_default())
     }
 
-    /// The mod's `"granted"` list as `mods.json` keeps it: every permission it holds (origins among them), then the
+    /// The mod's `"granted"` list as `profile.json` keeps it: every permission it holds (origins among them), then the
     /// names kept as they were.
     fn granted_json(&self, id: &str) -> String {
         let Some(g) = self.mods.get(id) else { return "[]".into() };
@@ -255,7 +255,7 @@ pub struct PermissionRow {
 /// What [`Perms::frame`] hands the loader: grants to write, mods to turn on, mods that may start now.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PermsFrame {
-    /// Each mod whose grants changed, with its `"granted"` list's JSON (written to `mods.json` and the trust file).
+    /// Each mod whose grants changed, with its `"granted"` list's JSON (written to `profile.json` and the trust file).
     pub saves: Vec<(String, String)>,
     /// Mods whose switch-on prompt the player allowed: turned on.
     pub enable: Vec<String>,
@@ -313,7 +313,7 @@ impl Perms {
         PermsMenu { shared: Arc::clone(&self.shared) }
     }
 
-    /// What `mods.json` grants a mod (its `"granted"` list's JSON, `None` none): its grants are these now, not added to
+    /// What `profile.json` grants a mod (its `"granted"` list's JSON, `None` none): its grants are these now, not added to
     /// the last. A system mod's are its manifest's (the loader gives them).
     pub fn listed(&mut self, id: &str, json: Option<&str>, _system: bool) {
         let mut granted = Grants::default();
@@ -328,7 +328,7 @@ impl Perms {
                     // (an origin's grant: kept normalized, at most ORIGINS)
                     if origins >= ORIGINS {
                         host_sys::log::warn(&format!(
-                            "mods: {id}: mods.json grants more than {ORIGINS} origins: {norm} is left out"
+                            "mods: {id}: profile.json grants more than {ORIGINS} origins: {norm} is left out"
                         ));
                         continue;
                     }
@@ -349,7 +349,7 @@ impl Perms {
         }
     }
 
-    /// What the player granted a mod now (`mods.json`'s, and every answer and switch since).
+    /// What the player granted a mod now (`profile.json`'s, and every answer and switch since).
     #[must_use]
     pub fn granted(&self, id: &str) -> Grants {
         self.lock().mods.get(id).map(|g| g.granted.clone()).unwrap_or_default()
@@ -359,7 +359,7 @@ impl Perms {
     pub fn prompt_start(&mut self, m: &ModManifest, missing: Vec<String>, update: bool) {
         if !self.prompts_drawn {
             host_sys::log::warn(&format!(
-                "mods: {}: it waits for permissions, and this Longshot cannot ask for them: grant them in mods.json",
+                "mods: {}: it waits for permissions, and this Longshot cannot ask for them: grant them in profile.json",
                 m.id
             ));
             return;
@@ -697,7 +697,7 @@ impl PermsMenu {
 
     /// The player's answer to the prompt drawn (`serial`: the one it was; a prompt that went before the answer is not
     /// this one's). Applied at the main thread's next acquire phase, which also writes the grants (never this thread:
-    /// the C wrote `mods.json` from the menu's thread, racing the main thread's own writes of it).
+    /// the C wrote `profile.json` from the menu's thread, racing the main thread's own writes of it).
     pub fn answer(&self, serial: u32, allow: bool) {
         let mut inner = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(i) = inner.prompts.iter().position(|p| p.answer.is_none()) else { return };

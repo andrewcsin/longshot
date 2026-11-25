@@ -84,8 +84,11 @@ updates it; the mod moves with the build, and `longshot mod where` finds it agai
 
 `longshot mod run` never touches your own mods list or your saves. It starts the game with:
 
-- its own mods list and trust file, `dev/mods.json` and `dev/mods-trust.json` in the game folder;
-- its own user folder, `dev/user/`, which the first run fills with a copy of your newest save and your settings;
+- its own profile, the folder `dev/` in the game folder: its list (`dev/profile.json`), its trust file
+  (`dev/trust.json`) and its user folder (`dev/user/`, which the first run fills with a copy of your newest save and
+  your settings);
+- each folder in the game folder's `mods/` as a development mod (`LONGSHOT_DEV_MODS`): loaded beside the profile's
+  mods, on, never written into its list;
 - dev mode (`--mod-dev`): `dev.enabled()` is true ([hot reload and dev mode](dev.md));
 - the process sandbox on (`HOS_SANDBOX=1`), as for any player with script mods;
 - the control bridge on a socket (a named pipe on Windows) only your user can open, named after the game folder;
@@ -100,7 +103,7 @@ Some things only you do, in the game, with your own keys, mouse or controller:
 
 No command and no agent can answer those questions for you: the control bridge's presses (`longshot mod press`,
 `stick`, `sequence`) reach the game's controller, never the game's menu where they are asked. The tools never write
-your own `mods.json` or any trust file. The one command that turns a mod on or grants it anything in the Dev profile's
+your own profile's `profile.json` or any trust file. The one command that turns a mod on or grants it anything in the Dev profile's
 list, `longshot mod allow <id>`, is yours: at a terminal, with the game closed, it turns the mod on there and grants
 its safe permissions once you type its id back, and it refuses an agent's tool ([allow](tools.md#allow)). An agent
 following `AGENTS.md` tells you before a question will come, asks before it adds a permission, never adds an unsafe one

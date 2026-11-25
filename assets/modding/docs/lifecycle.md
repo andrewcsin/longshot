@@ -111,9 +111,9 @@ Nothing in a mod's code takes part: it is the player's choice, the game's own re
 
 - **Storage** (`longshot/storage`) and **settings** (`longshot/settings`): on the disk and in the game, untouched by a
   stop. The next start reads them back as they were.
-- **The player's grants**: in `mods.json`, as they were. Turned on again, the mod is not asked again for what it was
+- **The player's grants**: in the profile's `profile.json` (the unsafe tier's in its `trust.json`), as they were. Turned on again, the mod is not asked again for what it was
   granted; one it lacks is asked for first (the permission prompt), and it starts once the player allows it.
-- **Its switch**: in `mods.json` (`"enabled"`), as the Mods tab always kept it, so the next start has it the same.
+- **Its switch**: in `profile.json` (`"on"`), as the Mods tab always kept it, so the next start has it the same.
 
 Nothing else is: values in variables, `dev.keep`'s values (those are kept across a reload only) and handles
 all end with the interpreter.
@@ -122,7 +122,7 @@ all end with the interpreter.
 
 Turned on, the mod starts as at the start of the game: the resolver checks it against the mods that run now (its
 dependencies on and loaded, no claim or incompatibility with one that runs), and its entry module runs **afresh** in a
-new interpreter at the next frame, one mod a frame in load order. A mod that cannot load now stays On in `mods.json`
+new interpreter at the next frame, one mod a frame in load order. A mod that cannot load now stays On in `profile.json`
 and its line says why ("Not loaded: a mod it needs is off"); it starts by itself once that changes, for example when
 the player turns its library back on.
 

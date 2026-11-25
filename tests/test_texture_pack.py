@@ -240,6 +240,8 @@ def check_source():
     #  position; only version 55's two and 56's one after them)
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
+    if fns[-3:] == ["ui2_present", "ui2_theme", "ui2_font"]:   # (version 63's UI2, after them)
+        fns = fns[:-3]
     want = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free"]
     later = ["game_post_report", "game_world_draws", "game_world_models"]
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 54 or fns[-6:] != want + later:
@@ -247,6 +249,8 @@ def check_source():
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    if names[-3:] == ["game_ui2_present", "game_ui2_theme", "game_ui2_font"]:
+        names = names[:-3]
     if names[-6:] != want + later:
         raise SystemExit("host/rx_backend.c: vk_host does not end with the texture packs' three, then 55's two and 56's one "
                          "(%r)" % names[-7:])

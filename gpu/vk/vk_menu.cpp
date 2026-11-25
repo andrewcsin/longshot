@@ -42,6 +42,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_modui.h"   // (the mods' UI: its HUD and windows, under the menu)
+#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the old one and the menu, LONGSHOT_UI2)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
@@ -3945,6 +3946,7 @@ void outputs_follow_screen() {
 
 void menu_tick() {
     modui_tick();   // (script mods' UI first: a focused window's keys are taken before the menu reads them, vk_modui.h)
+    ui2_tick();     // ((longshot) then UI2's: its input handed over, its newest frame taken; nothing while LONGSHOT_UI2 is off)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     settings_decl_tick();   // (the Settings system mod's presses and typed texts: menu_decl_press, menu_decl_put_text)
     share_finish();   // (Save my pipeline list's worker, done)
@@ -4299,7 +4301,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool mods = modui_shown();   // (script mods' HUD and windows: false while no mod has mounted any)
-    if (!start && !fps && !open && !mods) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool ui2 = ui2_shown();      // ((longshot) UI2's frame: something to draw, or textures to take)
+    if (!start && !fps && !open && !mods && !ui2) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -4316,6 +4319,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (ui2) ui2_draw(c.d);   // ((longshot) UI2: over the game and the start-up screen, under the old mods' UI and the menu)
     if (mods && !start) modui_draw(c, open);   // (over the game, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);

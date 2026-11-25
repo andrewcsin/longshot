@@ -7,6 +7,8 @@
 
 #include <string>
 
+struct MkwVkPointer;   // (vk_api.h)
+
 namespace mkwvk {
 namespace ui {
 struct Ctx;
@@ -26,6 +28,11 @@ bool modui_captures_input();
 bool modui_window_focused();
 /// A mod window's text field has the keyboard: the menu leaves MkwVkHost.take_text to it
 bool modui_owns_text();
+/// ((longshot) UI2, vk_ui2.cpp) A window of the old mods' UI has the focus (passInput or not; UI2's not counted)
+bool modui_own_focus();
+/// ((longshot) UI2) The pointer as modui_tick read it this present (MkwVkHost.pointer, whose read clears its presses): -1 not
+/// read (ui2_tick reads it then), 0 read and not over the window, 1 read, into *out
+int modui_pointer_read(MkwVkPointer* out);
 /// The mod (its manifest id) has a settings page mounted
 bool modui_has_settings(const char* mod_id);
 /// Its settings page drawn in (x0, y0)-(x1, y1), the window's pixels, scrolled by *scroll (virtual px; the page's height in

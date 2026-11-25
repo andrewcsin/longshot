@@ -39,6 +39,7 @@
 #include "vk_world_depth.h"   // (World roots tested against the scene's depth)
 #include "vk_world_layer.h"   // (World roots drawn in the scene: occlude "depth")
 #include "world_depth.h"
+#include "vk_ui2.h"   // (UI2's windows: their focus counts as a mod window's, ui2_captures_input)
 
 namespace mkwvk {
 HWND app_window();   // (vk_main.cpp: the windows' places for its thread, WM_APP + 13)
@@ -132,6 +133,10 @@ uint64_t focus_node = 0;                         // (the focused control's key; 
 int focus_item = -1;                             // (a List's item, a Tabs' tab; -1: the node itself)
 std::string focus_fkey;                          // (its focusKey: found again after the tree changed)
 std::atomic<bool> captures{false}, text_owned{false};
+// ((longshot) UI2: the pointer as modui_tick read it this present, for ui2_tick after it (one read clears its presses): -1
+// not read, 0 read and not over the window, 1 read)
+int pointer_read = -1;
+MkwVkPointer pointer_seen{};
 bool editing = false, listening = false;
 uint64_t edit_key = 0;
 std::string edit_text, edit_was;
@@ -1417,14 +1422,21 @@ void post_rects(bool menu_open) {
 
 }  // namespace
 
-bool modui_captures_input() { return captures.load(std::memory_order_relaxed); }
+// ((longshot) UI2's windows count as mod windows here: the game gets no input while one has the focus, the mouse stays
+// let go, and its text field has take_text: vk_ui2.h)
+bool modui_captures_input() { return captures.load(std::memory_order_relaxed) || ui2_captures_input(); }
+int modui_pointer_read(MkwVkPointer* out) {
+    if (pointer_read >= 0 && out) *out = pointer_seen;
+    return pointer_read;
+}
 /// (12) The focused window leaves the game its input (passInput): its clicks are its own, the keys and the controller the game's
 static bool focus_passes_input() {
     const MkwVkUiSurface* s = focus_win.empty() ? nullptr : window_surface(focus_win);
     return s && s->root >= 0 && (snap->nodes[s->root].flags & MKWVK_UI_FLAG_PASS_INPUT);
 }
-bool modui_window_focused() { return snap && !focus_win.empty() && !focus_passes_input(); }
-bool modui_owns_text() { return text_owned.load(std::memory_order_relaxed); }
+bool modui_window_focused() { return (snap && !focus_win.empty() && !focus_passes_input()) || ui2_window_focused(); }
+bool modui_own_focus() { return snap && !focus_win.empty(); }
+bool modui_owns_text() { return text_owned.load(std::memory_order_relaxed) || ui2_owns_text(); }
 
 bool modui_shown() {
     if (!snap) return false;
@@ -1474,6 +1486,7 @@ bool shoulder_tabs(int dir) {
 
 // doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rules 1 and 2: the snapshot until the next call; nothing without one)
 void modui_tick() {
+    pointer_read = -1;   // ((longshot) UI2: not read yet this present)
     if (!host || host->version < 52 || !host->ui_snapshot) return;   // (gate 5: with no mod UI, this call returns NULL)
     const MkwVkUiSnapshot* s = host->ui_snapshot();
     snap = s && s->version == MKWVK_UI_SNAPSHOT_VERSION ? s : nullptr;
@@ -1516,7 +1529,9 @@ void modui_tick() {
     MkwVkPointer ptr{};
     int mx = -1, my = -1;
     bool pointer = false, click_taken = false;
-    if (host->pointer && (!focus_win.empty() || !drawn.empty()) && host->pointer(&ptr)) {
+    if (host->pointer && (!focus_win.empty() || !drawn.empty()))   // ((longshot) UI2 reads what was read here: modui_pointer_read)
+        pointer_read = host->pointer(&ptr) ? 1 : 0, pointer_seen = ptr;
+    if (pointer_read > 0) {
         pointer = true;
         menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
         if (ptr.pressed & (HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE)) {

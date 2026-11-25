@@ -535,6 +535,7 @@ static const MkwVkHost vk_host = {
                                                                                                   packs, game/game.h) */
     game_post_report, game_world_draws,   /* (version 55, longshot: the mods' screen effects' reports and world layer) */
     game_world_models,                    /* (version 56, longshot: the world layer's models) */
+    game_ui2_present, game_ui2_theme, game_ui2_font,   /* (version 64, longshot: UI2, game/game.h over game/crates/ui) */
 };
 
 /* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds

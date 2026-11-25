@@ -513,7 +513,10 @@ def main():
     #  only version 54's texture packs, version 55's effects' reports and world layer and 56's models after them)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-9:] != [
+    fns = re.findall(r"\(\*(\w+)\)", host)
+    if fns[-3:] == ["ui2_present", "ui2_theme", "ui2_font"]:   # (version 63's UI2, after them)
+        fns = fns[:-3]
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or fns[-9:] != [
             "broker_perf_send", "broker_save_download", "broker_open", "game_texture_replacement",
             "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report", "game_world_draws",
             "game_world_models"]:
@@ -523,6 +526,8 @@ def main():
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    if names[-3:] == ["game_ui2_present", "game_ui2_theme", "game_ui2_font"]:
+        names = names[:-3]
     if names[-9:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open", "game_texture_replacement",
                       "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
                       "game_world_draws", "game_world_models"]:

@@ -24,6 +24,12 @@ ImTextureData* logo(float* aspect);
 ImTextureData* user_texture(int w, int h, const unsigned char* rgba);
 /// One user_texture made given back: destroyed once no present in flight can still sample it
 void user_texture_release(ImTextureData* tex);
+/// (longshot) A texture whose pixels stay on the CPU for updates (UI2's glyph pages: vk_ui2.cpp): w x h of format
+/// (ImTextureFormat_Alpha8 coverage, drawn white with it as alpha; or RGBA32), all clear. Null when ImGui has no room
+ImTextureData* user_texture_kept(int w, int h, ImTextureFormat format);
+/// (longshot) The rect x, y, w, h of a kept texture replaced by bytes (its format's, tightly packed), uploaded at the next
+/// record as only that rect
+void user_texture_update(ImTextureData* tex, int x, int y, int w, int h, const unsigned char* bytes);
 /// The textures user_texture makes at most at once (the descriptor sets the backend's pool keeps for them)
 constexpr int kUserTextures = 256;
 /// (longshot) The format the overlays are drawn in (the window images' views, or headless RGBA8; UNDEFINED before the

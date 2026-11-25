@@ -468,9 +468,12 @@ bool init() {
 // (longshot) the mods' images' textures (user_texture): registered with ImGui as the logo is, so update_texture uploads them;
 // a released one is destroyed through ImGui's own path (WantDestroyNextFrame, then the backend's Destroyed), then let go here
 std::vector<ImTextureData*> users, releasing;
+std::vector<ImTextureData*> kept_pixels;   // ((longshot) UI2's pages: their pixels stay, for the next rect's update)
 void sweep_users() {
     for (ImTextureData* t : users)   // (up: its pixels are the GPU's now; WantDestroyNextFrame keeps a destroyed one gone)
-        if (t->Status == ImTextureStatus_OK && t->Pixels) t->DestroyPixels();
+        if (t->Status == ImTextureStatus_OK && t->Pixels && std::find(kept_pixels.begin(), kept_pixels.end(), t) == kept_pixels.end())
+            t->DestroyPixels();
+        else if (t->Status == ImTextureStatus_OK) t->Updates.clear();   // (a kept one's queued rects uploaded)
     for (size_t i = 0; i < releasing.size();) {
         ImTextureData* t = releasing[i];
         if (t->Status != ImTextureStatus_Destroyed) {
@@ -600,11 +603,40 @@ ImTextureData* user_texture(int w, int h, const unsigned char* rgba) {
     return t;
 }
 
+ImTextureData* user_texture_kept(int w, int h, ImTextureFormat format) {
+    if (!ready || w <= 0 || h <= 0 || users.size() + releasing.size() >= (size_t)kUserTextures) return nullptr;
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(format, w, h);
+    memset(t->GetPixels(), 0, (size_t)w * h * t->BytesPerPixel);
+    t->UseColors = format == ImTextureFormat_RGBA32;
+    ImGui::RegisterUserTexture(t);
+    users.push_back(t);
+    kept_pixels.push_back(t);
+    return t;
+}
+
+void user_texture_update(ImTextureData* tex, int x, int y, int w, int h, const unsigned char* bytes) {
+    if (!tex || !tex->Pixels || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > tex->Width || y + h > tex->Height || !bytes) return;
+    const int bpp = tex->BytesPerPixel;
+    for (int row = 0; row < h; row++) memcpy(tex->GetPixelsAt(x, y + row), bytes + (size_t)row * w * bpp, (size_t)w * bpp);
+    if (tex->Status == ImTextureStatus_WantCreate) return;   // (not up yet: its creation copies it whole)
+    const ImTextureRect r{(unsigned short)x, (unsigned short)y, (unsigned short)w, (unsigned short)h};
+    tex->Updates.push_back(r);
+    if (tex->Status != ImTextureStatus_WantUpdates) tex->UpdateRect = r;
+    else {   // (the bounding box of the updates queued)
+        const int x0 = std::min<int>(tex->UpdateRect.x, x), y0 = std::min<int>(tex->UpdateRect.y, y);
+        const int x1 = std::max<int>(tex->UpdateRect.x + tex->UpdateRect.w, x + w), y1 = std::max<int>(tex->UpdateRect.y + tex->UpdateRect.h, y + h);
+        tex->UpdateRect = ImTextureRect{(unsigned short)x0, (unsigned short)y0, (unsigned short)(x1 - x0), (unsigned short)(y1 - y0)};
+    }
+    tex->SetStatus(ImTextureStatus_WantUpdates);
+}
+
 void user_texture_release(ImTextureData* tex) {
     if (!tex) return;
     const auto it = std::find(users.begin(), users.end(), tex);
     if (it == users.end()) return;
     users.erase(it);
+    kept_pixels.erase(std::remove(kept_pixels.begin(), kept_pixels.end(), tex), kept_pixels.end());
     tex->WantDestroyNextFrame = true;   // (the next NewFrame asks the backend: update_texture's WantDestroy, then Destroyed)
     releasing.push_back(tex);
 }

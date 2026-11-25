@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 63   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 64   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -27,7 +27,8 @@ extern "C" {
                                   pass kinds (output effects of their mods'), GamePass without params; 61: an output
                                   effect's before/after line, GamePass.split; 62: GAME_OUT_RGBA32F and GamePass.hdr 2,
                                   nits in full floats; 63: the Insert menu's own drawing gone: mod_keys and mods_state
-                                  in the Mods tab's seven members' place, no game_cheat_action) */
+                                  in the Mods tab's seven members' place, no game_cheat_action; 64: UI2, ui2_present,
+                                  ui2_theme and ui2_font, last) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -555,6 +556,15 @@ typedef struct MkwVkHost {
        transform; gpu/vk/world_models.h copies each mesh once by its id, vk_world_layer.cpp draws them in the scene before
        the shapes). Published with the shapes, the same generation, valid until it has changed twice. Any thread */
     const GameWorldModelList *(*game_world_models)(void);
+    /* (version 64, longshot) UI2, the mods' UI in Rust (a spike behind LONGSHOT_UI2; game/game.h's game_ui2_*, the frame's and
+       the input's layout gpu/vk/ui2_draw.h, the contract docs/dev/reference/ui2-draw-list.md): ui2_present hands this
+       present's input to the game side's UI thread and gives the newest frame it finished, the renderer's until the next call
+       (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui2.cpp). ui2_theme: the
+       Menu theme its tokens resolve against; ui2_font: a font's bytes (copied) for its fallbacks. Any thread */
+    const struct MkwUi2Frame *(*ui2_present)(const struct MkwUi2Input *in, uint32_t width, uint32_t height,
+                                             struct MkwUi2Output *out);
+    void (*ui2_theme)(int theme);
+    void (*ui2_font)(const unsigned char *data, size_t len);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

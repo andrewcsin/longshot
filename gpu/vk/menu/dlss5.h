@@ -5,11 +5,11 @@
 namespace mkwvk {
 /// The DLSS 5 rows' values to the renderer (vk_dlss.h dlss_nr_publish), with RX_VK_DLSS_NR_DEBUG's view for this run
 void dlss5_publish();
-/// The Longshot preset: the Bloodborne PC port's DLSS 5 settings (its bbport_settings.h), Off. A row moved by hand from one of
-/// these makes the DLSS 5 preset row say Custom
+/// The Longshot preset: the rows as tuned in the game (Kokiri Forest, an RTX 5090 at 5120x2160 with DLAA), DLSS 5 itself Off.
+/// A row moved by hand from one of these makes the DLSS 5 preset row say Custom
 struct Dlss5Preset {
-    int resolution = 100, detail = 154, colour = 113, style = 2, strengths = 1, intensity = 158, local_structure = 100,
-        local_tone = 90, skin = 24, auto_mask = 1, highlight = 20;
+    int resolution = 65, detail = 164, colour = 126, style = 2, strengths = 2, intensity = 162, local_structure = 122,
+        local_tone = 114, skin = 74, auto_mask = 1, highlight = 17;
 };
 inline constexpr Dlss5Preset kDlss5Longshot{};
 } // namespace mkwvk

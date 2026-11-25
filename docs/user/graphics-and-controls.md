@@ -86,18 +86,18 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, Native (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), Native (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
 | | DLSS 5 | Off, On: NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD (it costs a lot of GPU time). Shown only with NVIDIA's `nvngx_dlssnr.dll` in the game's `ngx` folder (or `%LOCALAPPDATA%\Longshot\ngx`), on an NVIDIA GPU, with NVIDIA DLSS, DLAA or AMD FSR as the Upscaler; Longshot does not include or download that file ([DLSS 5](dlss5.md)). The DLSS 5 rows below show while it is On | Off |
-| | DLSS 5 preset | Longshot (our settings for the DLSS 5 rows below, from the Bloodborne PC port), Custom (shown once one of them is changed; choose Longshot to put them all back) | Longshot |
-| | DLSS 5 model resolution | 25% to 100% of the picture, in steps of 5 (each with its size): lower is faster, and the model's fine detail softer | 100% |
-| | DLSS 5 detail strength | 0 to 2, in steps of 0.02: 0 the upscaler's picture alone, 1 the model's, above 1 further still (changes at once) | 1.54 |
-| | DLSS 5 colour strength | 0 to 2, in steps of 0.02: 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated (changes at once) | 1.13 |
+| | DLSS 5 preset | Longshot (our settings for the DLSS 5 rows below, tuned in the game), Custom (shown once one of them is changed; choose Longshot to put them all back) | Longshot |
+| | DLSS 5 model resolution | 25% to 100% of the picture, in steps of 5 (each with its size): lower is faster, and the model's fine detail softer | 65% |
+| | DLSS 5 detail strength | 0 to 2, in steps of 0.02: 0 the upscaler's picture alone, 1 the model's, above 1 further still (changes at once) | 1.64 |
+| | DLSS 5 colour strength | 0 to 2, in steps of 0.02: 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated (changes at once) | 1.26 |
 | | DLSS 5 style | Standard, Natural, Cinematic | Cinematic |
-| | DLSS 5 model strengths | As in OptiScaler, Model defaults, Applied: whether the intensity, local structure, local tone and skin structure rows reach the model (As in OptiScaler and Model defaults: the model's own values) | Model defaults |
-| | DLSS 5 intensity | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 1.58 |
-| | DLSS 5 local structure | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 1.00 |
-| | DLSS 5 local tone | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 0.90 |
-| | DLSS 5 skin structure | Follows local structure, 0 to 2 in steps of 0.02 (with Model strengths at Applied) | 0.24 |
+| | DLSS 5 model strengths | As in OptiScaler, Model defaults, Applied: whether the intensity, local structure, local tone and skin structure rows reach the model (As in OptiScaler and Model defaults: the model's own values) | Applied |
+| | DLSS 5 intensity | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 1.62 |
+| | DLSS 5 local structure | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 1.22 |
+| | DLSS 5 local tone | 0 to 2, in steps of 0.02 (with Model strengths at Applied) | 1.14 |
+| | DLSS 5 skin structure | Follows local structure, 0 to 2 in steps of 0.02 (with Model strengths at Applied) | 0.74 |
 | | DLSS 5 automatic skin mask | Off, On | On |
-| | DLSS 5 highlight guard | 1.0x to 8.0x, in steps of 0.1: the most the model may brighten or darken a pixel (changes at once) | 2.0x |
+| | DLSS 5 highlight guard | 1.0x to 8.0x, in steps of 0.1: the most the model may brighten or darken a pixel (changes at once) | 1.7x |
 | | Frame generation | Off, Auto (it shows who makes its frames: FSR 3.1 FG or Built-in FG), Fixed | Off |
 | | Frame generation multiplier | Stepped slider from 2x to 8x (shown while Frame generation is Fixed); with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40) | 2x |
 | | Frame generation by | Shown while Frame generation is on. DLSS FG (NVIDIA DLSS Frame Generation: RTX 40 and newer, with a temporal Upscaler), FSR 3.1 FG (AMD FSR 3.1's frame interpolation, from the scene's depth and motion: any GPU), Built-in FG. DLSS FG is offered only where it runs; elsewhere the row has FSR 3.1 FG and Built-in FG, and its line at FSR 3.1 FG says why not DLSS FG (the log has NVIDIA's answer). At DLSS FG, FSR 3.1 makes the frames DLSS FG does not (Frame generation's Auto). At DLSS FG, the game's own menus, movies and loading screens show only the game's own frames (they have no Upscaler picture to make frames from): the row's line and the FPS counter say DLSS FG paused. With an Upscaler that is not temporal, the built-in one makes the frames and the line says why. `RX_VK_DLSS_FG=1` fixes the row at DLSS FG for a run. Changes at once | DLSS FG where it runs, else FSR 3.1 FG (an options file's Auto from before is this default) |

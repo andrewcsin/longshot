@@ -89,8 +89,9 @@ int main() {
           fresh.dlss5_intensity == p.intensity && fresh.dlss5_local_structure == p.local_structure &&
           fresh.dlss5_local_tone == p.local_tone && fresh.dlss5_skin == p.skin && fresh.dlss5_auto_mask == p.auto_mask &&
           fresh.dlss5_highlight == p.highlight);
-    CHECK(p.detail == 154 && p.colour == 113 && p.style == 2 && p.intensity == 158 && p.local_structure == 100 &&
-          p.local_tone == 90 && p.skin == 24 && p.auto_mask == 1 && p.strengths == 1 && p.highlight == 20 && p.resolution == 100);
+    // (as tuned in the game, Kokiri Forest, 2026-11-24)
+    CHECK(p.detail == 164 && p.colour == 126 && p.style == 2 && p.intensity == 162 && p.local_structure == 122 &&
+          p.local_tone == 114 && p.skin == 74 && p.auto_mask == 1 && p.strengths == 2 && p.highlight == 17 && p.resolution == 65);
     const menu::Setting& preset = row("dlss5_preset");
     CHECK(preset.unsaved && preset.sync && preset.on_change && preset.step_fn);
     CHECK(preset.sync() == 0 && preset.text == nullptr && preset.choices.size() == 2);

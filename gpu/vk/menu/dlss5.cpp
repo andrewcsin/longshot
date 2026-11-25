@@ -3,8 +3,8 @@
 // nvngx_dlssnr.dll found in one of the folders NGX searches (the game's ngx folder, LOCALAPPDATA's Longshot/ngx or
 // RX_VK_DLSS_DIR; the player puts it there, Longshot neither ships nor downloads it), an NVIDIA GPU, a build with DLSS, and
 // a temporal Upscaler (DLSS, DLAA or FSR). With none of that there is no row and no line (no heading of their own either: the
-// menu draws a section's title over rows all hidden). The rows are the Bloodborne PC port's DLSS 5 rows, with its settings
-// as the Longshot preset; a row moved by hand makes the preset row say Custom. The rows past the first show while DLSS 5
+// menu draws a section's title over rows all hidden). The rows are the Bloodborne PC port's DLSS 5 rows; the Longshot preset
+// holds them as tuned in the game (menu/dlss5.h), and a row moved by hand makes the preset row say Custom. The rows past the first show while DLSS 5
 // is On. The parts that ask the renderer are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
@@ -151,8 +151,8 @@ MENU_MODULE(dlss5) {
               }}, menu::after("sharpness"))
         .row({.key = "dlss5_preset",
               .label = "DLSS 5 preset",
-              .help = "Longshot: our settings for every DLSS 5 row below. Custom shows once you change one of them; choose "
-                      "Longshot to put them all back.",
+              .help = "Longshot: our settings for every DLSS 5 row below, tuned in the game. Custom shows once you change one of "
+                      "them; choose Longshot to put them all back.",
               .value = &preset_ui,
               .lo = 0, .hi = 1,
               .choices = {"Longshot", "Custom"},

@@ -3057,10 +3057,13 @@ version = "0.1.0"
 dependencies = [
  "api",
  "base64",
+ "build-assets",
  "build-core",
  "content",
  "ed25519-dalek",
+ "game-files",
  "game-sites",
+ "getrandom 0.2.17",
  "host-sys",
  "launcher-profile",
  "miniz_oxide 0.8.9",

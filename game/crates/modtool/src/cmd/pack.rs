@@ -10,7 +10,7 @@
 //! the folder and the package).
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -22,11 +22,29 @@ use crate::out::Out;
 use crate::report::{Report, Severity};
 use crate::{files, hash, zip};
 
-/// Runs `mod pack`.
-pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("pack", args, &[], &["--out"])?;
-    let dir = moddir::folder(a.at_most("pack", 1)?);
-    let m = ModDir::open(&dir)?;
+/// A mod's package, made in memory and read back by the game's reader.
+#[derive(Debug)]
+pub(crate) struct Package {
+    /// The mod's manifest.
+    pub manifest: api::manifest::ModManifest,
+    /// The package's bytes.
+    pub bytes: Vec<u8>,
+    /// The shipped files in it (path in the mod with `/`, bytes).
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The mod's content hash.
+    pub sha256: String,
+}
+
+impl Package {
+    /// Its usual file name, `<owner>.<name>_<version>.lsmod`.
+    pub(crate) fn file_name(&self) -> String {
+        format!("{}_{}.lsmod", self.manifest.id.replacen('/', ".", 1), self.manifest.version)
+    }
+}
+
+/// The mod at `dir` checked as `mod check` checks it (its problems printed, and a failure when it has any) and packed.
+pub(crate) fn make(dir: &Path, out: &mut Out) -> Result<Package> {
+    let m = ModDir::open(dir)?;
     let mut report = Report::default();
     super::check::check(&m, &mut report)?;
     let errors = report.count(Severity::Error);
@@ -38,48 +56,61 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
             if errors == 1 { "" } else { "s" }
         )));
     }
-    let man = m.manifest()?;
-    let shipped = files::shipped(&dir)?;
+    let manifest = m.manifest()?.clone();
+    let shipped = files::shipped(dir)?;
     let mut read = Vec::with_capacity(shipped.len());
-    for f in &shipped {
-        read.push((f.rel.as_str(), std::fs::read(&f.path).map_err(|e| Error::io(&f.path, e))?));
+    for f in shipped {
+        let data = std::fs::read(&f.path).map_err(|e| Error::io(&f.path, e))?;
+        read.push((f.rel, data));
     }
-    let bytes = zip::make(read.iter().map(|(n, d)| (*n, d.as_slice())))
+    let bytes = zip::make(read.iter().map(|(n, d)| (n.as_str(), d.as_slice())))
         .map_err(|e| Error::Failed(format!("not packed: {e}")))?;
-    let size = bytes.len();
     // (the game's reader is the judge: what it refuses is never written)
     let back = content::archive::Archive::open_memory(bytes.clone(), None)
         .map_err(|e| Error::Failed(format!("not packed: the game's reader would refuse it: {e}")))?;
     if !back.has_manifest() {
         return Err(Error::Failed(format!("not packed: no {} at its root", moddir::MANIFEST)));
     }
-    let target = match a.value("--out") {
-        Some(o) => PathBuf::from(o),
-        None => dir.join(format!("{}_{}.lsmod", man.id.replacen('/', ".", 1), man.version)),
-    };
-    // (beside it under a dot name, which never ships, then moved over it)
+    let sha256 = hash::of_files(read.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+    Ok(Package { manifest, bytes, files: read, sha256 })
+}
+
+/// `bytes` written at `target` whole or not at all: beside it under a dot name (which never ships), then moved over it.
+pub(crate) fn write_whole(target: &Path, bytes: &[u8]) -> Result<()> {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = target.with_file_name(format!(".{name}.part"));
-    std::fs::write(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
-    std::fs::rename(&tmp, &target).map_err(|e| {
+    std::fs::write(&tmp, bytes).map_err(|e| Error::io(&tmp, e))?;
+    std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        Error::io(&target, e)
-    })?;
-    let sha = hash::of_files(read.iter().map(|(n, d)| (*n, d.as_slice())));
+        Error::io(target, e)
+    })
+}
+
+/// Runs `mod pack`.
+pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("pack", args, &[], &["--out"])?;
+    let dir = moddir::folder(a.at_most("pack", 1)?);
+    let p = make(&dir, out)?;
+    let target = match a.value("--out") {
+        Some(o) => PathBuf::from(o),
+        None => dir.join(p.file_name()),
+    };
+    write_whole(&target, &p.bytes)?;
+    let (man, size) = (&p.manifest, p.bytes.len());
     out.line(format!(
         "{} {}: packed {} files into {} ({size} bytes)",
         man.id,
         man.version,
-        read.len(),
+        p.files.len(),
         target.display()
     ));
-    for (name, _) in &read {
+    for (name, _) in &p.files {
         out.line(format!("  {name}"));
     }
-    out.line(format!("content hash: {sha}"));
+    out.line(format!("content hash: {}", p.sha256));
     out.result(json!({
         "id": man.id, "version": man.version.to_string(), "file": target.display().to_string(), "size": size,
-        "sha256": sha, "files": read.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        "sha256": p.sha256, "files": p.files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
     }));
     Ok(())
 }

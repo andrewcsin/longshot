@@ -7,7 +7,6 @@ use std::io::Read;
 use std::path::Path;
 
 /// The notice `mod data`'s output carries near its start.
-#[allow(dead_code, reason = "mod data writes it; here only a test does")]
 pub(crate) const NOTICE: &str = "longshot mod data: made on this PC from the player's own game (its names and texts). \
                                  Keep it on this PC: never put it in a mod, a package, a repository, an issue or a chat.";
 /// What is looked for: the notice's start.

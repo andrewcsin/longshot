@@ -17,6 +17,9 @@ pub enum Error {
     /// A mod operation's failure, with its code (mod-ops.md's: `refused`, `not_found`, `hash_mismatch`...).
     #[error(transparent)]
     Op(#[from] crate::ops::OpError),
+    /// The game `mod run` played ended with this failing exit status (passed on as the command's own).
+    #[error("the game ended with a failure ({0:?})")]
+    Exit(ExitCode),
     /// A file it needs could not be read or written.
     #[error("{path}: {source}")]
     Io {
@@ -41,6 +44,7 @@ impl Error {
             Self::Failed(_) => "failed",
             Self::Missing(_) => "missing",
             Self::Io { .. } => "io",
+            Self::Exit(_) => "exit",
             Self::Op(e) => e.code.as_str(),
         }
     }
@@ -48,11 +52,14 @@ impl Error {
     /// The exit status.
     #[must_use]
     pub fn exit_code(&self) -> ExitCode {
+        if let Self::Exit(code) = self {
+            return *code;
+        }
         ExitCode::from(match self {
             Self::Usage(_) => 2,
             Self::Missing(_) => 77,
             Self::Op(e) if e.code == "bad_args" => 2,
-            Self::Failed(_) | Self::Io { .. } | Self::Op(_) => 1,
+            Self::Failed(_) | Self::Io { .. } | Self::Op(_) | Self::Exit(_) => 1,
         })
     }
 }

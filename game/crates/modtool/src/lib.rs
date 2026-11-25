@@ -56,13 +56,17 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     format [folder] [--check]           the sources formatted with oxc's formatter
     test [folder] [--filter TEXT] [--echo]
                                         the mod's tests, headless, in the game's engine over a fake game
-    run [folder]                        play the profile with this mod linked in, reloaded on change
+    run [folder] [-- game arguments]    play the profile with this mod linked in (dev mode), reloaded on change
     vendor [folder] [--condition NAME]  the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod
     anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
                                         a glTF's animations as an animation file the game reads
-    publish [folder]                    the release: lint, pack or pin the commit, the repo entry
-    data [--out FILE]                   the game data reference, from your own game (never share it)
+    publish [folder] [--git] [--url URL] [--repo DIR --key FILE [--name NAME]]
+                                        the release: check, pack (or pin the commit), the repo entry; with --repo
+                                        added to a static repo's longshot-repo.json and signed
+    publish --new-key FILE              an Ed25519 key pair for your repo (the public key printed)
+    data [--out FILE] [--json] [--lists a,b] [--language L]
+                                        the game data reference, from your own game (never share it)
 
   Mod sources and the store:
     source add <url> | list | remove <url> | refresh

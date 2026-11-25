@@ -115,6 +115,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
            [--unsafe] [--fits]          --unsafe: unsafe-tier mods too; --fits: only what fits this game
     details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
     installed                           the profile's mods, with their updates and pins
+    enable <id> | disable <id>          a mod of the profile switched on or off (profile.json, in place)
     pin <id> <version> | unpin <id>     keep a mod at a version (updates leave it), or let it move again
     install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]
                                         with the dependencies it needs; --plan: only list what it would fetch
@@ -187,6 +188,8 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "installed" => cmd::install::run(Op::Installed, rest, cx, out),
         "pin" => cmd::install::run(Op::Pin, rest, cx, out),
         "tags" => cmd::install::run(Op::Tags, rest, cx, out),
+        "enable" => cmd::install::run(Op::Enable, rest, cx, out),
+        "disable" => cmd::install::run(Op::Disable, rest, cx, out),
         "unpin" => cmd::install::run(Op::Unpin, rest, cx, out),
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),

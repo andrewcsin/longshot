@@ -60,6 +60,10 @@ pub enum Op {
     Pin(PinArgs),
     /// A mod's pin taken off: updates move it again (not from the game).
     Unpin(IdArgs),
+    /// A mod of the profile switched on (not from the game: its Mods tab has its own switch).
+    Enable(IdArgs),
+    /// A mod of the profile switched off (not from the game).
+    Disable(IdArgs),
     /// A mod out of the profile (the store keeps its files while another profile uses them).
     Remove(RemoveArgs),
     /// Ask the player, in the builder's own window, to trust a mod's code (its content hash and permissions).

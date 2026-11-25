@@ -856,3 +856,25 @@ fn removing_a_mod_of_ones_own_deletes_its_folder_unless_kept() {
     w.cli(Op::Remove(RemoveArgs { id: "local/b".into(), all_profiles: false, keep_files: true }));
     assert!(dir.join("mods/local~b/romfs/y.bin").is_file());
 }
+
+#[test]
+fn enable_and_disable_switch_a_mod_in_place() {
+    let w = World::new("switch");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("switch-src");
+    src.write("a/romfs/x.bin", "x");
+    w.cli(Op::Import(PathArgs { path: src.path().join("a").to_string_lossy().into_owned(), ..PathArgs::default() }));
+    let id = || crate::ops::IdArgs { id: "local/a".into() };
+    let r = w.cli(Op::Disable(id()));
+    assert_eq!(
+        (r["on"].as_bool(), r["changed"].as_bool(), r["code"].as_bool()),
+        (Some(false), Some(true), Some(false))
+    );
+    assert!(!Profile::read(&dir).unwrap().entry("local/a").unwrap().on());
+    assert_eq!(w.cli(Op::Disable(id()))["changed"], false);
+    w.cli(Op::Enable(id()));
+    assert!(Profile::read(&dir).unwrap().entry("local/a").unwrap().on());
+    assert_eq!(w.op(Caller::Game, Op::Enable(id())).unwrap_err().code, "refused");
+    let e = w.op(Caller::Cli, Op::Enable(crate::ops::IdArgs { id: "a/none".into() }));
+    assert_eq!(e.unwrap_err().code, "not_found");
+}

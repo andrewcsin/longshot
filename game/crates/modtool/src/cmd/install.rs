@@ -25,6 +25,8 @@ pub(crate) enum Op {
     Pin,
     Unpin,
     Tags,
+    Enable,
+    Disable,
     Add,
     Import,
     Gc,
@@ -176,6 +178,17 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             let [id, version] = a.at_most("pin", 2)? else { return Err(Error::Usage("mod pin <id> <version>".into())) };
             let r = perform(cx, ops::Op::Pin(ops::PinArgs { id: id.clone(), version: version.clone() }))?;
             out.line(format!("{id} pinned at {version}: updates leave it there"));
+            out.result(r);
+        }
+        Op::Enable | Op::Disable => {
+            let cmd = if op == Op::Enable { "enable" } else { "disable" };
+            let a = Args::parse(cmd, args, &[], &[])?;
+            let id = one(&a, cmd, "id")?;
+            let arg = ops::IdArgs { id: id.clone() };
+            let r = perform(cx, if op == Op::Enable { ops::Op::Enable(arg) } else { ops::Op::Disable(arg) })?;
+            let state = if op == Op::Enable { "on" } else { "off" };
+            let restart = if r["restart"] == true { " (its code: the game restarts for it)" } else { "" };
+            out.line(format!("{id} {state}{restart}"));
             out.result(r);
         }
         Op::Unpin => {

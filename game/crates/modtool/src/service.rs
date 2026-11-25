@@ -117,6 +117,11 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
             not_game("pin a mod")?;
             pin(caller, &a, env)
         }
+        Op::Enable(_) | Op::Disable(_) if caller == Caller::Game => {
+            Err(OpError::refused("the game switches a mod on its Mods tab"))
+        }
+        Op::Enable(a) => switch(&a, true, env),
+        Op::Disable(a) => switch(&a, false, env),
         Op::Unpin(a) => {
             not_game("unpin a mod")?;
             unpin(&a, env)
@@ -603,6 +608,29 @@ fn pin(caller: Caller, a: &PinArgs, env: &Env<'_, '_>) -> Result<Value, OpError>
         Ok(())
     })?;
     Ok(json!({"id": a.id, "pinned": a.version, "moved": moved}))
+}
+
+/// A mod's switch set in profile.json, in place under its edit lock. Whether it changes code: a code mod's
+/// switch does.
+fn switch(a: &IdArgs, on: bool, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    let was = profile::edit(&dir, |p| {
+        let e =
+            p.entry_mut(&a.id).ok_or_else(|| profile::ProfileError::NotFound(format!("{}: not installed", a.id)))?;
+        let was = e.on();
+        e.set_on(on);
+        Ok(was)
+    })?;
+    let code = was != on
+        && Profile::read(&dir)?
+            .entry(&a.id)
+            .and_then(|e| profile::files_of(env.cx, &dir, e).ok())
+            .and_then(|f| profile::inspect(&f).ok())
+            .is_some_and(|i| !i.code.is_empty());
+    if was != on {
+        (env.events)(Event::ProfileChanged { code_changed: code });
+    }
+    Ok(json!({"id": a.id, "on": on, "changed": was != on, "code": code, "restart": code}))
 }
 
 fn unpin(a: &IdArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {

@@ -1,5 +1,5 @@
 // Experimental standalone Linux NGX companion. Never edits the provider on disk.
-// Hookshot auto-loads it for an experimental build; manual runs can use
+// Longshot auto-loads it for an experimental build; manual runs can use
 // LONGSHOT_DLSSG_UNLOCK=1 and LD_PRELOAD=... .
 #include <vulkan/vulkan.h>
 #include <dlfcn.h>
@@ -18,7 +18,7 @@
 #include <vector>
 
 #ifdef DLSSG_DEBUG_MARKER
-extern "C" __attribute__((noinline)) void hookshot_dlssg_debug_provider(void* base) {
+extern "C" __attribute__((noinline)) void longshot_dlssg_debug_provider(void* base) {
     asm volatile("" : : "r"(base) : "memory");
 }
 #endif
@@ -175,7 +175,7 @@ void inspect_provider(void* handle, const char* path) {
     if (replace_byte(arch + 1, 0x90, 0x70) && replace_byte(minimum, 0x90, 0x70)) {
         std::fprintf(stderr, "dlssg-unlocker: prepared local provider image\n");
 #ifdef DLSSG_DEBUG_MARKER
-        hookshot_dlssg_debug_provider(arch - 0x11680);
+        longshot_dlssg_debug_provider(arch - 0x11680);
 #endif
         const char* mfg = std::getenv("LONGSHOT_DLSSG_MFG_PROBE");
         if (mfg && !std::strcmp(mfg, "1")) {
@@ -335,7 +335,7 @@ extern "C" void* dlmopen(Lmid_t id, const char* path, int flags) {
     return handle;
 }
 
-extern "C" PFN_vkVoidFunction VKAPI_CALL hookshot_dlssg_vkGetDeviceProcAddr(VkDevice device, const char* name) {
+extern "C" PFN_vkVoidFunction VKAPI_CALL longshot_dlssg_vkGetDeviceProcAddr(VkDevice device, const char* name) {
     auto real = real_device_proc();
     auto function = real ? real(device, name) : nullptr;
     if (enabled() && name && !std::strcmp(name, "vkCreateCuModuleNVX") && function) {

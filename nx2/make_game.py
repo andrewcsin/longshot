@@ -2696,6 +2696,12 @@ MFG_MARK = ".longshot_linux_dlssg_mfg"
 MFG_COMPANION = "liblongshot_dlssg_unlocker.so"
 
 
+def _file_sha256(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def mfg_wanted(a, out):
     if getattr(a, "no_experimental_linux_dlssg_mfg", False):
         return False
@@ -3165,10 +3171,10 @@ def main(a=None):
         # An update keeps the option without another CLI flag when its SDK is already cached.
         sdk = ngx_folder()
         ngx = ngx_script()
-        expected = ngx.PLATFORMS["linux"]["framegen"][1]
+        expected = ngx.platforms["linux"]["framegen"][1]
         provider = ngx.runtime(sdk, "linux", "framegen")
         if a.update and os.path.isfile(ngx.library(sdk, "linux")) and os.path.isfile(provider) and \
-                ngx.sha256(provider) == expected:
+                _file_sha256(provider) == expected:
             os.environ["LONGSHOT_NGX_SDK"] = sdk
         else:
             a.fetch_ngx_sdk = True

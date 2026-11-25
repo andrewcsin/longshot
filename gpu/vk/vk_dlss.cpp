@@ -249,7 +249,7 @@ bool ngx_init() {
 #ifndef _WIN32
     if (const char* unlock = std::getenv("LONGSHOT_DLSSG_UNLOCK"); unlock && !std::strcmp(unlock, "1")) {
         auto companion_proc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
-            dlsym(RTLD_DEFAULT, "hookshot_dlssg_vkGetDeviceProcAddr"));
+            dlsym(RTLD_DEFAULT, "longshot_dlssg_vkGetDeviceProcAddr"));
         if (companion_proc) ngx_device_proc = companion_proc;
         else logf("vk: DLSS Frame Gen: Linux companion callback was not loaded");
     }

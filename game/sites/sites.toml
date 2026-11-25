@@ -2418,6 +2418,19 @@ guards = [{ offset = 0x80, signature = "9100235a eb16035f" }]
 builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x74, to = 0x80 }
 
 [[site]]
+name = "items.inventoryIconWidget"
+engine = "game_equipment_inventoryIconWidget"
+doc = "Skip an unbound Items page button when updating its icon and shadow"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x20
+signature = "f9403c13 d37df114 52800035 f9400268 f9404516 f9401ad7 f94012e0"
+guards = [{ offset = 0x84, signature = "91002273 f1002294 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_80792f80", offset = 0x30, to = 0x84 }
+
+[[site]]
 name = "items.inventoryEquipWidget"
 engine = "game_equipment_inventoryEquipWidget"
 doc = "Skip unbound widgets while matching the equipped inventory button"

@@ -244,7 +244,7 @@ pub(crate) fn inventory_missing_update(site: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn inventory_missing_focus(site: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(site.guest().x(12) == 0)
 }
-pub(crate) fn inventory_missing_button(site: &mut SiteCx<'_, '_>) -> i32 {
+pub(crate) fn inventory_missing_widget(site: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(site.guest().x(8) == 0)
 }
 pub(crate) fn inventory_missing_equip(site: &mut SiteCx<'_, '_>) -> i32 {
@@ -256,7 +256,7 @@ pub fn independent_slots_available() -> bool {
     [
         "items.inventoryBind", "items.inventoryRefreshRow", "items.inventoryUpdateWidget",
         "items.inventoryFocusWidget", "items.inventoryButtonWidget", "items.inventoryEquipWidget",
-        "items.inventoryEquipRefresh",
+        "items.inventoryIconWidget", "items.inventoryEquipRefresh",
     ].iter().all(|name| game_sites::placed(name))
 }
 pub(crate) fn inventory_selected(site: &mut SiteCx<'_, '_>) -> i32 {

@@ -208,5 +208,6 @@ items.inventoryRefreshRow	core
 items.inventoryUpdateWidget	core
 items.inventoryFocusWidget	core
 items.inventoryButtonWidget	core
+items.inventoryIconWidget	core
 items.inventoryEquipWidget	core
 items.inventoryEquipRefresh	core

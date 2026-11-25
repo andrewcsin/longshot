@@ -1331,12 +1331,49 @@ static inline uint32_t cmp32_nzcv(uint32_t a, uint32_t b) {   /* the flags of co
     return (r >> 31) << 3 | (uint32_t)(r == 0) << 2 | (uint32_t)(a >= b) << 1 | (((a ^ b) & (a ^ r)) >> 31);
 }
 
+/* check mode, the loop passes from specs: what the hook hands back against the lifted loop's (the x registers in xs, every
+   bit of the v registers in vs) and FPSR. 0 equal, 2 different (what: the first). The rest of the registers and the flags
+   a loop leaves are not read after it, so they are not compared */
+static int cloth_kept_diff(const Ctx *want, const Ctx *got, uint32_t xs, uint32_t vs, char *what, size_t what_n) {
+    for (int r = 0; r < 32; r++)
+        if ((xs >> r & 1) && want->x[r] != got->x[r]) {
+            snprintf(what, what_n, "x%d host %#" PRIx64 " lifted %#" PRIx64, r, want->x[r], got->x[r]);
+            return 2;
+        }
+    for (int r = 0; r < 32; r++)
+        if ((vs >> r & 1) && (want->vreg[r][0] != got->vreg[r][0] || want->vreg[r][1] != got->vreg[r][1])) {
+            snprintf(what, what_n, "v%d host %016" PRIx64 "%016" PRIx64 " lifted %016" PRIx64 "%016" PRIx64, r, want->vreg[r][1],
+                     want->vreg[r][0], got->vreg[r][1], got->vreg[r][0]);
+            return 2;
+        }
+    if (want->fpsr != got->fpsr) {
+        snprintf(what, what_n, "FPSR host %#" PRIx64 " lifted %#" PRIx64, want->fpsr, got->fpsr);
+        return 2;
+    }
+    return 0;
+}
+
+/* (a cloth.*End site's callback for those passes, set only in check mode: the pending answer of pass k, what it hands back
+   and the memory it wrote, against the lifted loop's) */
+static void cloth_exit_kept(Ctx *c, int k, uint32_t xs, uint32_t vs) {
+    if (cloth_pending.k != k) return;
+    cloth_pending.k = -1;
+    char what[160] = "";
+    const int d = cloth_kept_diff(&cloth_pending.want, c, xs, vs, what, sizeof what);
+    cloth_compare_tail(k, d, what, &cloth_pending.cp, 0, cloth_pending.records);
+    cloth_call_done();
+}
+
 /* ---- f_81b38800's loop: hclSimClothInstance::updateAabbs ---------------------------------------------------------------- */
-/* At cloth.boxes (the block after the timer scope's begin; x20 the instance): the loop's setup and its particles, to the
-   state at the loop's way out (the empty case's too): x9 = [x20+0x18], x10 = 0 (the empty case:
-   the count), x11-x14 past the last particle, x15 its mask, v0-v5 the boxes, v6 = 0.5, v7 = 1.5, v16-v19 as the last
-   particle leaves them, NZCV of the last subs (the empty case: cmp w10, #1). Nothing is
-   written to memory. */
+/* At cloth.boxes (the loop's set-up, after the timer scope's begin; x20 the instance): the whole loop (game/cloth_aabb.h).
+   It writes no memory. After it the routine reads the three boxes (the positions' box, the marked box and the moving box,
+   each a minimum and a maximum corner) and the particle data's pointer, which the set-up loads and the site skips; nothing
+   else the loop or its set-up leaves is read again (the last particle's values, the array positions, the two constants
+   and the flags are written before any read). So those seven registers are what the hook hands back: v1 / v0 the
+   positions' box, v2 / v3 the marked box, v4 / v5 the moving box, x9 the pointer. An empty count hands back the boxes at
+   their start value. */
+#define AABB_KEPT_X (1u << 9)
+#define AABB_KEPT_V 0x3fu
 static int aabb_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     (void)cp;
     *count = 0;
@@ -1346,72 +1383,70 @@ static int aabb_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     if (!tp || !o) return decline(!tp ? "memory: the constants' pointer" : "memory: the instance +0x18..+0x38");
     const uint8_t *init = (const uint8_t *)hos_guest_range(ld64(tp) + 0x250, 16);
     if (!init) return decline("memory: the constants");
-    const uint64_t x9 = ld64(o);
+    const uint64_t data = ld64(o);
     const uint32_t w10 = ld32(o + 0x10);
-    uint32_t v1[4];
-    memcpy(v1, init, 16);
-    if ((int32_t)w10 < 1) {   /* no items: v2 = v4 = v1, v3 = v5 = v0 = -v1 (a negation raises no flag) */
-        setq4(c, 1, v1), setq4(c, 2, v1), setq4(c, 4, v1);
-        setq(c, 0, v1[0] ^ 0x80000000u, v1[1] ^ 0x80000000u, v1[2] ^ 0x80000000u, v1[3] ^ 0x80000000u);
+    uint32_t s[4];
+    memcpy(s, init, 16);
+    if ((int32_t)w10 < 1) {   /* no particles: the minimum corners at the start value, the maximum ones at its negation */
+        setq4(c, 1, s), setq4(c, 2, s), setq4(c, 4, s);
+        setq(c, 0, s[0] ^ 0x80000000u, s[1] ^ 0x80000000u, s[2] ^ 0x80000000u, s[3] ^ 0x80000000u);
         c->vreg[3][0] = c->vreg[5][0] = c->vreg[0][0], c->vreg[3][1] = c->vreg[5][1] = c->vreg[0][1];
-        c->x[9] = x9, c->x[10] = w10;
-        set_nzcv(c, cmp32_nzcv(w10, 1));
+        c->x[9] = data;
         return 1;
     }
     if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_AABB, S_GATE, 1), decline("gate: FPCR");
     const uint64_t n = w10;
     *count = n;
-    const uint8_t *pd = (const uint8_t *)hos_guest_range(x9 + 0x40, 0xb0);   /* +0x40 the inverse masses, +0xe8 the masks */
+    const uint8_t *pd = (const uint8_t *)hos_guest_range(data + 0x40, 0xb0);   /* +0x40 the inverse masses, +0xe8 the masks */
     if (!pd) return decline("memory: the particle data +0x40..+0xf0");
     const uint64_t cur = ld64(o + 8), prev = ld64(o + 0x18), im = ld64(pd) + 4, mk = ld64(pd + 0xa8);
-    ClothAabb a;
-    a.cur = (const uint8_t *)hos_guest_range(cur, 16 * n);
+    ClothAabbArgs a;
+    memset(&a, 0, sizeof a);
+    a.pos = (const uint8_t *)hos_guest_range(cur, 16 * n);
     a.prev = (const uint8_t *)hos_guest_range(prev, 16 * n);
     a.mask = (const uint8_t *)hos_guest_range(mk, 4 * n);
-    a.imass = (const uint8_t *)hos_guest_range(im, 16 * (n - 1) + 4);
-    if (!a.cur || !a.prev || !a.mask || !a.imass)
-        return decline(!a.cur ? "memory: positions" : !a.prev ? "memory: previous positions" : !a.mask ? "memory: masks" :
+    a.inv_mass = (const uint8_t *)hos_guest_range(im, 16 * (n - 1) + 4);
+    if (!a.pos || !a.prev || !a.mask || !a.inv_mass)
+        return decline(!a.pos ? "memory: positions" : !a.prev ? "memory: previous positions" : !a.mask ? "memory: masks" :
                        "memory: inverse masses");
     a.n = (uint32_t)n;
-    memcpy(a.init, v1, 16);
-    memcpy(a.v17, c->vreg[17], 16), memcpy(a.v18, c->vreg[18], 16), memcpy(a.v19, c->vreg[19], 16);
+    memcpy(a.start, s, 16);
     a.fz = (int)((c->fpcr >> 24) & 1);
     a.fpsr_in = CLOTH_FPSR_IN;
-    cloth_aabb_81b38800(&a);
-    for (int r = 0; r < 6; r++) setq4(c, r, a.box[r]);
-    setq(c, 6, 0x3f000000u, 0x3f000000u, 0x3f000000u, 0x3f000000u), setq(c, 7, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u);
-    setq4(c, 16, a.v16), setq4(c, 17, a.v17), setq4(c, 18, a.v18), setq4(c, 19, a.v19);
-    c->x[9] = x9, c->x[10] = 0, c->x[11] = mk + 4 * n, c->x[12] = prev + 16 * n, c->x[13] = cur + 16 * n, c->x[14] = im + 16 * n;
-    c->x[15] = a.x15;
-    set_nzcv(c, 6u);   /* subs w10, w10, #1 reaching 0 */
+    ClothAabbResult r;
+    (void)cloth_aabb_81b38800(&a, &r);   /* (its float status is not put into FPSR: the gate's comment) */
+    setq4(c, 0, r.pos_max), setq4(c, 1, r.pos_min), setq4(c, 2, r.marked_min), setq4(c, 3, r.marked_max);
+    setq4(c, 4, r.moving_min), setq4(c, 5, r.moving_max);
+    c->x[9] = data;
     return 1;
 }
 
 /* cloth.boxes (jump to the loop's way out: non-zero, the loop done), cloth.boxesEnd (check mode only: the compare) */
 int hos_site_cloth_boxes(Ctx *A64_NOESC c) { return count_hook(c, K_AABB, aabb_answer); }
-static int cloth_boxes_end(Ctx *A64_NOESC c) { cloth_exit(c, K_AABB); return 0; }
+static int cloth_boxes_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_AABB, AABB_KEPT_X, AABB_KEPT_V); return 0; }
 
 /* ---- f_81b5a3c0's cull loop: the capsule collidable's particles inside its box ---------------------------------------- */
 /* At cloth.cull (x19 the cloth instance, x20 its particle data, w22 the particles, w24 bit 0 the form, w21 != 0: no box
-   test, w23 the collidable's mask bit, x0 the list, sp + 0x90 the box): the loop to the state at its way out: x8 = the
-   count, x9 / x10 past the last particle, x11 as the last particle leaves it, x26 = [x29-8], x28 the particles listed,
-   v0-v2 as the last particle leaves them, NZCV of the last cmp (the empty case: cmp w22, #1); the list
-   written. Declined: the gate (FPCR's alone: compares do not round), memory, over 0xffff particles (the
-   loop's index is compared as a u16), or a list that would reach what the loop reads (positions, masses or masks, the
-   box). */
+   test, w23 the collidable's group bits, x0 the list, sp + 0x90 the box): the whole loop (game/cloth_cull.h), the list
+   written. After it the routine reads the count taken and the frame word at [x29-8], which the set-up loads and the site
+   skips; nothing else the loop or its set-up leaves is read again (the last particle's verdicts, the last-decision word,
+   the index and array positions past the loop and the flags are written before any read). So the hook hands back x28 the
+   count and x26 the frame word. Declined: the gate, memory, over 0xffff particles (the loop's index is kept as a u16),
+   or a list that would reach what the loop reads (positions, masses or masks, the box). */
+#define CULL_KEPT_X ((1u << 26) | (1u << 28))
+#define CULL_KEPT_V 0u
 static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     *count = 0;
     const uint32_t w22 = (uint32_t)c->x[22];
     const uint8_t *fp = (const uint8_t *)hos_guest_range(c->x[29] - 8, 8);
     if (!fp) return decline("memory: [x29-8]");
-    const uint64_t x26 = ld64(fp);   /* (read before the loop, as the Arm does: a list store may reach it) */
-    if ((int32_t)w22 < 1) {   /* no items: x26 = [x29-8], w28 = 0 */
-        c->x[26] = x26, c->x[28] = 0;
-        set_nzcv(c, cmp32_nzcv(w22, 1));
+    const uint64_t frame = ld64(fp);   /* (read before the loop, as the game does: a list store may reach it) */
+    if ((int32_t)w22 < 1) {   /* no particles: none taken */
+        c->x[26] = frame, c->x[28] = 0;
         return 1;
     }
     if (w22 > 0xffffu) return decline("count over 0xffff");
-    if (c->fpcr & CLOTH_FPCR_MASK) return cloth_count(K_CULL, S_GATE, 1), decline("gate: FPCR");
+    if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_CULL, S_GATE, 1), decline("gate: FPCR");
     const uint64_t n = w22, x0 = c->x[0], sp = c->x[31];
     *count = n;
     const int form_a = (int)(c->x[24] & 1), test = (uint32_t)c->x[21] == 0;
@@ -1419,14 +1454,16 @@ static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     const uint8_t *dp = (const uint8_t *)hos_guest_range(c->x[20] + (form_a ? 0x40 : 0xe8), 8);
     if (!pp || !dp) return decline(!pp ? "memory: the instance +0x20" : "memory: the particle data");
     const uint64_t pos = ld64(pp), arr = ld64(dp) + (form_a ? 4 : 0), arr_n = form_a ? 16 * (n - 1) + 4 : 4 * n;
-    ClothCull k;
-    k.pos = (const uint8_t *)hos_guest_range(pos, 16 * n);
-    k.imass = form_a ? (const uint8_t *)hos_guest_range(arr, arr_n) : NULL;
-    k.mask = form_a ? NULL : (const uint8_t *)hos_guest_range(arr, arr_n);
+    ClothCullArgs k;
+    memset(&k, 0, sizeof k);
+    k.positions = (const uint8_t *)hos_guest_range(pos, 16 * n);
+    const uint8_t *arr_p = (const uint8_t *)hos_guest_range(arr, arr_n);
+    k.masses = form_a ? arr_p : NULL;
+    k.masks = form_a ? NULL : arr_p;
     k.box = test ? (const uint8_t *)hos_guest_range(sp + 0x90, 32) : NULL;
     uint8_t *out = (uint8_t *)hos_guest_range(x0, 2 * n);
-    if (!k.pos || !(form_a ? k.imass : k.mask) || (test && !k.box) || !out)
-        return decline(!k.pos ? "memory: positions" : !(form_a ? k.imass : k.mask) ? "memory: masses or masks" :
+    if (!k.positions || !arr_p || (test && !k.box) || !out)
+        return decline(!k.positions ? "memory: positions" : !arr_p ? "memory: masses or masks" :
                        !out ? "memory: the list" : "memory: the box [sp+0x90]");
     /* (the loop reads the positions, the masses or masks and the box again for every particle: no list store may reach
        them. What it reads once before the loop, it has read before any store) */
@@ -1438,24 +1475,18 @@ static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
         cp->real = out, cp->n = (size_t)(2 * n), cp->buf = cloth_scratch, cp->what = "the list";
         out = cloth_scratch;
     }
-    k.out = out, k.n = (uint32_t)n, k.form_a = form_a, k.test = test, k.bit = (uint32_t)c->x[23];
+    k.list = out, k.n = (uint32_t)n, k.group = (uint32_t)c->x[23], k.mass_form = form_a, k.box_test = test;
     k.fz = (int)((c->fpcr >> 24) & 1);
-    memcpy(k.v0, c->vreg[0], 16), memcpy(k.v1, c->vreg[1], 16), memcpy(k.v2, c->vreg[2], 16);
-    cloth_cull_81b5a3c0(&k);
-    if (k.count) WRITTEN(cp, out, 2 * (size_t)k.count);
-    setq4(c, 0, k.v0), setq4(c, 1, k.v1), setq4(c, 2, k.v2);
-    c->x[8] = n;
-    if (form_a) c->x[9] = pos + 16 * n, c->x[10] = arr + 16 * n;
-    else c->x[9] = arr + 4 * n, c->x[10] = pos + 16 * n;
-    if (k.w11_set) c->x[11] = k.w11;
-    c->x[26] = x26, c->x[28] = k.count;
-    set_nzcv(c, 6u);   /* the flags at the last particle: equal */
+    ClothCullResult r;
+    cloth_cull_81b5a3c0(&k, &r);   /* (its float status is not put into FPSR: the gate's comment) */
+    if (r.count) WRITTEN(cp, out, 2 * (size_t)r.count);
+    c->x[26] = frame, c->x[28] = r.count;
     return 1;
 }
 
 /* cloth.cull (jump to the loop's way out: non-zero, the loop done), cloth.cullEnd (check mode only: the compare) */
 int hos_site_cloth_cull(Ctx *A64_NOESC c) { return count_hook(c, K_CULL, cull_answer); }
-static int cloth_cull_end(Ctx *A64_NOESC c) { cloth_exit(c, K_CULL); return 0; }
+static int cloth_cull_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_CULL, CULL_KEPT_X, CULL_KEPT_V); return 0; }
 
 /* ---- f_81c66a60's Verlet loop: hclSimulateOperator::_integrateTask (step 8) ------------------------------------------- */
 /* At cloth.verlet (x22 the cloth instance, [sp+8] its particle data, w25 the particle count for the four-wide part, w28 for

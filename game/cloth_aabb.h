@@ -1,22 +1,6 @@
-/* Native kernel for the particle loop of f_81b38800 (main+0x1b18800, "hclSimClothInstance::updateAabbs"; the loop is
-   0x81b3893c..0x81b38a10, the rest of the function is a Havok timer scope around it and the margins after it): the
-   cloth instance's three bounding boxes, taken over its particles every substep.
-
-   For each particle i (n = [x20+0x28] of them; x20 the instance, x9 = [x20+0x18] its particle data):
-     v16 = cur[i] (16 bytes at [x20+0x20] + 16 i), w15 = mask[i] (u32 at [x9+0xe8] + 4 i)
-     unless (mask == 0 and the inverse mass s17 = [x9+0x40] + 4 + 16 i compares equal to 0.0):
-       v18 = prev[i] ([x20+0x30] + 16 i), d = cur - prev, q = prev + d * 0.5, r = prev + d * 1.5
-       box 2 (v4 min, v5 max) takes q then r; box 3 (v2 min, v3 max) too when mask bit 31 is set
-     box 1 (v1 min, v0 max) takes cur, every particle
-   starting from v1 = the constants' +0x250 (four lanes, read when the loop starts), v0 = its negation, v2 = v4 = v1,
-   v3 = v5 = v0. FSUB, FMUL, FADD, FMIN, FMAX on all four lanes, FCMP of the inverse mass. No store.
-
-   Every particle is done, whatever its values: lanes 0-2 of a particle whose positions are zero or of magnitude in
-   [2^-63, 2^63) (the class of cloth_common.hpp: no operation can then be tiny, infinite or NaN, so IEEE gives the Arm's
-   bits and no flag but IXC) on the vector path; lane 3 (w) as cloth_wlane.hpp proves it; anything else (NaN or huge
-   positions, subnormal inverse masses under FZ, the constants not plain) by the Arm's operations one lane at a time
-   (cloth_wlane.hpp: arm_add / arm_sub / arm_mul / arm_fmin / arm_fmax / arm_fcmp_zero_z), with their flags. The hook's
-   gate (RECOMP_FPX_OPEN: round to nearest, no DN, no AH, no traps, FZ either way, IXC already set) is what those assume. */
+/* Particle bounding boxes: three boxes over a cloth instance's particles, bit-exact against the game's routine (Havok's
+   hclSimClothInstance::updateAabbs, its loop over the particles). What it computes: cloth-spec/aabb/SPEC.md. This
+   header is the interface; a candidate cloth_aabb.cpp implements it (INTERFACE.md). */
 #ifndef CLOTH_AABB_H
 #define CLOTH_AABB_H
 #include <stddef.h>
@@ -25,27 +9,49 @@
 extern "C" {
 #endif
 
-typedef struct ClothAabb {
-    /* in */
-    const uint8_t *cur;        /* [x20+0x20]: 16 bytes a particle (v16) */
-    const uint8_t *prev;       /* [x20+0x30]: 16 bytes a particle (v18) */
-    const uint8_t *mask;       /* [x9+0xe8]: a u32 a particle (w15) */
-    const uint8_t *imass;      /* [x9+0x40] + 4: a float every 16 bytes (s17) */
-    uint32_t n;                /* >= 1 */
-    uint32_t init[4];          /* the constants' +0x250 (v1 at the start) */
-    uint32_t v17[4], v18[4], v19[4];   /* in: the registers at the loop's entry; out: as the loop leaves them */
-    int fz;                    /* FPCR.FZ */
-    uint32_t fpsr_in;          /* the guest FPSR at the call */
-    /* out */
-    uint32_t box[6][4];        /* v0 .. v5 */
-    uint32_t v16[4];
-    uint32_t x15;              /* the last particle's mask */
-    uint32_t fpsr;             /* the flags the loop raises (IOC, DZC, OFC, UFC, IDC; IXC is the gate's) */
-    uint32_t slow;             /* (diagnostics) 1 when the call went the Arm's way lane by lane */
-} ClothAabb;
+/* One pass over the particles. Every pointer is a host pointer to bytes laid out as the game keeps them (little-endian
+   binary32 floats, 16-byte points, four lanes, lane 0 at the lowest address). The hook has checked that every range
+   below is mapped; nothing is written to memory, so the kernel never has to decline. */
+typedef struct ClothAabbArgs {
+    const uint8_t *pos;       /* the particles' positions P: 16 bytes a particle, particle i's at pos + 16 i */
+    const uint8_t *prev;      /* their previous positions Q: the same layout */
+    const uint8_t *mask;      /* their collision masks: one 32-bit word a particle, particle i's at mask + 4 i */
+    const uint8_t *inv_mass;  /* their inverse masses: one float a particle, 16 bytes apart, particle i's at
+                                 inv_mass + 16 i (only the first 4 bytes of each 16 belong to it) */
+    uint32_t n;               /* the number of particles, at least 1 */
+    uint32_t start[4];        /* S: the boxes' start value, four lanes, as bit patterns (SPEC.md 3) */
+    int fz;                   /* 1: flush-to-zero mode is on; 0: off (SPEC.md 2) */
+    uint32_t fpsr_in;         /* the float status flags already set when the pass starts (bits: CLOTH_AABB_*) */
+} ClothAabbArgs;
 
-void cloth_aabb_81b38800(ClothAabb *a);          /* SSE4.1 where the build has it, else the lane-by-lane one */
-void cloth_aabb_81b38800_scalar(ClothAabb *a);   /* every lane by the Arm's operations */
+/* What the pass hands back (SPEC.md 6). Every four-lane value is four bit patterns, lane 0 first. */
+typedef struct ClothAabbResult {
+    uint32_t pos_min[4], pos_max[4];         /* the box of every particle's position */
+    uint32_t moving_min[4], moving_max[4];   /* the box of the tracked particles' two predicted points */
+    uint32_t marked_min[4], marked_max[4];   /* the same over the tracked particles whose mask has bit 31 set */
+    uint32_t last_pos[4];                    /* the last particle's position, as read */
+    uint32_t last_mask;                      /* the last particle's mask word */
+    uint32_t last_mid[4];                    /* the last particle's midpoint, or its inverse mass if it was skipped */
+    uint32_t moved;                          /* 1 when at least one particle was tracked, else 0 */
+    uint32_t ahead[4];                       /* the last tracked particle's point ahead (looked at only when moved) */
+    uint32_t ahead_step[4];                  /* the last tracked particle's step to it (looked at only when moved) */
+} ClothAabbResult;
+
+/* float status bits (the Arm's FPSR layout) */
+enum {
+    CLOTH_AABB_IOC = 0x01u,   /* invalid operation */
+    CLOTH_AABB_DZC = 0x02u,   /* divide by zero (never raised here) */
+    CLOTH_AABB_OFC = 0x04u,   /* overflow */
+    CLOTH_AABB_UFC = 0x08u,   /* underflow */
+    CLOTH_AABB_IXC = 0x10u,   /* inexact (always already set when the pass starts: need not be reported) */
+    CLOTH_AABB_IDC = 0x80u    /* input denormal (flush-to-zero mode only) */
+};
+
+/* Does the whole pass over particles 0 .. n-1, fills *r as SPEC.md 6 says and returns the status bits the pass raises.
+   The hook ORs the return value into the status register: the return value R is correct when
+   (fpsr_in | R) == (fpsr_in | raised), so bits already set in fpsr_in, and IXC, may be left out. Writes nothing but *r.
+   Called only with n >= 1. */
+uint32_t cloth_aabb_81b38800(const ClothAabbArgs *a, ClothAabbResult *r);
 
 #ifdef __cplusplus
 }

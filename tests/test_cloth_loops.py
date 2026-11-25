@@ -2,25 +2,27 @@
 (f_81b5a3c0, game/cloth_cull.cpp), their kernels and their sites' callbacks in game/oot_cloth.c (cloth.boxes, cloth.cull and
 check mode's cloth.boxesEnd, cloth.cullEnd).
 
-- The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of cloth_wlane.hpp),
-  on random particles (the game's lane 3: the default NaN, normal and huge values; garbage lane 3: NaNs quiet and
-  signalling, infinities, subnormals; positions out of the class; inverse masses of every kind; the boxes' start odd;
-  FZ on and off; the guest FPSR with and without IOC/OFC/UFC): the same boxes, registers, list and flags. Against a plain
-  model of the game's instructions written here (IEEE float operations, FMIN/FMAX's signed zeros, FCMGE as >=) on
-  plain particles. And by hand: FMIN of +0 and -0, a NaN box kept, -0 and FZ-subnormal inverse masses skip (IDC), FCMGE
-  of a NaN false with IOC, a signalling inverse mass raises IOC, FZ flushes a subnormal position before the box test.
-  Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on): one digest.
+- The kernels on random particles (the game's lane 3: the default NaN, normal and huge values; garbage lane 3: NaNs quiet
+  and signalling, infinities, subnormals; positions out of the class; inverse masses of every kind; the boxes' start odd;
+  FZ on and off; the guest FPSR with and without IOC/OFC/UFC): updateAabbs' the same result whether given the guest's
+  FPSR or every flag set (what the hook passes); the cull nothing written past its list. Against a plain model of the
+  game's routine written here (IEEE float operations, the Arm's minimum and maximum with their signed zeros, its
+  compare as >=) on plain particles. And by hand: the minimum of +0 and -0, a NaN box kept, -0 and FZ-subnormal inverse
+  masses skip (IDC), the compare of a NaN false with IOC, a signalling inverse mass raises IOC, FZ flushes a subnormal
+  position before the box test, the cull's last verdicts and last-decision word. Built four ways (this CPU, x86-64-v2,
+  x86-64 = no SSE4.1, -ffp-contract=on): one digest of every value the specs define.
 - The callbacks (game/oot_cloth.c as it is, over a guest window of its own and the constants' page):
   - off (0 or off): both answer 0 and write nothing;
-  - on (unset or 1): updateAabbs' loop answered with the kernel's boxes and the registers the loop leaves (x9-x15, v0-v7,
-    v16-v19, NZCV), nothing written, FPSR as it was (whatever it holds: it does not gate); the empty count (0, negative):
-    the setup's registers and cmp's NZCV; the cull: the list written, x8-x11, x26, x28, v0-v2, NZCV, its page marked, FPSR
-    as it was (the lift raises no flag: none for the NaN lane 3's compare either); a list over the positions, over 0xffff
-    particles, another float mode (FPCR), memory past the window: declined, untouched;
+  - on (unset or 1): updateAabbs' loop answered with the kernel's six box corners (v0-v5) and the particle data's pointer
+    (x9), no other register, nothing written, FPSR as it was (whatever it holds: it does not gate); the empty count (0,
+    negative): the boxes at their start value and the pointer; the cull: the list written, the count (x28) and the frame
+    word (x26), no other register, its page marked, FPSR as it was (the lift raises no flag: none for the NaN lane 3's
+    compare either); a list over the positions, over 0xffff particles, another float mode (FPCR), memory past the
+    window: declined, untouched;
   - check: the lifted loop runs (the callback answers 0 and writes only its copy), the way out's site (its callback set by
-    hos_oot_cloth_init) compares: an exact lift passes, a register or a list byte off is a MISMATCH, NZCV alone is the
-    lift's (counted apart); the "oot: cloth" lines name every pass, each line under the logger's 1023 characters, the
-    total in the last.
+    hos_oot_cloth_init) compares what is handed back, the list and FPSR: an exact lift passes, a handed-back register, a
+    list byte or FPSR off is a MISMATCH, NZCV or a register not handed back is not looked at; the "oot: cloth" lines name
+    every pass, each line under the logger's 1023 characters, the total in the last.
 The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
 python -I -B tests/test_cloth_loops.py [--cc cc] [--cxx c++]
@@ -48,7 +50,6 @@ KFIX = r'''
 #include <string.h>
 #include "cloth_aabb.h"
 #include "cloth_cull.h"
-#include "cloth_wlane.hpp"
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #elif defined(__GNUC__)
@@ -64,7 +65,7 @@ static float bf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static uint64_t digest = 1469598103934665603ull;
 static void dig(const void *p, size_t n) { for (size_t i = 0; i < n; i++) digest = (digest ^ ((const uint8_t *)p)[i]) * 1099511628211ull; }
 enum { NMAX = 700 };
-static uint8_t cur[16 * NMAX], prev[16 * NMAX], mask[4 * NMAX], imass[16 * NMAX], box[32], out1[2 * NMAX], out2[2 * NMAX];
+static uint8_t cur[16 * NMAX], prev[16 * NMAX], mask[4 * NMAX], imass[16 * NMAX], box[32], out1[2 * NMAX];
 static const uint32_t ODD[] = {0x7fc00000u, 0xffc00000u, 0x7fc12345u, 0x7f800001u, 0xff812345u, 0x7f800000u, 0xff800000u,
                                0x00000001u, 0x807fffffu, 0x00800000u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x5f800000u,
                                0x1f000000u, 0x0d000000u};
@@ -96,7 +97,8 @@ static void particles(int n, int wm, int plain) {
     }
 }
 
-/* the plain model: each instruction one IEEE operation, FMIN / FMAX with the signed zeros' rule (no NaN here) */
+/* the plain model: one IEEE operation a step, the minimum and maximum with the signed zeros' rule (no NaN here); bx as the
+   registers the hook hands back: 0 the positions' maximum, 1 their minimum, 2 / 3 the marked box, 4 / 5 the moving box */
 static float mmin(float a, float b) { return a < b ? a : b < a ? b : bf(fb(a) | fb(b)); }
 static float mmax(float a, float b) { return a > b ? a : b > a ? b : bf(fb(a) & fb(b)); }
 static void model_aabb(int n, const uint32_t init[4], float bx[6][4]) {
@@ -130,52 +132,61 @@ static int model_cull(int n, int form_a, int test, uint32_t bit, uint8_t *out) {
     return k;
 }
 
-static void aabb_in(ClothAabb *a, int n, const uint32_t init[4], int fz, uint32_t fin) {
+static void aabb_in(ClothAabbArgs *a, int n, const uint32_t init[4], int fz, uint32_t fin) {
     memset(a, 0, sizeof *a);
-    a->cur = cur, a->prev = prev, a->mask = mask, a->imass = imass + 4, a->n = (uint32_t)n, a->fz = fz, a->fpsr_in = fin;
-    memcpy(a->init, init, 16);
-    for (int q = 0; q < 4; q++) a->v17[q] = rnd(), a->v18[q] = rnd(), a->v19[q] = rnd();
+    a->pos = cur, a->prev = prev, a->mask = mask, a->inv_mass = imass + 4, a->n = (uint32_t)n, a->fz = fz, a->fpsr_in = fin;
+    memcpy(a->start, init, 16);
 }
-static int aabb_same(const ClothAabb *x, const ClothAabb *y) {
-    return !memcmp(x->box, y->box, sizeof x->box) && !memcmp(x->v16, y->v16, 16) && !memcmp(x->v17, y->v17, 16) &&
-           !memcmp(x->v18, y->v18, 16) && !memcmp(x->v19, y->v19, 16) && x->x15 == y->x15 && x->fpsr == y->fpsr;
+/* the fields the spec defines (ahead and ahead_step only when a particle moved) */
+static int aabb_same(const ClothAabbResult *x, const ClothAabbResult *y) {
+    return !memcmp(x, y, offsetof(ClothAabbResult, last_mid) + sizeof x->last_mid) && x->moved == y->moved &&
+           (!x->moved || (!memcmp(x->ahead, y->ahead, 16) && !memcmp(x->ahead_step, y->ahead_step, 16)));
 }
-static void cull_in(ClothCull *k, uint8_t *out, int n, int form_a, int test, uint32_t bit, int fz) {
+static void aabb_dig(const ClothAabbResult *r, uint32_t flags) {
+    dig(r, offsetof(ClothAabbResult, last_mid) + sizeof r->last_mid), dig(&r->moved, 4), dig(&flags, 4);
+    if (r->moved) dig(r->ahead, 16), dig(r->ahead_step, 16);
+}
+static void cull_in(ClothCullArgs *k, uint8_t *out, int n, int form_a, int test, uint32_t bit, int fz) {
     memset(k, 0, sizeof *k);
-    k->pos = cur, k->imass = imass + 4, k->mask = mask, k->box = box, k->out = out, k->n = (uint32_t)n;
-    k->form_a = form_a, k->test = test, k->bit = bit, k->fz = fz;
-    for (int q = 0; q < 4; q++) k->v0[q] = rnd(), k->v1[q] = rnd(), k->v2[q] = rnd();
+    k->positions = cur, k->masses = form_a ? imass + 4 : NULL, k->masks = form_a ? NULL : mask, k->box = test ? box : NULL;
+    k->list = out, k->n = (uint32_t)n, k->group = bit, k->mass_form = form_a, k->box_test = test, k->fz = fz;
 }
-static int cull_same(const ClothCull *x, const ClothCull *y) {
-    return x->count == y->count && !memcmp(x->out, y->out, 2 * NMAX) && !memcmp(x->v0, y->v0, 16) && !memcmp(x->v1, y->v1, 16) &&
-           !memcmp(x->v2, y->v2, 16) && x->w11_set == y->w11_set && (!x->w11_set || x->w11 == y->w11) && x->fpsr == y->fpsr;
+/* the fields the spec defines, as their conditions say */
+static void cull_dig(const ClothCullArgs *k, const ClothCullResult *r) {
+    dig(k->list, 2 * (size_t)r->count), dig(&r->count, 4), dig(&r->status, 4), dig(&r->mass_examined, 4), dig(&r->word_set, 4);
+    if (k->box_test) dig(r->inside_yz, 16), dig(r->inside_z, 16);
+    if (k->box_test && !r->mass_examined) dig(r->inside_all, 16);
+    if (r->mass_examined) dig(&r->last_mass, 4);
+    if (r->word_set) dig(&r->word, 4);
 }
 
 int main(int argc, char **argv) {
     const int trials = argc > 1 ? atoi(argv[1]) : 2000;
-    long fast = 0, slow = 0, plain_aabb = 0, plain_cull = 0;
+    long plain_aabb = 0, plain_cull = 0, moved = 0;
     for (trial = 0; trial < trials; trial++) {
         const int n = 1 + (int)(rnd() % (rnd() % 4 ? 64 : NMAX)), wm = (int)(rnd() % 3), plain = rnd() % 4 == 0, fz = (int)(rnd() & 1);
         particles(n, plain ? 0 : wm, plain);
         uint32_t init[4] = {0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u};   /* (a start value: the hook reads it) */
         if (!plain && rnd() % 10 == 0) init[rnd() % 4] = odd();
         const uint32_t fin = fpsr_in();
-        ClothAabb a, b;
-        aabb_in(&a, n, init, fz, fin), b = a;
-        cloth_aabb_81b38800(&a), cloth_aabb_81b38800_scalar(&b);
-        if (!aabb_same(&a, &b)) {   /* (what differs, for the report) */
-            for (int r = 0; r < 6; r++)
-                for (int q = 0; q < 4; q++)
-                    if (a.box[r][q] != b.box[r][q]) fprintf(stderr, "box %d lane %d: vector %08x, lane by lane %08x\n", r, q, a.box[r][q], b.box[r][q]);
-            fprintf(stderr, "fpsr %x / %x, x15 %x / %x, slow %u, n %d, fz %d, fpsr_in %x\n", a.fpsr, b.fpsr, a.x15, b.x15, a.slow, n, fz, fin);
-        }
-        CHECK(aabb_same(&a, &b));
-        a.slow ? slow++ : fast++;
-        dig(a.box, sizeof a.box), dig(a.v16, 16), dig(a.v17, 16), dig(a.v18, 16), dig(a.v19, 16), dig(&a.x15, 4), dig(&a.fpsr, 4);
-        if (plain) {   /* (plain particles: the plain model's boxes, no flag) */
+        /* the guest's FPSR, and every flag set (what the hook passes): the same result; the flags it reports with the
+           guest's are those raised, but for IXC, which it may leave out */
+        ClothAabbArgs a;
+        ClothAabbResult r, g;
+        memset(&r, 0xa5, sizeof r), memset(&g, 0x5a, sizeof g);
+        aabb_in(&a, n, init, fz, fin);
+        const uint32_t fl = cloth_aabb_81b38800(&a, &r);
+        a.fpsr_in = 0x9fu;
+        (void)cloth_aabb_81b38800(&a, &g);
+        CHECK(aabb_same(&r, &g) && (r.moved == 0 || r.moved == 1));
+        aabb_dig(&r, (fin | fl) & ~0x10u);
+        moved += r.moved;
+        if (plain) {   /* (plain particles: the plain model's boxes, no flag but IXC) */
             float bx[6][4];
             model_aabb(n, init, bx);
-            CHECK(!memcmp(bx, a.box, sizeof bx) && a.fpsr == 0);
+            CHECK(!memcmp(bx[0], r.pos_max, 16) && !memcmp(bx[1], r.pos_min, 16) && !memcmp(bx[2], r.marked_min, 16));
+            CHECK(!memcmp(bx[3], r.marked_max, 16) && !memcmp(bx[4], r.moving_min, 16) && !memcmp(bx[5], r.moving_max, 16));
+            CHECK(((fin | fl) & ~0x10u) == (fin & ~0x10u));
             plain_aabb++;
         }
         /* the cull over the same particles and a box among them */
@@ -189,16 +200,19 @@ int main(int argc, char **argv) {
         if (!plain && rnd() % 8 == 0) { const uint32_t e = odd(); memcpy(box + 4 * (rnd() % 8), &e, 4); }
         const int form_a = (int)(rnd() & 1), test = rnd() % 5 != 0;
         const uint32_t bit = rnd() % 4 ? 1u << (rnd() % 32) : rnd();
-        memset(out1, 0xa5, sizeof out1), memset(out2, 0xa5, sizeof out2);
-        ClothCull k1, k2;
-        cull_in(&k1, out1, n, form_a, test, bit, fz), k2 = k1, k2.out = out2;
-        cloth_cull_81b5a3c0(&k1), cloth_cull_81b5a3c0_scalar(&k2);
-        CHECK(cull_same(&k1, &k2));
-        dig(out1, 2 * (size_t)k1.count), dig(&k1.count, 4), dig(k1.v0, 16), dig(k1.v1, 16), dig(k1.v2, 16), dig(&k1.w11, 4), dig(&k1.fpsr, 4);
+        memset(out1, 0xa5, sizeof out1);
+        ClothCullArgs k;
+        ClothCullResult kr;
+        memset(&kr, 0xa5, sizeof kr);
+        cull_in(&k, out1, n, form_a, test, bit, fz);
+        cloth_cull_81b5a3c0(&k, &kr);
+        CHECK(kr.count <= (uint32_t)n && !(kr.status & ~0x81u));
+        for (size_t i = 2 * (size_t)kr.count; i < sizeof out1; i++) CHECK(out1[i] == 0xa5);   /* (nothing past the list) */
+        cull_dig(&k, &kr);
         if (plain) {
             uint8_t m[2 * NMAX];
             memset(m, 0xa5, sizeof m);
-            CHECK(model_cull(n, form_a, test, bit, m) == (int)k1.count && !memcmp(m, out1, sizeof m));
+            CHECK(model_cull(n, form_a, test, bit, m) == (int)kr.count && !memcmp(m, out1, sizeof m));
             plain_cull++;
         }
     }
@@ -213,46 +227,50 @@ int main(int argc, char **argv) {
         memcpy(mask, &z, 4), memcpy(mask + 4, &z, 4), memcpy(imass + 4, &sub, 4);   /* 0: subnormal mass, 1: +1 */
         const float one = 1.0f;
         memcpy(imass + 20, &one, 4);
-        for (int fz = 0; fz < 2; fz++)
-            for (int v = 0; v < 2; v++) {
-                ClothAabb a;
-                aabb_in(&a, 2, init, fz, 0x10u);   /* (IDC not in the guest FPSR yet: reported) */
-                v ? cloth_aabb_81b38800_scalar(&a) : cloth_aabb_81b38800(&a);
-                CHECK(a.box[1][0] == 0x80000000u && a.box[1][1] == 0x80000000u);   /* FMIN(+0, -0) = -0 both ways */
-                CHECK(a.box[0][0] == 0u && a.box[0][1] == 0u);                     /* FMAX(-0, +0) = +0 */
-                CHECK(a.box[1][3] == 0x7fc00000u && a.box[0][3] == 0x7fc00000u);   /* the NaN taken, then kept */
-                /* particle 0: FZ reads its subnormal mass as 0 (skipped: box 2 has particle 1 alone), IDC */
-                /* (q = prev + (cur - prev) * 0.5: -0 + +0 = +0) */
-                CHECK(fz ? (a.box[4][0] == 0u && a.box[4][3] == fb(2.0f) && (a.fpsr & 0x80u)) :
-                           (a.box[4][0] == 0u && a.box[4][3] == 0x7fc00000u && !(a.fpsr & 0x80u)));
-                CHECK(a.v17[0] == 0u && a.v17[3] == fb(2.0f) && a.v16[0] == 0x80000000u && a.x15 == 0u);
-            }
+        for (int fz = 0; fz < 2; fz++) {
+            ClothAabbArgs a;
+            ClothAabbResult r;
+            aabb_in(&a, 2, init, fz, 0x10u);   /* (IDC not in the guest FPSR yet: reported) */
+            const uint32_t fl = cloth_aabb_81b38800(&a, &r);
+            CHECK(r.pos_min[0] == 0x80000000u && r.pos_min[1] == 0x80000000u);   /* the minimum of +0 and -0: -0, both ways */
+            CHECK(r.pos_max[0] == 0u && r.pos_max[1] == 0u);                     /* their maximum: +0 */
+            CHECK(r.pos_min[3] == 0x7fc00000u && r.pos_max[3] == 0x7fc00000u);   /* the NaN taken, then kept */
+            /* particle 0: FZ reads its subnormal mass as 0 (skipped: the moving box has particle 1 alone), IDC */
+            /* (its midpoint = prev + (cur - prev) * 0.5: -0 + +0 = +0) */
+            CHECK(fz ? (r.moving_min[0] == 0u && r.moving_min[3] == fb(2.0f) && (fl & 0x80u)) :
+                       (r.moving_min[0] == 0u && r.moving_min[3] == 0x7fc00000u && !(fl & 0x80u)));
+            CHECK(r.last_mid[0] == 0u && r.last_mid[3] == fb(2.0f) && r.last_pos[0] == 0x80000000u && r.last_mask == 0u && r.moved == 1);
+        }
         uint32_t snan = 0x7f800001u;   /* a signalling NaN mass: IOC, not skipped */
         memcpy(imass + 4, &snan, 4);
-        ClothAabb a;
-        aabb_in(&a, 2, init, 1, 0x10u), cloth_aabb_81b38800(&a);
-        CHECK((a.fpsr & 1u) && a.box[4][3] == 0x7fc00000u);
+        ClothAabbArgs a;
+        ClothAabbResult r;
+        aabb_in(&a, 2, init, 1, 0x10u);
+        const uint32_t fl = cloth_aabb_81b38800(&a, &r);
+        CHECK((fl & 1u) && r.moving_min[3] == 0x7fc00000u);
         /* the cull: a NaN lane 3 raises IOC on every test; FZ flushes a subnormal x before the test (in, IDC) */
         const float lo[4] = {0.0f, -1.0f, -1.0f, 0.0f}, hi[4] = {1.0f, 1.0f, 1.0f, 0.0f};
         memcpy(box, lo, 16), memcpy(box + 16, hi, 16);
         const uint32_t p0[4] = {0x80000001u, 0u, 0u, 0x7fc00000u};
         memcpy(cur, p0, 16), memcpy(imass + 4, &one, 4);
-        for (int fz = 0; fz < 2; fz++)
-            for (int v = 0; v < 2; v++) {
-                ClothCull k;
-                memset(out1, 0, sizeof out1);
-                cull_in(&k, out1, 1, 1, 1, 0, fz);
-                v ? cloth_cull_81b5a3c0_scalar(&k) : cloth_cull_81b5a3c0(&k);
-                CHECK(k.count == (uint32_t)fz && (k.fpsr & 1u) && !!(k.fpsr & 0x80u) == fz);
-                CHECK(fz ? (k.v0[0] == fb(1.0f) && k.w11 == 1u) : (k.v0[0] == 0u && k.w11 == 0u && k.v2[0] == 0xffffffffu));
-            }
+        for (int fz = 0; fz < 2; fz++) {
+            ClothCullArgs k;
+            ClothCullResult kr;
+            memset(out1, 0, sizeof out1);
+            cull_in(&k, out1, 1, 1, 1, 0, fz);
+            cloth_cull_81b5a3c0(&k, &kr);
+            CHECK(kr.count == (uint32_t)fz && (kr.status & 1u) && !!(kr.status & 0x80u) == fz && kr.word_set);
+            /* taken: its mass examined last, the word the count; outside: the box's verdicts, the word 0 */
+            CHECK(fz ? (kr.mass_examined && kr.last_mass == fb(1.0f) && kr.word == 1u) :
+                       (!kr.mass_examined && kr.inside_all[0] == 0u && kr.word == 0u && kr.inside_z[0] == 0xffffffffu));
+        }
     }
 #if defined(__SSE4_1__)
     printf("simd 1\n");
 #else
     printf("simd 0\n");
 #endif
-    printf("paths %ld %ld plain %ld %ld\n", fast, slow, plain_aabb, plain_cull);
+    printf("plain %ld %ld moved %ld\n", plain_aabb, plain_cull, moved);
     printf("digest %016llx\n", (unsigned long long)digest);
     return 0;
 }
@@ -367,10 +385,9 @@ static Ctx cctx(int form_a, int test) {
 static int same_but(const Ctx *a, const Ctx *b, uint64_t xs, uint64_t vs) {
     for (int r = 0; r < 32; r++) if (!(xs >> r & 1) && a->x[r] != b->x[r]) return 0;
     for (int r = 0; r < 32; r++) if (!(vs >> r & 1) && (a->vreg[r][0] != b->vreg[r][0] || a->vreg[r][1] != b->vreg[r][1])) return 0;
-    return 1;
+    return a->n == b->n && a->z == b->z && a->c == b->c && a->v == b->v && a->fpcr == b->fpcr && a->fpsr == b->fpsr;
 }
 static int vq(const Ctx *c, int r, const uint32_t *v) { return c->vreg[r][0] == lo64(v[0], v[1]) && c->vreg[r][1] == lo64(v[2], v[3]); }
-static int nzcv(const Ctx *c, int n, int z, int cc, int v) { return c->n == n && c->z == z && c->c == cc && c->v == v; }
 
 static void run_off(void) {
     setup(), memcpy(before, window, WINDOW);
@@ -384,34 +401,33 @@ static void run_off(void) {
 }
 
 static void run_on(void) {
-    /* updateAabbs: the kernel's boxes, the registers past the loop, nothing written */
+    /* updateAabbs: the kernel's six box corners and the particle data's pointer, no other register, nothing written */
     setup(), memcpy(before, window, WINDOW);
     Ctx c = ctx(), k = c;
-    ClothAabb a;
+    ClothAabbArgs a;
+    ClothAabbResult r;
     memset(&a, 0, sizeof a);
-    a.cur = window + ACUR, a.prev = window + APREV, a.mask = window + AMASK, a.imass = window + AIM + 4, a.n = N, a.fz = 1, a.fpsr_in = 0x9f;
-    for (int q = 0; q < 4; q++) a.init[q] = 0x7f7f0000u;
-    memcpy(a.v17, k.vreg[17], 16), memcpy(a.v18, k.vreg[18], 16), memcpy(a.v19, k.vreg[19], 16);
-    cloth_aabb_81b38800_scalar(&a);
+    a.pos = window + ACUR, a.prev = window + APREV, a.mask = window + AMASK, a.inv_mass = window + AIM + 4, a.n = N, a.fz = 1, a.fpsr_in = 0x9f;
+    for (int q = 0; q < 4; q++) a.start[q] = 0x7f7f0000u;
+    (void)cloth_aabb_81b38800(&a, &r);
     CHECK(hos_site_cloth_boxes(&c) == 1 && !memcmp(before, window, WINDOW));
-    for (int r = 0; r < 6; r++) CHECK(vq(&c, r, a.box[r]));
-    const uint32_t h[4] = {0x3f000000u, 0x3f000000u, 0x3f000000u, 0x3f000000u}, t[4] = {0x3fc00000u, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u};
-    CHECK(vq(&c, 6, h) && vq(&c, 7, t) && vq(&c, 16, a.v16) && vq(&c, 17, a.v17) && vq(&c, 18, a.v18) && vq(&c, 19, a.v19));
-    CHECK(c.x[9] == APD && c.x[10] == 0 && c.x[11] == AMASK + 4 * N && c.x[12] == APREV + 16 * N && c.x[13] == ACUR + 16 * N);
-    CHECK(c.x[14] == AIM + 4 + 16 * N && c.x[15] == 4u && nzcv(&c, 0, 1, 1, 0) && c.fpsr == 0x9f);
-    CHECK(same_but(&c, &k, 0xfe00ull, 0xf00ffull) && c.fpcr == k.fpcr);
-    /* the boxes by hand for this sheet: x of box 1 (every particle) from 0 to 14.75, z from -14.75 to 0 */
+    CHECK(vq(&c, 0, r.pos_max) && vq(&c, 1, r.pos_min) && vq(&c, 2, r.marked_min) && vq(&c, 3, r.marked_max));
+    CHECK(vq(&c, 4, r.moving_min) && vq(&c, 5, r.moving_max) && c.x[9] == APD);
+    CHECK(same_but(&c, &k, 1ull << 9, 0x3full));   /* (NZCV, FPCR and FPSR as they were too) */
+    /* the boxes by hand for this sheet: x of the positions' box from 0 to 14.75, z from -14.75 to 0 */
     CHECK(c.vreg[1][0] == lo64(0u, fbits_(1.0f - 6 * 0.3f)) && c.vreg[0][0] == lo64(fbits_(14.75f), fbits_(1.0f)));
     CHECK((uint32_t)c.vreg[1][1] == fbits_(-14.75f) && (uint32_t)(c.vreg[1][1] >> 32) == 0x7fc00000u);
     at_end("cloth.boxesEnd", &c);
-    puts("PASS: on: updateAabbs' loop answered with the kernel's boxes and the registers past the loop, nothing written");
-    /* the empty counts: the setup's registers, cmp w10, #1's NZCV */
+    puts("PASS: on: updateAabbs' loop answered with the kernel's six box corners (v0-v5) and the particle data's pointer (x9), "
+         "no other register, nothing written");
+    /* the empty counts: the boxes at their start value, the pointer */
     put32(AINST + 0x28, 0), c = ctx(), k = c;
-    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[9] == APD && c.x[10] == 0 && nzcv(&c, 1, 0, 0, 0) && same_but(&c, &k, 0x600ull, 0x3full));
+    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[9] == APD && same_but(&c, &k, 1ull << 9, 0x3full));
     CHECK(c.vreg[2][0] == lo64(0x7f7f0000u, 0x7f7f0000u) && c.vreg[5][1] == lo64(0xff7f0000u, 0xff7f0000u));
-    put32(AINST + 0x28, 0xfffffffdu), c = ctx();
-    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[10] == 0xfffffffdu && nzcv(&c, 1, 0, 1, 0));
-    puts("PASS: on: updateAabbs with no particles (0, negative): the setup's registers and cmp's NZCV");
+    put32(AINST + 0x28, 0xfffffffdu), c = ctx(), k = c;
+    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[9] == APD && same_but(&c, &k, 1ull << 9, 0x3full));
+    CHECK(c.vreg[1][1] == lo64(0x7f7f0000u, 0x7f7f0000u) && c.vreg[3][0] == lo64(0xff7f0000u, 0xff7f0000u));
+    puts("PASS: on: updateAabbs with no particles (0, negative): the boxes at their start value and the pointer, nothing else");
     struct { const char *why; uint64_t fpcr, fpsr, cur; } no[] = {
         {"default NaN", 1u << 25, 0x9f, ACUR}, {"round toward zero", 3u << 22, 0x9f, ACUR},
         {"positions past the window", 1u << 24, 0x9f, WINDOW - 0x100}};
@@ -445,21 +461,16 @@ static void run_on(void) {
             CHECK(n > 3 && c.x[28] == (uint64_t)n && !memcmp(window + CLIST, want, 2 * (size_t)n) && get16(CLIST + 2 * n) == 0x5a5a);
             memcpy(window + CLIST, before + CLIST, 2 * (size_t)n);
             CHECK(!memcmp(before, window, WINDOW) && marks[CLIST >> 12]);
-            CHECK(c.x[8] == N && c.x[26] == 0x1122334455667788ull && nzcv(&c, 0, 1, 1, 0));
-            CHECK(form_a ? (c.x[9] == CPOS + 16 * N && c.x[10] == CIM + 4 + 16 * N) : (c.x[9] == CMASK + 4 * N && c.x[10] == CPOS + 16 * N));
-            CHECK(c.fpsr == 0x9fu);
-            /* (v1, v2: the last box test's, or the entry's without the test; v0 too in form B without it) */
-            CHECK(same_but(&c, &k, 1ull << 8 | 1ull << 9 | 1ull << 10 | 1ull << 11 | 1ull << 26 | 1ull << 28,
-                           test ? 7 : form_a ? 1 : 0));
+            CHECK(c.x[26] == 0x1122334455667788ull && same_but(&c, &k, 1ull << 26 | 1ull << 28, 0));   /* (NZCV, FPSR as they were) */
             c = cctx(form_a, test), c.fpsr = 0x10;
-            CHECK(hos_site_cloth_cull(&c) == 1 && c.fpsr == 0x10u);   /* (FCMGE of the NaN lane 3: no flag put in) */
+            CHECK(hos_site_cloth_cull(&c) == 1 && c.fpsr == 0x10u);   /* (a NaN lane 3's compare: no flag put in) */
         }
-    puts("PASS: on: the cull, both forms with and without the box test: the list, x8-x11, x26, x28, v0-v2 and NZCV, FPSR as it "
-         "was, its page marked");
+    puts("PASS: on: the cull, both forms with and without the box test: the list, the count (x28) and the frame word (x26), no "
+         "other register, FPSR as it was, its page marked");
     setup(), c = cctx(1, 1), c.x[22] = 0xffffffff00000000ull, k = c;
-    CHECK(hos_site_cloth_cull(&c) == 1 && c.x[28] == 0 && c.x[26] == 0x1122334455667788ull && nzcv(&c, 1, 0, 0, 0));
+    CHECK(hos_site_cloth_cull(&c) == 1 && c.x[28] == 0 && c.x[26] == 0x1122334455667788ull);
     CHECK(same_but(&c, &k, 1ull << 26 | 1ull << 28, 0) && get32(CLIST) == 0x5a5a5a5au);
-    puts("PASS: on: the cull with no particles: x26, x28 = 0 and cmp w22, #1's NZCV");
+    puts("PASS: on: the cull with no particles: x26 the frame word, x28 = 0, nothing else");
     struct { const char *why; uint64_t fpcr, x0, x22; } cno[] = {
         {"default NaN", (1u << 25) | (1u << 24), CLIST, N}, {"round toward zero", 3u << 22, CLIST, N},
         {"the list over the positions", 1u << 24, CPOS + 16 * 7, N}, {"the list over the masses", 1u << 24, CIM + 16 * 3, N},
@@ -480,8 +491,10 @@ static void run_on(void) {
 }
 
 static void run_check(void) {
-    /* updateAabbs: the lifted loop runs (stood in for here by the answer itself: an exact lift), its exit compares */
-    for (int bad = 0; bad <= 2; bad++) {
+    /* updateAabbs: the lifted loop runs (stood in for here by the answer itself: an exact lift), its exit compares what is
+       handed back and FPSR: 1 a box corner off and 4 the pointer off are MISMATCHES; 2 NZCV off, 3 a register not handed
+       back off (the last particle's position) are not looked at */
+    for (int bad = 0; bad <= 4; bad++) {
         setup();
         Ctx c = ctx(), k = c;
         CHECK(hos_site_cloth_boxes(&c) == 0 && !memcmp(&c, &k, sizeof c));
@@ -489,11 +502,14 @@ static void run_check(void) {
         CHECK(aabb_answer(&c, NULL, &n) == 1 && n == N);
         if (bad == 1) c.vreg[4][1] ^= 1;
         if (bad == 2) c.c ^= 1;
+        if (bad == 3) c.vreg[16][0] ^= 1;
+        if (bad == 4) c.x[9] += 16;
         at_end("cloth.boxesEnd", &c);
         CHECK(cloth_pending.k == -1);
     }
-    /* the cull: the hook writes only its copy; the lifted loop's list compared at the exit */
-    for (int bad = 0; bad <= 2; bad++) {
+    /* the cull: the hook writes only its copy; the lifted loop's list and what is handed back compared at the exit: 1 a list
+       byte off, 2 the count off, 4 FPSR off are MISMATCHES; 3 a register not handed back off (x11) is not looked at */
+    for (int bad = 0; bad <= 4; bad++) {
         setup(), memcpy(before, window, WINDOW);
         Ctx c = cctx(1, 1), k = c;
         CHECK(hos_site_cloth_cull(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
@@ -501,17 +517,20 @@ static void run_check(void) {
         CHECK(cull_answer(&c, NULL, &n) == 1 && n == N && c.x[28] > 3);
         if (bad == 1) window[CLIST + 3] ^= 1;
         if (bad == 2) c.x[28]++;
+        if (bad == 3) c.x[11] ^= 1;
+        if (bad == 4) c.fpsr ^= 0x10;
         at_end("cloth.cullEnd", &c);
     }
     cloth_flush();
-    CHECK(cloth_total[K_AABB][S_CHECKED] == 3 && cloth_total[K_AABB][S_MISMATCH] == 1 && cloth_total[K_AABB][S_FLAGS] == 1);
-    CHECK(cloth_total[K_CULL][S_CHECKED] == 3 && cloth_total[K_CULL][S_MISMATCH] == 2 && logged_first == 1);
-    puts("PASS: check: both loops run lifted and their ways out's sites compare: an exact lift passes, a register or a list byte off is a "
-         "MISMATCH, NZCV alone is the lift's");
+    CHECK(cloth_total[K_AABB][S_CHECKED] == 5 && cloth_total[K_AABB][S_MISMATCH] == 2 && cloth_total[K_AABB][S_FLAGS] == 0);
+    CHECK(cloth_total[K_CULL][S_CHECKED] == 5 && cloth_total[K_CULL][S_MISMATCH] == 3 && logged_first == 1);
+    puts("PASS: check: both loops run lifted and their ways out's sites compare what is handed back, the list and FPSR: an exact "
+         "lift passes, a handed-back register, a list byte or FPSR off is a MISMATCH, NZCV or a register not handed back is not "
+         "looked at");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
-    CHECK(logged_lines >= 2 && !long_line && strstr(last_line, "MISMATCHES in all 3") && strstr(all_lines, "aabb f_81b38800: calls 3 (native 3"));
+    CHECK(logged_lines >= 2 && !long_line && strstr(last_line, "MISMATCHES in all 5") && strstr(all_lines, "aabb f_81b38800: calls 5 (native 5"));
     puts("PASS: check: the oot: cloth lines name every piece with its counts, each under 1023 characters, the total last");
 }
 
@@ -529,7 +548,7 @@ int main(int argc, char **argv) {
 
 
 def kernels(cxx, tmp, trials):
-    for k in ("cloth_aabb", "cloth_cull"):   # (the guard against fusing, by text)
+    for k in ("cloth_aabb",):   # (the guard against fusing, by text; the cull only compares: nothing to fuse)
         t = (ROOT / "game" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "game" / "cloth_common.hpp").read_text(encoding="utf-8")
         assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, k + ": the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
@@ -553,10 +572,10 @@ def kernels(cxx, tmp, trials):
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
         out = dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
         digests[name] = out["digest"]
-        fast, slow, pa, pc = out["paths"].replace("plain ", "").split()
-        print("PASS: %s (%s): updateAabbs' and the cull's kernels, vector and lane by lane, the same on %d trials (updateAabbs "
-              "on the vector path %s, lane by lane %s); the plain model the same on %s and %s; the cases by hand"
-              % (name, "vector kernels" if out["simd"] == "1" else "lane by lane only", trials, fast, slow, pa, pc))
+        pa, pc, _, moved = out["plain"].split()
+        print("PASS: %s (%s): updateAabbs' kernel the same with the guest's FPSR and with every flag set on %d trials (%s with a "
+              "particle tracked), the cull's nothing past its list; the plain model the same on %s and %s; the cases by hand"
+              % (name, "SSE4.1" if out["simd"] == "1" else "no SSE4.1", trials, moved, pa, pc))
     if len(set(digests.values())) != 1:
         raise SystemExit("FAIL: the builds disagree: %s" % digests)
     print("PASS: every build gives the same bytes (%s)" % ", ".join(digests))

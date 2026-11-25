@@ -2974,7 +2974,7 @@ void mods_restart_now() {
     save();
     pipeline_cache_save(true);
     open_now = false, page = 0, tune_mode = false;
-    if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+    PostMessageA(app_window(), WM_APP + 9, 0, 0);   // (no window, HOS_HEADLESS: the main thread's wait takes it, host/posix/display_sdl.c)
 }
 
 /// A mod's screen effects, as the renderer runs them (vk_effects.h): their count, effect k's summary, and the player's switch
@@ -5623,7 +5623,7 @@ const char* menu_version() { return LONGSHOT_VERSION; }
 void menu_restart_game() {
     logf("menu: restart");
     open_now = false;
-    if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+    PostMessageA(app_window(), WM_APP + 9, 0, 0);   // (no window, HOS_HEADLESS: the main thread's wait takes it, host/posix/display_sdl.c)
 }
 void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);

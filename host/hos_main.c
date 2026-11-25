@@ -1564,7 +1564,8 @@ int main(int argc, char **argv) {
     }
     SetThreadDescription(t, L"Game");
     if (window) hos_display_loop();   /* (does not return: the window's events until the process ends) */
-    WaitForSingleObject(t, INFINITE);
+    void hos_display_wait_windowless(HANDLE game);
+    hos_display_wait_windowless(t);   /* (no window: the menu's Restart now and Quit, until the game's thread ends) */
     return 0;
 }
 #endif

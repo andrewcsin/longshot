@@ -337,6 +337,18 @@ void hos_display_start(void) {
     __atomic_store_n(&start_asked, 1, __ATOMIC_RELEASE);
 }
 
+/* the main thread with no window (HOS_HEADLESS), until the game's thread ends: the Insert menu's Restart now and Quit
+   (WM_APP + 9, WM_CLOSE) still end the run as a window's do, so a scripted run can press them */
+void hos_display_wait_windowless(HANDLE game) {
+    while (WaitForSingleObject(game, 50) != WAIT_OBJECT_0) {
+        if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) hos_relaunch_ask();
+        if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE) || __atomic_load_n(&close_asked, __ATOMIC_ACQUIRE)) {
+            rx_close_asked();
+            hos_window_closed_exit();
+        }
+    }
+}
+
 /* the main thread's loop, until the process ends: the window once asked for, then its events */
 void hos_display_loop(void) {
     if (!sdl_ready) {

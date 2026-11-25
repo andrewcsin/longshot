@@ -880,7 +880,7 @@ pub fn edit_of(id: &str, op: c_int) -> Option<Edit> {
 
 /// An edit of a row, queued for the next acquire phase (the menu's thread): op as [`edit_of`] says. The tab's own
 /// actions are made at once, from any thread: [`OP_RELOAD_MAP`] asks for the reload of the map (made at the next frame;
-/// nothing when none is offered or one is under way), [`OP_SAFE_START`] asks for a Safe start at the next start, once.
+/// nothing when none is offered or one is under way), [`OP_SAFE_START`] does nothing (a safe start is the builder's, [`crate::safe_start`]).
 ///
 /// # Safety
 ///
@@ -895,9 +895,7 @@ pub unsafe extern "C" fn game_mod_edit(id: *const c_char, op: c_int) {
             return;
         }
         OP_SAFE_START => {
-            if crate::safe_start::ask() {
-                host_sys::log::info("mods: the Mods tab asks for a Safe start at the next start");
-            }
+            // (a safe start comes from the builder alone, LONGSHOT_SAFE_START: the tab's line only says how)
             return;
         }
         _ => {}

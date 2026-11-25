@@ -1,69 +1,35 @@
-//! Safe start once, from the Mods tab: the player asks for the next start to be a Safe start (`HOS_NO_MODS`: the
-//! `always` system mods alone, `mods.json` read and never written), and that start takes it. The ask is a file in the
-//! user folder, [`FILE`], written by the tab's Safe start line ([`ask`], just before the menu's restart) and taken
-//! (deleted) by the next start's loader config ([`take`]), so it holds for that start alone, whatever starts the game
-//! again (the restart, the builder after a build, the player).
+//! Safe start, from the builder: `LONGSHOT_SAFE_START=1` (longshot-builder's `play --safe-start`, the launcher's Safe
+//! start) makes this start load no player mods, system mods still start, and the Mods tab says so ("Started without
+//! mods (safe start)"). The builder sets it for one start; the game only reads it, at its loader config ([`take`]).
+//! (The game's user folder is not the profile, so no file there could ask for it.)
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use host_sys::paths::{self, Dir};
+/// The variable the builder sets for a safe start.
+pub const VAR: &str = "LONGSHOT_SAFE_START";
 
-/// The file in the user folder that asks for a Safe start at the next start.
-pub const FILE: &str = "safe_start_once";
-
-/// This start took the ask ([`take`]): its Safe start is the tab's, for this start alone.
+/// This start is the builder's safe start ([`take`]).
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// The ask written into `dir`: whether it was.
-pub fn ask_in(dir: &Path) -> bool {
-    match std::fs::write(dir.join(FILE), b"the Mods tab's Safe start: the next start loads no mods, once\n") {
-        Ok(()) => true,
-        Err(e) => {
-            host_sys::log::warn(&format!(
-                "mods: Safe start could not be asked for ({}): {e}",
-                dir.join(FILE).display()
-            ));
-            false
-        }
-    }
+/// Whether `get` (the environment) asks for a safe start: `LONGSHOT_SAFE_START=1`.
+#[must_use]
+pub fn asked(get: impl Fn(&str) -> Option<String>) -> bool {
+    get(VAR).is_some_and(|v| v.trim() == "1")
 }
 
-/// The ask in `dir` taken: whether there was one (it is deleted, so the start after this one has its mods again).
-pub fn take_in(dir: &Path) -> bool {
-    let path = dir.join(FILE);
-    if !path.exists() {
-        return false;
-    }
-    if let Err(e) = std::fs::remove_file(&path) {
-        // (kept, it would ask again at every start: this start is not a Safe start, and the log says why)
-        host_sys::log::warn(&format!(
-            "mods: the Safe start asked for is not made: {} cannot be deleted: {e}",
-            path.display()
-        ));
-        return false;
-    }
-    host_sys::log::info("mods: Safe start, as the Mods tab asked: no mods this start, once");
-    true
-}
-
-/// The Mods tab's Safe start: the next start loads no mods. Any thread.
-pub fn ask() -> bool {
-    paths::dir(Dir::User).is_some_and(|d| ask_in(&d))
-}
-
-/// Whether this start is the Safe start the Mods tab asked for (taken: the next start is not); `set`: Safe start is set
-/// for the game anyway (`HOS_NO_MODS`, which a restart keeps), so the ask is taken and the Safe start is not the tab's.
-/// The loader config's, at `game_init`.
+/// Whether this start is the builder's safe start; `set`: no mods are set for the game anyway (`HOS_NO_MODS`), and then
+/// the Mods tab says that instead. The loader config's, at `game_init`.
 #[must_use]
 pub fn take(set: bool) -> bool {
-    let taken = paths::dir(Dir::User).is_some_and(|d| take_in(&d));
-    TAKEN.store(taken && !set, Ordering::Relaxed);
-    taken
+    let asked = asked(|k| std::env::var(k).ok());
+    if asked {
+        host_sys::log::info("mods: safe start (LONGSHOT_SAFE_START=1, from the builder): no player mods this start");
+    }
+    TAKEN.store(asked && !set, Ordering::Relaxed);
+    asked
 }
 
-/// Whether this start is the Safe start the Mods tab asked for (a restart starts the game with its mods again). Any
-/// thread.
+/// Whether this start is the builder's safe start. Any thread.
 #[must_use]
 pub fn taken() -> bool {
     TAKEN.load(Ordering::Relaxed)
@@ -74,14 +40,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_ask_is_taken_by_the_next_start_alone() {
-        let dir = std::env::temp_dir().join(format!("longshot-safe-start-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!take_in(&dir), "nothing asked");
-        assert!(ask_in(&dir));
-        assert!(take_in(&dir), "the next start is a Safe start");
-        assert!(!take_in(&dir), "and the one after it is not");
-        assert!(!ask_in(&dir.join("missing")), "a folder that is not there takes no ask");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn only_longshot_safe_start_1_asks_for_a_safe_start() {
+        let with = |v: Option<&str>| asked(|k: &str| if k == VAR { v.map(str::to_owned) } else { None });
+        assert!(with(Some("1")));
+        assert!(with(Some(" 1\n")));
+        assert!(!with(None), "a start without it loads the mods");
+        assert!(!with(Some("0")));
+        assert!(!with(Some("yes")));
+        assert!(!asked(|k: &str| (k == "safe_start_once").then(|| "1".to_owned())), "no other name asks");
     }
 }

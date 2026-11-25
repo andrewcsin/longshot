@@ -361,14 +361,14 @@ int main() {
     CHECK(sel_kind() == 'R' && restarts == 1 && tab_ops == "6;");
     for (int i = 0; i < 12; i++) key(DOWN);
     CHECK(sel_kind() == 'S');
-    key(ENTER);   /* (Safe start: asked for the next start, then the restart) */
-    CHECK(tab_ops == "6;7;" && restarts == 2);
+    key(ENTER);   /* (Safe start: the builder's alone, LONGSHOT_SAFE_START=1; the line says how, nothing to press) */
+    CHECK(tab_ops == "6;" && restarts == 1);
     safe_mode = 2;
-    key(ENTER);   /* (in the Safe start the tab asked for: a restart, with the mods) */
-    CHECK(tab_ops == "6;7;" && restarts == 3);
+    key(ENTER);   /* (this start is the builder's safe start: said, nothing here) */
+    CHECK(tab_ops == "6;" && restarts == 1);
     safe_mode = 1;
     key(ENTER);   /* (Safe start set for the game: nothing here) */
-    CHECK(restarts == 3);
+    CHECK(restarts == 1);
     reload_paths = 0, changed_now = 0, safe_mode = 0;
     CHECK(kinds_now() == "mmmmhcS");
     nmods = 0;

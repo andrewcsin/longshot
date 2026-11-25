@@ -1059,9 +1059,9 @@ port departs from the design below:
   question's own Restart now, so a mod whose code waits for a build goes through the builder, `nrebuild` says so, and
   `builder` whether the game has the builder's channel: `host/hos_relaunch.c` asks `game_restart_via_builder`, which
   sends `restart_to_apply` and the game exits 0; without a channel the game starts itself again and the code waits);
-  **Safe start** last (op 7 leaves `safe_start_once` in the user folder, then the menu restarts the game; the next
-  start's loader config takes the file: `longshot-game::safe_start`. `GameModsSnapshot.safe_start` is 2 in that
-  start, whose line restarts the game with its mods, and 1 for `HOS_NO_MODS`, which a restart keeps).
+  **Safe start** last (the builder's alone: `LONGSHOT_SAFE_START=1`, read by the loader config, `longshot-game::safe_start`;
+  `GameModsSnapshot.safe_start` is 2 in such a start, "Started without mods (safe start)", and 1 for `HOS_NO_MODS`; the
+  line has nothing to press, op 7 does nothing).
 - `GameModPage.frame_ms` and `frame_avg_ms` come from the script engine's stats (`script::ModStats`), which the
   runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).

@@ -43,9 +43,9 @@ Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it 
 lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start: the
 list's first lines then include **Restart now**, and closing the menu offers the restart too.
 
-**Safe start**, the list's last line, starts the game again with none of your mods (only Longshot's own), once: for a
-mod that keeps the game from playing. Your list is kept as it is, and the start after it has your mods again (in the
-Safe start, the same line restarts the game with them).
+**Safe start** starts the game once with none of your mods (only Longshot's own): for a mod that keeps the game from
+playing. Ask for it from your launcher (its Safe start) or with `Longshot.exe play --safe-start`; the Mods tab's last line
+then says "Started without mods (safe start)". Your list is kept as it is, and a normal start has your mods again.
 
 With the game closed you can also rename a mod's folder so that it starts with `_` or `-`, for example
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it

@@ -2864,12 +2864,7 @@ void mods_tick(const bool* press, bool& changed) {
     case 'R':   // (Restart now: the order and the switches applied, as the restart question's Restart now)
         if (press[7]) mods_restart_now(), changed = true;
         return;
-    case 'S':   // (Safe start: the next start loads no mods, once, and the game restarts now; in a Safe start the tab asked
-                // for, a restart with the mods again. A Safe start set for the game (HOS_NO_MODS) is its own: nothing here)
-        if (press[7] && m->safe_start != 1) {
-            if (!m->safe_start) host->mod_edit_id("", 7);
-            mods_restart_now(), changed = true;
-        }
+    case 'S':   // (Safe start: the builder's alone, LONGSHOT_SAFE_START or HOS_NO_MODS; the line says how, nothing to press)
         return;
     case 'm':   // (the list: Left and Right its switch, Enter its page)
         if ((press[3] && r->enabled && !r->required) || (press[4] && !r->enabled)) mod_edit(r->id, press[4] ? 1 : 0), changed = true;
@@ -3794,9 +3789,9 @@ void draw_mods_action_line(ui::Ctx& c, const GameModsSnapshot* m, char kind, ImV
         choice_cell(c, va, vb, m->nrebuild > 0 && m->builder ? "Build, then start" : "To apply", selected, false, true);
         return;
     case 'S':
-        name_cell(c, na, nb, m->safe_start ? "Safe start: no mods now" : "Safe start", selected, m->safe_start != 0);
-        choice_cell(c, va, vb, m->safe_start == 1 ? "Set for this game" : m->safe_start ? "Restart with mods" : "Restart",
-                    selected, false, m->safe_start != 1, m->safe_start == 1);
+        name_cell(c, na, nb, m->safe_start ? "Started without mods (safe start)" : "Safe start", selected, m->safe_start != 0);
+        choice_cell(c, va, vb, m->safe_start == 1 ? "Set for this game" : m->safe_start ? "From the builder" : "From the builder",
+                    selected, false, false, true);
         return;
     default: return;
     }
@@ -3830,12 +3825,13 @@ void mods_action_help(const GameModsSnapshot* m, char kind, std::string& title, 
             help = "This game was started with Safe start (HOS_NO_MODS, the launcher's Safe start): no mods but Longshot's own.";
             hint = "Start the game without it to have your mods again.";
         } else if (m->safe_start) {
-            help = "This start is the Safe start you asked for: no mods but Longshot's own, and the list is kept as it was.";
-            hint = "Enter saves the settings and starts the game again, with your mods. Progress since your last save is lost.";
+            help = "Started without mods (safe start): Longshot Builder started this game with no mods but Longshot's own, and "
+                   "the list is kept as it was.";
+            hint = "Start the game again from Longshot Builder or the launcher to have your mods again.";
         } else {
-            help = "Starts the game again with no mods but Longshot's own, once: for a mod that keeps the game from starting or "
-                   "playing. The list and your mods are kept, and the start after it has them again.";
-            hint = "Enter saves the settings and starts the game again now. Progress since your last save is lost.";
+            help = "A start with no mods but Longshot's own, for a mod that keeps the game from starting or playing: the "
+                   "launcher's Safe start, or Longshot.exe play --safe-start. The list and your mods are kept.";
+            hint = "";
         }
         return;
     default: return;

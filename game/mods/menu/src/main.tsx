@@ -17,8 +17,8 @@ import type { UiNode } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import log from "longshot/log";
-import { BIND, CHOICES, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines, swapOf, tabsOf,
-  unitOf, valuesOf } from "./view.js";
+import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
+  questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.js";
 import type { Asking, View } from "./view.js";
 
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
@@ -64,7 +64,7 @@ function read(before: Data, view: View): Data {
     decls = d.decls;
   }
   const page = shownPage(decls, view);
-  const keys = page === null || page === MODS_TAB ? [] : pageKeys(decls, page);
+  const keys = [...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)), ...questionsOf(decls).map((q) => q.key)];
   const states = keys.length ? host.rows(keys) : [];
   const seen = JSON.stringify(states);
   if (generation === before.generation && seen === before.seen)
@@ -120,7 +120,7 @@ function BindingRow({ d, s, ask }: RowProps) {
   const bind = (slot: number, input: number | string | null) => {
     const question = host.bindQuestion(d.key, slot, input);
     if (question)
-      ask(swapOf(d, question, slot, input));
+      ask(swapOf(d, b, question, slot, input));
     else
       settle(d.key, host.bind(d.key, slot, input, false));
   };
@@ -243,6 +243,24 @@ function Menu() {
       setData(next);
   });
   const ask = (a: Asking) => setView({ ...view, asking: a });
+  // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
+  const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
+  if (q) {
+    const s = data.rows.get(q.key);
+    const [title, no, yes] = host.texts(q.key, [DIALOG.title, 0, 1]);
+    return (
+      <SettingsPage>
+        <Section title={title || q.label}>
+          <Text>{s?.text ?? ""}</Text>
+          {s?.hint ? <Text color="muted">{s.hint}</Text> : null}
+          <Row>
+            <Button focusKey="@no" autoFocus onPress={() => settle(q.key, host.set(q.key, 0))}><Text>{no ?? ""}</Text></Button>
+            <Button focusKey="@yes" onPress={() => settle(q.key, host.set(q.key, 1))}><Text>{yes ?? ""}</Text></Button>
+          </Row>
+        </Section>
+      </SettingsPage>
+    );
+  }
   const open = (id: string, label: string) => setView({ ...view, page: { id, label }, asking: null });
   if (view.asking) {
     const a = view.asking;

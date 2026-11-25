@@ -17,6 +17,10 @@ export const BIND = { pad: [0, 1], keys: [2, 3], toggle: 4 } as const;
 /** The value that binds code to slot (null clears it), as the renderer's texts name an input. */
 export const bindValue = (slot: number, code: number | null): number => (slot << 16) | (code ?? 0xffff);
 
+/** renderer_setting_text's values beside a row's own (vk_api.h MKWVK_TEXT_*; host_sys::renderer_settings::dialog):
+ *  a question's title (a confirm's too), a confirm's yes, a binding's question's title and yes. */
+export const DIALOG = { title: 0x7fff0001, yes: 0x7fff0002, swapTitle: 0x7fff0003, swapYes: 0x7fff0004 } as const;
+
 /** What a question's yes does. */
 export type Then =
   | { readonly kind: "press" }
@@ -80,12 +84,16 @@ export function unitOf(d: SettingsHostDecl, now: number, text: (v: number) => st
 
 /** A row's question, its yes doing `then`. */
 export function askingOf(d: SettingsHostDecl, then: Then): Asking {
-  return { key: d.key, title: d.label, question: d.confirm, yes: d.verb || d.label, yesDefault: false, then };
+  // (the old dialog's words when the renderer gives them: "Enable Debug Tools?", "Reset bindings?")
+  return { key: d.key, title: d.confirmTitle || d.label, question: d.confirm, yes: d.confirmYes || d.verb || d.label,
+    yesDefault: false, then };
 }
 
 /** A binding's question ("F7 is used by Jump."): Swap, chosen first, binds it anyway; Cancel changes nothing. */
-export function swapOf(d: SettingsHostDecl, question: string, slot: number, input: number | string | null): Asking {
-  return { key: d.key, title: d.label, question, yes: "Swap", yesDefault: true, then: { kind: "bind", slot, input } };
+export function swapOf(d: SettingsHostDecl, words: { swapTitle: string; swapYes: string }, question: string, slot: number,
+  input: number | string | null): Asking {
+  return { key: d.key, title: words.swapTitle || d.label, question, yes: words.swapYes || "Swap", yesDefault: true,
+    then: { kind: "bind", slot, input } };
 }
 
 /** A row's state: the renderer's for a row it answers, and shown for one it has no state for (a button, a link, a
@@ -128,8 +136,13 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
 
 /** The keys of a page's rows (the ones the renderer answers a state for). */
 export function pageKeys(decls: readonly SettingsHostDecl[], page: string): string[] {
-  return decls.filter((d) => d.page === page && d.kind !== "heading" && d.kind !== "tab" && d.kind !== "page")
-    .map((d) => d.key);
+  return decls.filter((d) => d.page === page && d.kind !== "heading" && d.kind !== "tab" && d.kind !== "page"
+    && d.kind !== "question").map((d) => d.key);
+}
+
+/** The menu's own questions (not rows: Restart Needed, Keep changes?), read every frame while the menu is open. */
+export function questionsOf(decls: readonly SettingsHostDecl[]): SettingsHostDecl[] {
+  return decls.filter((d) => d.kind === "question");
 }
 
 /** The tabs, in order. */

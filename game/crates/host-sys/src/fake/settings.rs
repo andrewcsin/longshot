@@ -32,7 +32,7 @@ pub fn put(decls: Vec<Decl>) {
     with(|f| {
         f.generation += 1;
         for d in &decls {
-            if d.kind.is_some_and(|k| k.has_value() || matches!(k, Kind::Text | Kind::Binding)) {
+            if d.kind.is_some_and(|k| k.has_value() || matches!(k, Kind::Text | Kind::Binding | Kind::Question)) {
                 f.states.entry(d.key.clone()).or_insert_with(|| State {
                     value: d.default_value,
                     shown: true,

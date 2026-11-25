@@ -34,6 +34,23 @@ pub enum Kind {
     /// A control's inputs: two of the gamepad's, two keys and its toggle ([`Binding`]). [`set`] binds one
     /// ([`bind::value`]), [`press`] puts the control's defaults back.
     Binding,
+    /// A question the menu asks of its own, not a row (Restart Needed, Keep changes?): its state shown while it waits,
+    /// its text the question, its hint a line under it, its value the seconds left before it answers itself; [`text`]
+    /// of [`dialog::TITLE`] its title, of 0 ..= `hi` its answers; [`set`] answers.
+    Question,
+}
+
+/// Values for [`text`] beside a row's own (`MKWVK_TEXT_*`): the title and the yes button's text of the dialog a row's
+/// `confirm` opens, and of a binding's question when its input is in use (`""`: the presenter's own).
+pub mod dialog {
+    /// The confirm dialog's title (a question's too).
+    pub const TITLE: i32 = 0x7FFF_0001;
+    /// Its yes button's text.
+    pub const YES: i32 = 0x7FFF_0002;
+    /// A binding's question's title.
+    pub const SWAP_TITLE: i32 = 0x7FFF_0003;
+    /// Its yes button's text.
+    pub const SWAP_YES: i32 = 0x7FFF_0004;
 }
 
 impl Kind {
@@ -52,6 +69,7 @@ impl Kind {
             9 => Self::Text,
             10 => Self::Line,
             11 => Self::Binding,
+            12 => Self::Question,
             _ => return None,
         })
     }

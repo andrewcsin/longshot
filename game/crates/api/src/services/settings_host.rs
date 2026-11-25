@@ -46,6 +46,7 @@ pub fn kind_name(k: Option<Kind>) -> &'static str {
         Some(Kind::Text) => "text",
         Some(Kind::Line) => "line",
         Some(Kind::Binding) => "binding",
+        Some(Kind::Question) => "question",
         None => "unknown",
     }
 }
@@ -58,6 +59,9 @@ pub fn decl_json(d: &Decl) -> J {
         "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": d.label,
         "help": d.help, "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value, "choices": d.choices,
         "opens": d.opens, "verb": d.verb, "confirm": d.confirm,
+        // (the confirm dialog's words, the old drawing's: "" for the presenter's own)
+        "confirmTitle": if d.confirm.is_empty() { String::new() } else { rs::text(&d.key, rs::dialog::TITLE) },
+        "confirmYes": if d.confirm.is_empty() { String::new() } else { rs::text(&d.key, rs::dialog::YES) },
         "flags": {
             "restart": d.has(flag::RESTART), "presetExempt": d.has(flag::PRESET_EXEMPT),
             "stopsAtEnds": d.has(flag::STOPS_AT_ENDS), "wraps": d.has(flag::WRAPS),
@@ -150,7 +154,8 @@ fn binding_json(d: &Decl, s: &State) -> J {
     } else {
         Vec::new()
     };
-    json!({ "pad": b.pad, "keys": b.keys, "toggle": b.toggle, "isDefault": s.value != 0, "inputs": inputs })
+    json!({ "pad": b.pad, "keys": b.keys, "toggle": b.toggle, "isDefault": s.value != 0, "inputs": inputs,
+        "swapTitle": rs::text(&d.key, rs::dialog::SWAP_TITLE), "swapYes": rs::text(&d.key, rs::dialog::SWAP_YES) })
 }
 
 impl Services {

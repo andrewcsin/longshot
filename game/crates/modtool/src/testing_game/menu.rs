@@ -23,6 +23,7 @@ fn kind_of(name: &str) -> Option<Kind> {
         "text" => Kind::Text,
         "line" => Kind::Line,
         "binding" => Kind::Binding,
+        "question" => Kind::Question,
         _ => return None,
     })
 }

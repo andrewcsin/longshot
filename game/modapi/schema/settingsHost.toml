@@ -16,7 +16,7 @@ acquire phase."""
 ts_types = """
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
-  | "line" | "binding";
+  | "line" | "binding" | "question";
 /** One declaration of the renderer's: a tab, a page, a heading or a row, in the menu's order. */
 export interface SettingsHostDecl {
   /** A tab's or page's id, a heading's section, a row's options-file key, or `@` and its English label. */
@@ -43,6 +43,9 @@ export interface SettingsHostDecl {
   readonly verb: string;
   /** The question asked before a press acts or a toggle turns on (`""` none). */
   readonly confirm: string;
+  /** The confirm dialog's title and its yes button's text, the old menu's words (`""`: the presenter's own). */
+  readonly confirmTitle: string;
+  readonly confirmYes: string;
   readonly flags: {
     readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
     readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
@@ -66,6 +69,9 @@ export interface SettingsHostBinding {
   readonly keys: readonly [string, string];
   readonly toggle: string | null;
   readonly isDefault: boolean;
+  /** The question's title and yes when an input it takes is in use (`""`: the presenter's own). */
+  readonly swapTitle: string;
+  readonly swapYes: string;
   /** The gamepad's inputs it can take. */
   readonly inputs: readonly { readonly code: number; readonly name: string }[];
 }

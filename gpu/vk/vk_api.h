@@ -206,11 +206,22 @@ enum {
     MKWVK_SETTING_LINK,      /* opens the page opens */
     MKWVK_SETTING_TEXT,      /* typed text, renderer_setting_put_text (state.text its text now) */
     MKWVK_SETTING_LINE,      /* a line of text, never selected */
-    MKWVK_SETTING_BINDING    /* a control's inputs: the gamepad's (two slots), the keys (two), its toggle. state.value 1 while
+    MKWVK_SETTING_BINDING,   /* a control's inputs: the gamepad's (two slots), the keys (two), its toggle. state.value 1 while
                                 they are its defaults; state.text "pad0\tpad1\tkey0\tkey1\ttoggle" ("" a slot it has not);
                                 renderer_setting_set(key, MKWVK_BIND(slot, code)) binds one, taking the input from any other
                                 control; renderer_setting_press puts its defaults back */
+    MKWVK_SETTING_QUESTION   /* (longshot) a question the menu asks of its own, not a row (Restart Needed, Keep changes?):
+                                state.shown while it waits, state.text its question, state.hint a line under it, state.value
+                                the seconds left before it answers itself (0 none); renderer_setting_text(key,
+                                MKWVK_TEXT_CONFIRM_TITLE) its title, (key, 0 .. hi) its answers' texts;
+                                renderer_setting_set(key, i) answers i (0 the one Back gives) */
 };
+/* (longshot) values for renderer_setting_text beside a row's own: the title and the yes button's text of the dialog its
+   `confirm` opens, or of a BINDING's question when its input is in use ("" none: the presenter's own) */
+#define MKWVK_TEXT_CONFIRM_TITLE 0x7FFF0001
+#define MKWVK_TEXT_CONFIRM_YES 0x7FFF0002
+#define MKWVK_TEXT_SWAP_TITLE 0x7FFF0003
+#define MKWVK_TEXT_SWAP_YES 0x7FFF0004
 enum {
     MKWVK_SETTING_RESTART = 1,            /* a change applies at the next start */
     MKWVK_SETTING_PRESET_EXEMPT = 2,      /* the Quality preset leaves it alone */

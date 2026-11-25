@@ -5103,7 +5103,8 @@ void draw_menu(ui::Ctx& c) {
     hits.clear(0, 0, k.w, k.h);
     if (page == 6) draw_prompt(k);   // (longshot: the permission prompt, over everything)
     else if (debug_warning) draw_debug_warning(k);
-    else if (page == 5) draw_ask(k);
+    else if (page == 5 && !menu_hosted()) draw_ask(k);   // (hosted: the menu mod draws the question, "@ask")
+    else if (page == 5) draw_options(k);
     else if (page == 1) {
         draw_controls(k);
         if (control_confirmation.action != ControlAction::None) draw_control_confirmation(k);
@@ -6484,7 +6485,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
 namespace {
 /// What a declaration stands for (None: a tab, a page or a heading)
 struct DeclTarget {
-    enum What : char { None, Row, Binding, ResetBindings, Teleport, Item } what = None;
+    enum What : char { None, Row, Binding, ResetBindings, Teleport, Item, Ask } what = None;
     int index = -1;   // (Row: in rows; Binding: in controls; Teleport: in teleport_names; Item: in item_names)
 };
 struct DeclList {
@@ -6510,6 +6511,7 @@ struct DeclAsk {
     bool typed = false;   // (a TEXT row's text; else a press)
 };
 std::vector<DeclAsk> decl_asks;   // (made at menu_tick: settings_decl_tick)
+int decl_answer = -1;   // (the menu's own question answered by the menu mod: renderer_setting_set("@ask", i); menu_tick takes it)
 /// A row's default: Options' own for a row of opts, the game side's for a game row, else its lo
 int decl_default(const Row& r) {
     static const Options fresh{};
@@ -6754,6 +6756,12 @@ void decl_build(DeclList& l) {
         d.kind = t < TAB_COUNT ? MKWVK_SETTING_TAB : MKWVK_SETTING_PAGE;
         add(d, {});
     }
+    {   // (the menu's own question, page 5's: Restart Needed, Keep changes?; drawn by the menu mod while it waits)
+        MkwVkSettingDecl d{};
+        d.key = "@ask", d.page = "", d.section = "", d.kind = MKWVK_SETTING_QUESTION, d.label = l.keep(i18n::tr("Restart Needed"));
+        d.help = "", d.lo = 0, d.hi = 1, d.step = 1;
+        add(d, {DeclTarget::Ask, 0});
+    }
     for (const char* page : {"teleport", "inventory"}) {   // (the Debug tools' Teleport and Inventory)
         MkwVkSettingDecl d{};
         d.key = page, d.page = "", d.section = "", d.kind = MKWVK_SETTING_PAGE, d.help = "";
@@ -6963,6 +6971,20 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     case DeclTarget::Teleport:
         out->shown = cheats_on();
         return 1;
+    case DeclTarget::Ask: {   // (page 5's question: as draw_ask says it)
+        const bool preview = output_preview_countdown > 0;
+        out->shown = open_now.load() && page == 5;
+        out->value = preview ? output_preview_countdown : 0;
+        if (preview) {
+            char countdown[160];
+            snprintf(countdown, sizeof countdown, i18n::tr("Restoring in %d seconds."), output_preview_countdown);
+            copy_text(out->text, sizeof out->text, countdown);
+        } else {
+            copy_text(out->text, sizeof out->text, (i18n::tr("Restart to apply ") + restart_list(i18n::tr(" and ")) + "?").c_str());
+            copy_text(out->hint, sizeof out->hint, i18n::tr("Progress since your last save is lost."));
+        }
+        return 1;
+    }
     case DeclTarget::Item: {
         const int have = item_count(to.index);
         out->shown = cheats_on();
@@ -6991,10 +7013,39 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
         if (const char* why = r.setting->locked()) copy_text(out->locked, sizeof out->locked, i18n::tr(why));
     return 1;
 }
+/// A dialog's words as the old drawing's (draw_confirmation, draw_control_confirmation, draw_ask): its title or its yes
+const char* decl_dialog_word(const DeclTarget& to, int which) {
+    const bool title = which == MKWVK_TEXT_CONFIRM_TITLE;
+    switch (to.what) {
+    case DeclTarget::Ask:
+        return title ? (output_preview_countdown > 0 ? "Keep changes?" : "Restart Needed") : "";
+    case DeclTarget::Binding:
+        if (which == MKWVK_TEXT_SWAP_TITLE) return "Binding already in use";
+        if (which == MKWVK_TEXT_SWAP_YES) return "Rebind";
+        return title ? "Reset bindings?" : "Reset";
+    case DeclTarget::ResetBindings:
+        if (which == MKWVK_TEXT_CONFIRM_TITLE || which == MKWVK_TEXT_CONFIRM_YES) return title ? "Reset bindings?" : "Reset";
+        return "";
+    case DeclTarget::Row:
+        if (rows[to.index].value == &opts.debug_tools && (which == MKWVK_TEXT_CONFIRM_TITLE || which == MKWVK_TEXT_CONFIRM_YES))
+            return title ? "Enable Debug Tools?" : "Enable Debug Tools";
+        return "";
+    default: return "";
+    }
+}
 void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     std::lock_guard lk(menu_mu);
     copy_text(out, cap, "");
     const DeclTarget to = decl_target(key);
+    if (value >= MKWVK_TEXT_CONFIRM_TITLE && value <= MKWVK_TEXT_SWAP_YES) {
+        if (const char* w = decl_dialog_word(to, value); *w) copy_text(out, cap, i18n::tr(w));
+        return;
+    }
+    if (to.what == DeclTarget::Ask) {   // (an answer's text)
+        const bool preview = output_preview_countdown > 0;
+        if (value == 0 || value == 1) copy_text(out, cap, i18n::tr(value ? (preview ? "Yes" : "Restart Now") : (preview ? "No" : "Later")));
+        return;
+    }
     if (to.what == DeclTarget::Binding) {   // (the name of an input of MKWVK_BIND(slot, code))
         int slot, code;
         binding_value(value, &slot, &code);
@@ -7019,6 +7070,11 @@ int menu_decl_set(const char* key, int value) {
         menu_refresh = true;
         if (to.what == DeclTarget::Binding) return host && host->binding && host->bind && host->rebind_control ? binding_set(to.index, value) : -1;
         if (to.what == DeclTarget::Item) return cheats_on() ? item_set(to.index, value) : -1;
+        if (to.what == DeclTarget::Ask) {   // (page 5's question answered: menu_tick makes it, as its own keys do)
+            if (page != 5 || value < 0 || value > 1) return -2;
+            decl_answer = value;
+            return 1;
+        }
         if (to.what != DeclTarget::Row) return 0;
         const Row& r = rows[to.index];
         if (r.cheat >= 0) return cheats_on() ? cheat_decl_set(r.cheat, value) : -1;
@@ -7575,7 +7631,14 @@ void menu_tick() {
         }
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load() && page == 5) {   // (longshot) the restart question: Later (the default) or Restart now
-        if (mouse) {   // (a button under the cursor chosen, a click on it pressed, a right click is Later; no list: the wheel does nothing)
+        if (menu_hosted()) {   // (the menu mod draws it: its keys are the tree's, its answer comes as decl_answer; Back is Later)
+            if (menu_host_tick(press, tab_left, tab_right, ptr.wheel)) changed = true;
+            for (int k : {1, 2, 3, 4, 7}) press[k] = false;
+            tab_left = tab_right = false;
+            if (press[5] && decl_answer < 0) decl_answer = 0;
+            if (decl_answer >= 0) press[decl_answer ? 7 : 5] = true, ask_sel = decl_answer, decl_answer = -1, changed = true;
+        }
+        if (mouse && !menu_hosted()) {   // (a button under the cursor chosen, a click on it pressed, a right click is Later; no list: the wheel does nothing)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
             if (hit.part == menu_hit::kButton && (moved || ptr.pressed) && hit.index != ask_sel) ask_sel = hit.index, changed = true;
             if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton) press[7] = true;

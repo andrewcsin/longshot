@@ -39,7 +39,7 @@ menu shows them, the places worked out already (below).
 |---|---|
 | `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
-| `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below) |
+| `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below), `QUESTION` (the menu's own question, below) |
 | `label`, `help` | in the menu's language (`menu_i18n.h` stays the renderer's); `help` is the row's help line and its tooltip |
 | `lo`, `hi`, `step`, `default_value` | its range, step and a fresh options file's value |
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
@@ -72,6 +72,17 @@ an input returns -3 and changes nothing, and `value | MKWVK_BIND_SWAP` is the pl
 input gets the slot's old input in its place (or loses it, when the slot had none).
 `renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
 defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
+
+**The menu's own question.** `@ask` (`QUESTION`) is no row: it is the question the menu asks of its own (Restart
+Needed when it closes with a restart-taking change waiting, Keep changes? with the Output resolution preview's
+countdown). Its state is `shown` while it waits, `text` the question, `hint` a line under it, `value` the seconds left
+before it answers itself (0 none); `renderer_setting_text(key, MKWVK_TEXT_CONFIRM_TITLE)` is its title and `(key, 0)`,
+`(key, 1)` its answers; `renderer_setting_set(key, i)` answers (0 is Back's). The menu mod draws it over everything.
+
+**A dialog's words.** `renderer_setting_text(key, MKWVK_TEXT_CONFIRM_TITLE)` and `MKWVK_TEXT_CONFIRM_YES` are the title and
+yes of the dialog a row's `confirm` opens (Enable Debug Tools?, Reset bindings?), and `MKWVK_TEXT_SWAP_TITLE` and
+`MKWVK_TEXT_SWAP_YES` a binding's question's (Binding already in use, Rebind): the old drawing's words (`""` the
+presenter's own). `longshot/settings-host` gives them as `confirmTitle`, `confirmYes`, `swapTitle`, `swapYes`.
 
 **Places and order** are the renderer's, in the declarations' order: the menu model (`gpu/vk/menu_model.h`) works out
 every module's `after`, `before` and `order` once, the game's rows among them each by its own declaration's `section`

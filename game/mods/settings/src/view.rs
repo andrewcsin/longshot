@@ -265,7 +265,7 @@ fn row(t: &mut Tree, parent: u32, d: &Decl, s: &State, src: &dyn Source) {
             t.text(parent, &d.label, "");
         }
         Some(Kind::Binding) => binding(t, parent, d, s, src),
-        Some(Kind::Tab | Kind::Page | Kind::Heading) | None => return,
+        Some(Kind::Tab | Kind::Page | Kind::Heading | Kind::Question) | None => return,
     }
     t.built.drawn.push(d.key.clone());
 }

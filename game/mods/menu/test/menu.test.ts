@@ -5,7 +5,7 @@
 // questions asked first, the bindings and what goes back to the renderer.
 
 import rows from "./menu_rows.json" with { type: "json" };
-import { BIND, bindValue } from "../src/view.js";
+import { BIND, DIALOG, bindValue } from "../src/view.js";
 
 type Decl = { page: string; kind: string; key: string; label: string; opens: string; [k: string]: unknown };
 type Game = any;
@@ -230,6 +230,32 @@ export default {
     await game.frames(2);
     assert.deepEqual(game.menu.asked, [`set bind_jump ${bindValue(BIND.pad[0], 2)}`,
       `set bind_jump ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_jump"]);
+  },
+
+  "the menu's own question is drawn over everything and answered by index; a confirm has the old dialog's words": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "", kind: "question", key: "@ask", label: "Restart Needed", opens: "", lo: 0, hi: 1 },
+      { page: "graphics", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Debug tools can change your progress." },
+    ]);
+    game.menu.setText("debug_tools", DIALOG.title, "Enable Debug Tools?").setText("debug_tools", DIALOG.yes, "Enable Debug Tools");
+    game.menu.setRow("@ask", { shown: false });
+    await game.frames(2);
+    game.ui.change(input(game, "debug_tools"), true);
+    await game.frames(2);
+    assert.equal(game.ui.find({ type: "Section" }).props.title, "Enable Debug Tools?");
+    assert.ok(game.ui.find("Enable Debug Tools"));
+    game.ui.press(input(game, "@no"));
+    await game.frames(2);
+    game.menu.setText("@ask", DIALOG.title, "Keep changes?").setText("@ask", 0, "No").setText("@ask", 1, "Yes");
+    game.menu.setRow("@ask", { shown: true, value: 9, text: "Restoring in 9 seconds." });
+    await game.frames(2);
+    assert.equal(game.ui.find({ type: "Section" }).props.title, "Keep changes?");
+    assert.ok(game.ui.find("Restoring in 9 seconds."));
+    assert.equal(input(game, "@no").props.autoFocus, true, "Back's answer is chosen first");
+    game.ui.press(input(game, "@yes"));
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, ["set @ask 1"]);
   },
 
   "nothing is read while the menu is closed": async (game: Game, assert: Assert) => {

@@ -953,7 +953,7 @@ int rx_option(int id, int otherwise) {
     return vk && vk->option ? vk->option(id) : otherwise;
 }
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }
-/* (version 57) the Insert menu's settings as declarations, for the Settings system mod (game/mods/settings) */
+/* (version 57) the Insert menu's settings as declarations, for the menu system mod (game/mods/menu, through longshot/settings-host) */
 uint64_t rx_settings_generation(void) { return vk && vk->renderer_settings_generation ? vk->renderer_settings_generation() : 0; }
 int rx_setting_count(void) { return vk && vk->renderer_setting_count ? vk->renderer_setting_count() : 0; }
 const MkwVkSettingDecl *rx_setting_decl(int i) { return vk && vk->renderer_setting_decl ? vk->renderer_setting_decl(i) : NULL; }

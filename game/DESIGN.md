@@ -297,9 +297,9 @@ pub struct SettingDecl {
   its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.
 - **The renderer's own settings, declared.** The other way round, the renderer declares every row of its Insert menu
   (`MkwVkRenderer`'s `renderer_setting_*`, version 57: key, kind, label, help, range or choices, page and section, in the
-  menu's order, the game's rows among them) and keeps each row's effect; the **Settings** system mod (`mods/settings`)
-  draws them with the mods' UI and sends the player's changes back by key. Today it draws them as its own settings page,
-  beside the menu that still draws them itself; the contract and what is left are
+  menu's order, the game's rows among them) and keeps each row's effect; the **Menu** system mod (`mods/menu`, TypeScript, through
+  `longshot/settings-host`) draws them with the mods' UI and sends the player's changes back by key, as the Insert
+  menu's body; the contract and what is left are
   [docs/dev/reference/settings-declarations.md](../docs/dev/reference/settings-declarations.md).
 - **Published values.** Site handlers on other threads read a setting through a `Published<T>` (an atomic the settings
   service stores on each change), never through the service.

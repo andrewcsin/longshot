@@ -24,7 +24,6 @@ sysmod-cheats.workspace = true
 sysmod-damage.workspace = true
 sysmod-fov.workspace = true
 sysmod-heart-containers.workspace = true
-sysmod-settings.workspace = true
 sysmod-shadows.workspace = true
 sysmod-skip-title.workspace = true
 sysmod-sprint-walk.workspace = true

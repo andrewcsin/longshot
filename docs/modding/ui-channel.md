@@ -352,7 +352,7 @@ change, none while the Insert menu is open); a click there, when the mouse is fr
 field (`modui_settings_text`, drawn in its place by `modui_settings_typing`), and its Enter posts a change and a submit
 as a window's does (`modui_settings_text_set`). Its Scrolls and Lists scroll as a window's do, and the focused control
 is kept in view: its Scroll moved, or the page's own scroll (`modui_draw_settings`' `*scroll`) when it is in none, so a
-line the keys reach below the area's end is scrolled to (`tests/test_modui_scroll.py`). The Insert menu hosts the Settings system mod's page as
+line the keys reach below the area's end is scrolled to (`tests/test_modui_scroll.py`). The Insert menu hosts the menu system mod's (`system/menu`) page as
 its body the same way while its Menu drawn by mods row is on (`vk_menu.cpp` `menu_host_draw`): the tab keys move the
 page's first `Tabs` (`modui_settings_tab`), Back presses its control whose `focusKey` is `@no` or `@back`
 (`modui_settings_back`, else the menu closes), and the help box shows the focused control's `help`

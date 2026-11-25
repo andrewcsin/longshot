@@ -911,7 +911,7 @@ The renderer's module reaches the game side only through `MkwVkHost` (version 49
 out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
 cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions
 (Mark position, Teleport, Inventory...) go to `game_cheat_action`. The same rows, and the Controls page's grid, Teleport's places and
-Inventory's items, are declared to the Settings system mod as generic rows
+Inventory's items, are declared to the menu system mod (`system/menu`) as generic rows
 ([settings declarations](settings-declarations.md)): no row there is drawn by code of its own. The menu's options file hands the game side every line
 it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
 post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
@@ -923,7 +923,7 @@ output effects ([screen effects](#screen-effects)); the menu's own palette follo
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
 panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. While the Debug tab's Menu drawn by
-mods row is on (`menu_mod_ui`, the default), the menu hosts the Settings system mod's tree as its body instead, the Mods tab mod's in
+mods row is on (`menu_mod_ui`, the default), the menu hosts the menu system mod's (`system/menu`) tree as its body instead, the Mods tab mod's in
 its Mods tab, and gives it the keys (`menu_host_draw`, `menu_host_tick`;
 [settings declarations](settings-declarations.md#hosting-the-menu-drawn-by-mods-row)): both drawings stay until the old one goes. Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a

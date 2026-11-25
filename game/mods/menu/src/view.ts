@@ -1,7 +1,7 @@
 // What the menu shows, worked out from the renderer's declarations and rows (longshot/settings-host), apart from the
 // drawing: the values of a row, a slider's unit, a row's help, a page's rows and sections, the questions asked first.
-// Pure, so the drawing (main.tsx) and the tests read the same rules. The rules are the ones the Rust Settings mod had
-// (game/mods/settings/src/view.rs), and the C++ menu's before it (docs/dev/reference/settings-declarations.md).
+// Pure, so the drawing (main.tsx) and the tests read the same rules. The rules are the C++ menu's
+// (docs/dev/reference/settings-declarations.md).
 
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 

@@ -50,7 +50,6 @@ members = [
     "game/mods/damage",
     "game/mods/fov",
     "game/mods/heart-containers",
-    "game/mods/settings",
     "game/mods/shadows",
     "game/mods/skip-title",
     "game/mods/sprint-walk",
@@ -109,7 +108,6 @@ sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-damage = { path = "game/mods/damage" }
 sysmod-fov = { path = "game/mods/fov" }
 sysmod-heart-containers = { path = "game/mods/heart-containers" }
-sysmod-settings = { path = "game/mods/settings" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-skip-title = { path = "game/mods/skip-title" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }

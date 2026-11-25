@@ -2987,7 +2987,6 @@ dependencies = [
  "sysmod-damage",
  "sysmod-fov",
  "sysmod-heart-containers",
- "sysmod-settings",
  "sysmod-shadows",
  "sysmod-skip-title",
  "sysmod-sprint-walk",
@@ -5792,14 +5791,6 @@ dependencies = [
  "api",
  "host-sys",
  "oot",
-]
-
-[[package]]
-name = "sysmod-settings"
-version = "0.1.0"
-dependencies = [
- "api",
- "host-sys",
 ]
 
 [[package]]

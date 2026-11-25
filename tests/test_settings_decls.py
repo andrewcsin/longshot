@@ -1,4 +1,4 @@
-"""The Insert menu's rows, the renderer's declarations of them and what the Settings system mod draws: one list
+"""The Insert menu's rows, the renderer's declarations of them and what the menu system mod draws: one list
 (docs/dev/reference/settings-declarations.md).
 
 The menu as built (tests/menu_model_fixture.py: vk_menu.cpp's own rows and every module's, gpu/vk/menu/*.cpp, in the
@@ -6,9 +6,9 @@ model's order, with no game) is made the declarations as gpu/vk/vk_menu.cpp's de
 (Teleport's and Inventory's after them), then each page's headings and rows, each row's key as the menu saves it and its
 kind, every one generic (decl_kind's rules: a debug tool's row a TOGGLE, CHOICE, BUTTON or LINK by its tool, Custom
 output size a TEXT row, the Controls row a LINK to its page, whose grid is a BINDING for each control and Reset to
-defaults; Teleport a BUTTON for each place, Inventory a TOGGLE or SLIDER for each item). That list is game/mods/settings/tests/menu_rows.tsv, which the mod's own test draws whole (every row and
-heading, on every page, in this order: cargo test -p sysmod-settings). So the menu's rows, the declarations and the mod
-are checked to be the same rows:
+defaults; Teleport a BUTTON for each place, Inventory a TOGGLE or SLIDER for each item). That list is game/mods/menu/test/menu_rows.json, which the menu mod's own tests draw whole (every row and
+heading, on every page, in this order: Longshot.exe mod test game/mods/menu, or cargo test -p modtool). So the menu's
+rows, the declarations and the mod are checked to be the same rows:
 
 - the list here is the file's (--write makes it again after a change of the menu's rows);
 - decl_build and decl_kind still go by the rules this check copies;
@@ -32,8 +32,7 @@ from srccut import block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
-GOLDEN = ROOT / "game" / "mods" / "settings" / "tests" / "menu_rows.tsv"
-# (the same list for the menu's TypeScript system mod, whose parity tests import it: game/mods/menu/test/parity.test.ts)
+# (the list the menu's TypeScript system mod's parity tests import: game/mods/menu/test/menu.test.ts)
 GOLDEN_JSON = ROOT / "game" / "mods" / "menu" / "test" / "menu_rows.json"
 
 
@@ -220,20 +219,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     parser.add_argument("--write", action="store_true",
-                        help="write the list to game/mods/settings/tests/menu_rows.tsv and game/mods/menu/test/menu_rows.json")
+                        help="write the list to game/mods/menu/test/menu_rows.json")
     args = parser.parse_args()
     lines = declarations(args.cxx)
-    text = "# page\tkind\tkey\tlabel\topens (tests/test_settings_decls.py --write makes it)\n" + "\n".join(lines) + "\n"
     if args.write:
-        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        GOLDEN.write_text(text, encoding="utf-8")
         GOLDEN_JSON.write_text(as_json(lines), encoding="utf-8")
-        print("wrote %s and %s: %d declarations" % (GOLDEN.relative_to(ROOT), GOLDEN_JSON.relative_to(ROOT), len(lines)))
+        print("wrote %s: %d declarations" % (GOLDEN_JSON.relative_to(ROOT), len(lines)))
         return
     failures = []
-    if not GOLDEN.exists() or GOLDEN.read_text(encoding="utf-8") != text:
-        failures.append("%s is not the menu's rows as built now: run this check with --write, then "
-                        "cargo test -p sysmod-settings" % GOLDEN.relative_to(ROOT))
     if not GOLDEN_JSON.exists() or GOLDEN_JSON.read_text(encoding="utf-8") != as_json(lines):
         failures.append("%s is not the menu's rows as built now: run this check with --write, then the menu mod's "
                         "tests (Longshot.exe mod test game/mods/menu, or cargo test -p modtool)" % GOLDEN_JSON.relative_to(ROOT))
@@ -253,7 +246,7 @@ def main():
         print("FAIL:", f)
     if failures:
         return 1
-    print("the menu's %d rows, headings, tabs and pages are the declarations the Settings mod draws" % len(lines))
+    print("the menu's %d rows, headings, tabs and pages are the declarations the menu mod draws" % len(lines))
     return 0
 
 

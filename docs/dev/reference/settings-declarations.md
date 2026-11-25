@@ -128,12 +128,9 @@ toggle and a Reset button; an input another control uses asks its question first
 with a `confirm` asks it first in the page's stead. The Mods tab's body is a `Slot` named `mods`.
 
 Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) are the parity with the C++
-menu: `test/menu_rows.json` (written with `menu_rows.tsv` by `tests/test_settings_decls.py --write`) declared whole,
+menu: `test/menu_rows.json` (written by `tests/test_settings_decls.py --write`) declared whole,
 each tab and page checked for every row and heading, in order, its label, its input and its focus keys; and the texts in
 the renderer's language, the values, the questions and the bindings.
-
-The Rust Settings mod (`game/mods/settings`) still draws the same tree on its own settings page; it goes once the TS
-menu is checked in the game.
 
 ## The Mods tab system mod
 

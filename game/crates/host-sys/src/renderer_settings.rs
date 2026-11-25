@@ -1,5 +1,5 @@
 //! The Insert menu's settings as the renderer declares them (`MkwVkRenderer`'s `renderer_setting_*`, version 57;
-//! `host/game_host.h`'s `rx_setting_*`): what the Settings system mod (`game/mods/settings`) draws with the mods' UI.
+//! `host/game_host.h`'s `rx_setting_*`): what the menu system mod (`game/mods/menu`, through `longshot/settings-host`) draws with the mods' UI.
 //! The contract is `docs/dev/reference/settings-declarations.md`.
 //!
 //! [`list`] copies the declarations out whole (they are the renderer's until its generation has moved on twice);

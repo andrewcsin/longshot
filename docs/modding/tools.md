@@ -308,16 +308,19 @@ Result: `{"file", "bones"}`.
 Longshot.exe mod sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
 ```
 
-An [unsafe mod](unsafe.md)'s own hook sites (`sites.toml`) found again in another game build. IMAGE is what a lift made
-of that build on this PC from your own dump: a folder with `image.json` and `image.bin`, or the lift's work folder
-(`<work>/sa/image`). The table is read by the builder's own reader, and each site is looked for in the build's code as
-the build looks for it, so a site found here is one the build will find:
+A mod's own hook sites (`sites.toml`: an [unsafe mod](unsafe.md)'s, or a built-in mod's in `game/mods/<name>`) found in
+another game build, and with `--write` each found one's entry for that build added to its row (`builds.<build> = { fn =
+"f_..." }`, after the row's last key). IMAGE is what a lift made of that build on this PC from your own dump: a folder
+with `image.json` and `image.bin`, or the lift's work folder (`<work>/sa/image`). The table is read by the builder's own
+reader, and each site is looked for in the build's code as the build looks for it, so a site found here is one the
+build will find:
 
-- **found**: its signature is there once (or its `builds` names the place among several) and its guards hold: the
-  function's name in that build, which `--write` puts into the site's `builds` (an inline table on one line, made after
-  its `signature` line when it has none; a `builds` written another way is named for you to edit);
-- **needs a person**: not there, or there several times. With `--from` (the image of a build the site is known in), a
-  longer signature that finds it once is offered: its words, then the words after them in that build, up to 16.
+- **there**: its row has an entry for the build already;
+- **found**: a signature finds it there once and its guards hold: its own, else another build's entry's (the `--from`
+  build's first), whose offset, signature and guards the new entry then carries;
+- **found with a longer signature**: with `--from` (the image of a build the site has an entry for), its code there,
+  its signature's words then the words after them, up to 16, finds it once: written as the new entry's signature;
+- **needs a person**: not there, or there several times.
 
 A row that names one of the game's own sites is the game's table's to find, and left out. Nothing is sent anywhere;
 the suggestion's words are your build's, so check them before you publish them. `--json` prints the result; the

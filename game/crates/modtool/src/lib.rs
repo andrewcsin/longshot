@@ -81,8 +81,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
     sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
-                                        an unsafe mod's sites.toml found again in another game build (IMAGE: what
-                                        a lift made of it, <work>/sa/image)
+                                        a mod's own sites (sites.toml) found in another game build, --write
+                                        adding each one's builds entry (IMAGE: what a lift made of it)
     publish [folder] [--git] [--url URL] [--repo DIR --key FILE [--name NAME]]
                                         the release: check, pack (or pin the commit), the repo entry; with --repo
                                         added to a static repo's longshot-repo.json and signed

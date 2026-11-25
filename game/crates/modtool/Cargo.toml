@@ -56,6 +56,7 @@ oxc_syntax.workspace = true
 #  of another build, read by the lift's own image reader)
 image.workspace = true
 sites.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 content = { workspace = true, features = ["testkit"] }

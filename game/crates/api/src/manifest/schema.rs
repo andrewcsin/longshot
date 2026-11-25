@@ -19,7 +19,8 @@ use super::setting::{
 use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, RUST_BUILT_IN, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
 use crate::bindings::Permission;
 
-/// Where the schema is served, what a `mod.json`'s `"$schema"` names (planned: the site's route is not there yet).
+/// Where the schema is served, what a `mod.json`'s `"$schema"` names: the website's copy of [`text`],
+/// `website/public/schemas/mod.schema.json` (`examples/mod_schema.rs` writes it, a test holds it to this).
 pub const URL: &str = "https://longshot.magicbean.dev/schemas/mod.schema.json";
 
 /// The schema's file in a mod's folder, for an editor with no network.

@@ -205,3 +205,15 @@ fn a_reference_is_added_first_and_once() {
         assert_eq!(doc["$schema"], URL);
     }
 }
+
+#[test]
+fn the_website_serves_this_schema() {
+    // (website/public/ is copied into the site as it is: this is the file at URL)
+    let path = root().join("website/public/schemas/mod.schema.json");
+    let served = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        served == text(),
+        "{} is not this schema: `cargo run -q -p api --example mod_schema > website/public/schemas/mod.schema.json`",
+        path.display()
+    );
+}

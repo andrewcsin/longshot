@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_CLOTH: twelve pieces of the game's Havok cloth on host code, bit for bit. On by default; HOS_NATIVE_CLOTH=0 runs all of it lifted.
+/* (longshot) HOS_NATIVE_CLOTH: thirteen pieces of the game's Havok cloth on host code, bit for bit. On by default; HOS_NATIVE_CLOTH=0 runs all of it lifted.
 
    The passes (each a loop over records that move the cloth's particles; the kernels are game/cloth_*.cpp):
      bend       f_81c7f880  the bending pass (four particles a record), a leaf: a hook first in the function
@@ -14,8 +14,10 @@
                             first in it: the routine whole)
      verlet     f_81c66a60  _integrateTask's Verlet loop: the particles' new positions (a loop pass, as aabb)
    and (step 9)
-     capsule    f_81b8c000  the capsule collidable's batch kernel, mode 0: its records of 16 particles but the last of a
-     capsule tail           call (that one runs lifted) and its tail of up to 15, one at a time (two loop passes)
+     capsule    f_81b8c000  the capsule collidable's batch kernel, mode 0: its batches of 16 particles, every one of a
+     capsule tail           call, and the up to 15 particles left over, one at a time (two loop passes)
+     sphere     f_81c1a240  the sphere collidable's batch kernel, mode 0: its batches of 16 particles, every one of a call
+                            (a loop pass; its particles left over run lifted)
    and (step 12) the skinning after the solve
      skin       f_81db9a40  hclObjectSpaceSkinPOperator's Object Space Deform: its block loop, 16 vertices a block by 4, 3,
                             2 or 1 bones (a loop pass at the block's head: blocks of the other kinds run lifted)
@@ -23,8 +25,6 @@
    (both take every particle whatever its values: what IEEE cannot be shown to give the Arm's bits they do lane by lane
    with the Arm's own operations; their hooks sit at the loop's entry and the loop's way out, as the loop passes' do, and
    decline only whole calls: the float-mode gate, memory, the cull's list over what it reads)
-   The sphere collidable's records (f_81c1a240) and the capsule's last record of a call run lifted for now: their kernels
-   written from specs come back with their sites (docs/dev/reference/native-cloth/README.md).
    link, bend link and tether are Havok timer scopes around their loop: their hook sits at the end of the loop's set-up in
    the lifted function, so the scope (its calls, its thread-local stream) stays lifted.
 
@@ -70,6 +70,7 @@
 #include "cloth_link.h"
 #include "cloth_matrices.h"
 #include "cloth_skin.h"
+#include "cloth_sphere.h"
 #include "cloth_tether.h"
 #include "cloth_verlet.h"
 #include "cloth_why.h"   /* (the declines' reasons; the link, bend link and tether headers brought it before) */
@@ -104,8 +105,9 @@ static FILE *cloth_fopen(const char *p) { return fopen(p, "wb"); }
 #define OOT_CLOTH_ANCHOR_FN 0x81c7bd00ull     /* (the skinned-anchor pass: cloth.anchor's) */
 #define OOT_CLOTH_PM_FN 0x81cdff40ull         /* (Prepare Matrices: cloth.matrices') */
 #define CLOTH_TABLE_PTR 0x84ca4680ull         /* the solver's constants (a pointer the game keeps; [+0x50], [+0x60], [+0x270] ... read at run time) */
-#define CAP_MASK_CONST 0x83e40bc0ull          /* (the image: the capsule's contact dispatch's 16-byte lane mask, read at run time) */
+#define CAP_MASK_CONST 0x83e40bc0ull          /* (the image: the capsule's and the sphere's contact dispatch's 16-byte lane mask, read at run time) */
 #define CAP_TABLES 0x83eb8814ull              /* (the image: the capsule's mode 0's four 15-entry u16 jump tables, 0x78 bytes) */
+#define SPH_TABLES 0x83eb9624ull              /* (the image: the sphere's mode 0's four 15-entry u16 jump tables, 0x78 bytes) */
 /* ---- end of the build's addresses */
 
 /* The kernels' float-mode gate, and the float status. The lift computes the game's floats by the host's model
@@ -139,7 +141,7 @@ static int cloth_mode(void) {
         int unset = -1;
         m = cloth_mode_read();
         if (__atomic_compare_exchange_n(&cloth_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m) {
-            hos_log("oot: cloth: twelve pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)",
+            hos_log("oot: cloth: thirteen pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)",
                     m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : ", on by default; =0 runs them lifted");
             if (m == CLOTH_CHECK && cloth_end_missing)
                 hos_log("oot: cloth: the host has no site for %d of check mode's compares (the first: %s): those passes are "
@@ -151,13 +153,13 @@ static int cloth_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_BEND, K_LINK, K_BEND_LINK, K_ANCHOR, K_TETHER, K_AABB, K_CULL, K_PM, K_VERLET, K_CAPREC, K_CAPTAIL, K_SKIN,
-       K_BONES, K_COUNT };
+enum { K_BEND, K_LINK, K_BEND_LINK, K_ANCHOR, K_TETHER, K_AABB, K_CULL, K_PM, K_VERLET, K_CAPREC, K_CAPTAIL, K_SPHREC,
+       K_SKIN, K_BONES, K_COUNT };
 static const char *const cloth_name[K_COUNT] = {"bend f_81c7f880", "link f_81c86720", "bend link f_81c7d2e0",
                                                 "anchor f_81c7bd00", "tether f_81c88940", "aabb f_81b38800",
                                                 "cull f_81b5a3c0", "pm f_81cdff40", "verlet f_81c66a60",
                                                 "capsule f_81b8c000", "capsule tail f_81b8c000",
-                                                "skin f_81db9a40", "bones f_81ce6500"};
+                                                "sphere f_81c1a240", "skin f_81db9a40", "bones f_81ce6500"};
 enum { S_CALLS, S_ALL, S_PART, S_DECLINED, S_GATE, S_REC_NATIVE, S_REC_LIFTED, S_CHECKED, S_UNCHECKED, S_FLAGS, S_MISMATCH,
        S_SLOW, S_COUNT };   /* (S_SLOW: records the step 8 kernels did lane by lane with the Arm's operations, native too) */
 static long cloth_total[K_COUNT][S_COUNT];
@@ -243,7 +245,8 @@ static inline void cloth_call_done(void) {
                                call reads, for replay against the game's routine (layout at cloth_cap_write). Calls
                                declined whole before the kernel ran (gate, memory, entry values the hook checks) are
                                counted, not written; so are the anchor pass's (its kernel answers or declines whole
-                               calls) and Prepare Matrices' (its kernel never declines).
+                               calls), Prepare Matrices' (its kernel never declines) and the capsule's and sphere's
+                               (their stops are counted by reason, with no capture).
    Off (neither set): one predictable branch a call, and a store on the hooks' decline paths. */
 #define CLOTH_DX_KEYS 96
 typedef struct ClothDxKey {
@@ -260,7 +263,7 @@ static struct {
 } cloth_dx_tab[K_COUNT];
 static const char *const cloth_addr[K_COUNT] = {"81c7f880", "81c86720", "81c7d2e0", "81c7bd00", "81c88940", "81b38800",
                                                 "81b5a3c0", "81cdff40", "81c66a60", "81b8c000", "81b8c000t",
-                                                "81db9a40", "81ce6500"};
+                                                "81c1a240", "81db9a40", "81ce6500"};
 static char cloth_cap_dir[480];    /* HOS_CLOTH_CAPTURE ("": no capture) */
 static long cloth_cap_max = 2000;  /* HOS_CLOTH_CAPTURE_N */
 static char cloth_dx_busy;         /* (the tables' and the capture files' lock; taken only with the switches on, once a call) */
@@ -1635,28 +1638,26 @@ int hos_site_cloth_matrices(Ctx *A64_NOESC c) {
 }
 
 /* ---- f_81b8c000 mode 0: the capsule collidable's batch kernel (step 9) --------------------------------------------------
-   cloth_capsule.h has what the routine computes. Four sites in the routine:
-     cloth.capsule (a jump to the record loop's way out), at the branch that enters the record loop, once a call: every
-       record but the last natively; the lifted loop then goes on from its head with x8 / x9 at the record left (the last,
-       or the first the kernel did not prove). The last record of a call runs lifted: its header and contact blocks leave
-       values in registers and in the frame no native code here makes, and every register and frame word a record writes
-       is written again by the next record's header (step 9, read: the contact blocks write nothing the header does not),
-       so the lifted last record leaves exactly the game's state, whatever the records before it did. Nothing but memory
-       is written here (and x8, x9 for the resume), and the answer is always 0: the loop runs, for the last record at
-       least. (The site's jump is for a call done whole, once the last record's kernel is wired.)
-     cloth.capsuleRecordsEnd (check mode only), the record loop's way out: check mode's compare of the records.
-     cloth.capsuleTail (a jump to the routine's way out), at the branch into the tail loop, which only a call with
-       count & 15 not 0 reaches (w9 = count & 15, s0 = 1.0, d1 = 0, w10 = 0x7fffff by then; x8 the list's next index,
-       x15 the cloth instance): the count & 15 particles one at a time. Non-zero: all done, the state at the routine's
-       way out (x8 past the tail, x9 = 0, v0 = 1.0, v1 = 0, x10 = 0x7fffff, x11-x14 and v2-v7, v16 as the last particle
-       leaves them, v17 as the last one with a contact left it, NZCV of the count's last step down to 0). 0: the tail
-       loop's body runs, at particle `done` with the registers the answer set for it when the host did the first `done`,
-       at the first with no register written when it declined.
-     cloth.capsuleEnd (check mode only), the routine's way out (every mode's): check mode's compare of the tail.
-   Both decline whole calls for the gate (CLOTH_GATE_OPEN; the kernel follows no float status flag, cloth_capsule.h, and the
-   lifted code raises none), memory, and slots that would reach what the routine reads (the records' indices,
-   radii and frictions, the frame's capsule and pointers, the collidable, the instance's pointers and particle data, the
-   jump tables and the mask constant in the image). */
+   game/cloth_capsule.h has what the routine computes: the call's particles in batches of 16, then the count & 15 left
+   over, one at a time. Four sites in the routine:
+     cloth.capsule (a jump to the batch loop's way out), at the branch that enters the batch loop, once a call: every batch
+       natively, the last one included. Of everything the batches leave behind, the rest of the routine reads one value:
+       the list position, which is the list's start plus 32 bytes a batch done. Every batch done: that position is set
+       and the answer is non-zero (the jump). The kernel stopped at batch `done`: the loop's position and offset at that
+       batch, and 0 (the lifted loop goes on there). Declined: nothing written, 0.
+     cloth.capsuleRecordsEnd (check mode only), the batch loop's way out: check mode's compare of the batches.
+     cloth.capsuleTail (a jump to the routine's way out), at the branch into the loop of the particles left over, which
+       only a call with count & 15 not 0 reaches (w9 = count & 15 and the loop's constants set by then; x8 the list
+       position, x15 the cloth instance): those particles natively. Every one done: non-zero, and nothing handed back,
+       because the routine's way out reads none of the values that loop leaves. Stopped at particle `done`: the list
+       position and the count left for that particle, and 0 (the lifted loop goes on there; the constants it reads are
+       the set-up's, still in place). Declined: nothing written, 0.
+     cloth.capsuleEnd (check mode only), the routine's way out: check mode's compare of the particles left over.
+   Both decline whole calls for the gate (CLOTH_GATE_OPEN; the kernel is told every float status flag is set already,
+   cloth_capsule.h), memory, and slots that would reach what the routine reads (the batches' indices, radii and
+   frictions, the frame's capsule and pointers, the collidable, the instance's pointers and particle data, the jump
+   tables and the mask constant in the image). Check mode compares what is handed back (the list position after the
+   batches), FPSR and the slots written. */
 
 /* the call's constants (the frame from sp+0x70 to sp+0x310 and the collidable's 0x50..0x90) */
 static int cap_consts(const Ctx *c, ClothCapsule *k) {
@@ -1665,23 +1666,38 @@ static int cap_consts(const Ctx *c, ClothCapsule *k) {
     if (!f || !col) return 0;
     memcpy(k->eps, f, 16), memcpy(k->one, f + 0x10, 16);
     memcpy(k->a, f + 0x260, 16), memcpy(k->b, f + 0x270, 16);
-    k->dt = ld32(f + 0x230), k->rad = ld32(f + 0x290), k->k = ld32(f + 0x294);
-    memcpy(k->c, col, 16), memcpy(k->v, col + 0x20, 16), memcpy(k->w, col + 0x30, 16);
+    k->dt = ld32(f + 0x230), k->radius = ld32(f + 0x290), k->inv_len2 = ld32(f + 0x294);
+    memcpy(k->centre, col, 16), memcpy(k->lin_vel, col + 0x20, 16), memcpy(k->ang_vel, col + 0x30, 16);
     k->fz = (int)((c->fpcr >> 24) & 1);
     return 1;
 }
 static inline int cap_gate(const Ctx *c) { return CLOTH_GATE_OPEN(c); }
 
-/* the records natively (check mode: into copies): records 0..n-2 by the kernel (memory only); the last runs lifted, and in
-   check mode the kernel does it into the copies too, compared as memory only. count: the records; *native: done
-   natively. Returns 2 (on: some done, x8 / x9 at the first not done, the lifted loop goes on there; check mode: every
-   record into the copies), 0 declined (x8 / x9 as they were), 4 nothing to do, -1 (check mode: not compared) */
+/* check mode's compare of a collision piece at a way out (its pending answer against the lifted code): the list position
+   when `list` (the one value handed back after the batches), FPSR, then the slots written */
+static void coll_end(const Ctx *c, int k, int list) {
+    if (cloth_pending.k != k) return;
+    cloth_pending.k = -1;
+    const Ctx *w = &cloth_pending.want;
+    char what[160] = "";
+    int d = 0;
+    if (list && w->x[8] != c->x[8])
+        snprintf(what, sizeof what, "the list position host %#" PRIx64 " lifted %#" PRIx64, w->x[8], c->x[8]), d = 2;
+    else if (w->fpsr != c->fpsr)
+        snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, w->fpsr, c->fpsr), d = 2;
+    cloth_compare_tail(k, d, what, &cloth_pending.cp, 0, cloth_pending.records);
+    cloth_call_done();
+}
+
+/* the batches natively (check mode: into copies): 1 every batch done (x8 the list position after them), 2 the first
+   `done` done (x8 / x9 at batch `done`), 0 declined (no register written), 4 nothing to do, -1 (check mode: the copy
+   refused). count: the batches; *native: those done natively */
 #define CAP_FRAME 0x310   /* (the frame the routine reads: sp .. sp+0x310) */
 static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *native) {
     const uint64_t n = c->x[12] >> 6, x8 = c->x[8], sp = c->x[31];
     *count = n, *native = 0;
     if (!n) return 4;
-    if (c->x[12] & 63) return decline("the record loop's bound is not a whole record");
+    if (c->x[12] & 63) return decline("the batch loop's bound is not a whole batch");
     if (!cap_gate(c)) return cloth_count(K_CAPREC, S_GATE, 1), decline("gate: FPCR");
     ClothCapsule k;
     const uint8_t *pp = (const uint8_t *)hos_guest_range(sp + 0x228, 0x68);   /* sp+0x228 (x3), sp+0x288 (x2) */
@@ -1691,17 +1707,15 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
     const uint8_t *fc = (const uint8_t *)hos_guest_range(fcell, 8), *rc = (const uint8_t *)hos_guest_range(rcell, 8);
     if (!fc || !rc) return decline("memory: the radii's or frictions' pointer");
     const uint64_t fric = ld64(fc), rad = ld64(rc), pos = c->x[11], prev = c->x[10];
-    ClothCapRecords r;
-    r.recs = (const uint8_t *)hos_guest_range(x8, 32 * n);
-    r.rad = (const uint8_t *)hos_guest_range(rad, 64 * n);
-    r.fric = (const uint8_t *)hos_guest_range(fric, 64 * n);
-    if (!r.recs || !r.rad || !r.fric) return decline(!r.recs ? "memory: the records" : "memory: the radii or frictions");
+    const uint8_t *recs = (const uint8_t *)hos_guest_range(x8, 32 * n);
+    const uint8_t *hr = (const uint8_t *)hos_guest_range(rad, 64 * n), *hf = (const uint8_t *)hos_guest_range(fric, 64 * n);
+    if (!recs || !hr || !hf) return decline(!recs ? "memory: the batches' indices" : "memory: the radii or frictions");
     static const int at[16] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
-    const uint64_t span = 16ull * (top_u16(r.recs, n, 32, at, 16) + 1);
+    const uint64_t span = 16ull * (top_u16(recs, n, 32, at, 16) + 1);
     uint8_t *hp = (uint8_t *)hos_guest_range(pos, span), *hq = (uint8_t *)hos_guest_range(prev, span);
     if (!hp || !hq) return decline("memory: the particles' slots");
-    /* (the slots written meet nothing read: the kernels read each record's inputs before its stores, and the routine reads
-       the frame's inputs, the pointers, the collidable and the image's tables and mask every record) */
+    /* (the slots written meet nothing read: the kernel reads each batch's inputs before its stores, and the routine reads
+       the frame's inputs, the pointers, the collidable and the image's tables and mask every batch) */
     if (overlaps(pos, span, prev, span) || overlaps(pos, span, x8, 32 * n) || overlaps(prev, span, x8, 32 * n) ||
         overlaps(pos, span, rad, 64 * n) || overlaps(prev, span, rad, 64 * n) || overlaps(pos, span, fric, 64 * n) ||
         overlaps(prev, span, fric, 64 * n) || overlaps(pos, span, sp, CAP_FRAME) || overlaps(prev, span, sp, CAP_FRAME) ||
@@ -1713,7 +1727,7 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         overlaps(sp, CAP_FRAME, c->x[20] + 0x50, 0x40) || overlaps(sp, CAP_FRAME, fcell, 8) ||
         overlaps(sp, CAP_FRAME, rcell, 8))
         return decline("overlap: the slots or the frame reach what the routine reads");
-    if (cp) {   /* (check mode: the kernels write copies of both bases' slots) */
+    if (cp) {   /* (check mode: the kernel writes copies of both bases' slots) */
         if (2 * span > CLOTH_SPAN || !cloth_readable(hp, (size_t)span) || !cloth_readable(hq, (size_t)span)) return -1;
         if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, hp, (size_t)span), memcpy(cloth_scratch + span, hq, (size_t)span);
@@ -1721,42 +1735,39 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         cp->real2 = hq, cp->n2 = (size_t)span, cp->buf2 = cloth_scratch + span, cp->what2 = "the previous positions";
         hp = cp->buf, hq = cp->buf2;
     }
-    r.k = &k, r.pos = hp, r.prev = hq, r.n = (uint32_t)(n - 1);
-    r.masks = NULL;
-    cloth_capsule_records(&r);
-    uint64_t done = r.done;
-    if (cp && done == n - 1) {   /* (check mode: the kernel's last record into the copies too, compared as memory only) */
-        ClothCapRecords r1 = r;
-        r1.recs += 32 * (n - 1), r1.rad += 64 * (n - 1), r1.fric += 64 * (n - 1), r1.n = 1;
-        cloth_capsule_records(&r1);
-        if (r1.done) done = n;
+    ClothCapBatches b;
+    b.k = &k, b.indices = recs, b.radii = hr, b.frictions = hf, b.pos = hp, b.prev = hq, b.n = (uint32_t)n;
+    b.contacts = NULL;
+    cloth_capsule_batches(&b);
+    *native = b.done;
+    if (b.done) { WRITTEN(cp, hp, span); WRITTEN(cp, hq, span); }
+    if (b.done == n) {   /* the list position after the batches: the one value the rest of the routine reads */
+        c->x[8] = x8 + 32ull * n;
+        return 1;
     }
-    *native = cp ? done : r.done;
-    if (done) { WRITTEN(cp, hp, span); WRITTEN(cp, hq, span); }
-    if (cp) return done == n ? 2 : -1;
-    c->x[8] = x8 + 32ull * r.done, c->x[9] = 64ull * r.done;
-    if (r.done < n - 1)
-        decline(r.why == CLOTH_CAP_INDEX ? "a record's indices repeat" : "values: a record outside the class");
-    else
-        decline("the last record: it runs lifted");
-    return r.done ? 2 : 0;
+    c->x[8] = x8 + 32ull * b.done, c->x[9] = 64ull * b.done;   /* (the lifted loop at batch `done`) */
+    decline(b.why == CLOTH_CAP_INDEX ? "a batch's indices repeat" : "values: a batch outside the class");
+    return b.done ? 2 : 0;
 }
 
-/* cloth.capsule: the records but the last on the host, then 0 (the loop runs: see above) */
+/* cloth.capsule: non-zero, every batch done (the jump to the batch loop's way out); 0, the lifted loop runs, from batch
+   `done` or from the first. Check mode: the kernel into copies, the lifted loop for real, compared at the way out */
 int hos_site_cloth_capsule(Ctx *A64_NOESC c) {
-    if (c->x[9] != 0) return 0;   /* (x9, the record offset, is 0 entering the loop; kept from the hook's earlier place at the
-                                     loop's head, where only the first record had it 0) */
+    if (c->x[9] != 0) return 0;   /* (x9, the batch offset, is 0 entering the loop) */
     const int mode = cloth_mode();
     if (!mode) return 0;
+    const int dx = cloth_dx();
     cloth_count(K_CAPREC, S_CALLS, 1);
     uint64_t n = 0, native = 0;
     if (mode == CLOTH_CHECK) {
         cloth_pending.k = -1;
+        cloth_pending.want = *c;
         ClothCopy cp = {0};
-        const int h = caprec_answer(c, &cp, &n, &native);
-        if (h == 2) {   /* (compared at the loop's way out, cloth.capsuleRecordsEnd, after the lifted loop) */
+        const int h = caprec_answer(&cloth_pending.want, &cp, &n, &native);
+        if (__builtin_expect(dx, 0) && h >= 0 && h != 4) cloth_dx_call(K_CAPREC, n, native, h != 1);
+        if (h == 1) {   /* (compared at the loop's way out, cloth.capsuleRecordsEnd, after the lifted loop) */
             cloth_count(K_CAPREC, S_ALL, 1), cloth_count(K_CAPREC, S_REC_NATIVE, (long)n);
-            cloth_pending.k = K_CAPREC, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 1;
+            cloth_pending.k = K_CAPREC, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
             return 0;
         }
         if (h == 0) cloth_count(K_CAPREC, S_REC_LIFTED, (long)n);
@@ -1766,41 +1777,19 @@ int hos_site_cloth_capsule(Ctx *A64_NOESC c) {
     }
     const int h = caprec_answer(c, NULL, &n, &native);
     if (h == 4) return cloth_call_done(), 0;
-    cloth_count(K_CAPREC, h == 0 ? S_DECLINED : S_PART, 1);
+    if (__builtin_expect(dx, 0)) cloth_dx_call(K_CAPREC, n, native, h != 1);
+    cloth_count(K_CAPREC, h == 1 ? S_ALL : h == 2 ? S_PART : S_DECLINED, 1);
     cloth_count(K_CAPREC, S_REC_NATIVE, (long)native), cloth_count(K_CAPREC, S_REC_LIFTED, (long)(n - native));
-    cloth_dn.has = 0;   /* (HOS_CLOTH_DECLINES does not take these two passes: a reason noted here is not another's) */
     cloth_call_done();
-    return 0;
+    return h == 1;
 }
 
-/* cloth.capsuleRecordsEnd (check mode only): the records natively, in the copies, against the lifted loop just finished:
-   the memory (the last record's registers and frame words are the lifted loop's alone) */
-static int cloth_capsule_records_end(Ctx *A64_NOESC c) {
-    (void)c;
-    if (cloth_pending.k != K_CAPREC) return 0;
-    cloth_pending.k = -1;
-    cloth_compare_tail(K_CAPREC, 0, "", &cloth_pending.cp, 1, cloth_pending.records);
-    cloth_call_done();
-    return 0;
-}
+/* cloth.capsuleRecordsEnd (check mode only), the batch loop's way out: the list position, FPSR and the slots */
+static int cloth_capsule_records_end(Ctx *A64_NOESC c) { coll_end(c, K_CAPREC, 1); return 0; }
 
-/* the tail's registers after particle t->done - 1 (the tail's set-up's when none), at the tail loop's body or the way out */
-static void captail_regs(Ctx *c, const ClothCapTail *t, uint64_t x8, uint64_t pos, uint64_t prev, uint64_t pd) {
-    setq(c, 0, 0x3f800000u, 0, 0, 0), setq(c, 1, 0, 0, 0, 0);   /* s0 = 1.0, d1 = 0, as the tail's set-up leaves them */
-    c->x[10] = 0x7fffff;
-    if (!t->done) return;
-    c->x[8] = x8 + 2ull * t->done;
-    c->x[11] = pos, c->x[12] = t->last_off;
-    c->x[13] = pd + (t->last_contact ? t->last_off : 0);
-    c->x[14] = t->last_contact ? prev : pd + t->last_off + 8;
-    setq4(c, 2, t->v2), setq4(c, 3, t->v3), setq4(c, 4, t->v4), setq4(c, 5, t->v5), setq4(c, 6, t->v6), setq4(c, 7, t->v7);
-    setq4(c, 16, t->v16);
-    if (t->v17_set) setq4(c, 17, t->v17);
-}
-
-/* the tail natively: 1 every particle done (the state at the way out), 2 the first `done` done (the state at the tail
-   loop's body for the next), 0 declined (no register written), -1 (check mode: not compared). cnt is never 0: the
-   site is reached only when count & 15 is not 0 */
+/* the particles left over natively (check mode: into copies): 1 every one done (nothing handed back), 2 the first `done`
+   done (x8 / w9 for the next), 0 declined (no register written), -1 (check mode: the copy refused). cnt is never 0:
+   the site is reached only when count & 15 is not 0 */
 static int captail_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *native) {
     const uint32_t cnt = (uint32_t)c->x[9] & 15u;
     const uint64_t x8 = c->x[8], x15 = c->x[15], sp = c->x[31];
@@ -1835,30 +1824,25 @@ static int captail_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nati
         cp->real2 = hq, cp->n2 = (size_t)span, cp->buf2 = cloth_scratch + span, cp->what2 = "the previous positions";
         hp = cp->buf, hq = cp->buf2;
     }
-    ClothCapTail t;
-    t.k = &k, t.idx = ix, t.pos = hp, t.prev = hq, t.pd = hd, t.n = cnt;
-    cloth_capsule_tail(&t);
-    *native = t.done;
-    if (!t.done) return decline("values: the tail's first particle outside the class");
-    if (t.contacts) { WRITTEN(cp, hp, span); WRITTEN(cp, hq, span); }
-    captail_regs(c, &t, x8, pos, prev, pd);
-    if (t.done == cnt) {   /* the count down to 0: the way out */
-        c->x[9] = 0;
-        set_nzcv(c, 6u);
-        return 1;
-    }
-    c->x[9] = cnt - t.done;   /* (the tail loop's body for particle `done`: the count left, its flags a count down's that left it nonzero) */
-    set_nzcv(c, 2u);
-    decline("values: a tail particle outside the class");
+    ClothCapSingles s;
+    s.k = &k, s.indices = ix, s.pos = hp, s.prev = hq, s.data = hd, s.n = cnt;
+    cloth_capsule_singles(&s);
+    *native = s.done;
+    if (!s.done) return decline("values: the first particle left over outside the class");
+    if (s.contacts) { WRITTEN(cp, hp, span); WRITTEN(cp, hq, span); }
+    if (s.done == cnt) return 1;
+    c->x[8] = x8 + 2ull * s.done, c->x[9] = cnt - s.done;   /* (the lifted loop at particle `done`: the particles left) */
+    decline("values: a particle left over outside the class");
     return 2;
 }
 
-/* cloth.capsuleTail: non-zero, every tail particle done (the jump to the routine's way out); 0, the tail loop runs, from
-   particle `done` with the registers the answer set, or from its first when it declined. A call with no tail does not
-   reach this site, so it is not counted as a capsule tail call (K_CAPTAIL's calls are the calls with a tail) */
+/* cloth.capsuleTail: non-zero, every particle left over done (the jump to the routine's way out); 0, the lifted loop
+   runs, from particle `done` or from the first. A call with none left over does not reach this site, so it is not
+   counted as a capsule tail call (K_CAPTAIL's calls are the calls with particles left over) */
 int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) {
     const int mode = cloth_mode();
     if (!mode) return 0;
+    const int dx = cloth_dx();
     cloth_count(K_CAPTAIL, S_CALLS, 1);
     uint64_t n = 0, native = 0;
     if (mode == CLOTH_CHECK) {
@@ -1866,10 +1850,11 @@ int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) {
         cloth_pending.want = *c;
         ClothCopy cp = {0};
         const int h = captail_answer(&cloth_pending.want, &cp, &n, &native);
-        if (h == 1) {
+        if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(K_CAPTAIL, n, native, h != 1);
+        if (h == 1) {   /* (the lifted loop runs; the way out compares, cloth.capsuleEnd) */
             cloth_count(K_CAPTAIL, S_ALL, 1), cloth_count(K_CAPTAIL, S_REC_NATIVE, (long)n);
-            cloth_pending.k = K_CAPTAIL, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 1;
-            return 0;   /* (the lifted tail runs; the way out compares, cloth.capsuleEnd) */
+            cloth_pending.k = K_CAPTAIL, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            return 0;
         }
         if (h == 0) cloth_count(K_CAPTAIL, S_REC_LIFTED, (long)n);
         cloth_check_other(K_CAPTAIL, h);
@@ -1877,16 +1862,133 @@ int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) {
         return 0;
     }
     const int h = captail_answer(c, NULL, &n, &native);
-    if (h == 1) cloth_count(K_CAPTAIL, S_ALL, 1);
-    else if (h == 2) cloth_count(K_CAPTAIL, S_PART, 1);
-    else cloth_count(K_CAPTAIL, S_DECLINED, 1);
+    if (__builtin_expect(dx, 0)) cloth_dx_call(K_CAPTAIL, n, native, h != 1);
+    cloth_count(K_CAPTAIL, h == 1 ? S_ALL : h == 2 ? S_PART : S_DECLINED, 1);
     cloth_count(K_CAPTAIL, S_REC_NATIVE, (long)native), cloth_count(K_CAPTAIL, S_REC_LIFTED, (long)(n - native));
-    cloth_dn.has = 0;
     cloth_call_done();
     return h == 1;
 }
-/* cloth.capsuleEnd (check mode only), the routine's way out: the tail's compare */
-static int cloth_capsule_end(Ctx *A64_NOESC c) { cloth_exit(c, K_CAPTAIL); return 0; }
+/* cloth.capsuleEnd (check mode only), the routine's way out: FPSR and the slots (nothing is handed back) */
+static int cloth_capsule_end(Ctx *A64_NOESC c) { coll_end(c, K_CAPTAIL, 0); return 0; }
+
+/* ---- f_81c1a240 mode 0: the sphere collidable's batch kernel ------------------------------------------------------------
+   The capsule's routine for a sphere (its centre and radius put into the frame at the routine's start): the same loop of
+   batches of 16 particles, then the count & 15 left over one at a time. game/cloth_sphere.h has what the batches
+   compute. Two sites in the routine:
+     cloth.sphere (a jump to the batch loop's way out), at the branch that enters the batch loop, once a call: every batch
+       natively, the last one included. As for the capsule, the rest of the routine reads one value the batches leave:
+       the list position, the list's start plus 32 bytes a batch done. Every batch done: that position is set and the
+       answer is non-zero (the jump). The kernel stopped at batch `done`: the loop's position and offset at that batch,
+       and 0 (the lifted loop goes on there). Declined: nothing written, 0.
+     cloth.sphereRecordsEnd (check mode only), the batch loop's way out: check mode's compare (the list position, FPSR
+       and the slots written).
+   The 1 to 15 particles left over run lifted: there is no kernel for them.
+   The kernel takes its inputs from the routine's frame (the sphere, the small constant by place, dt, the radii's and
+   frictions' cells) and from the collidable (the point its spin turns about, its velocity and its spin). Its float-mode
+   gate is inside it: it is given FPCR and FPSR and does nothing unless FPCR is the game's (its default but for FZ) and
+   every cumulative flag is set. The hook asks CLOTH_GATE_OPEN first, as every piece does, and gives it CLOTH_FPSR_IN, so
+   when the hook's gate is open the kernel's is too (the bits it asks of FPCR are within CLOTH_FPCR_MASK): it never stops
+   for the float mode here. Whole calls are declined for the gate, memory, and slots or a frame that would reach what the
+   routine reads (the batches' indices, radii and frictions, their cells, the frame, the collidable, and the image's mask
+   constant and jump tables, which the lifted loop reads when it goes on after a call done in part). */
+#define SPH_FRAME 0x1e0   /* (the frame the batches read: sp .. sp+0x1e0) */
+
+/* the batches natively (check mode: into copies): 1 every batch done (x8 the list position after them), 2 the first
+   `done` done (x8 / x9 at batch `done`), 0 declined (no register written), 4 nothing to do, -1 (check mode: the copy
+   refused). count: the batches; *native: those done natively */
+static int sphrec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *native) {
+    const uint64_t n = c->x[12] >> 6, x8 = c->x[8], sp = c->x[31];
+    *count = n, *native = 0;
+    if (!n) return 4;
+    if (c->x[12] & 63) return decline("the batch loop's bound is not a whole batch");
+    if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_SPHREC, S_GATE, 1), decline("gate: FPCR");
+    const uint8_t *fh = (const uint8_t *)hos_guest_range(sp, SPH_FRAME);
+    const uint8_t *col = (const uint8_t *)hos_guest_range(c->x[20] + 0x50, 0x40);
+    if (!fh || !col) return decline("memory: the frame or the collidable");
+    const uint64_t fcell = ld64(fh + 0x148), rcell = ld64(fh + 0x178);
+    const uint8_t *fc = (const uint8_t *)hos_guest_range(fcell, 8), *rc = (const uint8_t *)hos_guest_range(rcell, 8);
+    if (!fc || !rc) return decline("memory: the radii's or frictions' pointer");
+    const uint64_t fric = ld64(fc), rad = ld64(rc), pos = c->x[11], prev = c->x[10];
+    const uint8_t *recs = (const uint8_t *)hos_guest_range(x8, 32 * n);
+    const uint8_t *hr = (const uint8_t *)hos_guest_range(rad, 64 * n), *hf = (const uint8_t *)hos_guest_range(fric, 64 * n);
+    if (!recs || !hr || !hf) return decline(!recs ? "memory: the batches' indices" : "memory: the radii or frictions");
+    static const int at[16] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30};
+    const uint64_t span = 16ull * (top_u16(recs, n, 32, at, 16) + 1);
+    uint8_t *hp = (uint8_t *)hos_guest_range(pos, span), *hq = (uint8_t *)hos_guest_range(prev, span);
+    if (!hp || !hq) return decline("memory: the particles' slots");
+    if (overlaps(pos, span, prev, span) || overlaps(pos, span, x8, 32 * n) || overlaps(prev, span, x8, 32 * n) ||
+        overlaps(pos, span, rad, 64 * n) || overlaps(prev, span, rad, 64 * n) || overlaps(pos, span, fric, 64 * n) ||
+        overlaps(prev, span, fric, 64 * n) || overlaps(pos, span, sp, SPH_FRAME) || overlaps(prev, span, sp, SPH_FRAME) ||
+        overlaps(pos, span, c->x[20] + 0x50, 0x40) || overlaps(prev, span, c->x[20] + 0x50, 0x40) ||
+        overlaps(pos, span, fcell, 8) || overlaps(prev, span, fcell, 8) || overlaps(pos, span, rcell, 8) ||
+        overlaps(prev, span, rcell, 8) || overlaps(pos, span, CAP_MASK_CONST, 16) || overlaps(prev, span, CAP_MASK_CONST, 16) ||
+        overlaps(pos, span, SPH_TABLES, 0x78) || overlaps(prev, span, SPH_TABLES, 0x78) ||
+        overlaps(sp, SPH_FRAME, x8, 32 * n) || overlaps(sp, SPH_FRAME, rad, 64 * n) || overlaps(sp, SPH_FRAME, fric, 64 * n) ||
+        overlaps(sp, SPH_FRAME, c->x[20] + 0x50, 0x40) || overlaps(sp, SPH_FRAME, fcell, 8) ||
+        overlaps(sp, SPH_FRAME, rcell, 8))
+        return decline("overlap: the slots or the frame reach what the routine reads");
+    if (cp) {   /* (check mode: the kernel writes copies of both bases' slots) */
+        if (2 * span > CLOTH_SPAN || !cloth_readable(hp, (size_t)span) || !cloth_readable(hq, (size_t)span)) return -1;
+        if (!cloth_scratch_get()) return -1;
+        memcpy(cloth_scratch, hp, (size_t)span), memcpy(cloth_scratch + span, hq, (size_t)span);
+        cp->real = hp, cp->n = (size_t)span, cp->buf = cloth_scratch, cp->what = "the positions";
+        cp->real2 = hq, cp->n2 = (size_t)span, cp->buf2 = cloth_scratch + span, cp->what2 = "the previous positions";
+        hp = cp->buf, hq = cp->buf2;
+    }
+    ClothSphereArgs a;
+    a.indices = recs, a.radii = hr, a.frictions = hf, a.positions = hp, a.previous = hq, a.records = (uint32_t)n;
+    a.fpcr = (uint32_t)c->fpcr, a.fpsr = CLOTH_FPSR_IN;
+    memcpy(a.sphere, fh + 0x1c0, 16), memcpy(a.eps, fh + 0x90, 16), a.dt = ld32(fh + 0x190);
+    memcpy(a.body, col, 12), memcpy(a.velocity, col + 0x20, 16), memcpy(a.spin, col + 0x30, 12);
+    ClothSphereResult r;
+    cloth_sphere_records(&a, &r);
+    *native = r.done;
+    if (r.done) { WRITTEN(cp, hp, span); WRITTEN(cp, hq, span); }
+    if (r.done == n) {   /* the list position after the batches: the one value the rest of the routine reads */
+        c->x[8] = x8 + 32ull * n;
+        return 1;
+    }
+    c->x[8] = x8 + 32ull * r.done, c->x[9] = 64ull * r.done;   /* (the lifted loop at batch `done`) */
+    decline(r.why == CLOTH_SPHERE_REPEATED ? "a batch's indices repeat" : r.why == CLOTH_SPHERE_FLOAT_MODE ?
+            "gate: the kernel's float mode" : "values: a batch outside the class");
+    return r.done ? 2 : 0;
+}
+
+/* cloth.sphere: non-zero, every batch done (the jump to the batch loop's way out); 0, the lifted loop runs, from batch
+   `done` or from the first. Check mode: the kernel into copies, the lifted loop for real, compared at the way out */
+int hos_site_cloth_sphere(Ctx *A64_NOESC c) {
+    const int mode = cloth_mode();
+    if (!mode) return 0;
+    const int dx = cloth_dx();
+    cloth_count(K_SPHREC, S_CALLS, 1);
+    uint64_t n = 0, native = 0;
+    if (mode == CLOTH_CHECK) {
+        cloth_pending.k = -1;
+        cloth_pending.want = *c;
+        ClothCopy cp = {0};
+        const int h = sphrec_answer(&cloth_pending.want, &cp, &n, &native);
+        if (__builtin_expect(dx, 0) && h >= 0 && h != 4) cloth_dx_call(K_SPHREC, n, native, h != 1);
+        if (h == 1) {   /* (compared at the loop's way out, cloth.sphereRecordsEnd, after the lifted loop) */
+            cloth_count(K_SPHREC, S_ALL, 1), cloth_count(K_SPHREC, S_REC_NATIVE, (long)n);
+            cloth_pending.k = K_SPHREC, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            return 0;
+        }
+        if (h == 0) cloth_count(K_SPHREC, S_REC_LIFTED, (long)n);
+        if (h != 4) cloth_check_other(K_SPHREC, h);
+        cloth_call_done();
+        return 0;
+    }
+    const int h = sphrec_answer(c, NULL, &n, &native);
+    if (h == 4) return cloth_call_done(), 0;
+    if (__builtin_expect(dx, 0)) cloth_dx_call(K_SPHREC, n, native, h != 1);
+    cloth_count(K_SPHREC, h == 1 ? S_ALL : h == 2 ? S_PART : S_DECLINED, 1);
+    cloth_count(K_SPHREC, S_REC_NATIVE, (long)native), cloth_count(K_SPHREC, S_REC_LIFTED, (long)(n - native));
+    cloth_call_done();
+    return h == 1;
+}
+
+/* cloth.sphereRecordsEnd (check mode only), the batch loop's way out: the list position, FPSR and the slots */
+static int cloth_sphere_records_end(Ctx *A64_NOESC c) { coll_end(c, K_SPHREC, 1); return 0; }
 
 /* ---- f_81db9a40's block loop: Object Space Deform (step 12) ------------------------------------------------------------ */
 /* At cloth.skin, the loop's head, reached at each block (x1 the block's format byte, w10 the block, w9 the blocks, x27 its
@@ -2171,7 +2273,8 @@ void hos_oot_cloth_init(void) {
         {"cloth.linksEnd", cloth_links_end}, {"cloth.bendLinksEnd", cloth_bend_links_end},
         {"cloth.tethersEnd", cloth_tethers_end}, {"cloth.boxesEnd", cloth_boxes_end}, {"cloth.cullEnd", cloth_cull_end},
         {"cloth.verletEnd", cloth_verlet_end}, {"cloth.capsuleRecordsEnd", cloth_capsule_records_end},
-        {"cloth.capsuleEnd", cloth_capsule_end}, {"cloth.skinEnd", cloth_skin_end}, {"cloth.bonesEnd", cloth_bones_end}};
+        {"cloth.capsuleEnd", cloth_capsule_end}, {"cloth.sphereRecordsEnd", cloth_sphere_records_end},
+        {"cloth.skinEnd", cloth_skin_end}, {"cloth.bonesEnd", cloth_bones_end}};
     for (size_t i = 0; i < sizeof ends / sizeof ends[0]; i++)
         if (!hos_site_set(ends[i].name, ends[i].fn)) {
             if (!cloth_end_missing) cloth_end_missing = ends[i].name;

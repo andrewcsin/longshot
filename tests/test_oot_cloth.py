@@ -3,14 +3,14 @@ game/sites.def place them).
 
 - The sites: every cloth site of game/sites.def is defined and located in the tables for the supported build, in the form
   and function the glue answers it in (the bending, anchor and Prepare Matrices passes an entry that can return; each
-  loop a jump to its way out; the ten cloth.*End sites at those ways out, where the jump goes, set only in check mode);
+  loop a jump to its way out; the eleven cloth.*End sites at those ways out, where the jump goes, set only in check mode);
   each engine site's callback is defined in game/oot_cloth.c under the name sites.def gives it, and each End site's is
   given to it by hos_oot_cloth_init. Where in the game's code each site is placed (the signatures, each found once) is
   checked by cargo test -p sites and longshot-builder dev sites, not here.
 - game/oot_cloth.c, built as it is with the kernels over a guest window of its own (and the solver's constants' page at
   0x84ca4000), the lifted routines stood in for by the hook's own answer (an exact lift) or a wrong one, a64_lookup
   answering those stand-ins for the routines' addresses:
-  - the start (hos_oot_cloth_init): off and on set no site; check sets the ten cloth.*End sites; one the host has no
+  - the start (hos_oot_cloth_init): off and on set no site; check sets the eleven cloth.*End sites; one the host has no
     line for is named in the start line;
   - off (0 or off): every callback answers 0 and writes nothing; the lifted routines are not called;
   - on (unset or 1): each pass's call is answered with the kernel's bytes (the kernel run on a copy says what they are),
@@ -84,6 +84,7 @@ SITES = {
     "cloth.verlet": ("f_81c66a60", "jump", False, "cloth.verletEnd"),
     "cloth.capsule": ("f_81b8c000", "jump", False, "cloth.capsuleRecordsEnd"),
     "cloth.capsuleTail": ("f_81b8c000", "jump", False, "cloth.capsuleEnd"),
+    "cloth.sphere": ("f_81c1a240", "jump", False, "cloth.sphereRecordsEnd"),
     "cloth.skin": ("f_81db9a40", "jump", False, "cloth.skinEnd"),
     "cloth.bones": ("f_81ce6500", "jump", False, "cloth.bonesEnd"),
 }
@@ -112,7 +113,7 @@ def check_sites():
             "%s: hos_oot_cloth_init does not give it a callback of game/oot_cloth.c" % end
     assert len(re.findall(r'\{"cloth\.\w+End", \w+\}', init)) == len(ends)
     print("PASS: the %d cloth sites of game/sites.def: defined and located for the supported build, each in its function and "
-          "form, the ten cloth.*End sites at their jumps' ways out; each engine callback defined in game/oot_cloth.c, each End "
+          "form, the eleven cloth.*End sites at their jumps' ways out; each engine callback defined in game/oot_cloth.c, each End "
           "site's given by hos_oot_cloth_init" % len(named))
 
 
@@ -744,21 +745,21 @@ int main(int argc, char **argv) {
     window = (uint8_t *)calloc(1, WINDOW), want_slots = (uint8_t *)calloc(1, SPAN), before = (uint8_t *)calloc(1, WINDOW);
     CHECK(window && want_slots && before);
     mode_is_check = cloth_mode_read() == CLOTH_CHECK;
-    /* the start: check mode's ten sites at the ways out, and no site in the other modes */
+    /* the start: check mode's eleven sites at the ways out, and no site in the other modes */
     hos_oot_cloth_init();
-    static const char *const ends[10] = {"cloth.linksEnd", "cloth.bendLinksEnd", "cloth.tethersEnd", "cloth.boxesEnd",
+    static const char *const ends[11] = {"cloth.linksEnd", "cloth.bendLinksEnd", "cloth.tethersEnd", "cloth.boxesEnd",
                                          "cloth.cullEnd", "cloth.verletEnd", "cloth.capsuleRecordsEnd", "cloth.capsuleEnd",
-                                         "cloth.skinEnd", "cloth.bonesEnd"};
-    CHECK(site_sets == (mode_is_check ? 10 : 0) && hos_site_on_cloth_linksEnd == mode_is_check);
-    for (int i = 0; i < 10; i++) CHECK(!site_fn(ends[i]) == !mode_is_check);
+                                         "cloth.sphereRecordsEnd", "cloth.skinEnd", "cloth.bonesEnd"};
+    CHECK(site_sets == (mode_is_check ? 11 : 0) && hos_site_on_cloth_linksEnd == mode_is_check);
+    for (int i = 0; i < 11; i++) CHECK(!site_fn(ends[i]) == !mode_is_check);
     if (mode_is_check) {   /* (a site the host has no line for: named in the start line, the others set as before) */
         site_sets = 0, site_missing = "cloth.cullEnd";
         hos_oot_cloth_init();
-        CHECK(site_sets == 9 && !site_fn("cloth.cullEnd") && cloth_end_missing_n == 1 && !strcmp(cloth_end_missing, "cloth.cullEnd"));
+        CHECK(site_sets == 10 && !site_fn("cloth.cullEnd") && cloth_end_missing_n == 1 && !strcmp(cloth_end_missing, "cloth.cullEnd"));
         CHECK(cloth_mode() == CLOTH_CHECK && strstr(start_line, "the host has no site for 1 of check mode's compares (the first: "
                                                                 "cloth.cullEnd)"));
     }
-    printf("PASS: the start (%s): %s\n", mode, mode_is_check ? "the ten cloth.*End sites set; one the host lacks named in the "
+    printf("PASS: the start (%s): %s\n", mode, mode_is_check ? "the eleven cloth.*End sites set; one the host lacks named in the "
                                                                "start line" : "no site set");
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();

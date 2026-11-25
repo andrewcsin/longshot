@@ -17,7 +17,7 @@ from sitecheck import site_lines
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_skin", "cloth_bones")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_sphere", "cloth_skin", "cloth_bones")
 SHARED = ("cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h")
 
 

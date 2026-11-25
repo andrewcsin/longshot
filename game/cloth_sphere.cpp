@@ -99,6 +99,7 @@ inline float step_one(float a, float b, int &step_bad) {
     if (ma > 0x7f800000u || mb > 0x7f800000u) return kc::bf(NAN_BITS);
     if ((ma == 0x7f800000u && mb == 0u) || (ma == 0u && mb == 0x7f800000u)) return 1.5f;
 #if defined(__FMA__)
+    (void)step_bad;
     return __builtin_fmaf(-a, b, 3.0f) * 0.5f;
 #else
     const double prod = (double)a * (double)b;

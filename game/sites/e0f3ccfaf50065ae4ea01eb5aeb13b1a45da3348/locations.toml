@@ -320,6 +320,21 @@ function = "f_81b8c000"
 in = "cloth.capsule"
 offset = 0x11068                   # (the routine's way out: add sp, sp, #0x4e0)
 
+# The sphere collision, f_81c1a240 mode 0: the branch into its record loop, after the small constant is put in the frame.
+[[site]]
+name = "cloth.sphere"
+function = "f_81c1a240"
+offset = 0xe8                      # (b to the record loop)
+to = 0x560c                        # (the record loop's way out)
+signature_offset = 0xe0
+signature = "3dc09da0 3d8027e0 14000000/fc000000"   # (ldr q0, [x13, #0x270]; str q0, [sp, #0x90]; b *)
+
+[[site]]
+name = "cloth.sphereRecordsEnd"
+function = "f_81c1a240"
+in = "cloth.sphere"
+offset = 0x560c                    # (the record loop's way out)
+
 # Object Space Deform, f_81db9a40: the block loop's head, which the set-up branches to and each block's step reaches
 # after testing the block (w10) against the blocks (w9).
 [[site]]

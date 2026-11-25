@@ -316,6 +316,21 @@ shape = "event"
 thread = "worker"
 
 [[site]]
+name = "cloth.sphere"
+doc = "The sphere collision is about to enter its record loop (x12 the records' end): non-zero, on to the loop's way out"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:collidable", "x12:u64:end"]
+
+[[site]]
+name = "cloth.sphereRecordsEnd"
+doc = "The sphere collision's record loop has ended (its way out), before the particles left over (count & 15)"
+at = "before"
+shape = "event"
+thread = "worker"
+
+[[site]]
 name = "cloth.skin"
 doc = "Object Space Deform's block loop is at a block (w10 the block, w9 the blocks): non-zero, the host did every block"
 at = "jump"

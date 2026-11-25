@@ -13,21 +13,21 @@ taken on a busy PC and should be repeated.
 
 This branch was written for the Python builder and moved to the Rust builder and `game/` afterwards. What that changed:
 
-- **The hooks are hook sites** ([hooks.md](../hooks.md)): 13 engine sites and 10 check-mode sites, `cloth.*` in
+- **The hooks are hook sites** ([hooks.md](../hooks.md)): 14 engine sites and 11 check-mode sites, `cloth.*` in
   `game/sites/sites.toml`, the build's `locations.toml` and `game/sites.def`. The three whole functions are `entry`
   sites that can return. Each loop is a `jump` site to the loop's way out. A jump has one target, so a site sits where
-  one is enough: the links', bend links' and tethers' at the last instruction of the loop's set-up, the capsule's two at
-  the branches into its loops. There "every record done" is a non-zero answer, and "part done" is an answer of 0 with
-  the registers set for the first record left. The sites at the ways out are check mode's compares: the start sets
-  their callbacks only with `HOS_NATIVE_CLOTH=check`, and otherwise each costs a flag's load.
+  one is enough: the links', bend links' and tethers' at the last instruction of the loop's set-up, the capsule's two
+  and the sphere's one at the branches into their loops. There "every record done" is a non-zero answer, and "part
+  done" is an answer of 0 with the registers set for the first record left. The sites at the ways out are check mode's
+  compares: the start sets their callbacks only with `HOS_NATIVE_CLOTH=check`, and otherwise each costs a flag's load.
 - **The float status follows the lift's model** (`builder/crates/sem/src/fp.rs`): the lifted code raises none of FPSR's
   cumulative flags. So the gate is FPCR alone (its default but for FZ), the kernels are told every cumulative flag is
   set already, and the hooks put nothing into FPSR. The kernels themselves are unchanged: they are the Arm's, and where
   the lift's model and the Arm differ (under FZ, a result that is tiny before rounding and rounds up to the smallest
   normal) a lane the kernels do by the Arm's rules gives the Arm's result.
 - **No build-time generator.** The Rust builder runs no Python, so the table evaluator (`cloth_lastrec`), its generator
-  and the composition proof are gone. Until the two collision kernels from specs are wired, the sphere collision's
-  records and the last record of a capsule call run translated.
+  and the composition proof are gone. The two collision kernels from specs need no tables: they do every batch of a
+  call, the last one included.
 - **`HOS_CLOTH_COUNTS` is gone**: a diagnostics build's counting lines have no site form.
 - **Two of the whole functions have a twin.** The anchor pass and Prepare Matrices each exist a second time, word for
   word, elsewhere in the game's code, so nothing inside them finds them once: their signatures end in the first word of
@@ -64,8 +64,8 @@ repository; `harness/` in each unwired piece's folder holds its files as referen
 | Bend links (`bend_link`) | loop in f_81c7d2e0 | no | 497 | 0.73 to 0.81 |
 | Skinning (`skin`) | blocks in f_81db9a40 | yes | 549 | 0.75 to 0.88 (x86-64-v3) |
 | Bone deform (`bones`) | loop in f_81ce6500 | yes | 637 | 0.96 to 1.00 |
-| Capsule collision (`capsule`) | batches and singles in f_81b8c000 | no | 766 | 0.81 to 1.01 |
-| Sphere collision (`sphere`) | batches in f_81c1a240 | no | 561 | 0.18 to 0.45 against the table evaluator |
+| Capsule collision (`capsule`) | batches and singles in f_81b8c000 | yes | 766 | 0.81 to 1.01 |
+| Sphere collision (`sphere`) | batches in f_81c1a240 | yes | 561 | 0.18 to 0.45 against the table evaluator |
 
 For the three wired pieces this folder holds the spec, the interface and the brief; their kernels are in `game/`. For
 the ten others it also holds the header and the kernel, with `.txt` added to every file that is not Markdown so that
@@ -106,7 +106,7 @@ Each of the ten replaces a loop inside a larger routine, so the translated code 
 6. **Tests.** `tests/test_oot_cloth.py` and `tests/test_cloth_kernels.py` name the old interfaces for the link, bend
    link and tether pieces; `tests/test_cloth_loops.py` for particle boxes and the cull; `tests/test_cloth_step8.py` for
    Verlet; `tests/test_cloth_step12.py` for skinning and bone deform; `tests/test_cloth_step9.py` for
-   the capsule collision. The sphere's tests went with its table evaluator: it gets new ones with its hook.
+   the capsule collision; `tests/test_cloth_sphere.py` for the sphere collision.
    `tests/cloth_glue.py` builds the glue for all of them.
 
 ### What each hook hands back
@@ -139,16 +139,12 @@ Notes for single pieces:
   a call's last batch leaves behind (for the capsule 276 values in registers, vector lanes and words of the routine's
   stack frame), one is read afterwards: the list position, which is the list start plus 32 bytes a batch done. So on
   "all done" the hook sets that one register and answers non-zero (the site jumps past the batches); on a partial stop
-  it sets the loop state for batch `done` as now and answers 0. The sphere has no site at this head: it gets one as
-  the capsule's records have, at the branch into its batches, with the loop's way out as the target. The sphere kernel takes its inputs from the routine's frame and from the collidable
-  (`harness/shim_81c1a240.c.txt` shows which words), and its float-mode gate is inside the kernel.
-
-## What goes when both collision pieces are wired
-
-The table evaluator and its generator are gone already (above). Once both collision pieces are wired, the earlier
-capsule kernel (`game/cloth_capsule.cpp` and `.h` as they are at this head: the records but the last, and the tail)
-is replaced by the one from the spec, and the note that a call's last record runs translated goes from
-`game/oot_cloth.c` and from `HOS_NATIVE_CLOTH`'s row in `gpu/vk/switches.def`.
+  it sets the loop state for batch `done` and answers 0. The sphere's site, `cloth.sphere`, is at the branch into its
+  batches, with the loop's way out as the target (where `cloth.sphereRecordsEnd` is, check mode's compare). The sphere
+  kernel takes its inputs from the routine's frame and from the collidable, and its float-mode gate is inside the
+  kernel; the hook asks `CLOTH_GATE_OPEN` first and gives it every cumulative flag as set, so the kernel's gate never
+  closes after the hook's has opened. The sphere's particles left over (1 to 15) run translated: there is no kernel
+  for them.
 
 ## Testing
 

@@ -297,7 +297,7 @@ fn chosen() -> Option<profiles::Run> {
 }
 
 /// The files the mods are read from: the system's, with the builder's mod store laid over them when the builder that
-/// started the game names it (`HOS_MOD_STORE`: a profile's mods from sources, read through their records,
+/// started the game names it (`LONGSHOT_MOD_STORE`: a profile's mods from sources, read through their records,
 /// `api::store_disk`).
 fn disk() -> Arc<dyn api::disk::Disk> {
     let os: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);

@@ -17,7 +17,7 @@ use mod_store::{ModFiles as _, PinState, RecordFiles, Store};
 use crate::disk::{Disk, DiskError, Entry, EntryKind, rel_ok};
 
 /// The environment switch naming the store's folder (`<cache>/mods`), set by the builder that starts the game.
-pub const SWITCH: &str = "HOS_MOD_STORE";
+pub const SWITCH: &str = "LONGSHOT_MOD_STORE";
 
 /// The folder of the store's virtual pins: never a real one (the store's are `blobs/` and `versions/`).
 const PINS: &str = "@pin";
@@ -26,6 +26,13 @@ const PINS: &str = "@pin";
 #[must_use]
 pub fn pin_dir(store: &Path, id: &str, version: &str, hash: &str) -> PathBuf {
     store.join(PINS).join(hex(id)).join(hex(version)).join(hash.to_ascii_lowercase())
+}
+
+/// Whether `path` is a pin's folder, or in one, under the store `store`: a mod read through its record, which never
+/// changes (the loader's watch leaves it out).
+#[must_use]
+pub fn is_pin(store: &Path, path: &Path) -> bool {
+    path.starts_with(store.join(PINS))
 }
 
 fn hex(s: &str) -> String {

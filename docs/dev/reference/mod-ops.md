@@ -90,7 +90,7 @@ local paths. The game draws them as opaque images and never fetches anything its
 | `update` | `id`, `source`, `version`, `sha256` (as `install`) | `{id, from, to, code}` | yes |
 | `remove` | `id`, *`all_profiles`* (bool; not from the game) | `{id, profiles}` | yes |
 | `set_mods` | `mods`: `[{id, on}]`, the profile's mods in their new order | the profile's mods | yes |
-| `request_trust` | `id` | `{accepted}` | yes |
+| `request_trust` | `id`, *`permissions`* (names to grant) | `{accepted}` | yes |
 | `add_file` | `path`: a local `.lsmod`, zip or mod folder | `{id, version, path}`: copied into the profile's `mods/` | no |
 | `import` | `path`: a mod in the emulators' layout (bare `romfs/`, `exefs/`) | `{id, path}`: converted once into a manifest mod `local.<name>` in the profile's `mods/` | no |
 | `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version, hash}], in_grace: [{id, version, hash}], blobs: [sha256], freed}`: versions no profile pins and the blobs only they named ([the collection's rules](mod-store.md#the-collection-store_gc)); `freed` in bytes | no |
@@ -133,6 +133,13 @@ guard) with the mod's id and name, its source, its content hash and its permissi
 trust, on Decline nothing. Every front end asks this way: the game, the launcher and the command line never record
 trust themselves, and `set_mods` never changes a mod's `granted` list or the trust file.
 
+`permissions` names what to grant on Accept (the Mods tab's permission page). The game is untrusted, so before
+anything is shown: at most as many names as the schema has permissions (`TRUST_PERMISSIONS_MAX`), each a permission
+the schema knows (else `bad_args`) and one the mod's `mod.json` declares, in `permissions` or `optionalPermissions`
+(else `refused`): nothing it did not declare is ever granted. Each grant is a fact of the window ("Granted on
+Accept"); only Accept writes it, an unsafe one into `trust.json`'s `granted`, a safe one into the profile entry's
+`granted`.
+
 ## The game's side
 
 The game holds its channel for the whole run ([`builder_link`](../../../game/crates/longshot-game/src/builder_link.rs)):
@@ -142,7 +149,8 @@ refusal is shown at once: only the ops marked "Game", never a URL, and `install`
 `source`, `version`, `sha256`) a `search` or `details` answer listed.
 
 - **The Mods tab** sends `set_mods` for its switches and order (the loader's writer of the profile, with the channel),
-  and `request_trust` when the player accepts a mod's code warning: the builder's window asks, the game never records
+  and `request_trust` when the player accepts a mod's code warning or switches a permission on (with `permissions`):
+  the builder's window asks, the game never records
   trust.
 - **Get mods** ([`mods_store`](../../../game/crates/longshot-game/src/mods_store.rs)): the page's model, its view to
   come on the mods' UI. `search` lists what the sources offer; install or update by the listed release; remove. On

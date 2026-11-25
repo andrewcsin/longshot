@@ -647,7 +647,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     in.mods_dir = is_dir(profile_part("mods")) ? profile_part("mods") : NULL;
     dev_mods_of(in.dev_mods);
     {   /* (the builder's mod store, read: its blobs\ and versions\) */
-        const char *store = whole(env("HOS_MOD_STORE"));
+        const char *store = whole(env("LONGSHOT_MOD_STORE"));
         const char *blobs = store ? keep("%s\\blobs", store) : NULL, *versions = store ? keep("%s\\versions", store) : NULL;
         in.mod_store[0] = blobs && is_dir(blobs) ? blobs : NULL;
         in.mod_store[1] = versions && is_dir(versions) ? versions : NULL;

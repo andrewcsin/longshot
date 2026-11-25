@@ -151,7 +151,7 @@ put's temporary files go after a day. With `dry_run` nothing changes and the rep
 
 ## The game's reads
 
-The builder starts the game with `HOS_MOD_STORE=<cache>/mods`. The game lays the store over its files
+The builder starts the game with `LONGSHOT_MOD_STORE=<cache>/mods`. The game lays the store over its files
 ([`api::store_disk`](../../../game/crates/api/src/store_disk.rs)): a profile entry `{"id", "version", "hash"}` is read
 at `<store>/@pin/<hex id>/<hex version>/<hash>/`, a folder in no disk, through `Store::check_pin` and the record's
 `RecordFiles` (`read` for the loader and the scripts, `disk_path` for the RomFS layers, which serve the blob itself).
@@ -163,7 +163,7 @@ Manual mods are found in the profile's `mods/` (`HOS_MODS`) by the folders' scan
 
 The game reads sources' mods from the store, so the sandbox's rules add, read only: `<cache>/mods/blobs/` and
 `<cache>/mods/versions/` (Linux: Landlock read, `host/sandbox_linux.c` `mod_store_dirs`; Windows: the AppContainer's
-read ACL on both folders, `host/sandbox_win_plan.h`'s `mod_store`), when `HOS_MOD_STORE` names them. Nothing in the
+read ACL on both folders, `host/sandbox_win_plan.h`'s `mod_store`), when `LONGSHOT_MOD_STORE` names them. Nothing in the
 store is written by the game: installs, touches and the collection are the builder's. A manual mod is read in the
 profile's `mods/`, which the rules must also give read only (if the profile's folder is not already readable); a
 manual `.lsmod` read through `disk_path` unpacks into the game folder's `modcache/`, which the rules already write.

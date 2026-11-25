@@ -1585,3 +1585,88 @@ fn a_confined_game_sends_the_player_elsewhere_to_accept_code() {
     assert!(disk.get("/p/trust.json").is_none(), "nothing kept");
     assert!(l.rows()[l.row("a/hook").unwrap()].asks, "still asks");
 }
+
+/// The tests' mod store (a real folder: the store is files), made once for the process: `owner/pinned` at 1.2.0 and
+/// 1.3.0, each with a script.
+fn pin_store() -> &'static (PathBuf, String, String) {
+    static STORE: std::sync::OnceLock<(PathBuf, String, String)> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/tmp")
+            .join(format!("api-loader-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |v: &str| {
+            let man = script_mod("owner/pinned", "").replace("1.0.0", v);
+            let inputs = vec![
+                mod_store::Input { path: "mod.json".into(), data: mod_store::Data::Bytes(man.into_bytes()) },
+                mod_store::Input { path: "main.js".into(), data: mod_store::Data::Bytes(v.as_bytes().to_vec()) },
+            ];
+            let meta = mod_store::Meta {
+                id: "owner/pinned".into(),
+                version: v.into(),
+                source: mod_store::Source { url: "https://example.invalid/r.json".into(), ..Default::default() },
+                expected: None,
+            };
+            mod_store::Store::at(&dir).put(&meta, inputs, std::time::SystemTime::now()).expect("put").hash
+        };
+        let (a, b) = (put("1.2.0"), put("1.3.0"));
+        (dir, a, b)
+    })
+}
+
+fn pin_switch(name: &str) -> Option<String> {
+    (name == crate::store_disk::SWITCH).then(|| pin_store().0.to_string_lossy().into_owned())
+}
+
+fn pinned_profile(version: &str, hash: &str) -> String {
+    format!(
+        "{{\"v\": 1, \"mods\": [{{\"id\": \"owner/pinned\", \"version\": \"{version}\", \"hash\": \"{hash}\", \"on\": true}}, \
+         {{\"id\": \"a/dev\", \"path\": \"mods/a/dev\", \"on\": true}}]}}"
+    )
+}
+
+/// A mod from the store never changes (a new version is a new pin), so the watch leaves it out; a folder mod is
+/// watched as before. The builder's `profile_changed` then brings a pin moved to another version: the restart that
+/// loads it is offered.
+#[test]
+fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
+    let (store, v12, v13) = pin_store();
+    let mem = Arc::new(MemDisk::new());
+    mem.put("/p/mods/a/dev/mod.json", script_mod("a/dev", ""));
+    mem.put("/p/mods/a/dev/main.js", "");
+    mem.put("/p/profile.json", pinned_profile("1.2.0", v12));
+    let disk: Arc<dyn Disk> = Arc::new(crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, store));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk));
+    let mut cfg = config(&mem, Vec::new());
+    cfg.disk = disk;
+    cfg.mods_dir = "/p/mods".into();
+    cfg.list_path = "/p/profile.json".into();
+    cfg.own_list = true;
+    cfg.switch = pin_switch;
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut scripts = Scripts::default();
+    l.frame(&main, &mut services, &mut scripts);
+    assert!(scripts.started.contains(&"owner/pinned".to_owned()), "{:?}", scripts.started);
+    assert!(l.pinned(&l.rows()[l.row("owner/pinned").unwrap()].path), "its row is a pin");
+    assert!(!l.watch.has("owner/pinned"), "a store pin is not");
+    assert_eq!(l.tab().snapshot(false).changed, 0);
+
+    // (the builder updated it: the profile pins 1.3.0 now)
+    mem.put("/p/profile.json", pinned_profile("1.3.0", v13));
+    l.tab().edit(Edit::ProfileChanged);
+    l.frame(&main, &mut services, &mut scripts);
+    assert_eq!(l.profile_moved, ["owner/pinned"]);
+    assert_ne!(l.tab().snapshot(false).changed, 0, "the restart that loads it is offered");
+    assert_eq!(mem.text("/p/profile.json").unwrap(), pinned_profile("1.3.0", v13), "nothing written back");
+
+    // (and a switch the builder changed is the row's)
+    mem.put(
+        "/p/profile.json",
+        pinned_profile("1.3.0", v13).replace("\"mods/a/dev\", \"on\": true", "\"mods/a/dev\", \"on\": false"),
+    );
+    l.tab().edit(Edit::ProfileChanged);
+    l.frame(&main, &mut services, &mut scripts);
+    assert!(!l.rows()[l.row("a/dev").unwrap()].enabled);
+}

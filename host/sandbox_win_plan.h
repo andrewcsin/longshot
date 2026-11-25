@@ -130,7 +130,7 @@ typedef struct {
                                     broker keeps it) */
     const char *mods_dir;        /* the profile's mods\, its manual mods */
     const char *dev_mods[4];     /* the development mods' folders (LONGSHOT_DEV_MODS: mod run's, the test mode's), read */
-    const char *mod_store[2];    /* the builder's mod store (HOS_MOD_STORE): its blobs\ and versions\, read (a profile's mods
+    const char *mod_store[2];    /* the builder's mod store (LONGSHOT_MOD_STORE): its blobs\ and versions\, read (a profile's mods
                                     from sources, through their records: docs/dev/reference/mod-store.md) */
     const char *romfs;           /* --romfs, else the game folder's romfs\ */
     const char *image;           /* the image's file, when it is not the game folder's image.bin */

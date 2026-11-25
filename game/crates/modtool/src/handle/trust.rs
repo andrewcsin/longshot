@@ -1,4 +1,4 @@
-//! `request_trust` `{id}`: the builder's own confirmation window asks the player to trust a mod of the profile, and
+//! `request_trust` `{id, permissions?}`: the builder's own confirmation window asks the player to trust a mod of the profile, and
 //! the answer is the player's alone. The game, the launcher and the command line ask this way; none records trust
 //! itself.
 //!
@@ -9,8 +9,12 @@
 //! - the unsafe tier's permissions its `mod.json` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
 //!   `exefs`) granted: `trust.json`'s `"granted"`, the ones it had kept. Optional ones stay the game's prompt's.
 //!
-//! The safe tier's grants (the entry's `"granted"` in `profile.json`) are the game's prompt's, and are shown, never
-//! written. A mod already trusted as it is now is answered `{accepted: true}` without asking. The window shows the
+//! The safe tier's grants (the entry's `"granted"` in `profile.json`) are written only when `permissions` names them
+//! (the Mods tab's permission page, with a channel). The game is untrusted, so the list is checked before anything is
+//! shown: at most [`TRUST_PERMISSIONS_MAX`] names, each a permission the schema knows (else `bad_args`) and one the
+//! mod's `mod.json` declares, required or optional (else `refused`): nothing it did not declare is ever granted. Each
+//! grant asked is a fact of the window; only Accept writes it (an unsafe one into `trust.json`, a safe one into the
+//! entry's `"granted"`). A mod already trusted as it is now is answered `{accepted: true}` without asking. The window shows the
 //! mod's name and id, its version, where it came from, its content hash, its code hash and files, and its permissions:
 //! asked, granted already, granted on Accept. On Accept the files are read again under the profile's edit lock and the
 //! trust is written only if they are what the player was shown; on Decline nothing is written.
@@ -23,7 +27,7 @@ use api::loader::trust::is_unsafe;
 
 use crate::cx::{BuilderCx, Confirmation};
 use crate::modhook::Task;
-use crate::ops::{OpError, TrustArgs};
+use crate::ops::{OpError, TRUST_PERMISSIONS_MAX, TrustArgs};
 use crate::profile::{self, Entry, ModInfo, Pin, Profile, Trust, names_text};
 
 /// What the window asked about, to check again before it is written.
@@ -40,15 +44,22 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
     let id = args.id.as_str();
     let trust = Trust::read(&dir)?;
     let code_hash = asked.info.code_hash();
-    let unsafe_asked: Vec<String> = asked.info.manifest.permissions.iter().filter(|p| is_unsafe(p)).cloned().collect();
+    let wanted = checked(&asked, &args.permissions)?;
+    let mut unsafe_asked: Vec<String> =
+        asked.info.manifest.permissions.iter().filter(|p| is_unsafe(p)).cloned().collect();
+    let more: Vec<String> = wanted.iter().filter(|p| is_unsafe(p) && !unsafe_asked.contains(p)).cloned().collect();
+    unsafe_asked.extend(more);
     let unsafe_had = trust.granted(id);
     let to_grant: Vec<String> = unsafe_asked.iter().filter(|p| !unsafe_had.contains(p)).cloned().collect();
+    let safe_had = asked.entry.granted();
+    let safe_grant: Vec<String> = wanted.iter().filter(|p| !is_unsafe(p) && !safe_had.contains(p)).cloned().collect();
     let code_accepted = code_hash.as_ref().is_none_or(|h| trust.accepted(id).as_ref() == Some(h));
-    if code_accepted && to_grant.is_empty() {
+    if code_accepted && to_grant.is_empty() && safe_grant.is_empty() {
         return Ok(json!({ "accepted": true }));
     }
     task.check()?;
-    let window = confirmation(&asked, code_hash.as_deref(), &unsafe_had, &to_grant);
+    let all_grant: Vec<String> = to_grant.iter().chain(&safe_grant).cloned().collect();
+    let window = confirmation(&asked, code_hash.as_deref(), &unsafe_had, &all_grant);
     if !(cx.confirm)(&window) {
         return Ok(json!({ "accepted": false }));
     }
@@ -76,9 +87,40 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
             trust.set(id, "granted", &serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()))?;
         }
         trust.write()?;
+        if !safe_grant.is_empty() {
+            let mut p = Profile::read(&dir)?;
+            if let Some(e) = p.entry_mut(id) {
+                let mut all = e.granted();
+                all.extend(safe_grant.iter().filter(|g| !all.contains(g)).cloned().collect::<Vec<_>>());
+                e.set_granted(&all);
+            }
+            p.write()?;
+        }
     }
-    task.profile_changed(code_hash.is_some());
+    task.profile_changed(code_hash.is_some() || !to_grant.is_empty());
     Ok(json!({ "accepted": true }))
+}
+
+/// The permissions a request names, checked (the game is untrusted): at most [`TRUST_PERMISSIONS_MAX`], each known
+/// (`bad_args`) and declared by the mod (`refused`), each once.
+fn checked(asked: &Asked, names: &[String]) -> Result<Vec<String>, OpError> {
+    if names.len() > TRUST_PERMISSIONS_MAX {
+        return Err(OpError::new("bad_args", format!("at most {TRUST_PERMISSIONS_MAX} permissions")));
+    }
+    if let Some(n) = names.iter().find(|n| !api::manifest::permission::known(n)) {
+        return Err(OpError::new("bad_args", format!("no permission {n}")));
+    }
+    let m = &asked.info.manifest;
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !m.permissions.contains(n) && !m.optional_permissions.contains(n) {
+            return Err(OpError::refused(format!("{}: its mod.json does not declare {n}", m.id)));
+        }
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The profile's entry of `id` and what its files are now. A source mod's files must be its release's (the content

@@ -425,11 +425,11 @@ static void diagnostic_dirs(SbxInput *in) {
     }
 }
 
-/* The builder's mod store (HOS_MOD_STORE, <cache>/mods: docs/dev/reference/mod-store.md), read only: its blobs/ and
+/* The builder's mod store (LONGSHOT_MOD_STORE, <cache>/mods: docs/dev/reference/mod-store.md), read only: its blobs/ and
    versions/, a profile's mods from sources read through their records. Nothing else of the cache; the store is written by
    the builder alone */
 static void mod_store_dirs(SbxInput *in) {
-    const char *store = whole(env("HOS_MOD_STORE"), NULL);
+    const char *store = whole(env("LONGSHOT_MOD_STORE"), NULL);
     if (!store) return;
     static const char *const subs[] = {"blobs", "versions"};
     for (size_t i = 0; i < sizeof subs / sizeof *subs; i++) {

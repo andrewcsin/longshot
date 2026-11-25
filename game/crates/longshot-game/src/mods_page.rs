@@ -817,6 +817,13 @@ fn tab() -> Option<&'static TabHandle> {
     TAB.get()
 }
 
+/// The builder said `profile_changed`: the loader reads the profile again at the next acquire phase.
+pub(crate) fn profile_changed() {
+    if let Some(t) = tab() {
+        t.edit(Edit::ProfileChanged);
+    }
+}
+
 /// The newest snapshot of the tab (none before `game_init`'s scan: an empty one).
 pub(crate) fn latest(reading: bool) -> Arc<TabSnapshot> {
     static EMPTY: OnceLock<Arc<TabSnapshot>> = OnceLock::new();
@@ -1009,6 +1016,11 @@ pub unsafe extern "C" fn game_mod_setting_set(id: *const c_char, key: *const c_c
 pub unsafe extern "C" fn game_mod_permission_set(id: *const c_char, name: *const c_char, on: c_int) {
     // SAFETY: the caller's contract.
     let (Some(id), Some(name)) = (unsafe { text(id) }, unsafe { text(name) }) else { return };
+    // (with a channel, a grant is the builder's to ask in its window and write: request_trust with the permission)
+    if on != 0 && crate::builder_link::link().is_some() {
+        crate::mods_store::with(|p| p.grant(crate::builder_link::link(), id, &[name.to_owned()]));
+        return;
+    }
     if let Some(t) = tab() {
         t.edit(Edit::Permission { id: id.to_owned(), name: name.to_owned(), on: on != 0 });
     }

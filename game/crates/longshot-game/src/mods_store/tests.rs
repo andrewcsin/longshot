@@ -88,3 +88,28 @@ fn without_a_channel_the_page_is_read_only() {
     assert!(!set_mods(&[("owner.grass".into(), false)]), "the loader writes the profile itself");
     assert!(p.asked.is_empty(), "nothing was sent");
 }
+
+#[test]
+fn a_grant_is_request_trust_with_its_permissions() {
+    let (link, mut b) = linked(&all_ops());
+    let mut p = Page::default();
+    p.grant(Some(&link), "owner.opt", &["storage".to_owned()]);
+    let r = b.next();
+    assert_eq!(
+        r,
+        json!({"id": r["id"], "op": "request_trust", "args": {"id": "owner.opt", "permissions": ["storage"]}})
+    );
+    let refused =
+        crate::builder_link::check("request_trust", &json!({"id": "a", "granted": ["x"]}), &Default::default());
+    assert_eq!(refused.unwrap_err().code, "refused");
+}
+
+#[test]
+fn profile_changed_is_told_to_the_loader() {
+    let (link, mut b) = linked(&all_ops());
+    let mut p = Page::default();
+    b.say(&json!({"event": "profile_changed", "code_changed": false}));
+    wait(|| p.pump(&link).then_some(()));
+    assert_eq!(p.restart, Restart::Plain);
+    assert!(!p.pump(&link), "once");
+}

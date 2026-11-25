@@ -196,11 +196,20 @@ impl Page {
 
     /// Asks the builder to ask the player to trust mod `id`'s code (its window, never the game's).
     pub fn trust(&mut self, link: Option<&Link>, id: &str) {
-        self.send(link, "request_trust", json!({"id": id}), Purpose::Trust(id.to_owned()));
+        self.grant(link, id, &[]);
     }
 
-    /// The answers and events that came: the list, what changed, what was refused.
-    pub fn pump(&mut self, link: &Link) {
+    /// Asks the builder to ask the player to trust mod `id` and grant it `permissions` (the Mods tab's permission
+    /// page): the builder checks each is one the mod declares, and writes them only on Accept.
+    pub fn grant(&mut self, link: Option<&Link>, id: &str, permissions: &[String]) {
+        let args =
+            if permissions.is_empty() { json!({"id": id}) } else { json!({"id": id, "permissions": permissions}) };
+        self.send(link, "request_trust", args, Purpose::Trust(id.to_owned()));
+    }
+
+    /// The answers and events that came: the list, what changed, what was refused. `true` when the builder said
+    /// `profile_changed` (the loader reads the profile again).
+    pub fn pump(&mut self, link: &Link) -> bool {
         for a in link.take_answers() {
             self.answer(link, a);
         }
@@ -210,7 +219,9 @@ impl Page {
             if self.searched {
                 self.refresh(Some(link));
             }
+            return true;
         }
+        false
     }
 
     fn answer(&mut self, link: &Link, a: Answer) {
@@ -271,10 +282,13 @@ pub fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
     f(p.get_or_insert_with(Page::default))
 }
 
-/// The page brought up to date with the channel's answers (the Mods tab's snapshot calls it, on the menu's thread).
+/// The page brought up to date with the channel's answers (the Mods tab's snapshot calls it, on the menu's thread);
+/// a `profile_changed` has the loader read the profile again.
 pub fn pump() {
-    if let Some(l) = builder_link::link() {
-        with(|p| p.pump(l));
+    if let Some(l) = builder_link::link()
+        && with(|p| p.pump(l))
+    {
+        crate::mods_page::profile_changed();
     }
 }
 

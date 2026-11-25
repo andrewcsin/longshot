@@ -368,6 +368,11 @@ impl Entry {
         self.raw("granted").map(|g| trust::names(g.get())).unwrap_or_default()
     }
 
+    /// Its `"granted"` set, in its place.
+    pub fn set_granted(&mut self, granted: &[String]) {
+        put(&mut self.members, "granted", raw(serde_json::to_string(granted).unwrap_or_else(|_| "[]".into())));
+    }
+
     /// What an op answers of it: `{id, on}` and its pin's keys.
     #[must_use]
     pub fn summary(&self) -> serde_json::Value {

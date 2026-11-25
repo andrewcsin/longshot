@@ -410,6 +410,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         }
         "remove" if a.keys().any(|k| k != "id") => return refused("remove takes the mod's id alone".into()),
         "set_mods" if a.keys().any(|k| k != "mods") => return refused("set_mods takes mods alone".into()),
+        "request_trust" if a.keys().any(|k| k != "id" && k != "permissions") => {
+            return refused("request_trust takes the mod's id and the permissions to grant".into());
+        }
         "search" | "details" if a.get("source").is_some_and(urlish) => {
             return refused(format!("{op} names a source the builder has, never a URL"));
         }

@@ -579,6 +579,8 @@ pub struct Loader {
     cfg: LoaderConfig,
     /// The profile's writer when not the loader (the builder's `set_mods`, over its channel).
     list_sink: Option<ListSink>,
+    /// The pins the builder's `profile_changed` added, moved or took out since the start: they load at the next.
+    profile_moved: Vec<String>,
     found: Vec<Found>,
     rows: Vec<Row>,
     natives: Vec<Native>,
@@ -713,6 +715,7 @@ impl Loader {
         Loader {
             cfg,
             list_sink: None,
+            profile_moved: Vec::new(),
             found: Vec::new(),
             rows: Vec::new(),
             natives,
@@ -1542,7 +1545,7 @@ impl Loader {
     }
 
     /// The profile's mods from sources (docs/dev/reference/mod-store.md): each entry of the list with a `"version"` and
-    /// a `"hash"` and no `"path"`, read from the builder's mod store (`HOS_MOD_STORE`) through its record
+    /// a `"hash"` and no `"path"`, read from the builder's mod store (`LONGSHOT_MOD_STORE`) through its record
     /// ([`crate::store_disk`]: the disk the game is given lays the store over the files), at the folder
     /// [`crate::store_disk::pin_dir`] names. A pin the store does not hold whole with that content hash is said and
     /// left out: the builder fetches it again at Play. A manual mod (`"path"`, in the profile's `mods/`) is the
@@ -2604,7 +2607,7 @@ impl Loader {
             let sm = ScriptMod { id: id.clone(), root, entry: m.entry.clone().unwrap_or_default(), system };
             let started = scripts.start(main, services, &sm).map_err(|e| e.0);
             // (a folder reloads when it changes, even after its entry failed: not a package's or a system mod's)
-            if !self.found[c].package && !system {
+            if !self.found[c].package && !system && !self.pinned(&self.found[c].path) {
                 self.watch.script(id.as_str(), Some(sm.root.as_path()), m.entry.as_deref());
             }
             started
@@ -2926,13 +2929,72 @@ impl Loader {
             }
             let package = r.chosen.is_some_and(|c| self.found[c].package);
             let module = self.manifest(&r.id).is_some_and(|m| m.content.is_some());
-            if !package && (r.files || module) {
+            if !package && !self.pinned(&r.path) && (r.files || module) {
                 self.watch.content(&r.path, module);
             }
         }
         let Some(mods) = self.cfg.mods_dir() else { return };
         let list = self.cfg.list_path();
         self.watch.start(&mods, list.as_deref(), &self.cfg.dev_mods);
+    }
+
+    /// Whether `path` is a mod from the store, read through its record: never changed, so never watched (a new
+    /// version is a new pin, which `profile_changed` brings: [`Loader::profile_changed`]).
+    fn pinned(&self, path: &Path) -> bool {
+        (self.cfg.switch)(crate::store_disk::SWITCH)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|s| crate::store_disk::is_pin(Path::new(&s), path))
+    }
+
+    /// The builder said `profile_changed` (an install, an update, a removal, a switch or a trust of the launcher's or
+    /// its own): the profile's list read again. A switch it changed is the row's now (a live one at once); a pin added, moved to another
+    /// version or taken out is noted, and the tab offers the restart that loads it (the order and the switches'
+    /// question, [`Loader::changed`]). Nothing is written back.
+    pub fn profile_changed(&mut self) {
+        let path = self.cfg.list_path.clone();
+        let Ok(text) = self.cfg.disk.read(&path, list::LIST_MAX - 1) else { return };
+        let Ok(now) = ModsList::parse_as(&text, SwitchKey::of_path(&path)) else { return };
+        let store = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()).map(PathBuf::from);
+        let mut moved = Vec::new();
+        for e in &now.mods {
+            let pin = (e.string("version").flatten(), e.string("hash").flatten());
+            let row = self.rows.iter().position(|r| r.id == e.id);
+            if let (Some(store), (Some(v), Some(h))) = (&store, &pin) {
+                let dir = crate::store_disk::pin_dir(store, &e.id, v, h);
+                if row.is_none_or(|i| self.rows[i].path != dir) {
+                    moved.push(e.id.clone());
+                    continue;
+                }
+            }
+            if let Some(i) = row
+                && !self.rows[i].system
+                && self.rows[i].enabled != e.enabled
+            {
+                self.rows[i].enabled = e.enabled;
+                // (a live switch takes effect at once, as the tab's own does)
+                if self.rows[i].live {
+                    self.rows[i].switch_on = e.enabled;
+                    self.switch_dirty = true;
+                }
+            }
+        }
+        for r in &self.rows {
+            if self.pinned(&r.path) && !now.mods.iter().any(|e| e.id == r.id) {
+                moved.push(r.id.clone());
+            }
+        }
+        self.list = now;
+        self.sync_tab();
+        if moved != self.profile_moved {
+            self.profile_moved = moved;
+            if !self.profile_moved.is_empty() {
+                log(&format!(
+                    "mods: the profile's mods changed ({}): they load at the next start",
+                    self.profile_moved.join(", ")
+                ));
+            }
+        }
+        self.tab_dirty = true;
     }
 
     /// Whether hot reload watches the mods folder: not in the game's test mode (it runs the files it started with), at
@@ -3159,6 +3221,7 @@ impl Loader {
                     log(&format!("mods: {id}: its HUD root {key} was not moved"));
                 }
             }
+            Edit::ProfileChanged => self.profile_changed(),
             Edit::Restart { id } => {
                 if let Some(i) = self.row(&id)
                     && self.rows[i].chosen.is_some()
@@ -3499,6 +3562,9 @@ impl Loader {
     /// counts apart, so accepting a mod's code asks for the restart too (the one that builds it in).
     fn state_key(&self) -> u64 {
         let mut h = KEY_NONE;
+        for b in self.profile_moved.iter().flat_map(|id| id.bytes().chain([0])) {
+            h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);
+        }
         for r in &self.rows {
             for b in r.id.bytes() {
                 h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);

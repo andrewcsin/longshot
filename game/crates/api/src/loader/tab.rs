@@ -185,6 +185,8 @@ pub enum Edit {
         /// Granted.
         on: bool,
     },
+    /// The builder said `profile_changed`: the profile's list read again ([`super::Loader::profile_changed`]).
+    ProfileChanged,
     /// Start again (a mod that failed or stopped).
     Restart {
         /// The mod.

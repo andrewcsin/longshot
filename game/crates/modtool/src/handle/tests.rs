@@ -218,3 +218,69 @@ fn resolve_orders_and_says_what_is_missing() {
     let (r, _) = game(&b, "resolve", json!({"mods": [{"id": "me/plain"}, {"id": "me/plain"}]}));
     assert_eq!(code(&r), "bad_args");
 }
+
+/// `profile` with `me/opt` too: no code, `storage` (safe) and `memory.write` (unsafe) optional.
+fn with_optional(name: &str) -> Scratch {
+    let s = profile(name);
+    s.write(
+        "mods/opt/mod.json",
+        r#"{"id": "me/opt", "name": "Opt", "version": "1.0.0", "optionalPermissions": ["storage", "memory.write"]}"#,
+    );
+    profile::edit(s.path(), |p| p.add("me/opt", &profile::Pin::Manual { path: "mods/opt".into() }, true)).unwrap();
+    s
+}
+
+#[test]
+fn request_trust_grants_a_mods_permissions_with_no_code() {
+    let s = with_optional("ops-grant");
+    let mut b = builder("ops-grant", &s);
+    b.accept = true;
+    let (r, events) = game(&b, "request_trust", json!({"id": "me/opt", "permissions": ["storage", "memory.write"]}));
+    assert_eq!(r.unwrap(), json!({"accepted": true}));
+    let asked = b.asked.borrow();
+    let fact = |k: &str| asked[0].facts.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    assert_eq!(fact("Granted on Accept"), "memory.write, storage");
+    let p = profile::Profile::read(s.path()).unwrap();
+    assert_eq!(p.entry("me/opt").unwrap().granted(), ["storage"], "the safe one in the profile");
+    let t = profile::Trust::read(s.path()).unwrap();
+    assert_eq!(t.granted("me/opt"), ["memory.write"], "the unsafe one in the trust file");
+    assert_eq!(t.accepted("me/opt"), None, "no code to accept");
+    assert!(events.iter().any(|e| matches!(e, Event::ProfileChanged { .. })));
+}
+
+#[test]
+fn request_trust_grants_with_code_and_a_decline_writes_nothing() {
+    let s = with_optional("ops-grant-code");
+    s.write(
+        "mods/code/mod.json",
+        r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"], "optionalPermissions": ["memory.write"]}"#,
+    );
+    let mut b = builder("ops-grant-code", &s);
+    let before = std::fs::read_to_string(s.path().join("profile.json")).unwrap();
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code", "permissions": ["memory.write"]}));
+    assert_eq!(r.unwrap(), json!({"accepted": false}));
+    assert!(!s.path().join(TRUST_FILE).exists(), "declined: no trust");
+    assert_eq!(std::fs::read_to_string(s.path().join("profile.json")).unwrap(), before, "nor a grant");
+    b.accept = true;
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code", "permissions": ["memory.write"]}));
+    assert_eq!(r.unwrap(), json!({"accepted": true}));
+    let t = profile::Trust::read(s.path()).unwrap();
+    assert!(t.accepted("me/code").is_some(), "its code");
+    assert_eq!(t.granted("me/code"), ["memory.read", "memory.write"]);
+}
+
+#[test]
+fn request_trust_checks_the_games_permissions_before_asking() {
+    let s = with_optional("ops-grant-rules");
+    let mut b = builder("ops-grant-rules", &s);
+    b.accept = true;
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/opt", "permissions": ["no.such.permission"]}));
+    assert_eq!(code(&r), "bad_args", "an unknown permission");
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/plain", "permissions": ["storage"]}));
+    assert_eq!(code(&r), "refused", "one its mod.json does not declare is never granted");
+    let many = vec!["storage"; crate::ops::TRUST_PERMISSIONS_MAX + 1];
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/opt", "permissions": many}));
+    assert_eq!(code(&r), "bad_args", "past the cap");
+    assert!(b.asked.borrow().is_empty(), "nothing was shown");
+    assert!(!s.path().join(TRUST_FILE).exists());
+}

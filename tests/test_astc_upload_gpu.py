@@ -96,7 +96,8 @@ def main():
         link = ["-static"] if os.name == "nt" and "mingw" in a.cxx.lower() else []
         libs = ["-ldl"] if os.name != "nt" else []
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-unused-variable", "-I", str(a.headers), "-I", str(ROOT / "gpu/vk"),
+                        "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-unused-variable",
+                        "-Wno-unknown-warning-option", "-Wno-unused-but-set-global", "-I", str(a.headers), "-I", str(ROOT / "gpu/vk"),
                         str(src), str(texdecode / "astc.cpp"), str(texdecode / "block_linear.cpp"), "-o", str(exe), *link,
                         "-pthread", *libs], check=True, timeout=300)
         cmd = [str(exe), str(ROOT / "tests/texdecode_astc_vectors.vec")]

@@ -211,7 +211,6 @@ static std::vector<VkImageView_T> view_pool;
 static VkCommandBuffer active_cb = VK_NULL_HANDLE;
 static VkPipeline bound_pipe = VK_NULL_HANDLE;
 static VkImageView bound_astc_view = VK_NULL_HANDLE;
-static uint32_t last_astc_blocks_x = 0, last_astc_blocks_y = 0;
 static astc_convert::Push last_conv{};
 static uint64_t pending_conv = 0;   // (converted layers not yet copied)
 static uint64_t conv_layers_total = 0;
@@ -283,11 +282,6 @@ static void vkCmdPushDescriptorSetKHR(VkCommandBuffer cmd, int, VkPipelineLayout
 /* PUSH_STRUCTS */
 static void vkCmdPushConstants(VkCommandBuffer cmd, VkPipelineLayout layout, int, uint32_t, uint32_t size, const void* p) {
     if (cmd != active_cb) fail("vkCmdPushConstants on inactive command buffer");
-    if (layout == astc_layout && size == sizeof(AstcPush)) {
-        const auto* pc = static_cast<const AstcPush*>(p);
-        last_astc_blocks_x = pc->blocks_x;
-        last_astc_blocks_y = pc->blocks_y;
-    }
     if (layout == conv_layout) {
         if (size != sizeof(astc_convert::Push)) fail("the converter's push constants are not astc_convert::Push");
         else last_conv = *static_cast<const astc_convert::Push*>(p);

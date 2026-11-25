@@ -59,6 +59,8 @@ VK = ROOT / "gpu" / "vk"
 # (files that call vkCmd* without vk_work.h, and why that is right)
 UNWRAPPED_OK = {
     "vk_coopmat.cpp": "the cooperative-matrix probe at start: its own command pool, buffer, submit and fence wait",
+    "vk_headset.cpp": "the headset's thread: its own command pool, buffer, submit and fence wait (the game's picture is copied through "
+                      "the recorder, in vk_headset_picture.cpp)",
     "vk_imgui.cpp": "Dear ImGui's overlays: vk_menu.cpp calls boundary(B_DIRECT) before each ui::record/record_to (checked below)",
 }
 # (files that make a boundary call (RX_REC_BOUNDARIES: begin/end/reset, submit, wait, read, destroy) without vk_work.h, and why no packet
@@ -69,6 +71,7 @@ BOUNDARY_OK = {
                    "Surface destruction follows retirement, or discards an unpublished surface without a chain.",
     "vk_shader.cpp": "a dropped try's own modules, and those of a program already made, which no recorded command uses",
     "vk_progcache.cpp": "program_cache_borrow's and a partial record's own modules and layouts, which no recorded command uses",
+    "vk_headset.cpp": "the headset's thread: its own command pool, buffer and fence, which no recorded command uses",
     "vk_imgui.cpp": "its own font/logo texture views, which only its direct recordings use",
 }
 # (the names a boundary has: a new one in a vk_work.h file must be in RX_REC_BOUNDARIES)

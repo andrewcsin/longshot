@@ -1069,6 +1069,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             f.handle = Some(name.clone());
             fns.push(f);
         }
+        // (its own release is also its [Symbol.dispose], as a namespace's release is: `using` and `h[Symbol.dispose]()`)
+        if let Some(rel) = fns.iter_mut().find(|f| Some(f.name.as_str()) == release.as_deref()) {
+            rel.dispose = true;
+        }
         let rel = fns.iter().find(|f| Some(f.name.as_str()) == release.as_deref());
         handles[i].own_release = rel.is_some();
         if let Some(rel) = rel

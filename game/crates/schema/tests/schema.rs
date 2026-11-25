@@ -505,3 +505,17 @@ fn the_repositorys_schema_loads_and_makes_every_output() {
     assert!(r.contains("pub trait GameFlagsApi {"));
     assert!(emit::dts(&s).unwrap().contains("declare module \"longshot/game\" {"));
 }
+
+/// A handle whose release is one of its own methods (a camera override, a sound, a model...) has that method as its
+/// `[Symbol.dispose]` too, so `using h = ...` ends it at the block's end: none is left with a release `using` can't call.
+#[test]
+fn a_handles_own_release_is_its_dispose() {
+    let s = Schema::load(&repository()).unwrap();
+    let own: Vec<_> = s.handles.iter().filter(|h| h.own_release).collect();
+    assert!(!own.is_empty(), "the repository's schema has handles that end themselves");
+    for h in own {
+        let rel = h.release.as_deref().unwrap();
+        let f = h.functions.iter().find(|f| f.name == rel).unwrap();
+        assert!(f.dispose, "{}.{rel} is not {}'s [Symbol.dispose]", h.name, h.name);
+    }
+}

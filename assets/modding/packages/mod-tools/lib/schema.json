@@ -2056,7 +2056,7 @@
      "interface": null,
      "handle": "Action",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [
@@ -2106,7 +2106,7 @@
      "interface": null,
      "handle": "PointerCapture",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [
@@ -2387,7 +2387,7 @@
      "interface": null,
      "handle": "CameraOverride",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -2425,7 +2425,7 @@
      "interface": null,
      "handle": "GamePause",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -2560,7 +2560,7 @@
      "interface": null,
      "handle": "Effect",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -2621,7 +2621,7 @@
      "interface": null,
      "handle": "Model",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -2992,7 +2992,7 @@
      "interface": null,
      "handle": "WorldShape",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -3117,7 +3117,7 @@
      "interface": null,
      "handle": "Sound",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -3417,7 +3417,7 @@
      "interface": null,
      "handle": "Duck",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],
@@ -3573,7 +3573,7 @@
      "interface": null,
      "handle": "Thumbnail",
      "method": null,
-     "dispose": false
+     "dispose": true
     }
    ],
    "events": [],

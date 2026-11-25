@@ -165,8 +165,9 @@ def cmap4(mapping, single):
 # d-pad icon (STATIC's order) and each of its glyphs, the offset in the font of each of its calls' numbers (left, up, right,
 # down), u32
 # The last glyph of each icon shows neutral rings only for its active directions when the live slots are exhausted.
-# U+FA2E..U+FAFF is unused in the game's fonts; it leaves room for live changes.
-DPAD_BASE, DPAD_GLYPHS = 0xFA2E, 70
+# U+F8E0..U+F8FD is private use and unused by the game's fonts and the other prompt codes.
+# Each icon has a startup glyph, eight live glyphs and a neutral fallback.
+DPAD_BASE, DPAD_GLYPHS = 0xF8E0, 10
 DPAD_WAYS = {0xE049: "lurd", 0xE064: "ud", 0xE065: "lr"}   # (the ways each d-pad icon shows: host/prompts.c static_ways)
 
 
@@ -295,6 +296,10 @@ def dpad_glyphs(game, faces, cmap, chars, hmtx, placed, add):
     class Fixed(T2CharString):   # (its bytes as made, drawn or not: host/prompts.c writes its calls' numbers in place)
         def compile(self, isCFF2=False):
             self.bytecode = self.fixed
+
+    for code in range(DPAD_BASE, DPAD_BASE + DPAD_GLYPHS * len(STATIC)):
+        if code in cmap or code in placed:
+            raise ValueError(f"D-pad prompt code U+{code:04X} is already in the font")
 
     gsubrs = game["CFF "].cff.GlobalSubrs
     assert not len(gsubrs)   # (the game's font calls none: their numbers' bias is this one's alone)

@@ -26,9 +26,10 @@ static int hos_posix_window[4];
 static void* window;
 float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
-static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
+static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares, claims;
 static std::vector<std::string> logs;
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
+int bc_claim() { ++claims; return 0; } // (host/builder_channel.c: no builder passed the game a channel here)
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -147,6 +148,7 @@ int main(int argc, char** argv) {
         try { status = app_main(app_argc, app_argv); }
         catch (const ProcessExit& exit) { status = exit.code; }
         require(game_argc == app_argc && game_argv == app_argv, "changed argument handoff");
+        require(claims == 1, "the game's start did not claim the builder's channel before the display");
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
             require(status == 1, "unexpected display failure did not exit nonzero");
             require(flushes == 1 && logs.size() == 1, "startup error not logged and flushed once");

@@ -10,7 +10,7 @@
 enum { HOS_OPT_TEXT_SPEED = 5 };
 /* (longshot) the Gameplay tab's Text size (the text system mod): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
-/* The Debug tab's cheats (the cheats system mod; the action is game.h's game_cheat_action): Infinite hearts, Flight, the action, Free camera, Movement speed */
+/* The Debug tab's cheats (the cheats system mod; the action is its command, cheat_action): Infinite hearts, Flight, the action, Free camera, Movement speed */
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, the discord script system mod: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
    title screen row, the skip-title system mod: 1 on. 40 to 42 are the renderer's HDR rows: gpu/vk/vk_api.h) */

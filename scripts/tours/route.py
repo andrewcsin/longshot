@@ -1,5 +1,6 @@
 """The pipeline tour's route: the Debug tab's action numbers as the source has them (game/crates/oot's debug.rs and
-travel.rs, game/oot_cheat_items.h, gpu/vk/vk_menu.cpp), the stops each part visits and the presses made there."""
+travel.rs, the cheats mod's mod.json and debug.json), the stops each part visits and the presses made there."""
+import json
 import os
 import re
 
@@ -52,25 +53,20 @@ def actions(root_read=read):
     """The action numbers and the lists they index: {age, item, bancs, teleports: [(name, adult_only)], dungeons,
     items: {pouch name: (index, kind)}}"""
     debug, travel = root_read("game/crates/oot/src/debug.rs"), root_read("game/crates/oot/src/travel.rs")
-    items_h, menu = root_read("game/oot_cheat_items.h"), root_read("gpu/vk/vk_menu.cpp")
-    names = re.search(r"teleport_names\[\]\s*=\s*\{(.*?)\};", menu, re.S)
-    notes = re.search(r"teleport_notes\[\]\s*=\s*\{(.*?)\};", menu, re.S)
-    if not names or not notes:
-        raise SystemExit("pipeline_tour: the teleport list not found in gpu/vk/vk_menu.cpp")
-    labels = re.findall(r'"((?:[^"\\]|\\.)*)"', names.group(1))
-    note_list = [n.strip() for n in notes.group(1).split(",")]
-    count = len(destinations(travel))
-    if count != len(labels) or len(note_list) != len(labels):
-        raise SystemExit("pipeline_tour: %d teleport names, %d notes, %d destinations" % (len(labels), len(note_list), count))
-    items = re.findall(r'OOT_ITEM\("[^"]*",\s*"([^"]+)",\s*(\d)\)', items_h)
-    dungeons = re.search(r'\{"Dungeons", (\d+)\}', menu)
+    manifest, data = json.loads(root_read("game/mods/cheats/mod.json")), json.loads(root_read("game/mods/cheats/debug.json"))
+    labels = next((s.get("options", []) for s in manifest.get("settings", []) if s.get("id") == "teleport_to"), [])
+    ages = destinations(travel)
+    if len(ages) != len(labels):
+        raise SystemExit("pipeline_tour: %d teleport names in the cheats mod, %d destinations" % (len(labels), len(ages)))
+    items = [(i[1], 1 if i[2] == "amount" else 0) for s in data["items"] for i in s["items"]]
+    dungeons = next((s["first"] for s in data.get("teleportSections", []) if s.get("name") == "Dungeons"), len(labels))
     return {
         "teleport": const(debug, "TELEPORT_ACTION"),
         "age": const(debug, "AGE_ACTION"),
         "bancs": bancs(travel),
-        "item": define(items_h, "OOT_CHEAT_ITEM_ACTION"),
-        "teleports": [(label, "adult only" in note) for label, note in zip(labels, note_list)],
-        "dungeons": int(dungeons.group(1)) if dungeons else len(labels),
+        "item": const(debug, "INVENTORY_ACTION"),
+        "teleports": [(label, child is None) for label, (child, _adult) in zip(labels, ages)],
+        "dungeons": dungeons,
         "items": {name: (i, int(kind)) for i, (name, kind) in enumerate(items)},
     }
 

@@ -3,7 +3,7 @@
 gpu/vk/vk_menu.cpp's row, set_row (the arrows, Enter and a click on the value) and the ini's snap to the row's steps are
 compiled from the source with stubs and run: one step below 25% stays 25%, one above 200% stays 200%, however it is
 asked. Its line in the options file keeps the key it had as Rumble strength (rumble_strength=), and that row's Off (0)
-from an options file before the Vibration row is read as Vibration Off. The mouse wheel never changes a value (it scrolls the rows): menu_tick is checked for that. The option id the host reads it by (9, host/pad_sdl.c) is checked against the
+from an options file before the Vibration row is read as Vibration Off.  The option id the host reads it by (9, host/pad_sdl.c) is checked against the
 renderer's option table (gpu/vk/vk_replay.cpp) and the other ids. Rumble changes do not reset temporal failures.
 
     python -I -B tests/test_rumble_menu.py [--cxx g++]
@@ -171,26 +171,6 @@ int main() {
 """
 
 
-def wheel_free(menu):
-    """the wheel scrolls the rows, the Controls page and the lists, and changes no value, selection or tab"""
-    tick = menu[menu.index("void menu_tick() {"):]
-    # (not while a slider is dragged: drag_state, #2383's commit-on-release drag)
-    if not re.search(r"if \(ptr\.wheel && !drag_state\.active\(\)\) wheel_rows\[cur_tab\] \+= ptr\.wheel, changed = true;", tick):
-        raise SystemExit("FAIL: the wheel on the tabs does not scroll the rows")
-    if "if (ptr.wheel) wheel_rows[kControlsSlot] += ptr.wheel" not in tick:
-        raise SystemExit("FAIL: the wheel on the Controls page does not scroll it")
-    lists = menu[menu.index("void inventory_mouse("):menu.index("void cheat_press(")]
-    if ("inventory_page = std::max(0, inventory_page - ptr.wheel)" not in lists or "teleport_wheel += ptr.wheel" not in lists
-            or re.search(r"(item_choice|teleport_choice)\s*=[^;]*ptr\.wheel", lists)):
-        raise SystemExit("FAIL: the wheel on a list page does not scroll it, or moves the choice")
-    for line in (menu[menu.index("void inventory_mouse("):]).splitlines():
-        if "ptr.wheel" in line and re.search(r"set_row|press\[[34]\]|ask_sel|tab_left|tab_right|\bsel =|csel =", line):
-            raise SystemExit("FAIL: the wheel still changes something: " + line.strip())
-    scroll = menu[menu.index("float scroll_rows("):menu.index("void scroll_bar(")]
-    if "if (n <= fit) want = 0;" not in scroll or "want -= (float)wheel;" not in scroll:
-        raise SystemExit("FAIL: scroll_rows does not scroll by the wheel, or scrolls a list that fits")
-
-
 def menu_fixture():
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     header = read("gpu", "vk", "vk_menu.h")
@@ -210,7 +190,6 @@ def menu_fixture():
     old_off = "if (!has_vibration && opts.rumble <= 0) opts.vibration = 2, opts.rumble = 100;"
     if old_off not in load or load.index(old_off) > load.index("opts.rumble = rumble_step(opts.rumble);"):
         raise SystemExit("an options file's rumble_strength=0 (Off) is not read as Vibration Off")
-    wheel_free(menu)
     arrow = re.search(r"\n\s*(set_row\(r, \*r\.value \+ \(press\[4\] \? r\.step : -r\.step\), press\[4\] \? 1 : -1\);)", menu)
     if not arrow:
         raise SystemExit("the arrows no longer step a row with set_row")
@@ -248,9 +227,6 @@ def option_ids():
         raise SystemExit("vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
     if not re.search(r"\bid == 9 \? opts\.rumble\b", table):
         raise SystemExit("vk_replay.cpp: option 9 is not the menu's Vibration strength")
-    base = int(re.search(r"#define OOT_CHEAT_ITEM_BASE (\d+)", read("game", "oot_cheat_items.h")).group(1))
-    if any(i >= base for i in ids):
-        raise SystemExit("vk_replay.cpp: an option id is among the cheat items'")
     users = []
     for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):

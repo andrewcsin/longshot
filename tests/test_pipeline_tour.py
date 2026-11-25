@@ -9,8 +9,9 @@ profile on the tour's route: a counting renderer told apart, RX_VK_PGO_FILE's re
 against a stand-in for host/pgo_rt.c's writer, the refusals when nothing counts, and merge-profile (a stand-in llvm-profdata).
 
 The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/crates/oot's debug.rs and travel.rs),
-and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the Insert menu's
-(game/oot_cheat_items.h): a renumbered action or a reordered teleport list must not send the tour somewhere else.
+and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the cheats
+mod's (game/mods/cheats: its debug.json and its Debug tools' rows): a renumbered action or a reordered teleport list must not
+send the tour somewhere else.
 Synthetic data only. Linux only (the bridge's Unix socket).
 
 python -I -B tests/test_pipeline_tour.py
@@ -64,6 +65,7 @@ def source(tour, a):
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
     debug, travel = text("game/crates/oot/src/debug.rs"), text("game/crates/oot/src/travel.rs")
     hid, menu, ctl_c = text("host/nn_hid.c"), menu_text(), text("host/control.c")
+    cheats = text("game/mods/cheats/src/debug_tab.rs")
     # the bridge: a teleport by index is the Debug tab's TELEPORT_ACTION + index, the age switch AGE_ACTION
     if "Ask::Teleport(i) => code = Action::Teleport(i).code()," not in debug or "code = AGE_ACTION;" not in debug or \
             "Action::Teleport(i) => TELEPORT_ACTION + i as i32," not in debug:
@@ -101,10 +103,10 @@ def source(tour, a):
     # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
     if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&game_live_action, atoi\(line \+ 7\)', hid):
         fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
-    if not re.search(r"(?:cheat_action\.store|menu_game_action)\(1000 \+ teleport_choice\)", menu) or a["teleport"] != 1000:
-        fail("the menu's teleport action and OOT_TELEPORT_ACTION (%d) differ" % a["teleport"])
-    if not re.search(r"(?:cheat_action\.store|menu_game_action)\(999\)", menu) or a["age"] != 999:
-        fail("the menu's age action and OOT_AGE_ACTION (%d) differ" % a["age"])
+    if "TELEPORT => TELEPORT_ACTION + index(choice(TELEPORT_TO)" not in cheats or a["teleport"] != 1000:
+        fail("the cheats mod's Teleport and TELEPORT_ACTION (%d) differ" % a["teleport"])
+    if "SWITCH_AGE => AGE_ACTION" not in cheats or a["age"] != 999:
+        fail("the cheats mod's Switch age and AGE_ACTION (%d) differ" % a["age"])
     # the teleports: one for each destination, in its order; the adult-only ones those without a child map
     entries = [(re.search(r'"([^"]+)"', e).group(1), child) for e, (child, _) in zip(route.destinations(travel), route.bancs(travel))]
     if [label for label, _ in entries] != [name for name, _ in a["teleports"]]:
@@ -116,7 +118,7 @@ def source(tour, a):
     if len(a["bancs"]) != len(a["teleports"]) or any((child is None) != only for (child, _), (_, only) in zip(a["bancs"], a["teleports"])):
         fail("the destinations' maps and the teleport list differ")
     if not 0 < a["dungeons"] < len(a["teleports"]):
-        fail("the teleport list's Dungeons section not found (vk_menu.cpp teleport_sections)")
+        fail("the teleport list's Dungeons section not found (game/mods/cheats/debug.json teleportSections)")
     hour = re.search(r"pub const HOUR_ACTION: i32 = (\d+);", debug)
     if not hour or int(hour.group(1)) != route.TIME_ACTION or "(HOUR_ACTION..HOUR_ACTION + 24).contains(&code)" not in debug or \
             "Some(Action::SetHour((code - HOUR_ACTION) as u32))" not in debug:
@@ -131,7 +133,7 @@ def source(tour, a):
             a["items"]["Item_Hookshot"][1] != 0 or a["items"]["Item_Hookshot"][0] + 1 != a["items"]["Item_Longshot"][0]:
         fail("the inventory's indices or kinds are read wrong: %s" % list(a["items"].items())[:16])
     unlock = route.items_unlock(a)
-    count = len(re.findall(r'OOT_ITEM\("', text("game/oot_cheat_items.h")))
+    count = len(a["items"])
     by_index = {i: name for name, (i, _) in a["items"].items()}
     for n in unlock:
         item, op = divmod(n - a["item"], 256)

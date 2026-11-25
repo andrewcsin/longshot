@@ -159,7 +159,7 @@ pub unsafe extern "C" fn game_movie_setting_value(legacy_id: c_int, value: *mut 
 pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
     // (the old option 34 is the Cheats mod's command, not a setting)
     if u16::try_from(legacy_id).ok().and_then(sysmod_cheats::command::by_legacy_id).is_some() {
-        return crate::cheats::game_cheat_action(value);
+        return crate::cheats::run_action(value);
     }
     if let Some(knob) = movie_knob(legacy_id) {
         movie::set(knob, Some(value));

@@ -476,10 +476,6 @@ pub fn frame(main: &MainThread, frame: u64) {
         resolved(&rt.loader, &rt.services);
         rt.loader.frame(main, &mut rt.services, &mut rt.scripts);
         crate::mod_tests::frame(main, rt);
-        // (the Mods tab open: each running script's time, for its page)
-        if crate::mods_page::frame_times_wanted() {
-            crate::mods_page::set_frame_times(frame_times(&rt.loader, &rt.scripts));
-        }
         // (what inspect() reads, made only while a mod that may read it runs)
         if rt.services.inspect_wanted() {
             let view = crate::inspect::view(&rt.loader, &rt.scripts);
@@ -495,25 +491,11 @@ pub fn frame(main: &MainThread, frame: u64) {
         }
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);
-        // (the Debug tab's Inventory page and Switch age row: what the game side read)
-        crate::debug_tab::publish();
     });
     // (the game's test mode ended: the game quits with its exit code, the runtime let go)
     if let Some(code) = crate::mod_tests::take_exit() {
         host_sys::run::quit(code);
     }
-}
-
-/// Each running script mod's time in its last frame and its running average, in ms (`script::ModStats`).
-fn frame_times(loader: &Loader, scripts: &QuickJsHost) -> crate::mods_page::FrameTimes {
-    loader
-        .rows()
-        .iter()
-        .filter_map(|r| {
-            let st = scripts.stats(&api::ModId::new(r.id.as_str()))?;
-            Some((r.id.clone(), (crate::inspect::ms(st.frame_ns), crate::inspect::ms(st.frame_avg_ns))))
-        })
-        .collect()
 }
 
 /// The game's close: the mods' stores written (any thread; the mods themselves are not told: no main thread here).

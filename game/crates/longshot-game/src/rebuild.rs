@@ -39,7 +39,7 @@ fn ask_builder() -> bool {
 /// again as before). The host's close of the window for a restart (`host/hos_relaunch.c`), any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_restart_via_builder() -> c_int {
-    let mut rebuild = crate::mods_page::latest(false).rebuild.clone();
+    let mut rebuild = crate::mods_host::latest(false).rebuild.clone();
     // (a code mod installed, removed or trusted on the Get mods page: the builder builds it in)
     if crate::mods_store::wants_build() {
         rebuild.push("the Get mods page's changes".into());

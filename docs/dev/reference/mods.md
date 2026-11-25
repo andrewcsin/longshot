@@ -30,7 +30,7 @@ Nothing else reads that layout from a profile:
 | [`game/mods/cheats`](../../../game/mods/cheats) | The cheats system mod: runs the mods' Atmosphere cheats |
 | [`builder/crates/game-files/src/patches.rs`](../../../builder/crates/game-files/src/patches.rs) | Reads the manifest mods' ExeFS patches at build time (build-driver's `clashes.rs` refuses those that would stop a hook site); the image (`builder/crates/image`'s `build`) writes them into `main` before it is relocated and lifted |
 | [`builder/crates/game-files/src/mod_layout.rs`](../../../builder/crates/game-files/src/mod_layout.rs) | Finds the mods left in an emulator's layout in a profile's `mods/`, for the `mod_needs_import` warning |
-| `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`draw_mods`, `mods_tick`), shown when there are mods: the rows of `game_mods_snapshot` (`game/crates/longshot-game/src/mods_page.rs`), its edits by id |
+| `game/mods/mods-tab` | The Insert menu's Mods tab, a TypeScript system mod over `longshot/mods-host` (`game/crates/longshot-game/src/mods_host.rs`): the loader's rows, its edits by id |
 
 ## What a mod is (the game's loader, the emulators' layout)
 

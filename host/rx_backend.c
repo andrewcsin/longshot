@@ -457,9 +457,6 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     return n;
 }
 
-/* (hookshot) the Mods tab: game/game.h's game_mods_snapshot and its edits (the game side's loader), the cheats system mod's
-   hos_cheat_info and hos_cheat_set */
-
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
    Insert menu's Debug tab */
@@ -514,8 +511,7 @@ static const MkwVkHost vk_host = {
     hos_sdl_rumble_test,
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
-    game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set, game_mod_prompt_answer,
-    hos_cheat_info, hos_cheat_set,   /* (version 50: the Mods tab's rows from the game side's loader, game/game.h) */
+    game_mod_keys, game_mods_state,   /* (version 63: the mods' keys and the permission prompt, game/game.h) */
     game_ui_snapshot, game_ui_post,   /* (version 52, longshot: the mods' UI, game/game.h over api::services::ui) */
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
@@ -530,11 +526,10 @@ static const MkwVkHost vk_host = {
     NULL,
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
-    /* (version 49, longshot: the game side, game/game.h: its settings, its options-file lines, a Debug tab action, the
-       post-process passes; version 48's game_menu_rows is gone with game/menu/rows.c) */
+    /* (version 49, longshot: the game side, game/game.h: its settings, its options-file lines, the post-process passes;
+       version 48's game_menu_rows is gone with game/menu/rows.c) */
     game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
-    game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_cheat_action,
-    game_post_passes,
+    game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_post_passes,
     hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 51, longshot: the sandbox's broker, host/broker.h) */
     game_texture_replacement, game_texture_replacement_image, game_texture_replacement_free,   /* (version 54, longshot: texture
                                                                                                   packs, game/game.h) */

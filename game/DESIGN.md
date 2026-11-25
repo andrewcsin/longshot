@@ -1145,8 +1145,11 @@ as the C's was. A stopped mod's presses are held to the other mods' latest end r
 
 ### 9. The Mods page in Rust
 
-**Ported** (`api::loader`'s `Loader::scan` and `tab`, `longshot-game::mods_page`, `MkwVkHost` version 50). Where the
-port departs from the design below:
+**Ported** (`api::loader`'s `Loader::scan` and `tab`, `longshot-game::mods_page`, `MkwVkHost` version 50), and since
+replaced: the Mods tab is the mods-tab system mod's (`game/mods/mods-tab`, over `longshot/mods-host` and
+`longshot-game::mods_host`), the C block and the C++ drawing are gone, and `MkwVkHost` version 63 keeps only what play
+needs of the mods, `mod_keys` and `mods_state`. The rest of this section is the port as it was. Where the port departed
+from the design below:
 
 - `MkwVkHost` version 50 has no `ui_snapshot` or `ui_post`: their `game.h` functions are §3's, which does not exist
   yet; they join `MkwVkHost` with §3.

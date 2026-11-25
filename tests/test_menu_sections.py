@@ -1,7 +1,7 @@
 """The Insert menu's sections: heading rows group a tab's rows, and none can be left empty (gpu/vk/vk_menu.cpp).
 
-A heading row (Row::heading) is a section's title: draw_options draws it (a gold title and a rule, nothing to click) and
-menu_tick's keys step over it. The Graphics tab is grouped as Resolution and upscaling, Frame generation and latency,
+A heading row (Row::heading) is a section's title: it is declared a HEADING, which the menu system mod draws
+as a section and its keys step over. The Graphics tab is grouped as Resolution and upscaling, Frame generation and latency,
 Screen, HDR, Post-processing, Detail, and GPU and memory, after the Quality preset that sets rows in all of them (and
 Accessibility after HDR, which gpu/vk/menu/game_rows.cpp makes for the colour-vision system mod's row when the game side has
 it; the system mods' rows (the CRT filter, Ultrawide menus, Shadow resolution ...) come from the game side, not built here). Each section must keep a
@@ -106,13 +106,9 @@ def main():
             if section_of.get(name) != title:
                 raise SystemExit("FAIL: Graphics: %r is under %r, not %r" % (name, section_of.get(name), title))
 
-    # the heading rows are drawn as titles and stepped over by the keys (no code of their own per tab)
-    draw = function(menu, "void draw_options(ui::Ctx& c) {")
-    if "if (r.heading) {" not in draw:
-        raise SystemExit("FAIL: draw_options no longer draws heading rows as titles")
-    tick = function(menu, "void menu_tick() {")
-    if "while (heading_at(selected));" not in tick:
-        raise SystemExit("FAIL: menu_tick's keys no longer step over heading rows")
+    # the heading rows are declared as headings (the menu system mod draws them as sections)
+    if "if (r.heading) return MKWVK_SETTING_HEADING;" not in function(menu, "int decl_kind(const Row& r) {"):
+        raise SystemExit("FAIL: a heading row is not declared as a HEADING")
     print("menu sections: OK (%d headings; Graphics in %d sections)" % (sum(r[3] for r in rows), len(titles)))
 
 

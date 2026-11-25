@@ -288,7 +288,7 @@ pub fn pump() {
     if let Some(l) = builder_link::link()
         && with(|p| p.pump(l))
     {
-        crate::mods_page::profile_changed();
+        crate::mods_host::profile_changed();
     }
 }
 

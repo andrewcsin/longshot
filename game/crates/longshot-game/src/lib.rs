@@ -9,12 +9,12 @@
 //!   are given of the host and the renderer;
 //! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
-//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits); [`mods_store`]: its Get
+//! - [`mods_host`]: the Mods tab's side of the game (the loader's rows and edits, the keys the mods bind); [`mods_store`]: its Get
 //!   mods page; [`builder_link`]: the channel to the builder that started the game, which the mod operations and a
 //!   restart through the builder (`game_restart_via_builder`, [`rebuild`]) go over;
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
-//! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
+//! - [`cheats`]: the live input's `!cheat` and an input movie's cheat action;
 //! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
 //! - [`perf`]: the performance summary's map line and pose;
 //! - [`sysmods`]: Sprint and Walk's reads, the widescreen picture, its present tick and the HUD's toggle and screens;
@@ -30,7 +30,6 @@ pub mod builder_link;
 pub mod cheats;
 pub mod control;
 pub mod control_mods;
-pub mod debug_tab;
 pub mod host;
 pub mod hosts;
 pub mod input;
@@ -40,7 +39,6 @@ pub mod menu;
 pub mod menu_fallback;
 pub mod mod_tests;
 pub mod mods_host;
-pub mod mods_page;
 pub mod mods_store;
 pub mod modtool;
 pub mod net;
@@ -135,7 +133,7 @@ pub extern "C" fn game_init() -> c_int {
     loader.set_layers_host(Box::new(runtime::HotLayers { rom, saves: saves.clone() }));
     // (texture packs and recipes: over the layers just published, before the renderer's first upload)
     textures::start(&game_dir, &loader.texture_packs());
-    mods_page::set_tab(loader.tab());
+    mods_host::set_tab(loader.tab());
     runtime::prepare(runtime::Start { hosts, game_dir, loader, saves });
     game_sites::phase::add(
         game_sites::Phase::Acquire,

@@ -78,6 +78,9 @@ MENU_MODULE(menu_settings) {
               .value = &opts.compact_menu_key,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
+              // (the compact bar was the menu's own drawing: gone with it. The row stays hidden, its line kept, until the
+              // menu system mod's tune strip takes a key)
+              .shown = [] { return false; },
               .text = [](int v) { return std::string(tx_compact_menu_key(v)); }}, menu::after("@Controls").order(120))
         .row({.key = "command_palette_key",
               .label = "Command palette key",
@@ -87,6 +90,9 @@ MENU_MODULE(menu_settings) {
               .value = &opts.palette_key,
               .lo = 0, .hi = 8,
               .preset_exempt = true,
+              // (the key opened the menu's own Mods tab on its Commands page: gone with it. Hidden, its line kept, until
+              // the Mods tab system mod opens its Commands page from play)
+              .shown = [] { return false; },
               .text = [](int v) { return std::string(tx_palette_key(v)); }}, menu::after("@Controls").order(130));
 }
 

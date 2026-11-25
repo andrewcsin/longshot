@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 62   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 63   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -26,7 +26,8 @@ extern "C" {
                                   drawn for them, GamePass.when and GAME_FILL_WORLD_DRAWN; 60: no CRT or colour-vision
                                   pass kinds (output effects of their mods'), GamePass without params; 61: an output
                                   effect's before/after line, GamePass.split; 62: GAME_OUT_RGBA32F and GamePass.hdr 2,
-                                  nits in full floats) */
+                                  nits in full floats; 63: the Insert menu's own drawing gone: mod_keys and mods_state
+                                  in the Mods tab's seven members' place, no game_cheat_action) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -129,7 +130,7 @@ enum { HOS_OPT_PAD_SPEAKER_HEADPHONES = 154 };
 enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
 /* (longshot) not a row: rx_option_set(HOS_OPT_OPTIONS_SAVE, 1) asks the menu to write longshot_options.ini again, as a row's
    change does, when the game side changed one of its own lines in it without the menu (a mod set a setting kept there:
-   host/game_host.c hos_options_save). Far past the rows' numbers, below the game side's 4090 and on (game/oot_cheat_items.h) */
+   host/game_host.c hos_options_save). Far past the rows' numbers */
 enum { HOS_OPT_OPTIONS_SAVE = 3999 };
 /* (longshot) not a row: rx_option(HOS_OPT_MEMORY_TIER, 0) answers the memory tier the Quality preset and Auto picked
    (1 Minimum ... 5 Ultra; 0 not known yet), for the game side's choices made by it (Shadow resolution's Auto) */
@@ -206,7 +207,7 @@ typedef struct MkwVkSetting {
 } MkwVkSetting;
 
 /* (version 57, longshot) the Insert menu's settings as declarations (docs/dev/reference/settings-declarations.md): what the
-   Settings system mod (game/mods/settings) draws with the mods' UI, the renderer keeping each row's effect. One list in the
+   menu system mod (game/mods/menu) draws with the mods' UI, the renderer keeping each row's effect. One list in the
    menu's order: each tab and page first (TAB, PAGE), then every page's headings and rows as the menu has them */
 enum {
     MKWVK_SETTING_TAB = 1,   /* a tab of the strip: key its id, label its title */
@@ -235,6 +236,9 @@ enum {
 #define MKWVK_TEXT_CONFIRM_YES 0x7FFF0002
 #define MKWVK_TEXT_SWAP_TITLE 0x7FFF0003
 #define MKWVK_TEXT_SWAP_YES 0x7FFF0004
+/* (longshot) renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE): the menu's language now as its BCP-47 code
+   ("en", "pt-BR"), Auto worked out to the game's language: what the mods' translations (longshot/i18n) are looked up in */
+#define MKWVK_TEXT_LANG_CODE 0x7FFF0010
 enum {
     MKWVK_SETTING_RESTART = 1,            /* a change applies at the next start */
     MKWVK_SETTING_PRESET_EXEMPT = 2,      /* the Quality preset leaves it alone */
@@ -453,28 +457,17 @@ typedef struct MkwVkHost {
        its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
        or less than 0.3 s before its end), which scripts/perf.py ab leaves out */
     int (*ab_frame)(int64_t from_ns, int64_t to_ns);
-    /* (version 35: 24 is the audio outputs, 25 the microphone test, 26 the performance summary, 27 the frame trace, 28 the renderer's out of memory note, 29 the monitors, 30 the performance sample's tracking, 31 the renderer's quick invalidate, 32 the rumble test, 33 the NFC tags, 34 the A/B within one run) the Mods tab.
-       (version 50: version 35's mod_info, mod_edit and mods_changed, game/mods.c's, are these five, the game side's loader:
-       game/game.h's game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set,
-       game_mod_prompt_answer.) mods_snapshot: the newest rows (reading 1 while the tab is open), valid until the next call;
-       mod_edit_id: a row's edit by its id (op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning, 5
-       start again), made at the game's next frame, or the tab's own (id "": 6 the reload of the map, 7 Safe start at the
-       next start, once: game.h); mod_setting_set, mod_permission_set: a mod page's setting (JSON) and
-       optional permission; mod_prompt_answer: the permission prompt's answer by its serial. The snapshot's changed is 0
-       while the order and the switches are the start's, else a number for them (the restart question). cheat_info: cheat i
-       of the mods that were on at the start, 0 past the end (kind: MKWVK_CHEAT_*); cheat_set: a data cheat on or off, at
-       once */
-    const struct GameModsSnapshot *(*mods_snapshot)(int reading);
-    void (*mod_edit_id)(const char *id, int op);
-    int (*mod_setting_set)(const char *id, const char *key, const char *json);
-    void (*mod_permission_set)(const char *id, const char *name, int on);
-    void (*mod_prompt_answer)(uint32_t serial, int allow);
-    int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
-    void (*cheat_set)(int i, int on);
+    /* (version 63, longshot) the mods in play, the Mods tab being the mods-tab system mod's (game/game.h): mod_keys, the keys
+       each mod with a page binds, a line a mod: its UI id, its debug page's key ("" none), then its keybind settings' keys,
+       tab-separated, into out (cap bytes, NUL-ended), returning the bytes the whole text needs; mods_state, the serial of the
+       permission prompt waiting for an answer (0 none: the menu opens for the hosted tree to show it) and a number for the
+       mods' order and switches (0 while they are the start's: the restart question names them). Any thread */
+    size_t (*mod_keys)(char *out, size_t cap);
+    void (*mods_state)(uint32_t *prompt, uint64_t *changed);
     /* (version 52, longshot) the mods' UI (gpu/vk/modui_snapshot.h; the game side's game_ui_snapshot, game_ui_post): the
        newest snapshot, the renderer's until its next call, on the thread that presents (vk_modui.cpp modui_tick), and an
        event of the player's for the mod that owns a node, copied before it returns (any thread). Main's stack puts these
-       two after the mods_* and cheat_* members, before the broker's three, which stay last */
+       two after the mods' two members, before the broker's three, which stay last */
     const MkwVkUiSnapshot *(*ui_snapshot)(void);
     void (*ui_post)(const MkwVkUiEvent *e);
     /* (version 36, longshot) a renderer switch's value under that A/B (host/hos_ab.c hos_ab_value): normal outside the A/B, on
@@ -515,8 +508,8 @@ typedef struct MkwVkHost {
        reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the Insert menu draws
        in place by key (gpu/vk/menu/game_rows.cpp): their rows (valid until settings_generation has changed twice), a value
        by key as an int, a set as the player's, a value's text and its hint. The options file's lines: each line read handed
-       over, and the game's own lines to write back (gpu/vk/vk_menu.cpp's load and save). A Debug tab action (the menu's
-       code: game_cheat_action). The post-process passes to draw this frame (the mods' screen and output effects:
+       over, and the game's own lines to write back (gpu/vk/vk_menu.cpp's load and save). (Version 63: no Debug tab action:
+       those are the cheats mod's rows.) The post-process passes to draw this frame (the mods' screen and output effects:
        game_post_passes).
        Any thread. Version 48's game_menu_rows (game/menu/rows.c) is gone: those rows are system mods' settings */
     uint64_t (*game_settings_generation)(void);
@@ -530,7 +523,6 @@ typedef struct MkwVkHost {
     const char *(*game_options_key)(int i);
     void (*game_options_value)(const char *key, char *out, size_t cap);
     int (*game_options_has)(const char *key);
-    int (*game_cheat_action)(int code);
     const GamePassList *(*game_post_passes)(void);
     /* (version 51, longshot) what the renderer asks the process sandbox's broker for, every run being confined (host/broker.c,
        host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when no broker serves the game (HOS_SANDBOX=0,
@@ -564,8 +556,6 @@ typedef struct MkwVkHost {
        the shapes). Published with the shapes, the same generation, valid until it has changed twice. Any thread */
     const GameWorldModelList *(*game_world_models)(void);
 } MkwVkHost;
-/* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
-enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };
 
 /* One completed temporal-upscale sample; all zero while inactive. */
 typedef struct MkwVkJitter {

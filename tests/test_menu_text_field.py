@@ -745,7 +745,7 @@ def main():
     focused = block(menu, "if (open_now.load() && editing) {")
     win = (ROOT / "host/display.c").read_text(encoding="utf-8")
     win_keys = block(win[win.index("case WM_KEYDOWN: {"):], "if (hos_text_focus()) {")
-    pad_poll = between(menu, "    static uint32_t pad_held = 0;", "#ifndef VK_RSHIFT")
+    pad_poll = between(menu, "    static uint32_t pad_held = 0;", "    {   // (RX_VK_UI_PROMPTS")
     pad_edge = between(menu, "    auto pad = ", "\n")
     pad_repeat = block(menu, "    {   // holding an arrow or the D-pad repeats it:")
     # The same fixed-row guard covers both the arrows and the bridge entry point.

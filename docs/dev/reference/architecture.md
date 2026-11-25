@@ -579,9 +579,9 @@ untouched when no mod has a UI.
    (`MkwVkHost.ui_snapshot`, version 52: `game/game.h` `game_ui_snapshot`; `modui_tick`) and reads it until its next
    call; the call that returns a newer one hands the older back on a lock-free stack, and the game side frees it at its
    next publish. No lock is shared between the two (the events coming back take a short lock of their own,
-   `game_ui_post`), and no pointer into a snapshot is kept past the next call. The Mods tab is read the same way
-   (`MkwVkHost.mods_snapshot`, version 50: `game_mods_snapshot`, the loader's rows), and an edit names its mod by the
-   row's id, made at the next acquire phase.
+   `game_ui_post`), and no pointer into a snapshot is kept past the next call. The Mods tab is a mod's UI too (the
+   mods-tab system mod, over `longshot/mods-host`); the renderer reads only what play needs of the mods (version 63:
+   `mod_keys`, `mods_state`).
 2. **Nothing without a mod UI.** With no mod that has mounted anything there is no snapshot: `ui_snapshot` is one relaxed
    load that returns NULL, `modui_tick` returns after it, `modui_shown` is a pointer check, and the menu's record makes no
    ImGui frame for it (`menu_record`). Nothing of the UI service is made before a mod's first commit (gate 5,
@@ -857,10 +857,11 @@ reads it at the game side's start (`content::textures::recipe` checks it), befor
 
 ## The Insert menu
 
-Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the
-code that is theirs (state, texts, hints, actions), placed by the module itself. A row that changes the game, not the
-picture, is the game's: see [the game's rows](#the-games-rows). `gpu/vk/menu_model.h` is the model (no
-ImGui or Vulkan in it), `gpu/vk/menu_module.h` what a module includes, and `vk_menu.cpp` draws what the model builds. The
+Every renderer row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`,
+with the code that is theirs (state, texts, hints, actions), placed by the module itself. A row that changes the game,
+not the picture, is the game's: see [the game's rows](#the-games-rows). `gpu/vk/menu_model.h` is the model (no
+ImGui or Vulkan in it), `gpu/vk/menu_module.h` what a module includes, and `vk_menu.cpp` declares what the model builds
+to the menu system mod, which draws it ([settings declarations](settings-declarations.md)). The
 build compiles every `gpu/vk/menu/*.cpp`, so a new feature is a new file. A section and its rows (`gpu/vk/menu/hdr.cpp`):
 
 ```cpp
@@ -906,13 +907,11 @@ The renderer's module reaches the game side only through `MkwVkHost` (version 49
 `gpu/vk/menu/game_rows.cpp`, adds every game setting to the menu in place, as any module adds its own: an unsaved row
 (the game side writes its line) that reads the game's value before it is drawn (`sync`) and sets it as the player does
 (`on_change`). The renderer only draws them. The bug report lists a game setting away from its default as any row
-(`menu_game_row_values`: the game side's value now and its default, version 53's `GameSettingRow.default_value`). The Mods tab's rows come the same way (version 50: `mods_snapshot`,
-`mod_edit_id` and the page's setters over `game.h`'s `game_mods_snapshot`, the loader's rows, edited by a mod's id). Its own reactions to a game setting stay its own: Sprint's controls laid
-out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
-cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions
-(Mark position, Teleport, Inventory...) go to `game_cheat_action`. The same rows, and the Controls page's grid, Teleport's places and
-Inventory's items, are declared to the menu system mod (`system/menu`) as generic rows
-([settings declarations](settings-declarations.md)): no row there is drawn by code of its own. The menu's options file hands the game side every line
+(`menu_game_row_values`: the game side's value now and its default, version 53's `GameSettingRow.default_value`). Its own
+reactions to a game setting stay its own: Sprint's controls laid out when the Sprint setting changes
+(`apply_sprint_layout`). The Debug tools (the cheats mod's rows: Mark position, Teleport, the inventory...) and Damage
+taken are game rows like the others. Every row, the Controls page's grid too, is declared to the menu system mod
+(`system/menu`) as a generic row ([settings declarations](settings-declarations.md)), which draws them all. The menu's options file hands the game side every line
 it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
 post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
 output effects ([screen effects](#screen-effects)); the menu's own palette follows the colour-vision mod's setting
@@ -921,11 +920,10 @@ output effects ([screen effects](#screen-effects)); the menu's own palette follo
 ### The core's rows and the checks
 
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
-custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
-panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. While the Debug tab's Menu drawn by
-mods row is on (`menu_mod_ui`, the default), the menu hosts the menu system mod's (`system/menu`) tree as its body instead, the Mods tab mod's in
-its Mods tab, and gives it the keys (`menu_host_draw`, `menu_host_tick`;
-[settings declarations](settings-declarations.md#hosting-the-menu-drawn-by-mods-row)): both drawings stay until the old one goes. Checks:
+rows declared with kinds of their own (Custom output size's text field, the Controls row's bindings grid: `Custom` items
+in the model, `bespoke_row`). The renderer draws no row: the menu hosts the menu system mod's (`system/menu`) tree as its
+body, the Mods tab mod's in its Mods tab, and gives it the keys (`menu_host_draw`, `menu_host_tick`;
+[settings declarations](settings-declarations.md#hosting-the-menus-frame)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not
 built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from `menu_places.tsv`, and `tests/test_settings_table.py` compares the menu as built with the settings table in

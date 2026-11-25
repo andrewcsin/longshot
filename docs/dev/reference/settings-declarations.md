@@ -44,7 +44,7 @@ menu shows them, the places worked out already (below).
 | `lo`, `hi`, `step`, `default_value` | its range, step and a fresh options file's value |
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
 | `verb` | what a button's press does, for a prompt; on a `CHOICE`, a press acts on the value chosen (Set time's Set), drawn as a button beside it |
-| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Debug tools, Reset to defaults), in the menu's language; none for most rows |
+| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), in the menu's language; none for most rows |
 | `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
 
 Against an API `SettingDecl` (`game/crates/api/src/settings/decl.rs`): `key`, `kind`, `default`, `label`, `help`,
@@ -58,9 +58,9 @@ own is declared with the generic kinds, and the renderer answers its state, a se
 | Rows | Declared as |
 |---|---|
 | The Controls page's grid | a `BINDING` for each control, key `bind_` and its name in the options file's `pad_`/`key_` lines (`bind_a`, `bind_move_up`), under the `bindings` heading; then `@Reset to defaults`, a `BUTTON` with its `confirm` |
-| The Debug tools' panel | Heart protection, No-clip flight and Free camera `TOGGLE`s; Set time an hour, Inventory item a pouch item, Change quantity an amount and Movement speed `CHOICE`s, Set time's and Change quantity's `verb` acting on the value chosen; Mark position, Return to mark and Switch age `BUTTON`s (Switch age's state text Link's age now); Teleport and Inventory `LINK`s to their pages. Their presses go to the game side's cheats (`game_cheat_action`), as the panel's do |
-| Teleport (`teleport`) | a heading for each section and a `BUTTON` for each place (`@teleport:<name>`): a press takes Link there and closes the menu |
-| Inventory (`inventory`) | a heading for each section and an item (`@item:<name>`): one Link has or not a `TOGGLE`, an amount a `SLIDER` (0 to 999); locked until a save is loaded |
+
+The Debug tools' rows (Mark position, Teleport, the inventory...) are the cheats system mod's own settings
+(`game/mods/cheats`), declared in its `mod.json` and drawn as any mod's game rows: none is the renderer's.
 
 **A binding.** A control's inputs: two of the gamepad's, two keys and its toggle. Its state's `value` is 1 while they
 are its defaults; its `text` is `pad0\tpad1\tkey0\tkey1\ttoggle`, each the input's name in the menu's language (an empty
@@ -135,7 +135,7 @@ the renderer's language, the values, the questions and the bindings.
 ## The Mods tab system mod
 
 `system/mods-tab` (`game/mods/mods-tab`, TypeScript) draws the Mods tab in the menu's `mods` slot. Its texts are the
-old drawing's (`vk_menu.cpp` `draw_mods`) and the loader's. Its pages:
+old C++ Mods tab's and the loader's. Its pages:
 
 - **The list**: Reload the map, Restart now (`restartToApply`; "Build, then start" with the builder's channel), each mod
   a line (its name opens its page, a `Toggle` its switch; Off for a mod running mods need asks once, Off again within
@@ -158,26 +158,28 @@ Each page but the list has a Back button (`@back`, focused first); Back up a pag
 
 Not on it yet: a mod's debug page opened from the tab (its key in play opens it).
 
-## Hosting: the Menu drawn by mods row
+## Hosting: the menu's frame
 
-The Debug tab's **Menu drawn by mods** row (`menu_mod_ui`, on by default; off goes back to the menu's own drawing for one step, until it goes; `gpu/vk/menu/mod_ui_menu.cpp`) makes the
-Insert menu host `system/menu`'s settings page as its body (`vk_menu.cpp` `hosted_mod`, `menu_host_draw`,
-`menu_host_tick`) instead of drawing its own. When `system/menu` has no page (the script engine or its script did not
-start), or while `system/mods-tab` does not run, it hosts the fallback's: engine code, no mod
+The Insert menu hosts `system/menu`'s settings page as its body (`vk_menu.cpp` `hosted_mod`, `menu_host_draw`,
+`menu_host_tick`): the renderer draws no row of its own. When `system/menu` has no page (the script engine or its script
+did not start), or while `system/mods-tab` does not run, it hosts the fallback's: engine code, no mod
 (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, never in the mods' list), with Resume,
 Output resolution, Turn mods off (then Restart now) and Quit (asked first). Never the normal path. The menu keeps its
-frame and gives the tree its keys: Up, Down, Left, Right and Enter as on a mod's settings page, a `TextInput` typed in
-the menu's field, Enter on a `Keybind` waits for its key (the first pressed; Esc or ten seconds give up: any mod's
-Keybind on a hosted page), the tab keys to its `Tabs` (its strip drawn on the menu's banner as the menu's own tabs, centred
-with the keys' caps at its ends, no room kept for it in the page; the focus goes to the new tab's first control, never
-left on a title), Back to its `@no` or `@back` control (else the menu closes), and
-Enter on an `@close` control closes the menu. The row is drawn in the hosted tree's Debug tab too, to turn it off.
+frame (the dimmed game, the banner with the logo and the version, the help box, the prompts) and gives the tree its keys:
+Up, Down, Left, Right and Enter as on a mod's settings page, a `TextInput` typed in the menu's field, Enter on a
+`Keybind` waits for its key (the first pressed; Esc or ten seconds give up: any mod's Keybind on a hosted page), the tab
+keys to its `Tabs` (its strip drawn on the menu's banner, centred with the keys' caps at its ends, no room kept for it
+in the page; the focus goes to the new tab's first control, never left on a title), Back to its `@no` or `@back`
+control (else the menu closes, after the restart question when a change waits for one), and Enter on an `@close`
+control closes the menu. A permission prompt opens the menu for the Mods tab system mod to show it
+(`MkwVkHost.mods_state`); a mod's debug page key and a mod's keys closing its window come from `MkwVkHost.mod_keys`.
+ReShade's before-and-after comparison is still the renderer's own view (`gpu/vk/menu/reshade.cpp`).
 
 ## Where it stands
 
-The declarations are complete, and the TS menu and Mods tab draw every row behind the Menu drawn by mods row, beside
-the C++ menu that still draws them, with the menu's own question, the old dialogs' words, the screen effects and the
-generic primitives the rows wanted (onReset, a Slider's own texts, commitOnRelease, multiline, a pad Keybind, Compare,
-ModPage, a docked passInput Window), and the mouse on the hosted page. Still to do: the in-game check; the tune bar as a
-TS window (from the primitives above); ReShade's comparison through Compare; a debug page opened from the tab; then
-the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer.
+The declarations are complete, and the TS menu and Mods tab are the only drawing of the menu, with the menu's own
+question, the old dialogs' words, the screen effects and the generic primitives the rows wanted (onReset, a Slider's own
+texts, commitOnRelease, multiline, a pad Keybind, Compare, ModPage, a docked passInput Window), and the mouse on the
+hosted page. Still to do: ReShade's comparison through Compare; a debug page opened from the tab; the Command palette
+and Compact menu keys (their rows are hidden, their lines kept, until the mods open the Commands page and the tune strip
+from play).

@@ -38,7 +38,6 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",
     "cpu_and_gpu_lines": "&opts.fps_dev_show[11]",
-    "menu_mod_ui": "&opts.menu_mod_ui",   # (new: Menu drawn by mods, the mods' UI hosted as the body)
     "render_lines": "&opts.fps_dev_show[12]",
     "crt_filter": "&opts.crt_filter",
     "crt_lines": "&opts.crt_lines",
@@ -178,8 +177,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
 }
 
 # (the rows that moved into system mods: the value FROZEN names is kept now by the owning mod's setting of the same key,
-# "game:<owner>", the owning system mod's name upper-cased (skip-title SKIP_TITLE); Damage taken's row stays the renderer's Debug tab's
-# (gpu/vk/menu/debug_tools.cpp), showing the damage mod's value)
+# "game:<owner>", the owning system mod's name upper-cased (skip-title SKIP_TITLE); Debug tools and Damage taken, the
+# renderer's Debug tab rows until its own drawing went, are the cheats and damage mods' rows now)
 MOVED = {
     "&opts.discord": "game:DISCORD",
     "&opts.fov": "game:FOV",
@@ -205,11 +204,16 @@ MOVED = {
     "&opts.hud_minimap_x": "game:WIDESCREEN",
     "&opts.hud_minimap_y": "game:WIDESCREEN",
     "&opts.hud_minimap_scale": "game:WIDESCREEN",
-    "&opts.damage_taken": "&damage_taken",
+    "&opts.damage_taken": "game:DAMAGE",
+    "&opts.debug_tools": "game:CHEATS",
 }
 # (the game's rows of menu_places.tsv that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)
-GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement"}
+GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement",
+                  # (the Debug tools' actions and inventory, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs)
+                  "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
+                  "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
+                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_amount"}
 
 
 def fail(message):

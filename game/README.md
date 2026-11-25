@@ -24,14 +24,12 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
-- **No C of the game's own:** the Insert menu's Mods page is the loader's rows (`crates/api`'s `loader`: the
-  profile's `mods/` and `profile.json`, the ExeFS patches' state), which the renderer reads through `game_mods_snapshot`
-  (`gpu/vk/vk_menu.cpp`). The game's rows of the Insert menu are the system mods' settings, which the renderer draws
+- **No C of the game's own:** the Insert menu's Mods tab is the mods-tab system mod's, over the loader's rows (`crates/api`'s
+  `loader`: the profile's `mods/` and `profile.json`, the ExeFS patches' state) through `longshot/mods-host`. The game's rows of the Insert menu are the system mods' settings, which the renderer draws
   from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`, published
   by the loader at `game_init`).
 - **The headers:** `game.h` (what the game gives the host and the renderer), `options.h` (the game's option ids the
-  renderer still keeps), `phases.h` (the frame phases' C names) and `oot_cheat_items.h` (the Debug tab's inventory items,
-  which the renderer draws).
+  renderer still keeps), `phases.h` (the frame phases' C names).
 
 ## What does not belong here
 
@@ -233,8 +231,7 @@ What stands in for something not in this tree yet, or binds what will move:
   The Insert menu's fallback (`longshot-game/src/menu_fallback.rs`) is engine code, no mod (its tree's id
   `engine:menu-fallback`), shown only while the menu's system mods do not run. The menu and the Mods tab on the mods' UI are TypeScript system mods (`game/mods/menu`,
   `game/mods/mods-tab`) over the system-only modules `longshot/settings-host` and `longshot/mods-host`
-  (`api::services::settings_host`, `mods_host`; the tab's host part is `longshot-game/src/mods_host.rs`), drawn by the
-  menu while its Menu drawn by mods row is on (`docs/dev/reference/settings-declarations.md`). None of it has run in the
-  game.
+  (`api::services::settings_host`, `mods_host`; the tab's host part is `longshot-game/src/mods_host.rs`), the
+  menu's only drawing (`docs/dev/reference/settings-declarations.md`).
 - The mod tools are the builder's `mod` command (the crate `modtool`, `Longshot.exe mod ...`); the game binary's
   `longshot mod` only says so (`longshot-game::modtool`, which keeps `--version [--json]` and `--help`).

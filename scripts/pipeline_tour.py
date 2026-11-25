@@ -63,7 +63,7 @@ Each run writes <out>/<name>/: states.bin (its list), report.txt and report.json
 added, its frames and wall time), log.txt (the game's log) and steps.txt (what was sent, at which frame).
 
 Linux (the memory guard reads /proc; the bridge is a Unix socket). Standard library only. The actions' numbers come from
-host/hos_main.c, game/oot_cheat_items.h and gpu/vk/vk_menu.cpp; the bridge's client is scripts/longshot_bridge.py;
+host/hos_main.c and the cheats mod (game/mods/cheats); the bridge's client is scripts/longshot_bridge.py;
 the parts are in scripts/tours/ (route, drive, memory, lists, vkprofile).
 """
 import argparse

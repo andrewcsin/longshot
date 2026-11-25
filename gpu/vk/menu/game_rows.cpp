@@ -5,8 +5,8 @@
 // drawn (sync) and sets it as the player does (on_change). The renderer's module reaches the game side only through MkwVkHost
 // (vk_api.h, version 49).
 //
-// Also this file: the rest of the renderer's way to the game side (the options file's game lines, the Debug tab's actions, the
-// colour vision mode the menu's palette follows), vk_menu.h's "the game side".
+// Also this file: the rest of the renderer's way to the game side (the options file's game lines, the colour vision mode the
+// menu's palette follows), vk_menu.h's "the game side".
 //
 // The rows are what the game side lists when the menu is built (once, at its first use). Built for its layout alone
 // (MENU_LAYOUT_ONLY: tests/menu_model_fixture.py), with no game side, the module describes nothing.
@@ -42,16 +42,6 @@ const GameSettingRow* row_now(const char* key) {
     for (int i = 0; i < n; i++)
         if (const GameSettingRow* r = g->game_setting_row(i); r && r->key && !strcmp(r->key, key)) return last = i, r;
     return nullptr;
-}
-
-/// The game's rows the renderer draws itself, not this module: the Debug tab's panel (vk_menu.cpp draw_debug_rows) lays out
-/// the cheats system mod's rows and Damage taken with its own actions, by their values here (menu_game_setting)
-bool drawn_by_the_renderer(const char* key) {
-    static const char* const keys[] = {"debug_tools", "heart_protection", "no-clip_flight", "free_camera", "movement_speed",
-                                       "damage_taken"};
-    for (const char* k : keys)
-        if (!strcmp(k, key)) return true;
-    return false;
 }
 
 /// What the renderer does when a game setting changes in the menu (not the setting itself: the game side's): Sprint's
@@ -103,7 +93,6 @@ void menu_game_set(const char* key, int value) {
     if (const MkwVkHost* g = game_side(); g && g->game_setting_set) g->game_setting_set(key, value);
 }
 
-int menu_game_action(int code) { return host && host->game_cheat_action ? host->game_cheat_action(code) : 0; }
 
 void menu_game_options_load(const char* key, const char* value) {
     if (host && host->game_options_load) host->game_options_load(key, value);
@@ -138,7 +127,7 @@ MENU_MODULE(game) {
     if (accessibility) menu::tab("graphics").heading("accessibility", "Accessibility", menu::after("hdr"));
     for (int i = 0; i < n; i++) {
         const GameSettingRow* r = g->game_setting_row(i);
-        if (!r || !r->key || !r->tab || drawn_by_the_renderer(r->key)) continue;
+        if (!r || !r->key || !r->tab) continue;
         if (r->kind != GAME_SETTING_TOGGLE && r->kind != GAME_SETTING_SLIDER && r->kind != GAME_SETTING_CHOICE &&
             r->kind != GAME_SETTING_BUTTON) {
             logf("menu: %s: a game setting of a kind the Insert menu doesn't draw (text, key, heading): left out", r->key);

@@ -136,134 +136,18 @@ int game_movie_setting(int legacy_id, int value);
    setting */
 int game_movie_setting_value(int legacy_id, int *value);
 
-/* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the Insert menu's Cheats page, the performance summary (the
-   Mods page's: below) */
-/* The cheats of the mods (the cheats system mod): cheat i, 0 past the end (kind: MKWVK_CHEAT_*; the texts stay valid for
-   the run); a data cheat switched on or off, made at the mod's next frame. Any thread */
-int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
-void hos_cheat_set(int i, int on);
-/* A Debug tab action (the menu's code: 2 to 4 mark, return, clock, 100 + an hour, 200 + a pouch change, 999 the age...),
-   taken at Link's next update: 1 taken, 0 refused (the cheats mod off, or the Debug tools) or nothing. Any thread */
-int game_cheat_action(int code);
+/* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the performance summary, the mods in play (below) */
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
 void hos_perf_tracking(int enabled);
 
-/* ---- the Insert menu's Mods tab: the loader's rows (game/crates/api loader::tab), one snapshot at a time. Every
-   string and array is the snapshot's and stays valid until the next game_mods_snapshot call */
-enum { GAME_MOD_OFF, GAME_MOD_STARTING, GAME_MOD_RUNNING, GAME_MOD_WAITING, GAME_MOD_STOPPED, GAME_MOD_FAILED,
-       GAME_MOD_NOT_LOADED, GAME_MOD_CANNOT, GAME_MOD_FILES };                       /* GameModPage.status */
-enum { GAME_MOD_SETTING_TOGGLE, GAME_MOD_SETTING_CHOICE, GAME_MOD_SETTING_SLIDER, GAME_MOD_SETTING_NUMBER,
-       GAME_MOD_SETTING_TEXT, GAME_MOD_SETTING_KEYBIND, GAME_MOD_SETTING_COLOR };
-enum { GAME_MOD_SCOPE_GLOBAL, GAME_MOD_SCOPE_PROFILE, GAME_MOD_SCOPE_SAVE };
-enum { GAME_PROMPT_ENABLE, GAME_PROMPT_START, GAME_PROMPT_UPDATE, GAME_PROMPT_REQUEST };
-typedef struct GameModSetting {
-    const char *id, *label, *help;             /* help "" none */
-    int type, scope;                           /* GAME_MOD_SETTING_*, GAME_MOD_SCOPE_* */
-    int restart, secret, editable;
-    int noptions; const char *const *options;
-    double min, max, step; int has_min, has_max;
-    const char *unit; int max_length;
-    int on; double number; const char *text, *key, *pad;   /* its value now, by type */
-    int is_default;
-} GameModSetting;
-typedef struct GameModPermission {
-    const char *name, *told;                   /* as the manifest names it; what the player is told */
-    int risk;                                  /* 0 low, 1 medium, 2 high, 3 unsafe */
-    int optional, granted;
-} GameModPermission;
-typedef struct GameModPage {
-    const char *id, *name, *version, *author, *state;
-    int running, settings, permissions;
-    double frame_ms, frame_avg_ms;
-    int status, live, can_restart;             /* GAME_MOD_* */
-} GameModPage;
-typedef struct GameModPrompt {
-    const char *mod_id, *mod_name, *version;
-    int kind, count;                           /* GAME_PROMPT_*; the permissions asked for */
-    const char *const *names; const char *const *told; const int *risks;
-    uint32_t serial;                           /* the answer names it (never 0) */
-} GameModPrompt;
-typedef struct GameModRow {
-    const char *id, *detail, *note;            /* id: what an edit names it by */
-    int enabled, live, system, required;
-    int asks; const char *warning;             /* its code waits for the player's acceptance (edit op 4) */
-    int build;                                 /* waits for a build (its sites, its ExeFS patches) */
-    int ndependents; const char *const *dependents;   /* running mods that need it: asked before it goes off */
-    int has_page; GameModPage page;            /* a manifest mod's */
-    int nsettings; const GameModSetting *settings;
-    int has_debug_key; GameModSetting debug_key;
-    int npermissions; const GameModPermission *permissions;   /* required, then optional */
-    const char *cheats_folder;                 /* its folder's name when it brings cheats (hos_cheat_info's mod), "" none */
-    const char *modules;                       /* what the build did with its code modules (exefs/subsdk*), "" none */
-    const char *changes;                       /* a page's: what its last stop undid of its writes, while off (NULL, "" none) */
-} GameModRow;
-/* Longshot's own registries as the game resolves them (game/crates/api services/shared.rs; Modding API spec 9.8): the
-   Mods tab's Keybinds, Commands and HUD pages. A binding: a keybind setting of a running mod's (setting 1: rebound by
-   game_mod_setting_set(mod_id, action, ...)) or a "keybinds" entry, and the bindings it shares a key or a chord with */
-typedef struct GameModKeybind {
-    const char *mod_id, *action, *label, *key, *pad;   /* key, pad "" none */
-    int setting;
-    int nclashes; const int *clashes;          /* places in GameModsSnapshot.keybinds */
-} GameModKeybind;
-enum { GAME_ARG_TOGGLE, GAME_ARG_CHOICE, GAME_ARG_NUMBER, GAME_ARG_TEXT };
-typedef struct GameModCommandArg {
-    const char *name, *label;
-    int kind;                                  /* GAME_ARG_* */
-    int noptions; const char *const *options;  /* a choice's */
-    double min, max, step;                     /* a number's (step 0: any) */
-    int on; double number; const char *text;   /* its default: a toggle's, a number (a choice's index), a text */
-} GameModCommandArg;
-/* A command of the palette: run by game_mod_setting_set(mod_id, GAME_MOD_COMMAND_KEY,
-   JSON {"id": <id>, "args": {<name>: <value>, ...}}) (an argument left out is its default) */
-typedef struct GameModCommand {
-    const char *mod_id, *id, *label, *help;    /* help "" none */
-    int nargs; const GameModCommandArg *args;
-} GameModCommand;
-/* One of a mod's HUD roots: moved or hidden by game_mod_setting_set(mod_id, GAME_MOD_HUD_KEY,
-   JSON {"key": <key>, "region": <a Hud region name, or null: its own>, "hidden": <bool>}), kept in the mod's store */
-typedef struct GameModHudRoot {
-    const char *mod_id, *key, *label;
-    int region;                                /* the mod's own, MKWVK_UI_REGION_* */
-    int moved_to;                              /* where the player put it, -1 its own */
-    int hidden;
-} GameModHudRoot;
-#define GAME_MOD_COMMAND_KEY "$command"
-#define GAME_MOD_HUD_KEY "$hud"
-typedef struct GameModsSnapshot {
-    uint64_t serial;                           /* one more each one published */
-    uint64_t edits;                            /* the menu's edits taken when it was built */
-    uint64_t changed;                          /* 0, or a number for the order and switches (restart to apply) */
-    int list_bad, unsaved;                     /* the profile's profile.json is not a list; the last change could not be written */
-    int count; const GameModRow *rows;         /* the list's order, system mods first */
-    int has_prompt; GameModPrompt prompt;      /* the permission prompt waiting, drawn above everything */
-    int nkeybinds; const GameModKeybind *keybinds;   /* the Keybinds page: every running mod's, in load order */
-    int ncommands; const GameModCommand *commands;   /* the Commands page: the palette */
-    int nhud; const GameModHudRoot *hud;             /* the HUD page */
-    int shared_refused;                        /* entries of those registries left out as malformed */
-    uint32_t reload_paths;                     /* changed paths the map loaded: the list offers its reload (op 6); 0 none */
-    int reload_busy; const char *reload_why;   /* a reload under way; the last one's failure, "" none */
-    int safe_start;                            /* a Safe start (no mods but Longshot's "always" ones): 0 not, 1 set for the
-                                                  game (HOS_NO_MODS: a restart keeps it), 2 the tab's (op 7), this start's */
-    int nrebuild;                              /* mods on whose code waits for a build: a restart goes through the builder */
-    int builder;                               /* the game has a channel to the builder that started it: such a restart can
-                                                  build the game (0: the code waits until the game is started by it) */
-} GameModsSnapshot;
-/* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
-   thread, one caller */
-const GameModsSnapshot *game_mods_snapshot(int reading);
-/* An edit, queued for the next acquire phase (the menu's thread): op 0 off, 1 on, 2 up a place, 3 down a place, 4
-   accept its code's warning, 5 start again (a mod stopped or failed). The tab's own, made at once (id not read): op 6
-   reloads the map (made at the next frame, when one is offered), 7 asks for a Safe start at the next start, once (the
-   menu then restarts the game) */
-void game_mod_edit(const char *id, int op);
-/* A mod's setting's new value as JSON (NULL: its default again): 1 queued, 0 not one of its values. Its debug key's
-   row is key "$debugKey"; GAME_MOD_COMMAND_KEY runs a command of the palette and GAME_MOD_HUD_KEY moves a HUD root (their
-   JSON above) */
-int game_mod_setting_set(const char *id, const char *key, const char *json);
-/* An optional permission switched on its page */
-void game_mod_permission_set(const char *id, const char *name, int on);
-/* The player's answer to the prompt numbered serial (ignored when it is not the one waiting any more) */
-void game_mod_prompt_answer(uint32_t serial, int allow);
+/* ---- the mods in play (the Mods tab is the mods-tab system mod's, game/mods/mods-tab, over longshot/mods-host) */
+/* The keys each mod with a page binds, a line a mod: its UI id, its debug page's key ("" none), then its keybind settings'
+   keys, tab-separated, into out (cap bytes, NUL-ended): the bytes the whole text needs. The renderer's menu thread */
+size_t game_mod_keys(char *out, size_t cap);
+/* The serial of the permission prompt waiting for the player's answer, 0 none (the Mods tab system mod draws it, and the
+   menu opens for it), and a number for the mods' order and switches, 0 while they are the start's (the restart question
+   names them). Either pointer may be NULL. Any thread */
+void game_mods_state(uint32_t *prompt, uint64_t *changed);
 /* Whether a restart the menu asked goes through the builder: 1 when a mod on waits for a build and the builder that
    started the game took restart_to_apply over its channel (it builds the game and starts it again: the host exits with
    0), else 0 (the host starts the game again as before). game/crates/longshot-game rebuild.rs; host/hos_relaunch.c, at
@@ -525,8 +409,5 @@ int game_trust_record(const char *path, const void *payload, size_t n, char *why
 #ifdef __cplusplus
 }
 #endif
-
-/* ---- the Debug tab's inventory items (the menu's Inventory page draws them, the cheats system mod edits them): OOT_CHEAT_ITEMS */
-#include "oot_cheat_items.h"
 
 #endif

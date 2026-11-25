@@ -95,7 +95,7 @@ game/crates/game-sites/                  the hook-site runtime; modsite.rs, the 
 game/crates/content/                     the content stage's outputs, the RomFS layers, content.read's formats
 game/crates/longshot-game/               the crates wired together behind game/game.h: the services' host parts
                                          (hosts.rs), the renderer's lists (post.rs, world.rs), content.read's reader
-                                         (reader.rs), the Mods page (mods_page.rs), the network link (net.rs)
+                                         (reader.rs), the Mods tab's host part (mods_host.rs), the network link (net.rs)
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
                                          mod-inspector), each with its mod.json (and its own sites.toml)
                                          (system-mods.md)

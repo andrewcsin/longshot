@@ -162,7 +162,7 @@ fn facts() -> Facts {
             .collect();
         rs::state(&d.key).map(|s| (texts, values, s.value))
     });
-    let snap = crate::mods_page::latest(true);
+    let snap = crate::mods_host::latest(true);
     let mods_on = snap.rows.iter().filter(|r| r.enabled && !r.system && !r.required).map(|r| r.id.clone()).collect();
     Facts { resolution, mods_on }
 }
@@ -196,7 +196,7 @@ impl Fallback {
             }
             (Action::ModsOff, event::PRESS) => {
                 for id in facts().mods_on {
-                    crate::mods_page::queue(Edit::Switch { id, on: false });
+                    crate::mods_host::queue(Edit::Switch { id, on: false });
                 }
                 self.turned_off = true;
             }

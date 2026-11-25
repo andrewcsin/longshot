@@ -111,9 +111,6 @@ struct Options {
     int pad_speaker[12] = {1, 2, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1};
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
-    int menu_mod_ui = 1;  // (longshot) Menu drawn by mods (Debug tab, gpu/vk/menu/mod_ui_menu.cpp): 1 (the default) its body the
-                          // Settings system mod's tree (the mods' UI, the Mods tab in it), 0 the menu's own drawing (kept one step as
-                          // a way back, until the old drawing goes)
     int present_queue = 0;   // (longshot) Present queue (Debug tab): 0 Off, 1 On, the presents on a compute family's queue of
                              // their own (gpu/vk/vk_main.cpp create_device; RX_VK_PRESENT_QUEUE over it). Read once, at the start
     int descriptor_reuse = 1;  // (on by default since options_version 4) a draw keeps its descriptors through other slots' registrations (gpu/vk/vk_draw.cpp; RX_VK_DESC_REUSE)
@@ -132,7 +129,6 @@ struct Options {
                           // 0: none, and Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
-    int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
     int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): language.txt's, not kept in the options file
@@ -151,13 +147,11 @@ void menu_game_set(const char* key, int value);
 // (a row of the game's settings by its value's pointer, as the menu's table holds it: its value now and its default, the game
 // side's; false: no such row, or no game side. A bug report's "Changes from the defaults")
 bool menu_game_row_values(const int* value, int* now, int* fallback);
-int menu_game_action(int code);   // (a Debug tab action, game_cheat_action: 1 taken, 0 refused or nothing)
 // (the options file's game lines: each line read handed over; the game's keys and their text written back from it)
 void menu_game_options_load(const char* key, const char* value);
 bool menu_game_options_has(const char* key);
 const char* menu_game_options_key(int i);   // (index 0 takes a new list; nullptr past the last)
 std::string menu_game_options_value(const char* key);
-const int* menu_damage_taken_row();   // (gpu/vk/menu/debug_tools.cpp's Damage taken row's value: the Debug tools' panel finds it so)
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 
 void menu_init();             // (the options from the file, once)

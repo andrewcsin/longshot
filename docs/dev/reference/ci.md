@@ -108,16 +108,40 @@ Cargo.lock's `.crate` files (`rust/crates`), tools.lock's archives (`tools-cache
 (`llvm/.cache`). It is restored and saved only by a run of `main` or a `v*` tag, on the server's release runner. A key
 change restores the newest entry for the platform.
 
-Why it keeps the guarantee that what a release ships comes from nothing a cache holds:
+They keep one more, `release-rust-target-<platform>-dist-<target>-<renhdrum.py>-<Cargo.lock>`: cargo's target folder
+of the shipped builder's one compile (`$RUNNER_TEMP/rust-work/target`), restored right before it and saved right after
+it, by the same runs only. Another Cargo.lock restores the newest entry for the same platform, profile, target and
+pinned Rust (`scripts/renhdrum.py` pins it); another Rust starts cold. Cargo compiles again whatever its fingerprints
+find changed, which is every crate of the checkout's own (a fresh checkout's files are all new) and any crate whose
+version or flags changed; the third-party crates' compiled code is reused. A cold compile of the builder takes about
+17 minutes on the release runner's 2 cores. Warm, only the workspace's crates and the link are left; until the job
+logs show it, expect roughly half that.
+
+**This is a weaker guarantee than the downloads', and it was chosen for the time.** What the target folder holds is
+not checked again: an entry someone else wrote would be linked into the program the release signs. What protects it:
+
+- Only a run of `main` or a `v*` tag restores or saves it (each step's `if:`), on the server's release runner, whose
+  cache server only that runner's jobs reach (forgejo-runner's cache is per runner and per repository).
+- The jobs that run on the `release` runner are `release.yml`'s builds (pushes to `main`, `v*` tags) and `tools.yml`'s
+  build of `main`; another branch's `tools.yml` runs on `ubuntu-24.04`. A pull request's own code never runs there,
+  and forgejo-runner keeps a pull request's cache writes to that pull request; no pull request's job uses a
+  `release-` key.
+- Left open: someone who can push a branch to this repository could write a workflow that runs on `release` and saves
+  a key of this name, since the label only routes a job and the `if:` is in the workflow they would replace. Pushing
+  branches is the same trust as pushing to `main` here. A poisoned entry would reach a signed build; a release cut
+  from a cold cache (delete the `release-rust-target-` entries) does not depend on it.
+
+Why the downloads keep the guarantee that what a release ships comes from nothing a cache holds:
 
 - **Every file is checked by its SHA-256 each time it is used**, against the pins in the release's own checkout:
   `scripts/renhdrum.py`'s `fetch()` and `vendor_crates()` hash each archive and crate before unpacking it, and download
   it again when it differs. `scripts/longshot_builder.py llvm-mingw` does the same for its archive, and
   `longshot-builder dev tools install` checks each tool by its size and SHA-256. A wrong file costs a download, never a
   different build.
-- **Nothing unpacked or built is kept.** The Rust toolchain is unpacked again from the checked archives every run
-  (renhdrum.py trusts an unpacked toolchain without checking, so it is never cached). Every program, object and file
-  that publish signs is compiled in that run, from that checkout.
+- **Nothing unpacked is kept.** The Rust toolchain is unpacked again from the checked archives every run
+  (renhdrum.py trusts an unpacked toolchain without checking, so it is never cached). Every object and file that
+  publish signs is made in that run, from that checkout, but the builder's compiled Rust (above) and the third-party
+  objects a published, signed release already had ([releases](releases.md#the-release-workflow)).
 - **Who can write a `release-` key:** forgejo-runner's cache is per runner and per repository, and keeps a pull
   request's writes to that pull request. A run of another branch on the release runner could still save a key of this
   name, since the label only routes a job. That is why nothing rests on who wrote the cache: the hash checks above.
@@ -190,8 +214,8 @@ What the `deploy` jobs run is kept to what they need, since every step of such a
   nothing: tools.lock is checked by the build jobs, with the builder they build anyway.
 - A secret, sealed or the job's token, is given in the `env:` of the steps that use it, never the job's.
 - The jobs that make a release's files (`build-linux.yml`, `build-windows.yml`) restore only [the release's
-  cache](#the-releases-cache), of downloads each checked by its SHA-256 when used: a cache's key is anyone's to save
-  first. Their build checks compile into an object store of the run's own, after `dist/` is uploaded.
+  cache](#the-releases-cache): downloads each checked by its SHA-256 when used, and, for trusted runs only, the
+  builder's compiled Rust, which is not checked again (the trade-off is written there). Their build checks compile into an object store of the run's own, after `dist/` is uploaded.
 
 Lend runners only to people you'd trust that far.
 

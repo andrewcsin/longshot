@@ -3,8 +3,8 @@
 # player's PC builds the game with: the sources, the release's third-party objects, RenHDrum's DLL and the build tools
 # (tools.lock's windows-x64 bundle), unpacked into its cache at the first use (build-driver's sources.rs). No game data is
 # involved. Called by release.yml with the version's name, it also makes the deltas from the channel's last releases, the
-# release's manifest and RecompLauncher's zip for this platform, all uploaded before any build check runs. No job here
-# restores a cache. The Windows Vulkan back end is compiled too: players build it on their PC,
+# release's manifest and RecompLauncher's zip for this platform, all uploaded before any build check runs. It restores
+# only the release's own caches (docs/dev/reference/ci.md, The release's cache). The Windows Vulkan back end is compiled too: players build it on their PC,
 # this only checks that it still builds; a tag whose commit CI released already (release.yml's `checked`) skips that
 # check, which ships nothing.
 # Every job runs on a Linux runner (label release): there is no Windows one (docs/dev/reference/ci.md). Everything is
@@ -175,6 +175,27 @@ jobs:
           python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
 
+      # (the compiled Rust of the shipped builder's compile: cargo's target folder, kept for trusted runs only (a run of
+      # main or a v* tag, on the server's release runner), by platform, profile, target and the pinned Rust
+      # (scripts/renhdrum.py), then Cargo.lock; another Cargo.lock restores the newest entry of the same toolchain.
+      # Unlike the downloads above, what it holds is not checked again: docs/dev/reference/ci.md, The release's cache)
+      - id: rust-target
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-work/target
+          key: release-rust-target-windows-dist-x86_64-pc-windows-gnullvm-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-rust-target-windows-dist-x86_64-pc-windows-gnullvm-${{ hashFiles('scripts/renhdrum.py') }}-
+      # (the program this release ships, the dist profile, compiled once, before it carries anything)
+      - name: longshot-builder-<version>-windows-x64.exe, before its pack
+        run: >-
+          python -I scripts/longshot_builder.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW"
+          --cache "$RUNNER_TEMP/rust" --out "$RUNNER_TEMP/longshot-builder.exe"
+      - if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.rust-target.outputs.cache-hit != 'true'
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rust-work/target
+          key: release-rust-target-windows-dist-x86_64-pc-windows-gnullvm-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('Cargo.lock') }}
       # (what the program carries, each part a zstd member of its own (`longshot-builder dev release sources`), then the
       # program, the dist profile, compiled once, the pack appended to it and read back (`dev release attach`); checked:
       # x86-64, Windows' own DLLs only)
@@ -187,8 +208,6 @@ jobs:
             --add "longshot-rs/prebuilt/windows-x64/sources.key=$RUNNER_TEMP/longshot-rs/windows-x64/sources.key" \
             --add "third_party/renhdrum/renhdrum.dll=$RUNNER_TEMP/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
           mkdir -p dist
-          python -I scripts/longshot_builder.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW" \
-            --cache "$RUNNER_TEMP/rust" --out "$RUNNER_TEMP/longshot-builder.exe"
           "$RUNNER_TEMP/host/longshot-builder" dev release attach "$RUNNER_TEMP/longshot-builder.exe" \
             "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-windows-x64.exe"
           python -I scripts/longshot_builder.py check "dist/longshot-builder-$TAG-windows-x64.exe"

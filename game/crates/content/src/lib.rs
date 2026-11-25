@@ -36,6 +36,7 @@ pub mod archive;
 pub mod assets;
 mod bin;
 pub mod byml;
+pub mod evfl;
 pub mod json;
 pub mod layers;
 pub mod merge;

@@ -220,7 +220,43 @@ function flagOp(o, flagHash) {
     no("\"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
 }
 
-const KINDS = ["ops", "rows", "placements", "texts", "flags"];
+// (a flow op: game/crates/content/src/patch/parse.rs read_flow_op; what the flow has is checked as it is applied)
+const ID = /^[A-Za-z][A-Za-z0-9]{0,23}$/;
+const flowName = (o, k) => nameOk(o[k]);
+function flowOp(o) {
+  keysOnly(o, ["op", "id", "actor", "action", "params", "next", "before", "flag", "then"],
+    "op, id, actor, action, params, next, before, flag, then");
+  if (o.op !== "action" && o.op !== "branch")
+    no("a flow op is \"action\" (a new action event) or \"branch\" (a flag checked before an event)");
+  const action = o.op === "action";
+  if (typeof o.id !== "string" || !ID.test(o.id))
+    no("a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24");
+  const [others, kind] = action ? [["before", "flag", "then"], "n action"] : [["actor", "action", "params", "next"], " branch"];
+  const other = others.find((k) => o[k] !== undefined);
+  if (other)
+    no(`a${kind} op has no "${other}"`);
+  if (!action) {
+    if (!flowName(o, "before") || !flowName(o, "then") || !flowName(o, "flag"))
+      no("a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)");
+    return;
+  }
+  if (!flowName(o, "actor") || !flowName(o, "action"))
+    no("an action op names its \"actor\" and its \"action\", as the flow names them (text)");
+  if (o.next !== undefined && !flowName(o, "next"))
+    no("an action op's \"next\" is an event's name or an id (text)");
+  if (o.params !== undefined) {
+    if (!isObject(o.params) || Object.keys(o.params).length > 32)
+      no("an action op's \"params\" is an object of at most 32 values");
+    for (const [k, v] of Object.entries(o.params)) {
+      const fits = typeof v === "boolean" || typeof v === "string"
+        || (typeof v === "number" && (!Number.isInteger(v) || (v >= -2147483648 && v <= 2147483647)));
+      if (!nameOk(k) || !fits)
+        no(`an action op's params are named, each a bool, a number (a whole one fits 32 bits) or text: "${k.slice(0, 60)}" is not`);
+    }
+  }
+}
+
+const KINDS = ["ops", "rows", "placements", "texts", "flags", "flow"];
 
 /** Why a typed patch (a patches/ file's JSON, as a value) is refused, in the host's words ("op 2: ..."), or null. */
 export function patchProblem(p, flagHash) {
@@ -230,10 +266,10 @@ export function patchProblem(p, flagHash) {
       no("the file is not one JSON object");
     for (const k of Object.keys(p))
       if (!allowed(k, ["target", ...KINDS, "column", "file", "create"]))
-        no(`the key "${k.slice(0, 60)}" is not target, ops, rows, placements, texts, flags, column, file or create`);
+        no(`the key "${k.slice(0, 60)}" is not target, ops, rows, placements, texts, flags, flow, column, file or create`);
     const kinds = KINDS.filter((k) => p[k] !== undefined);
     if (kinds.length > 1)
-      no("one kind of ops a file: ops, rows, placements, texts or flags");
+      no("one kind of ops a file: ops, rows, placements, texts, flags or flow");
     const kind = kinds[0] ?? "ops";
     if (p.column !== undefined && (kind !== "rows" || !nameOk(p.column)))
       no("\"column\" is the key column of \"rows\" (text)");
@@ -256,6 +292,7 @@ export function patchProblem(p, flagHash) {
       else if (kind === "placements") placeOp(o);
       else if (kind === "texts") textOp(o);
       else if (kind === "flags") flagOp(o, flagHash);
+      else if (kind === "flow") flowOp(o);
       else keyOp(o);
     }
     return null;

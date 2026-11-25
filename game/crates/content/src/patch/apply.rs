@@ -36,6 +36,7 @@ fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         PatchKind::Rows => apply_row(doc, p, op),
         PatchKind::Placements => apply_place(doc, op),
         PatchKind::Texts => Err("a text's op applies to a text archive, not to BYML"),
+        PatchKind::Flow => Err("a flow's op applies to an event flow, not to BYML"),
         PatchKind::Flags => apply_flag(doc, op),
         PatchKind::Keys => {
             let root = doc.root.as_mut().ok_or("the document is empty")?;

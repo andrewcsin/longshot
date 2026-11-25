@@ -417,7 +417,7 @@ export interface FakeContent {
 }
 
 /** A file the content stage makes: a pack's component (ops), a table's new rows, a text archive's texts, a map's
- *  placements, the new flags, or one of the mod's own files (from). Fields by the file's kind (its path says it). */
+ *  placements, the new flags, an event flow's new events, or one of the mod's own files (from). Fields by the file's kind (its path says it). */
 export interface ContentPatch {
   readonly description?: string;
   readonly target?: string;
@@ -433,6 +433,8 @@ export interface ContentPatch {
     readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
     readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
   readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string }[];
+  /** An event flow's new events, as content.patch took them. */
+  readonly flow?: readonly { readonly op: "action" | "branch"; readonly id: string; readonly [key: string]: unknown }[];
   readonly from?: string;
 }
 

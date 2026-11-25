@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 
 use crate::byml::Document;
 use crate::layers::{self, Builder};
-use crate::patch::{Patch, PatchKind, PatchUse};
+use crate::patch::{OpFailure, Patch, PatchKind, PatchUse};
 use crate::sarc::{self, Put, PutStatus};
 use crate::text::{self, Tags};
 
@@ -856,7 +856,28 @@ impl Step<'_, '_, '_> {
             })
             .collect();
         let texts = reads.iter().any(|r| r.patch.kind == PatchKind::Texts);
-        let (made, failures) = if texts {
+        let flows = reads.iter().any(|r| r.patch.kind == PatchKind::Flow);
+        let (made, failures) = if flows {
+            // (an event flow: its flow patches, each mod's new events named after it; a patch of another kind of the
+            // group does not apply to it)
+            let names = self.names;
+            let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
+            let flow_uses: Vec<PatchUse<'_>> =
+                uses.iter().filter(|u| u.patch.kind == PatchKind::Flow).copied().collect();
+            let index: Vec<usize> =
+                uses.iter().enumerate().filter(|(_, u)| u.patch.kind == PatchKind::Flow).map(|(i, _)| i).collect();
+            let out = crate::evfl::apply(base, &flow_uses, &mod_id);
+            let mut failures: Vec<OpFailure> =
+                out.failures.into_iter().map(|f| OpFailure { patch: index[f.patch], ..f }).collect();
+            for (i, u) in uses.iter().enumerate().filter(|(_, u)| u.patch.kind != PatchKind::Flow) {
+                let why = format!(
+                    "{target} is an event flow: only flow patches apply to it ({} patches do not)",
+                    u.patch.kind.key()
+                );
+                failures.push(OpFailure { patch: i, op: 0, why });
+            }
+            (out.flow, failures)
+        } else if texts {
             let out = text::apply(base, &uses, Tags::game());
             (out.archive, out.failures)
         } else {
@@ -1958,6 +1979,37 @@ mod tests {
             |label: &[u8]| crate::text::tags::tagged_text(&file.get(label).unwrap().text, file.encoding, Tags::game());
         assert_eq!(text(b"Boots_Name"), "Bottes de fer");
         assert_eq!(text(b"Boots_Caption"), "Heavy.", "the labels it does not name are the game's");
+    }
+
+    #[test]
+    fn two_mods_flow_patches_add_their_events_to_the_served_event_flow_in_order() {
+        let target = "Event/EventFlow/MadeUp.bfevfl.zs";
+        let mut rom = MemRom::default();
+        rom.game.insert(target.into(), crate::evfl::tests::made_up_flow());
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/tune.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+                {"op": "branch", "id": "TuneIfSung", "before": "Start", "flag": ":Sung", "then": "Tune"}]}"#,
+        );
+        patch(
+            &rom,
+            &mut parts,
+            2,
+            "patches/check.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "branch", "id": "Check", "before": "Start", "flag": "Other.Flag", "then": "End0"}]}"#,
+        );
+        let served = run(&rom, &parts, &[], &[target]);
+        let flow = served[0].as_ref().expect("the flow is made");
+        let has = |s: &str| flow.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(has("mod1.Tune") && has("mod1.TuneIfSung"), "the first mod's events, named after it");
+        assert!(has("mod2.Check"), "the second mod's, on what the first made");
+        assert!(has(&format!("{}.Sung", crate::plan::word("mod1"))), "\":Sung\": the patching mod's own flag");
     }
 
     /// The game's pack `Pack/Actor/A.pack.zs` (members a, b, c) and two mods' whole copies of it, each changing a

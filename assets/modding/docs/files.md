@@ -218,6 +218,44 @@ not yet seen in a game run ([content.md](content.md#saved-flags)). A content mod
 Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, one label, or adding
 one flag's name, to different values are named, the lower mod's used.
 
+### Event flows
+
+The game's cutscenes and the scripted moments around them (a song played, a chest opened, a door's question) are **event
+flows** (`Event/EventFlow/<name>.bfevfl.zs`): graphs of events, each an action of an actor, a switch on a query, a fork, a
+call into another flow. A `"flow"` patch adds events to one and routes around the game's, by the flow's own event names,
+so the mod ships no part of the game's file:
+
+```json
+{ "target": "Event/EventFlow/Dm_SY_Ocarina.bfevfl.zs",
+  "flow": [
+    { "op": "action", "id": "Tune", "actor": "GameSystemActor", "action": "EventTriggerPlayAutoFixedTune",
+      "params": { "IsLearningWarpMelodyDemo": false }, "next": "Event137" },
+    { "op": "branch", "id": "TuneIfSung", "before": "Event171", "flag": ":Sung", "then": "Tune" } ] }
+```
+
+- **`action`** adds an action event: an `actor` and its `action` the flow already has (the game's own actions, by their
+  names in it), its `params` (a bool, a whole number, another number or text each; none: no params), then `next` (an
+  event; none: its branch ends there).
+- **`branch`** checks a bool game flag before an event: whatever went to `before` goes to the check instead (the events
+  before it, a switch's cases, a fork's branches, an entry point that started there), which goes on to `before` while the
+  flag is clear and to `then` while it is set. (It is the game's own check, `EventQueryIsGameDataBool`, which answers 0
+  for a set flag and 1 for a clear one: in a flow you read, a check's case 0 is the flag set.) A fork's join is never
+  moved: the fork still waits on its own. Two checks before one event chain, the later one on the earlier one's clear
+  side. The flag may be the game's own, by its name,
+  or a mod's [content flag](content.md#flags) by its id, as the runtime takes your content: `":Sung"` is your mod's
+  own, `"owner/name:Sung"` another mod's. The mod's script sets it, and the flow reads it as it gets there.
+- An event is named by its name in the flow (`"Event171"`) or by an `id` an op before it in the same patch gave. Each op's
+  `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
+  a `.` and the id, so two mods' ids never meet.
+- An op that does not apply (an event, an actor or an action the flow does not have, an id used twice) is left out, the
+  rest applied, and the log says why. The patches of one flow are applied in the order of the mods in the list, each on
+  what the ones before it made. They are never a conflict: each mod's events are its own.
+
+To see a flow's events and their names, read your own copy of the file with any BFEVFL reader (the
+[evfl](https://github.com/leoetlino/evfl) library prints them). The patched flow is written by Longshot's own writer,
+keeping every byte of the game's file as it is and adding the new events after it
+(`game/crates/content/src/evfl.rs` has how).
+
 ## The merged-file cache
 
 Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, patched

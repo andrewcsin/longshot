@@ -189,3 +189,14 @@ rules.rupees	core
 rules.bottle	core
 rules.price	core
 rules.priceOther	core
+items.shortcutConfirm	core
+items.nativeSelected	core
+items.usableVisual	core
+items.usableCount	core
+items.usableStock	core
+items.usableSelected	core
+items.customFocusCurrent	core
+items.customFocusMatch	core
+items.customHudTick	core
+items.customHudCurrent	core
+items.customHudName	core

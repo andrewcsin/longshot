@@ -2198,6 +2198,126 @@ fn = "f_828a9d40"
 offset = 0x200
 args = ["x21:ptr:node", "x22:ptr:shop", "x23:u64:at", "w0:u32:price"]
 
+[[site]]
+name = "items.shortcutConfirm"
+engine = "game_equipment_confirm"
+doc = "Custom confirmation skips native equip and continues through the selected tile's normal animation"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:model"]
+signature_offset = 0x1b4
+signature = "52800023 52800024 2a1903e2 aa1503e1 94000000/fc000000 f9403668"
+guards = [{ offset = 0x24, signature = "aa0003f3" }]
+builds.e0f3ccfa = { fn = "f_833e98f0", offset = 0x1c4, to = 0x1c8 }
+
+[[site]]
+name = "items.nativeSelected"
+doc = "Native equipment selection resumes the game's item use"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:pouch", "w1:u32:age", "w2:i32:item", "w3:u32:reason", "w4:u32:flag"]
+signature_offset = 0x20
+signature = "d14007ff d12c43ff b001d376 2a0403f7"
+builds.e0f3ccfa = { fn = "f_81231c00" }
+
+[[site]]
+name = "items.usableVisual"
+doc = "Custom shortcut icons use generic item geometry while keeping their own actor name"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "x1:ptr:name", "w2:i32:kind"]
+signature_offset = 0x10
+signature = "a9035ff8 a90457f6 a9054ff4 910003fd f9404408 b9809009 aa0103f7 2a0603f5"
+builds.e0f3ccfa = { fn = "f_80a95ef0" }
+
+[[site]]
+name = "items.usableCount"
+doc = "A registered custom item's displayed ammo or charges, independent of native inventory"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:i32:count", "w2:i32:maximum", "w3:u32:atMaximum"]
+signature_offset = 0x20
+signature = "2a0103f4 aa0003f3 9103c000 2a0303f5 1a81c102 d00198e1 9128b421 97de13c9"
+builds.e0f3ccfa = { fn = "f_80a95df0" }
+
+[[site]]
+name = "items.usableStock"
+doc = "Whether a registered custom item's count is visible in its selector tile"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:visible"]
+signature = "f9401800 36000041 173c504a 173c5081"
+builds.e0f3ccfa = { fn = "f_833dcdd0" }
+
+[[site]]
+name = "items.usableSelected"
+doc = "The native selector's equipped border follows custom confirmation"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:state"]
+signature_offset = 0x10
+signature = "f9401c08 aa0003f3 aa0103f4 f9401100 973c573c 1e204001 1e220280 1e202020"
+builds.e0f3ccfa = { fn = "f_833dce60" }
+
+[[site]]
+name = "items.customFocusCurrent"
+doc = "A custom selection can search the reopened shortcut list even without a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:nativeItem"]
+signature_offset = 0xb0
+signature = "f9400348 39570101 94000000/fc000000 3100041f 54000001/ff00001f"
+builds.e0f3ccfa = { fn = "f_833e8c40", offset = 0xbc }
+
+[[site]]
+name = "items.customFocusMatch"
+engine = "game_equipment_focus_match"
+doc = "Reopening the shortcut matches the confirmed custom actor name instead of the stale native selection"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:candidate", "x9:ptr:selected"]
+signature_offset = 0x1f4
+signature = "aa1803e0 94000000/fc000000 f9400008 f94007e9 eb09011f 54000000/ff00001f"
+guards = [{ offset = 0x2b4, signature = "f9403660 52800024 2a1603e1 2a1f03e2" }]
+builds.e0f3ccfa = { fn = "f_833e8c40", offset = 0x204, to = 0x2b4 }
+
+[[site]]
+name = "items.customHudTick"
+doc = "Custom selection and displayed count changes invalidate the normal assigned-item HUD"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:hud"]
+signature_offset = 0x24
+signature = "f0024d78 aa0003f3 f9406b18 b9437a61 f9400300 94000000/fc000000"
+guards = [{ offset = 0x198, signature = "394e2268 7100051f 54000000/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_802ef010" }
+
+[[site]]
+name = "items.customHudCurrent"
+doc = "Keep the assigned-item display active when only a custom item is equipped"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "w0:i32:nativeItem"]
+signature_offset = 0xc0
+signature = "b9435661 94000000/fc000000 f0024d75 f940c2b5 3100041f 54000000/ff00001f"
+builds.e0f3ccfa = { fn = "f_802ef010", offset = 0xd0 }
+
+[[site]]
+name = "items.customHudName"
+doc = "The normal assigned-item HUD displays the confirmed custom actor, without dispatching a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "x29:ptr:frame", "w20:i32:iconKind", "w21:u32:hideCount"]
+signature_offset = 0xd4
+signature = "d10183a0 910183e1 94000000/fc000000 2a1f03f5 f85a03a8"
+guards = [{ offset = 0x98, signature = "f90033f8 f81a03a8 52800808 b81a83a8" }]
+builds.e0f3ccfa = { fn = "f_80a95770", offset = 0xe4 }
+
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").

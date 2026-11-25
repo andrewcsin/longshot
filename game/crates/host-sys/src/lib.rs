@@ -1399,6 +1399,15 @@ pub mod input {
         crate::fake::tap(presses);
     }
 
+    /// Reserve native item triggers until the custom selection ends and the player releases them.
+    pub fn pad_item_use(selected: bool) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host updates an atomic flag.
+        unsafe { crate::ffi::hos_pad_item_use(i32::from(selected)); }
+        #[cfg(feature = "fake")]
+        let _ = selected;
+    }
+
     /// Starts or stops recording what the player holds each time the game reads the controller (`hos_pad_watch`).
     /// Stopping forgets the last read.
     pub fn pad_watch(on: bool) {

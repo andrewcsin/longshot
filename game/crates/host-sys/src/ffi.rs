@@ -550,6 +550,8 @@ const _: () = assert!(core::mem::size_of::<HosPad>() == 24);
 // The mods' controller (host/pad_mods.c, host/pad_sdl.c): the main thread's (the acquire phase), unless a line says
 // otherwise.
 unsafe extern "C" {
+    /// Reserves (1) or releases (0) the native item triggers while a custom item is selected.
+    pub fn hos_pad_item_use(selected: c_int);
     /// Records (1) or stops recording (0) the player's read at each read of the game's, before any mod.
     pub fn hos_pad_watch(on: c_int);
     /// That read: 1 with `*out`, 0 none since watching began, -1 every copy torn (keep the last).

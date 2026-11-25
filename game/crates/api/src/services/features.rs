@@ -190,6 +190,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
+        "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
         "rules" | "rules.remove" => rules.damage || rules.spawn,
         "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
         "rules.actorLife" | "rules.actorLife.add" => rules.spawn,

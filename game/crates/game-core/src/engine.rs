@@ -50,6 +50,17 @@ pub fn install() {
 pub fn callbacks() -> Vec<EngineCallback> {
     let mut v = vec![
         // ---- the host's features on sites (this module) ----
+        rust("items.shortcutConfirm", crate::equipment::shortcut_confirm),
+        rust("items.nativeSelected", crate::equipment::native_selected),
+        rust("items.usableVisual", crate::equipment::usable_visual),
+        rust("items.usableCount", crate::equipment::usable_count),
+        rust("items.usableStock", crate::equipment::usable_stock),
+        rust("items.usableSelected", crate::equipment::usable_selected),
+        rust("items.customFocusCurrent", crate::equipment::custom_focus_current),
+        rust("items.customFocusMatch", crate::equipment::custom_focus_match),
+        rust("items.customHudTick", crate::equipment::custom_hud_tick),
+        rust("items.customHudCurrent", crate::equipment::custom_hud_current),
+        rust("items.customHudName", crate::equipment::custom_hud_name),
         rust("camera.update", on_camera_update),
         rust("text.boxDraw", on_text_box_draw),
         rust("text.boxLayout", on_text_box_layout),

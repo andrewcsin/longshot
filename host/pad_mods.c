@@ -58,8 +58,9 @@ static void words_in(uint64_t *w, const void *from, int n) {
 }
 
 /* (any thread: atomics only, in one order across threads) what active is made of, now */
+static unsigned item_use; /* custom item selected (1), or waiting for trigger release (2) */
 static int active_now(void) {
-    int on = __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
+    int on = __atomic_load_n(&item_use, __ATOMIC_SEQ_CST) || __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
     for (int i = 0; i < PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_SEQ_CST) != 0;
     return on;
 }
@@ -72,6 +73,11 @@ static void update_active(void) {
         if (again == on) return;
         on = again;
     }
+}
+
+void hos_pad_item_use(int selected) {
+    __atomic_store_n(&item_use, selected ? 1u : 2u, __ATOMIC_RELEASE);
+    update_active();
 }
 
 void hos_pad_watch(int on) {
@@ -138,7 +144,8 @@ int hos_pointer_motion(double *dx, double *dy) {
 }
 
 void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
-    if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&item_use, __ATOMIC_ACQUIRE)) return;
+    const uint64_t raw_buttons = *buttons;
     if (__atomic_load_n(&watching, __ATOMIC_RELAXED)) {
         /* (several threads may read at once: the one that gets the odd count writes, the others skip this record) */
         unsigned s = __atomic_load_n(&last_seq, __ATOMIC_RELAXED);
@@ -178,5 +185,13 @@ void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
         if (now < until) *buttons |= 1ull << i;
         else if (__atomic_compare_exchange_n(&press_until[i], &until, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
             update_active();   /* (the last press gone: the hook is one load again) */
+    }
+    unsigned use = __atomic_load_n(&item_use, __ATOMIC_ACQUIRE);
+    if (use) {
+        const uint64_t triggers = (1ull << 8) | (1ull << 9);
+        int released = !((raw_buttons | *buttons) & triggers);
+        *buttons &= ~triggers;
+        if (use == 2 && released && __atomic_compare_exchange_n(&item_use, &use, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            update_active();
     }
 }

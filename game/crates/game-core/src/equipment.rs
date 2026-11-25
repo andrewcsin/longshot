@@ -1,0 +1,278 @@
+//! Custom items confirmed in the native shortcut menu. Worker callbacks only touch
+//! bounded guest fields and this registry. Scripts run on the serial mod thread.
+use crate::mem;
+use game_sites::SiteCx;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+const CAP: usize = 64;
+const HUD_KIND: u64 = 0x378;
+const HUD_SLOT: u64 = 0x384;
+const HUD_DIRTY: u64 = 0x388;
+const WIDGET_NAME: u64 = 0x88;
+const MODEL_NAME: u64 = 0x2b0;
+const SITES: [&str; 11] = [
+    "items.shortcutConfirm",
+    "items.nativeSelected",
+    "items.usableVisual",
+    "items.usableCount",
+    "items.usableStock",
+    "items.usableSelected",
+    "items.customFocusCurrent",
+    "items.customFocusMatch",
+    "items.customHudTick",
+    "items.customHudCurrent",
+    "items.customHudName",
+];
+
+struct Item {
+    owner: String,
+    name: String,
+    count: i32,
+}
+#[derive(Default)]
+struct Registry {
+    items: Vec<Option<Item>>,
+    equipped: Option<usize>,
+    revision: u64,
+    hud: [(u64, u64); 8],
+}
+static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+fn registry() -> MutexGuard<'static, Registry> {
+    REGISTRY.lock().unwrap_or_else(|p| p.into_inner())
+}
+impl Registry {
+    fn find(&self, name: &[u8]) -> Option<usize> {
+        self.items.iter().position(|i| i.as_ref().is_some_and(|i| i.name.as_bytes() == name))
+    }
+    fn current(&self) -> Option<&Item> {
+        self.items.get(self.equipped?)?.as_ref()
+    }
+    fn select(&mut self, item: Option<usize>) {
+        if self.equipped != item {
+            self.equipped = item;
+            self.revision += 1;
+            host_sys::input::pad_item_use(item.is_some());
+        }
+    }
+}
+/// Every required site is present in this build.
+pub fn available() -> bool {
+    SITES.iter().all(|name| game_sites::placed(name))
+}
+/// Bind a resolved content item to its declaring mod.
+pub fn register(owner: &str, name: &str) -> bool {
+    if !available() {
+        return false;
+    }
+    let mut r = registry();
+    if let Some(i) = r.find(name.as_bytes()) {
+        return r.items[i].as_ref().is_some_and(|it| it.owner == owner);
+    }
+    let slot = r.items.iter().position(Option::is_none).unwrap_or(r.items.len());
+    if slot == CAP {
+        return false;
+    }
+    let item = Some(Item { owner: owner.into(), name: name.into(), count: -1 });
+    if slot == r.items.len() {
+        r.items.push(item);
+    } else {
+        r.items[slot] = item;
+    }
+    true
+}
+/// Whether the native confirmation callback selected this mod's item.
+pub fn selected(owner: &str, name: &str) -> bool {
+    registry().current().is_some_and(|i| i.owner == owner && i.name == name)
+}
+/// Change a tile's display count and refresh the equipped HUD if needed.
+pub fn set_count(owner: &str, name: &str, count: i32) -> bool {
+    let mut r = registry();
+    let Some(index) = r.find(name.as_bytes()) else {
+        return false;
+    };
+    let Some(it) = r.items[index].as_mut() else {
+        return false;
+    };
+    if it.owner != owner {
+        return false;
+    }
+    if it.count != count {
+        it.count = count;
+        if r.equipped == Some(index) {
+            r.revision += 1;
+        }
+    }
+    true
+}
+/// Release registrations and return input to the game when a mod stops.
+pub fn drop_owner(owner: &str) {
+    let mut r = registry();
+    if r.current().is_some_and(|i| i.owner == owner) {
+        r.select(None);
+    }
+    for slot in &mut r.items {
+        if slot.as_ref().is_some_and(|it| it.owner == owner) {
+            *slot = None;
+        }
+    }
+}
+fn name_at(address: u64, buf: &mut [u8; CAP]) -> Option<&[u8]> {
+    for i in 0..CAP {
+        buf[i] = mem::read(address, i as u64)?;
+        if buf[i] == 0 {
+            return (i != 0).then_some(&buf[..i]);
+        }
+    }
+    None
+}
+fn lookup(r: &Registry, base: u64, offset: u64) -> Option<usize> {
+    let p = mem::read(base, offset)?;
+    r.find(name_at(p, &mut [0; CAP])?)
+}
+fn primary(widget: u64) -> bool {
+    mem::read::<u32>(widget, HUD_KIND) == Some(0xbe69de49) && mem::read::<u32>(widget, HUD_SLOT) == Some(u32::MAX)
+}
+pub(crate) fn shortcut_confirm(site: &mut SiteCx<'_, '_>) -> i32 {
+    let mut r = registry();
+    let Some(i) = lookup(&r, site.guest().x(19), MODEL_NAME) else { return 0 };
+    r.select(Some(i));
+    1
+}
+pub(crate) fn native_selected(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    if c.x(0) != 0 && c.w(1) <= 1 && (-1..=0x36).contains(&(c.w(2) as i32)) {
+        registry().select(None);
+    }
+    0
+}
+pub(crate) fn usable_visual(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    if lookup(&registry(), c.x(1), 0).is_some() {
+        c.set_w(2, 0);
+    }
+    0
+}
+pub(crate) fn usable_count(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let r = registry();
+    if let Some(it) = lookup(&r, c.x(0), WIDGET_NAME).and_then(|i| r.items[i].as_ref()) {
+        c.set_w(1, it.count.max(0) as u32);
+        c.set_w(3, 0);
+    }
+    0
+}
+pub(crate) fn usable_stock(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let r = registry();
+    if let Some(it) = lookup(&r, c.x(0), WIDGET_NAME).and_then(|i| r.items[i].as_ref()) {
+        c.set_w(1, u32::from(it.count >= 0));
+    }
+    0
+}
+pub(crate) fn usable_selected(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let r = registry();
+    if let Some(p) = mem::read(c.x(0), WIDGET_NAME)
+        && let Some(n) = name_at(p, &mut [0; CAP])
+    {
+        let i = r.find(n);
+        if i.is_some() || r.equipped.is_some() {
+            c.set_w(1, u32::from(i.is_some() && r.equipped == i));
+        }
+    }
+    0
+}
+pub(crate) fn custom_focus_current(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    if c.w(0) == u32::MAX && registry().equipped.is_some() {
+        c.set_w(0, 0);
+    }
+    0
+}
+pub(crate) fn custom_focus_match(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let r = registry();
+    let Some(it) = r.current() else { return 0 };
+    let p = c.x(8);
+    let mut buf = [0; CAP];
+    let Some(n) = name_at(p, &mut buf) else { return 0 };
+    if it.name.as_bytes() == n {
+        return 1;
+    }
+    c.set_x(9, p + n.len() as u64);
+    0
+}
+pub(crate) fn custom_hud_tick(site: &mut SiteCx<'_, '_>) -> i32 {
+    let widget = site.guest().x(0);
+    if !primary(widget) {
+        return 0;
+    }
+    let mut r = registry();
+    let rev = r.revision;
+    let i = r.hud.iter().position(|&(w, _)| w == widget || w == 0).unwrap_or((widget as usize >> 4) % 8);
+    if r.hud[i] != (widget, rev) {
+        if rev != 0 && !mem::write(widget, HUD_DIRTY, 1u8) {
+            return 0;
+        }
+        r.hud[i] = (widget, rev);
+    }
+    0
+}
+pub(crate) fn custom_hud_current(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    if c.w(0) == u32::MAX && primary(c.x(19)) && registry().equipped.is_some() {
+        c.set_w(0, 0);
+    }
+    0
+}
+pub(crate) fn custom_hud_name(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let frame = c.x(29);
+    if !primary(c.x(19)) || frame < 0x60 {
+        return 0;
+    }
+    let buf = frame - 0x54;
+    if mem::read::<u64>(frame - 0x60, 0) != Some(buf) || mem::read::<u32>(frame - 0x58, 0) != Some(CAP as u32) {
+        return 0;
+    }
+    let r = registry();
+    if let Some(it) = r.current() {
+        let mut text = [0; CAP];
+        let len = it.name.len();
+        text[..len].copy_from_slice(it.name.as_bytes());
+        if mem::write_bytes(buf, 0, &text[..=len]) {
+            c.set_w(20, 0);
+            c.set_w(21, u32::from(it.count < 0));
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_count_and_mod_shutdown_follow_the_registered_owner() {
+        host_sys::fake::set_build("test", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
+        assert!(available());
+        assert!(register("test/one", "Item_TestBeacon"));
+        assert!(register("test/one", "Item_TestBeacon"));
+        assert!(!register("test/two", "Item_TestBeacon"));
+        assert!(!selected("test/one", "Item_TestBeacon"));
+        assert!(!set_count("test/two", "Item_TestBeacon", 5));
+        {
+            let mut r = registry();
+            let tile = r.find(b"Item_TestBeacon");
+            r.select(tile);
+        }
+        assert!(selected("test/one", "Item_TestBeacon"));
+        assert!(set_count("test/one", "Item_TestBeacon", 7));
+        assert_eq!(registry().current().unwrap().count, 7);
+        drop_owner("test/two");
+        assert!(selected("test/one", "Item_TestBeacon"));
+        drop_owner("test/one");
+        assert!(!selected("test/one", "Item_TestBeacon"));
+        assert!(!set_count("test/one", "Item_TestBeacon", 3));
+    }
+}

@@ -523,7 +523,40 @@ fn not_an_item(item: &str) -> ApiError {
     )
 }
 
+impl Services {
+    fn own_usable_name(&self, owner: &ModId, item: &str) -> ApiResult<String> {
+        let (prefix, _) = item.split_once(':').ok_or_else(|| not_an_item(item))?;
+        if !prefix.is_empty() && prefix != owner.as_str() {
+            return Err(not_an_item(item));
+        }
+        self.content_resolve(owner, item)
+            .filter(|n| n.starts_with("Item_") && game_core::items::name_ok(n) && n.len() < 64)
+            .ok_or_else(|| not_an_item(item))
+    }
+}
+
 impl ItemsApi for Services {
+    fn register_usable(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<()> {
+        let name = self.own_usable_name(cx.mod_id, item)?;
+        if game_core::equipment::register(cx.mod_id.as_str(), &name) {
+            Ok(())
+        } else {
+            Err(ApiError::limit("usable item sites unavailable or registration full"))
+        }
+    }
+
+    fn is_selected(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<bool> {
+        Ok(game_core::equipment::selected(cx.mod_id.as_str(), &self.own_usable_name(cx.mod_id, item)?))
+    }
+
+    fn set_usable_count(&self, cx: &mut CallCx<'_>, item: &str, count: i64) -> ApiResult<()> {
+        if !(-1..=99).contains(&count) {
+            return Err(ApiError::argument("count must be -1 through 99"));
+        }
+        let name = self.own_usable_name(cx.mod_id, item)?;
+        if game_core::equipment::set_count(cx.mod_id.as_str(), &name, count as i32) { Ok(()) } else { Err(not_an_item(item)) }
+    }
+
     fn grant(&self, cx: &mut CallCx<'_>, item: &str, options: &GrantOptions, promise: Promise) -> ApiResult<()> {
         let name = self.item_name(cx.mod_id, item);
         if !game_core::items::name_ok(&name) {

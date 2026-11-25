@@ -143,8 +143,9 @@ mod tests {
     #[test]
     fn a_child_talks_to_the_server_over_its_ends_and_the_builders_close_when_it_ends() {
         let (mut server, child) = open().unwrap();
-        // (the game: reads a line from its read end, answers on its write end; the descriptors from the variable)
-        let mut game = Command::new("sh");
+        // (the game: reads a line from its read end, answers on its write end; the descriptors from the variable.
+        // bash, not sh: they can be 10 and up, and dash, Debian's sh, redirects only one-digit descriptors)
+        let mut game = Command::new("bash");
         game.args([
             "-c",
             "r=${LONGSHOT_BUILDER_CHANNEL%,*}; w=${LONGSHOT_BUILDER_CHANNEL#*,}; \

@@ -58,7 +58,7 @@ impl SettingsHostService {
                 return;
             }
         } else {
-            drop(tx);   // (read at the next step, on this thread: take)
+            drop(tx); // (read at the next step, on this thread: take)
         }
         self.building = Some(rx);
     }
@@ -82,7 +82,7 @@ impl SettingsHostService {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.building = None;   // (the thread ended without an answer: the next decls starts another)
+                self.building = None; // (the thread ended without an answer: the next decls starts another)
                 false
             }
         }
@@ -264,6 +264,12 @@ impl SettingsHostApi for Services {
             return Json::from_value(answer);
         }
         sv.start();
+        if sv.take()   // (the fake renderer's: read here at once unless held)
+            && let Some((g, answer)) = &sv.ready
+            && *g == generation
+        {
+            return Json::from_value(answer);
+        }
         Json::from_value(&json!({ "generation": generation, "decls": [], "ready": false }))
     }
 

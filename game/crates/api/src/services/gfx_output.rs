@@ -292,7 +292,10 @@ mod tests {
             "hdr": true, "nitsFormat": "rgba32f" }))
         .unwrap();
         assert!(f.nits32 && f.passes[0].format == StepFormat::Rgba32f);
-        assert!(spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "nitsFormat": "rgba32f" })).is_err(), "nits need hdr");
+        assert!(
+            spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "nitsFormat": "rgba32f" })).is_err(),
+            "nits need hdr"
+        );
         let w = spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "when": "noWorld" })).unwrap();
         assert_eq!(w.when, OutputWhen::NoWorld);
         assert_eq!(s.passes[0].size, StepSize::Lines { lines: 240, max_scale: 0.5 });

@@ -3,7 +3,7 @@
 # id> entry). Read with the core's by the one reader (game/crates/site-table); each site's flag and slot is made from its
 # row (game-sites' build.rs). A build with no place for one of these sites leaves the whole mod out, and the game holds
 # it back with why.
-format = 3
+format = 1
 
 # Widescreen and ultrawide (mods/widescreen).
 [[site]]

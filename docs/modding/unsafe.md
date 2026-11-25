@@ -120,7 +120,7 @@ read by the same reader ([hooks.md](../dev/reference/hooks.md#the-format)): a ro
 build (its signature) and, for each build you know, where it is there (a `builds.<build>` entry):
 
 ```toml
-format = 3
+format = 1
 
 [[site]]
 name = "letterStep"

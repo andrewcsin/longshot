@@ -7,7 +7,7 @@
 # words of its own function here, read from the image on the player's PC, and `Longshot.exe mod sites port <mod folder>
 # --to <work>/sa/image --write` adds the entry for the player's build (it reads the image an earlier build wrote and
 # sends nothing anywhere). The fake game's tests take any words.
-format = 3
+format = 1
 
 [[site]]
 name = "letterStep"

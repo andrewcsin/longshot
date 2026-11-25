@@ -568,7 +568,7 @@ mod tests {
                 ("images/bad.png", "not a png"),
                 ("models/bad.glb", "glTF\u{2}\0\0\0\"meshes\": a header that says more than there is"),
                 ("anims/clip.gltf", "{\"asset\": {\"version\": \"2.0\"}, \"animations\": []}"),
-                ("sites.toml", "format = 3\n[[site]]\nname = \"x\"\n"),
+                ("sites.toml", "format = 1\n[[site]]\nname = \"x\"\n"),
             ],
         );
         let e = check_of(s.path());

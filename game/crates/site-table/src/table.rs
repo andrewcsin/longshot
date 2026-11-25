@@ -36,7 +36,7 @@ fn whole_file(place: &str, what: impl Into<String>) -> TableError {
 
 /// The format of every folder's tables, the core's and each mod's: its definitions (`sites.toml`) and each build's
 /// locations.
-pub const FORMAT: i64 = 3;
+pub const FORMAT: i64 = 1;
 /// The most places a fingerprint's most specific part may be found in.
 pub const MOST_PLACES: usize = 256;
 
@@ -1421,8 +1421,7 @@ fn check_builds(row: &Table) -> Result<(), String> {
         }
         let Some(t) = v.as_table() else {
             return Err(format!(
-                "builds.{k}: a table, {{ fn = \"f_<address>\", ... }} (a string here is the old format's: format = 3 \
-                 writes builds.{k} = {{ fn = \"...\" }})"
+                "builds.{k}: a build's entry is a table, builds.{k} = {{ fn = \"f_<address>\", ... }}"
             ));
         };
         let known: BTreeSet<&str> = BUILD_ENTRY_KEYS.iter().copied().collect();
@@ -1450,7 +1449,7 @@ pub fn check_row(t: &Table) -> Result<(), String> {
         unknown.sort_unstable();
         let hint = match unknown[..] {
             ["function"] | ["fn"] => "is where the site is in one build: builds.<build> = { fn = \"f_...\" }",
-            ["in"] => "is within now (the site whose function this one is in): in is no key",
+            ["in"] => "unknown (the site whose function this one is in: within)",
             _ => "unknown",
         };
         return Err(format!("{} {hint}", unknown.join(", ")));

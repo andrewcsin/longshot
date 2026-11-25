@@ -9,7 +9,7 @@ const MOV: u32 = 0xaa00_03f3; // mov x19, x0: the mods' signature
 const FMUL: u32 = 0x1e20_0800; // fmul s0, s0, s0: a plain instruction
 
 fn table_of(rows: &str) -> String {
-    format!("format = 3\n{rows}")
+    format!("format = 1\n{rows}")
 }
 
 fn own(name: &str, extra: &str) -> String {

@@ -117,7 +117,7 @@ fn site_tables(dir: &Path, at: &str) -> PathBuf {
     let t = dir.join(format!("tables-{at}"));
     std::fs::create_dir_all(t.join("sites")).unwrap();
     let def = format!(
-        "format = 3\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"{at}\"\nshape = \"event\"\n\
+        "format = 1\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"{at}\"\nshape = \"event\"\n\
          thread = \"serial\"\nsignature = \"91000400 94000003\"\nbuilds.{} = {{ fn = \"f_{F1:08x}\" }}\n",
         &BUILD[..8]
     );
@@ -368,7 +368,7 @@ fn a_site_table_with_no_sites_lifts_the_same_files() {
     let mut empty = options(&dir.join("empty"));
     let t = dir.join("tables");
     std::fs::create_dir_all(t.join("sites")).unwrap();
-    std::fs::write(t.join("sites").join("sites.toml"), "format = 3\n").unwrap();
+    std::fs::write(t.join("sites").join("sites.toml"), "format = 1\n").unwrap();
     std::fs::write(t.join("sites.def"), "").unwrap();
     empty.tables = Some(t);
     let out = run(&empty, &quiet()).unwrap();
@@ -480,7 +480,7 @@ fn a_mods_own_sites_are_placed_keyed_and_listed() {
     assert!(!o.gen_dir.join("mod_sites.txt").exists(), "no mods' sites: no list");
     let table = |sig: &str| {
         format!(
-            "format = 3\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
+            "format = 1\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
              thread = \"worker\"\nsignature = \"{sig}\"\nargs = [\"x0:ptr:obj\"]\n"
         )
     };

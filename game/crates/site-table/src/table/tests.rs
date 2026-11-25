@@ -45,7 +45,7 @@ fn an_empty_table_reads() {
 #[test]
 fn the_table_itself() {
     bad("format = 1\nbuild = ", &["not TOML"]);
-    bad(&head().replace("format = 3", "format = 2"), &["format = 3"]);
+    bad(&head().replace("format = 1", "format = 2"), &["format = 1 expected"]);
     bad(&head().replace(BUILD, "e0f3ccfa"), &["build"]);
     bad(&head().replace(BUILD, &format!("e{}", &BUILD[1..])), &["the folder's is"]);
     bad(&(head() + "sites = []\n"), &["unknown key", "sites"]);
@@ -268,7 +268,7 @@ fn each_rule_of_points_ins_and_fingerprints() {
     }
 }
 
-const DEFS: &str = r#"format = 3
+const DEFS: &str = r#"format = 1
 [[site]]
 name = "a.one"
 doc = "d"
@@ -334,12 +334,12 @@ fn each_rule_of_the_builds_table() {
     bad(&DEFS.replace("offset = 8 }", "offset = 8, shape = \"data\" }"), "beside builds, not in it");
     bad(
         &DEFS.replace("builds.01234567 = { fn = \"f_80001000\", offset = 8 }", "builds.01234567 = \"f_80001000\""),
-        "the old format's",
+        "a build's entry is a table",
     );
     bad(&(DEFS.to_string() + "function = \"f_80002000\"\n"), "builds.<build> = { fn");
-    bad(&DEFS.replace("within = ", "in = "), "is within now");
+    bad(&DEFS.replace("within = ", "in = "), "in unknown (the site whose function this one is in: within)");
     bad(&(DEFS.to_string() + "[[site]]\nname = \"a.one\"\n"), "defined twice");
-    bad(&DEFS.replace("format = 3", "format = 2"), "format = 3");
+    bad(&DEFS.replace("format = 1", "format = 2"), "format = 1");
     bad(&(DEFS.to_string() + "[[site]]\nsite = \"items.pouchAdd\"\n"), "a player mod's");
     assert_eq!(
         parse_rows(&(DEFS.to_string() + "[[site]]\nsite = \"items.pouchAdd\"\n"), "d.toml", true).unwrap().len(),

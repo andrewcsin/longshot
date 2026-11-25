@@ -19,7 +19,7 @@
 //! The mods' rules, on top of the format's, so that a mod's script is never called where it cannot be asked in order
 //! (docs/dev/reference/hooks.md, who may change the outcome):
 //!
-//! - the one format of every owner's sites (`format = 3`, read by site-table's [`crate::parse_rows`]): each row the
+//! - the one format of every owner's sites (`format = 1`, read by site-table's [`crate::parse_rows`]): each row the
 //!   site, with where it is in each build it lists (`builds.<id> = { fn = "f_...", ... }`);
 //! - no `value`, `kind` or `module`; no `point`, `within`, `fingerprint` or `require`; an entry holds only `fn`,
 //!   `offset`, `signature`, `signature_offset`, `guards` and `args`. In a build it lists, the site is where its entry
@@ -827,7 +827,7 @@ mod tests {
                 .unwrap_err()
                 .contains("a mod's entry")
         );
-        assert!(with("builds.aaaaaaaa = \"f_80001000\"\n").unwrap_err().contains("the old format's"));
+        assert!(with("builds.aaaaaaaa = \"f_80001000\"\n").unwrap_err().contains("a build's entry is a table"));
         assert!(with("builds.abc = { fn = \"f_80001000\" }\n").is_err(), "a build key is 8 digits or more");
         let alone = OWN.replace("signature = \"d503201f\"\n", "");
         assert!(row(&alone).unwrap_err().contains("found by its signature"), "neither a signature nor an entry");
@@ -843,15 +843,15 @@ mod tests {
 
     #[test]
     fn a_table_is_checked_whole() {
-        let t = format!("format = 3\n[[site]]\n{OWN}\n[[site]]\nsite = \"a.b\"\n");
+        let t = format!("format = 1\n[[site]]\n{OWN}\n[[site]]\nsite = \"a.b\"\n");
         assert_eq!(parse_mod_table(&t, "t").unwrap().len(), 2);
-        let twice = format!("format = 3\n[[site]]\n{OWN}\n[[site]]\n{OWN}");
+        let twice = format!("format = 1\n[[site]]\n{OWN}\n[[site]]\n{OWN}");
         assert!(parse_mod_table(&twice, "t").unwrap_err().to_string().contains("defined twice"));
-        let old = format!("format = 1\n[[site]]\n{OWN}");
-        assert!(parse_mod_table(&old, "t").unwrap_err().to_string().contains("format = 3"), "the old format");
-        assert!(parse_mod_table("format = 3\n", "t").is_err(), "no rows");
+        let other = format!("format = 2\n[[site]]\n{OWN}");
+        assert!(parse_mod_table(&other, "t").unwrap_err().to_string().contains("format = 1 expected"), "one format");
+        assert!(parse_mod_table("format = 1\n", "t").is_err(), "no rows");
         let many =
-            format!("format = 3\n{}", (0..33).map(|i| format!("[[site]]\nsite = \"a.s{i}\"\n")).collect::<String>());
+            format!("format = 1\n{}", (0..33).map(|i| format!("[[site]]\nsite = \"a.s{i}\"\n")).collect::<String>());
         assert!(parse_mod_table(&many, "t").unwrap_err().to_string().contains("at most 32"));
     }
 

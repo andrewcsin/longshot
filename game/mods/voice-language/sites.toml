@@ -7,7 +7,7 @@
 # options.voiceWritten is an outcome site (a replace site on a worker thread, HOS_SITE_OUTCOME): no handler may be set
 # there at run time. Its engine callback is this mod's (src/hooks.rs), installed by longshot-game at start beside the
 # core's (NATIVE_ENGINE), and it reads the mod's switch, on while the mod runs.
-format = 3
+format = 1
 
 # The Voice Language option kept after a restart (issue 430; mods/voice-language).
 [[site]]

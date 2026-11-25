@@ -9,7 +9,7 @@ pub const BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A table's first lines, for [`BUILD`].
 pub fn head() -> String {
-    format!("format = 3\nbuild = \"{BUILD}\"\n")
+    format!("format = 1\nbuild = \"{BUILD}\"\n")
 }
 
 /// A site of every key a code site needs.

@@ -798,7 +798,7 @@ fn rows(text: &str) -> String {
     for l in text.lines() {
         let key_of = l.split_once(" = ").map_or(l.trim(), |(k, _)| k);
         match key_of {
-            "format" => out.push("format = 3".to_string()),
+            "format" => out.push("format = 1".to_string()),
             "build" => {}
             "[[site]]" => {
                 close(&mut out, open, located);
@@ -844,7 +844,7 @@ fn a_site_only_a_built_in_mod_defines_is_read_and_placed() {
     let fx = Fx::new().func(F, &[NOP, NOP, 0xd100_43ff, 0x9100_43fd, 0xf940_0c08, RET]);
     let image = fx.image();
     let defs = rows(&table(&[&site(&[("signature_offset", Some("0x8"))])]));
-    let t = TempTables::new("mod-only", "format = 3\n", "HOS_SITE(test_step, \"test.step\")\n");
+    let t = TempTables::new("mod-only", "format = 1\n", "HOS_SITE(test_step, \"test.step\")\n");
     let own = t.0.join("mods").join("skip");
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("sites.toml"), &defs).unwrap();
@@ -880,7 +880,7 @@ fn a_built_in_mod_with_no_place_in_the_build_is_left_out_and_the_rest_goes_on() 
             ("builds.fedcba98", Some("{ fn = \"f_80001000\" }")),
         ])
     };
-    let two = format!("format = 3\n{}{}", elsewhere("m.a"), elsewhere("m.b").replace("signature = ", "#"));
+    let two = format!("format = 1\n{}{}", elsewhere("m.a"), elsewhere("m.b").replace("signature = ", "#"));
     std::fs::write(own.join("sites.toml"), &two).unwrap();
     let tables = Tables::new(&t.0);
     let loaded = load(&tables, BUILD, tables.host().unwrap().as_ref()).unwrap().unwrap();
@@ -891,7 +891,7 @@ fn a_built_in_mod_with_no_place_in_the_build_is_left_out_and_the_rest_goes_on() 
     assert_eq!(s.len(), 1, "the core's site placed, the mod's left out");
     assert!(p.log.iter().any(|l| l.contains("system/m: left out of this build, the mod held back")), "{:?}", p.log);
     // (with both found by their signature: placed where it finds them; one it does not find: the mod left out)
-    std::fs::write(own.join("sites.toml"), format!("format = 3\n{}", elsewhere("m.a"))).unwrap();
+    std::fs::write(own.join("sites.toml"), format!("format = 1\n{}", elsewhere("m.a"))).unwrap();
     let host = "HOS_SITE(test_step, \"test.step\")\nHOS_SITE(m_a, \"m.a\")\n";
     std::fs::write(t.0.join("sites.def"), host).unwrap();
     let loaded = load(&tables, BUILD, tables.host().unwrap().as_ref()).unwrap().unwrap();

@@ -115,7 +115,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, bytes).unwrap();
         };
-        let table = b"format = 3\n";
+        let table = b"format = 1\n";
         put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.unsafe"]}"#);
         put("mods/a/sites.toml", table);
         put("mods/b/mod.json", br#"{"id":"x/b","permissions":[]}"#);
@@ -136,7 +136,7 @@ mod tests {
         assert!(got[1].0 == "x/b" && !got[1].1 && got[1].2.contains("hooks.unsafe"), "{got:?}");
         assert!(got[2].0 == "x/c" && got[2].2.contains("changed since it was accepted"), "{got:?}");
         assert_eq!(found.len(), 3, "a mod without sites.toml is none");
-        assert_eq!(taken(&found), [ModTable { id: "x/a".into(), hash: hash.clone(), text: "format = 3\n".into() }]);
+        assert_eq!(taken(&found), [ModTable { id: "x/a".into(), hash: hash.clone(), text: "format = 1\n".into() }]);
         let lift = format!("# mod_sites.txt 2: lift\nx/a\t{hash}\tone\t0\tworker\tevent\tentry\t0\t-\t-\t-\t\n");
         let text = list(&found, Some(&lift)).unwrap();
         let lines: Vec<&str> = text.lines().collect();

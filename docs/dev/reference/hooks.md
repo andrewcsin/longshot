@@ -27,7 +27,7 @@ sites port` writes a mod's): the definitions, the host's callbacks and their con
 
 ## The format
 
-Every owner's sites are in one format (`format = 3`), read by one reader (`game/crates/site-table`): the core's in
+Every owner's sites are in one format (`format = 1`), read by one reader (`game/crates/site-table`): the core's in
 `game/sites/sites.toml`, each built-in mod's (`game/mods/<name>/`) in its own `game/mods/<name>/sites.toml`, and a
 player's unsafe mod's in its `sites.toml` beside its `mod.json` ([below](#a-mods-own-sites-the-unsafe-tier)). A row a
 site: its **definition**, what the site is and what its callback may expect, the same in every build; what finds it in
@@ -37,7 +37,7 @@ arguments, an anchor, ...).
 
 ```toml
 # game/mods/text/sites.toml
-format = 3
+format = 1
 
 [[site]]
 name = "text.letterStep"
@@ -110,7 +110,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `offset` | row or entry | bytes from the function's entry to the instruction of the site, a multiple of 4; the forms inside a function only | `offset` or `point` | both |
 | `builds.<id>` | row | where the site is in build `<id>` (its id's first 8 to 40 hex digits; no key the start of another): a table of the entry keys | | both |
 | `fn` | entry | the function's name in that build, `f_` and its address | required in an entry (but a vslot's) | both |
-| `within` | entry or row | another site's name: this site is in the function that site is found in ([anchors](#anchors); `in` before format 3) | | core |
+| `within` | entry or row | another site's name: this site is in the function that site is found in ([anchors](#anchors)) | | core |
 | `fingerprint` | entry or row | what the function does, to find it by ([fingerprints](#fingerprints)); beside a `signature`, a check that both find the same function | | core |
 | `point` | entry or row | the instruction of the site by what is there, in place of `offset` ([anchors](#anchors)) | | core |
 | `to` | entry or row | `jump` only: bytes from the function's entry to the instruction the jump goes to, in the same function | | core |

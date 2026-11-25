@@ -223,7 +223,7 @@ mod tests {
     const BUILD: &str = "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff";
 
     fn file(locations: &str) -> String {
-        format!("format = 3\n\n{locations}")
+        format!("format = 1\n\n{locations}")
     }
 
     /// `[[location]]` tables written as `function = ...` / `data = ...` lines, each made the build's entry.
@@ -274,7 +274,8 @@ mod tests {
         fails("[[location]]\nfunction = \"f_80001000\"\n", &["#1", "a name of dot-separated words"]);
         fails("[[location]]\nname = \"Bad\"\ndata = 1\n", &["location Bad", "dot-separated"]);
         fails("[[location]]\nname = \"a.b\"\n", &["location a.b", "builds"]);
-        let both = format!("[[location]]\nname = \"a.b\"\nbuilds.{} = {{ fn = \"f_80001000\", data = 1 }}\n", &BUILD[..8]);
+        let both =
+            format!("[[location]]\nname = \"a.b\"\nbuilds.{} = {{ fn = \"f_80001000\", data = 1 }}\n", &BUILD[..8]);
         let e = parse_named(&file(&both), "game/sites/sites.toml", BUILD).expect_err("both").to_string();
         assert!(e.contains("one of fn"), "{e}");
         fails("[[location]]\nname = \"a.b\"\nfunction = \"80001000\"\n", &["f_ and 8 hex digits"]);

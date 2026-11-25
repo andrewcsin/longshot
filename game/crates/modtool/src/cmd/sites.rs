@@ -412,7 +412,7 @@ mod tests {
         image(&s.path().join("old/sa/image"), OTHER, &[9, 9, A, B, E, 0, 0, 0]);
         let old_key = &OTHER[..8];
         let table = format!(
-            "format = 3\n\n{}{}{}",
+            "format = 1\n\n{}{}{}",
             // (one: its own signature finds it once)
             row(
                 "one",
@@ -469,7 +469,7 @@ mod tests {
             suggest: None,
         }];
         let text = format!(
-            "format = 3\n{}[site.builds.01234567aa]\nfn = \"f_80000400\"\n",
+            "format = 1\n{}[site.builds.01234567aa]\nfn = \"f_80000400\"\n",
             row("one", "signature = \"aaaa0001\"\n", "")
         );
         let out = add_entries(&text, &results, BUILD);

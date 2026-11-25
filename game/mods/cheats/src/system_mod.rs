@@ -61,17 +61,12 @@ const AUTOSAVE_ROW: &str = "autosave:";
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
 const INSERT_MENU_OPTION: i32 = 1;
 
-/// The test runs' switch that turns the Debug tools on whatever the row says (`HOS_OOT_CHEATS=1`).
-pub const CHEATS_SWITCH: &str = "HOS_OOT_CHEATS";
-/// The test runs' switch for heart protection while the row was not touched (`HOS_OOT_PROTECT_HEARTS=1`).
-pub const HEARTS_SWITCH: &str = "HOS_OOT_PROTECT_HEARTS";
-
 // ---- the rows on the game's Debug knobs ----
 
 /// What the rows say, read once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rows {
-    /// Debug tools (or the test runs' switch).
+    /// Debug tools.
     pub tools: bool,
     /// Heart protection's row.
     pub hearts: bool,
@@ -103,12 +98,12 @@ impl Knobs {
     /// The game as shipped: what the mod's stop leaves.
     pub const OFF: Knobs = Knobs { hearts: false, flight: false, camera: false, speed: 100, actions: false };
 
-    /// The knobs of `rows`. Heart protection, until the player touched its row this run, is the test runs' switch
-    /// (`env_hearts`), as the C's -1 ("the menu has none") read it; once touched, the row while the tools are on.
+    /// The knobs of `rows`: each the row's, while the tools are on (a test run sets the rows it needs with
+    /// `LONGSHOT_SET`, as `system/cheats:debug_tools=1,system/cheats:heart_protection=1`).
     #[must_use]
-    pub fn of(rows: Rows, hearts_touched: bool, env_hearts: bool) -> Self {
+    pub fn of(rows: Rows) -> Self {
         Knobs {
-            hearts: if hearts_touched { rows.tools && rows.hearts } else { env_hearts },
+            hearts: rows.tools && rows.hearts,
             flight: rows.tools && rows.flight,
             camera: rows.tools && rows.camera,
             speed: if rows.tools { settings::speed_percent(rows.speed) } else { 100 },
@@ -251,11 +246,7 @@ fn insert_menu_open() -> bool {
 pub struct CheatsMod {
     cheats: Option<(Cheats, Bases)>,
     /// Heart protection's row was set this run (by the player, a movie, the bridge).
-    hearts_touched: bool,
     /// The start's own reset of heart protection's row: its change is not the player's.
-    hearts_reset: bool,
-    env_tools: bool,
-    env_hearts: bool,
     /// The inventory item and its count the Amount row was last set to from the game (`None`: not since the start).
     amount_shown: Option<(i64, i32)>,
     /// The inventory section whose row was chosen last: Amount is its item's.
@@ -264,21 +255,13 @@ pub struct CheatsMod {
 
 impl CheatsMod {
     pub(crate) fn new() -> Self {
-        CheatsMod {
-            cheats: None,
-            hearts_touched: false,
-            hearts_reset: false,
-            env_tools: false,
-            env_hearts: false,
-            amount_shown: None,
-            inventory_section: 0,
-        }
+        CheatsMod { cheats: None, amount_shown: None, inventory_section: 0 }
     }
 
     fn rows(&self, cx: &mut ModCx<'_>) -> Rows {
         let s = cx.settings();
         Rows {
-            tools: self.env_tools || s.get_bool(DEBUG_TOOLS).unwrap_or(false),
+            tools: s.get_bool(DEBUG_TOOLS).unwrap_or(false),
             hearts: s.get_bool(HEART_PROTECTION).unwrap_or(false),
             flight: s.get_bool(NO_CLIP_FLIGHT).unwrap_or(false),
             camera: s.get_bool(FREE_CAMERA).unwrap_or(false),
@@ -290,7 +273,7 @@ impl CheatsMod {
     }
 
     fn apply(&self, cx: &mut ModCx<'_>) {
-        Knobs::of(self.rows(cx), self.hearts_touched, self.env_hearts).apply();
+        Knobs::of(self.rows(cx)).apply();
     }
 
     /// The cheat rows back to their defaults: they hold for the run.
@@ -298,12 +281,10 @@ impl CheatsMod {
         let Some(manifest) = cx.manifest() else { return };
         for d in manifest.settings.iter().filter(|d| settings::per_run(&d.key)) {
             let mut s = cx.settings();
-            if s.get(&d.key).is_ok_and(|v| v != d.default) {
-                if let Err(e) = s.set(&d.key, &d.default) {
-                    host_sys::log::warn(&format!("cheats: the row {} could not be put back: {e}", d.key));
-                } else if d.key == HEART_PROTECTION {
-                    self.hearts_reset = true;
-                }
+            if s.get(&d.key).is_ok_and(|v| v != d.default)
+                && let Err(e) = s.set(&d.key, &d.default)
+            {
+                host_sys::log::warn(&format!("cheats: the row {} could not be put back: {e}", d.key));
             }
         }
     }
@@ -441,9 +422,6 @@ impl CheatsMod {
 
 impl Mod for CheatsMod {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        self.env_tools = oot::sysmods::switch_on_or(CHEATS_SWITCH, false);
-        self.env_hearts = oot::sysmods::switch_on_or(HEARTS_SWITCH, false);
-        self.hearts_touched = false;
         self.reset_rows(cx);
         // (the knobs, the action and the list back to the game as shipped whenever the mod stops, a fault included)
         cx.journal().live(Live {
@@ -498,13 +476,6 @@ impl Mod for CheatsMod {
             }
             _ => {}
         }
-        if key == HEART_PROTECTION {
-            if self.hearts_reset {
-                self.hearts_reset = false;
-            } else {
-                self.hearts_touched = true;
-            }
-        }
         self.apply(cx);
     }
 }
@@ -517,32 +488,24 @@ mod tests {
 
     #[test]
     fn the_knobs_need_the_tools() {
-        let k = Knobs::of(ON, true, false);
+        let k = Knobs::of(ON);
         assert_eq!(k, Knobs { hearts: true, flight: true, camera: true, speed: 200, actions: true });
-        let off = Knobs::of(Rows { tools: false, ..ON }, true, false);
+        let off = Knobs::of(Rows { tools: false, ..ON });
         assert_eq!(off, Knobs::OFF, "the tools off put everything away");
     }
 
     /// (one test sets the game's knobs: they are the process's)
     #[test]
     fn the_knobs_reach_the_game_flight_and_the_tools_too() {
-        Knobs::of(ON, true, false).apply();
+        Knobs::of(ON).apply();
         assert!(oot::debug::flight(), "the flight row on, the tools on: Link flies");
         assert!(oot::debug::tools_on() && oot::debug::free_camera() && oot::debug::hearts_protected());
         assert_eq!(oot::debug::speed_percent(), 200);
-        Knobs::of(Rows { flight: false, ..ON }, true, false).apply();
+        Knobs::of(Rows { flight: false, ..ON }).apply();
         assert!(!oot::debug::flight(), "the row off (the shortcut's landing): he lands");
         Knobs::OFF.apply();
         assert!(!oot::debug::flight() && !oot::debug::tools_on() && !oot::debug::free_camera());
         assert_eq!(oot::debug::speed_percent(), 100);
-    }
-
-    #[test]
-    fn heart_protection_follows_the_switch_until_touched() {
-        let rows = Rows { tools: false, hearts: false, ..Rows::default() };
-        assert!(Knobs::of(rows, false, true).hearts, "the test runs' switch, the row never touched");
-        assert!(!Knobs::of(rows, true, true).hearts, "once touched, the row (with the tools)");
-        assert!(!Knobs::of(Rows { tools: true, ..rows }, false, false).hearts);
     }
 
     #[test]

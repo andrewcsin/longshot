@@ -49,7 +49,7 @@ static MENU_ACTION: AtomicI32 = AtomicI32::new(0);
 /// The live input file's `!cheat <action>` waiting (test runs: `hos_oot_live_action`), 0 none.
 static LIVE_ACTION: AtomicI32 = AtomicI32::new(0);
 
-/// The Debug tools are on: the Cheats mod's row (or HOS_OOT_CHEATS), the mod itself on. Off by default.
+/// The Debug tools are on: the Cheats mod's row (a run's LONGSHOT_SET too), the mod itself on. Off by default.
 static TOOLS_ON: AtomicBool = AtomicBool::new(false);
 
 /// Sets the flight (default off). While an event plays Link is let go whatever this says.
@@ -102,7 +102,7 @@ pub fn hearts_protected() -> bool {
     }
 }
 
-/// Sets whether the Debug tools are on (the Cheats mod, as its rows and HOS_OOT_CHEATS say; off when it stops).
+/// Sets whether the Debug tools are on (the Cheats mod, as its rows say; off when it stops).
 pub fn set_tools_on(on: bool) {
     TOOLS_ON.store(on, Ordering::Relaxed);
 }

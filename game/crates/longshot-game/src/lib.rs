@@ -15,6 +15,7 @@
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the live input's `!cheat` and an input movie's cheat action;
+//! - [`run_set`]: `LONGSHOT_SET`, any mod's setting set for one run;
 //! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
 //! - [`perf`]: the performance summary's map line and pose;
 //! - [`sysmods`]: Sprint and Walk's reads, the widescreen picture, its present tick and the HUD's toggle and screens;
@@ -50,6 +51,7 @@ pub mod reader;
 pub mod rebuild;
 pub mod registry;
 pub mod romfs;
+pub mod run_set;
 pub mod runtime;
 pub mod safe_start;
 pub mod switches;

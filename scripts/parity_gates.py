@@ -93,7 +93,6 @@ BASE_ENV = {
     "HOS_FPS_STEP": "0",              # (no frame-time step: it is off at the 60 cap anyway, and kept off for --env HOS_FPS_MAX)
     "HOS_OUTPUT_RES": "640x360",
     "HOS_RT_POOL_MB": "320",
-    "HOS_DISCORD": "0",
     "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }

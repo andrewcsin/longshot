@@ -147,7 +147,7 @@ def source(tour, a):
         "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp")) + \
         "".join(p.read_text(encoding="utf-8", errors="replace") for top in ("game/crates", "game/mods")
                 for p in sorted((ROOT / top).rglob("*.rs")))   # (the game side's switches)
-    for name in list(tour.BASE_ENV) + ["HOS_SKIP_OPENING", "HOS_CONTROL", "HOS_INPUT_LIVE", "HOS_WINDOW_SIZE", "HOS_WINDOW_NOACTIVATE",
+    for name in list(tour.BASE_ENV) + ["LONGSHOT_SET", "HOS_CONTROL", "HOS_INPUT_LIVE", "HOS_WINDOW_SIZE", "HOS_WINDOW_NOACTIVATE",
                                        "RX_VK_SHOTS"]:
         if '"%s"' % name not in env_src and name not in ("HOS_CONTROL",):
             fail("%s: no switch of that name in the game's source" % name)
@@ -372,13 +372,15 @@ def cli(tour, a):
     # the switches: fast and headless by default; a window, the Game Over's hearts, the opening, --env over them
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o"]))
     for k, v in (("HOS_HEADLESS", "1"), ("HOS_FPS_MAX", "1000"), ("HOS_FPS_STEP", "0"), ("HOS_NO_PACING", "1"),
-                 ("HOS_OUTPUT_RES", "640x360"), ("RX_VK_FRAMEGEN", "0"), ("HOS_SKIP_OPENING", "0"), ("HOS_OOT_PROTECT_HEARTS", "1")):
+                 ("HOS_OUTPUT_RES", "640x360"), ("RX_VK_FRAMEGEN", "0"),
+                 ("LONGSHOT_SET", "system/cheats:debug_tools=1,system/cheats:heart_protection=1,system/skip-title:skip_opening=0")):
         if env.get(k) != v:
             fail("the run's %s is %s, not %s" % (k, env.get(k), v))
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--window", "960x540", "--part", "gameover",
                                      "--skip-opening", "--env", "HOS_AUDIO=-", "--env", "RX_VK_FORCE_MESH_FALLBACK=1"]))
-    if "HOS_HEADLESS" in env or env.get("HOS_WINDOW_SIZE") != "960x540" or env["HOS_OOT_PROTECT_HEARTS"] != "0" or \
-            env["HOS_SKIP_OPENING"] != "1" or "HOS_AUDIO" in env or env.get("RX_VK_FORCE_MESH_FALLBACK") != "1":
+    if "HOS_HEADLESS" in env or env.get("HOS_WINDOW_SIZE") != "960x540" or \
+            "system/cheats:heart_protection=0" not in env["LONGSHOT_SET"] or \
+            "system/skip-title:skip_opening=1" not in env["LONGSHOT_SET"] or "HOS_AUDIO" in env or env.get("RX_VK_FORCE_MESH_FALLBACK") != "1":
         fail("the run's switches: %s" % env)
     for part in route.PARTS:   # (the speed settings in every part's game, the opening's too)
         env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--part", part] + (["--skip-opening"] if part != "opening"

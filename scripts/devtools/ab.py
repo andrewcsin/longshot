@@ -62,7 +62,7 @@ SCENES = {
 DEFAULT_SCENE = "hyrule-field"
 # (what every run sets alike: the cap off, the frame trace the numbers come from, sound at volume 0, no Discord thread,
 # the window behind the one in front)
-COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_DISCORD": "0",
+COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_SYSTEM_MODS_OFF": "discord",
               "HOS_WINDOW_NOACTIVATE": "1"}
 # (the pinned options file's rows set for every run: the title skipped (the Skip title system mod, game/mods/skip-title: A as the game waits on the title,
 # its file list and its check, the sites menu.buttonWait; by the clock on a build without them), V-Sync Off, frame
@@ -656,7 +656,7 @@ def run_one(plan, side, k, pinned):
     env.update(HOS_ENV_FILE=no_env)
     if scene["hour"] is not None:   # (the Debug tab's clock: a live input line, with the Debug tab's tools on)
         open(live, "w").close()
-        env.update(HOS_INPUT_LIVE=live, HOS_OOT_CHEATS="1")
+        env.update(HOS_INPUT_LIVE=live, LONGSHOT_SET="system/cheats:debug_tools=1")
     desc = "%s: %s · %s" % (side, s["label"], scene["name"])
     noise_file = os.path.join(d, "noise.jsonl")   # (the queue's samples of how busy the PC was: judged on the measured stretch)
     wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "ab-%s%d" % (side, k),

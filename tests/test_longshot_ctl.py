@@ -145,7 +145,7 @@ def serve(f):
         if cmd == "status":
             r.update(protocol=1, fps=59.9, state="play", draws=2400.0, window={"width": 1280, "height": 720}, version="fake",
                      map="KokiriForest_Child", game=game_state[0], uptime=round(time.monotonic() - started, 3),
-                     hos_discord=os.environ.get("HOS_DISCORD"))   # (test-only: the switch the session started it with)
+                     mods_off=os.environ.get("HOS_SYSTEM_MODS_OFF"))   # (test-only: the switch the session started it with)
             if os.environ.get("FAKE_SESSION"):
                 age = time.monotonic() - started
                 present = age >= float(os.environ.get("FAKE_PRESENT_AFTER", "0"))
@@ -408,12 +408,12 @@ class Sessions(unittest.TestCase):
         return [r for r in map(json.loads, (self.root / "requests.jsonl").read_text().splitlines()) if r["cmd"] == command]
 
     def test_a_test_run_starts_with_discord_off_unless_asked(self):
-        # (no tool's run sets a live status on the PC's Discord: the Discord status system mod's offSwitch)
+        # (no tool's run sets a live status on the PC's Discord: the Discord status system mod left out)
         session = self.start()
-        self.assertEqual(session.info()["environment"]["HOS_DISCORD"], "0")
-        self.assertEqual(session.request("status")["hos_discord"], "0", "the game itself was started with it")
-        asked = self.start(env={"HOS_DISCORD": "1"})
-        self.assertEqual(asked.request("status")["hos_discord"], "1", "the caller's own choice stands")
+        self.assertEqual(session.info()["environment"]["HOS_SYSTEM_MODS_OFF"], "discord")
+        self.assertEqual(session.request("status")["mods_off"], "discord", "the game itself was started with it")
+        asked = self.start(env={"HOS_SYSTEM_MODS_OFF": ""})
+        self.assertEqual(asked.request("status")["mods_off"], "", "the caller's own choice stands")
         import importlib.util as iu
         spec = iu.spec_from_file_location("drive_for_test", ROOT / "scripts" / "tours" / "drive.py")
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -423,9 +423,9 @@ class Sessions(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "scripts"))
         # (tours/drive.py's own start: the shell's HOS_ switches dropped, then the test run's)
-        full = self.m.test_run_env(drive.run_environ({"HOS_DISCORD": "1", "PATH": "/bin"}, {}))
-        self.assertEqual(full["HOS_DISCORD"], "0", "a shell's switch is not a run's choice")
-        self.assertEqual(self.m.test_run_env(drive.run_environ({}, {"HOS_DISCORD": "1"}))["HOS_DISCORD"], "1")
+        full = self.m.test_run_env(drive.run_environ({"HOS_SYSTEM_MODS_OFF": "", "PATH": "/bin"}, {}))
+        self.assertEqual(full["HOS_SYSTEM_MODS_OFF"], "discord", "a shell's switch is not a run's choice")
+        self.assertEqual(self.m.test_run_env(drive.run_environ({}, {"HOS_SYSTEM_MODS_OFF": ""}))["HOS_SYSTEM_MODS_OFF"], "")
 
     def test_profile_manifest_and_second_client(self):
         os.environ["CTL_INHERITED_SECRET"] = "not recorded"

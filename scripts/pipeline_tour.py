@@ -30,7 +30,7 @@ not do, the Debug tab's inventory, goes through the live input file (HOS_INPUT_L
 (HOS_NO_SDL) and nothing reaches the desktop. As fast as the game goes: no window (HOS_HEADLESS), the smallest output (640x360, the
 game's own upscaler at 50%: a pipeline's key has formats and state, not sizes), frame pacing off, no frame generation, the cap
 Uncapped with every frame a 60th of a second of game time (HOS_FPS_MAX=1000, HOS_FPS_STEP=0), text at once, and the opening skipped
-by the game itself (HOS_SKIP_OPENING) in every part but the one that watches it. Every wait on the game counts its frames (the
+by the game itself (LONGSHOT_SET's system/skip-title:skip_opening) in every part but the one that watches it. Every wait on the game counts its frames (the
 bridge's wait present), so a faster game waits less; only the inventory's live lines are spaced in wall time as well (the game
 reads that file every 30 ms). Each step has a limit: a step that does not happen fails the run, it does not wander. --env and
 --ini run it under other settings (RX_VK_FORCE_MESH_FALLBACK=1, dlss=0, hdr=1, HOS_HANDHELD=1); the options file is restored.
@@ -102,15 +102,13 @@ BASE_ENV = {
     "HOS_AUDIO": "0",
     "HOS_INPUT_EXCLUSIVE": "1",
     "HOS_INPUT_SCRIPT_BACKGROUND": "1",
-    "HOS_OOT_CHEATS": "1",            # (the Debug tab's tools: the inventory, through the live input)
-    "HOS_OOT_PROTECT_HEARTS": "1",
     "HOS_NO_PACING": "1",
     "HOS_REALTIME_STEP": "0",         # (Game speed: Per frame)
     "HOS_FPS_MAX": "1000",            # (Uncapped's)
     "HOS_FPS_STEP": "0",              # (every frame a 60th of a second of game time: host/nn_vi.c)
     "HOS_FPS_LOG": "1",
     "HOS_OUTPUT_RES": "640x360",
-    "HOS_DISCORD": "0",
+    "HOS_SYSTEM_MODS_OFF": "discord",
     "RX_VK_FRAMEGEN": "0",
     "HOS_RT_POOL_MB": "320",     # (render target pool: 640x360 needs far less than the default 512 MB)
     "RX_VK_SHOT_EVERY": "600",   # (with RX_VK_SHOTS, set per run: a small picture every 600 frames, to see where a run got stuck)
@@ -233,9 +231,13 @@ def run_env(args):
         env.pop("HOS_HEADLESS", None)
         env["HOS_WINDOW_SIZE"] = args.window
         env["HOS_WINDOW_NOACTIVATE"] = "1"
-    if args.part == "gameover":
-        env["HOS_OOT_PROTECT_HEARTS"] = "0"
-    env["HOS_SKIP_OPENING"] = "1" if args.skip_opening else "0"
+    # (the mods' settings for the run, LONGSHOT_SET: the Debug tab's tools for the inventory through the live input, hearts
+    # protected but for the Game Over, the opening skipped by the game unless this run watches it)
+    env["LONGSHOT_SET"] = ",".join([
+        "system/cheats:debug_tools=1",
+        "system/cheats:heart_protection=%d" % (args.part != "gameover"),
+        "system/skip-title:skip_opening=%d" % bool(args.skip_opening),
+    ])
     for kv in args.env:
         k, _, v = kv.partition("=")
         if v == "-":
@@ -738,7 +740,7 @@ def parser():
     r.add_argument("--env", action="append", default=[], help="NAME=VALUE over the run's switches (NAME=- drops one)")
     r.add_argument("--ini", action="append", default=[], help="key=value in longshot_options.ini for the run")
     r.add_argument("--window", metavar="WxH", help="a window instead of the headless run")
-    r.add_argument("--skip-opening", action="store_true", help="the game skips the new-game opening (HOS_SKIP_OPENING)")
+    r.add_argument("--skip-opening", action="store_true", help="the game skips the new-game opening (LONGSHOT_SET system/skip-title:skip_opening=1)")
     r.add_argument("--dry-run", action="store_true", help="the route's steps, without the game")
     r.add_argument("--mem", action="append", default=[], metavar="KEY=VALUE",
                    help="the memory guard's limits over its defaults (%s)" % ", ".join("%s=%s" % kv for kv in sorted(MEM.items())))

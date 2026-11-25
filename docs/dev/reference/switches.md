@@ -125,7 +125,7 @@ renumbering an option doesn't break a player's file.
 ## Switches developers use
 
 The switches players are pointed to (`RX_VK_ASTC_RGBA8`, `RX_VK_MESH_NOCULL` on the Steam Deck, `HOS_DAV1D_THREADS`,
-`HOS_OOT_CHEATS`) are explained on the player pages that need them
+`LONGSHOT_SET` for the Debug tools) are explained on the player pages that need them
 ([advanced setup](../../user/advanced.md#switches-longshot_envtxt), [common problems](../../user/common-issues.md)).
 Scripted input, screenshots, frame dumps and crash switches are in [developing](../developing.md#run-the-game-for-a-test).
 Upscaler switches are in [upscalers](upscalers.md#switches).
@@ -141,14 +141,13 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings.ini`) |
-| `HOS_SKIP_OPENING=1` | Skip the new-game opening |
+| `LONGSHOT_SET=<mod id>:<key>=<value>[,...]` | Any mod's settings for this run, never written: `system/skip-title:skip_opening=1` skips the new-game opening, `system/cheats:debug_tools=1` turns the Debug tools on, `system/cheats:heart_protection=1` protects the hearts. `longshot-builder play --set` passes it ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)) |
 | `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` | Set by longshot-builder's play: the descriptors (Windows: handle values) of the two pipes to the builder that started the game, which only that process has. The game opens them (host/builder_channel.c), makes them non-inheritable and takes the variable out of its environment ([the game's channel to its builder](build.md#the-games-channel-to-its-builder)). Environment only: `longshot_env.txt` cannot set it |
 | `LONGSHOT_DEV_MODS=<folders>` | Set by `longshot-builder mod run`: mod folders linked in for this run beside the profile's mods, joined by the OS's path separator (`:` on Linux, `;` on Windows). The builder only passes it on; the Mod API's game side reads it ([the mod command](build.md#the-mod-command)). Environment only |
 | `LONGSHOT_PROFILE=<folder>` | Play that [profile](profiles.md) (longshot-builder's play sets it, and so does `longshot_bridge.start_session` for a developer's run): the run keeps its saves in its `saves/` and its settings in its `settings.ini`, and starts on its `profile.json`'s `start_slot`. The one place of the three: no switch and no `--user` names another. A profile folder the game cannot write in is the builder's to say before the game starts ([an unusable profile folder](profiles.md#an-unusable-profile-folder)). Environment only (`longshot_env.txt` cannot name a folder). The game says it can (`longshot-builder info`'s `capabilities.game` lists `profile`) |
 | `LONGSHOT_SAFE_START=1` | Set by `longshot-builder play --safe-start` for that play. The builder only passes it on; the Mod API's game side is to read it (no mod starts, and the Mods tab says why): this release's game does not read it yet. Environment only |
 | `LONGSHOT_SHADER_CACHE=<folder>` | Keep the shader and pipeline caches (the prepared programs, the pipeline cache and its play files, the pipeline notes, the preparation's record, the driver's faults) in that folder instead of the game folder's `cache/`. longshot-builder sets it for the game it plays and for its shader preparation: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, shared by every build of that translator on this driver ([where things are](build.md#where-things-are)). A whole path, made when missing. Environment only (`longshot_env.txt` cannot name a folder) |
 | `HOS_START_SLOT` | Not a switch to set: the game sets it at the start from the profile's `start_slot`, for its own side (the Mod API's Skip title mod presses through to it), and takes away one the environment brought. A run that starts on a slot plays a profile whose `profile.json` names it |
-| `HOS_OOT_CHEATS=1` | The Debug tab's tools (flight, free camera, teleport, inventory) |
 | `HOS_FIXED_TIME=<POSIX seconds>` | The game's clock starts there, so runs compare |
 | `HOS_LANGUAGE=<code>` | The game's language for this run |
 | `HOS_DISPLAY_MODES=<w>x<h>,...` | Pretend the screen has these modes, to check the size rows for a screen you lack |

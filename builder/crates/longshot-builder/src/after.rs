@@ -185,6 +185,22 @@ pub fn take_flag_before_dashes(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() != before
 }
 
+/// Each `flag <value>` taken out of `args` before a `--`, in order: their values. A `flag` with no value after it is left
+/// in `args` (the caller's usage then says what is wrong).
+pub fn take_values_before_dashes(args: &mut Vec<String>, flag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < args.len() && args[i] != "--" {
+        if args[i] == flag && args[i + 1] != "--" {
+            out.push(args.remove(i + 1));
+            args.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// A build begins with options `o`; `kind` is br's ([`br::FIRST_BUILD`], [`br::UPDATE`], [`br::REBUILD`]).
 pub fn build_began(o: &build_driver::BuildOptions, kind: &str) {
     let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
@@ -438,7 +454,18 @@ pub fn game_folders(version: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::take_flag_before_dashes;
+    use super::{take_flag_before_dashes, take_values_before_dashes};
+
+    #[test]
+    fn values_are_taken_before_the_dashes_alone() {
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let mut a = s(&["--set", "system/a:b=1", "--profile", "p", "--set", "x/y:z=2", "--", "--set", "game"]);
+        assert_eq!(take_values_before_dashes(&mut a, "--set"), ["system/a:b=1", "x/y:z=2"]);
+        assert_eq!(a, s(&["--profile", "p", "--", "--set", "game"]), "the game's own arguments are its own");
+        let mut last = s(&["--set"]);
+        assert!(take_values_before_dashes(&mut last, "--set").is_empty());
+        assert_eq!(last, s(&["--set"]), "no value: left for the usage");
+    }
 
     #[test]
     fn a_flag_is_taken_before_a_double_dash_only() {

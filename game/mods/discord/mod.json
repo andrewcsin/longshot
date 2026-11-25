@@ -40,6 +40,5 @@
     { "id": "modsMaySet", "type": "toggle", "label": "Let mods set my Discord status", "default": false, "scope": "global",
       "help": "Other mods may put their own lines in your status (a fishing tally, a speedrun's split), each only once you granted it Change your Discord status: the highest priority one shows, and yours again when none does. Your friends see it. The game's log says which mod sets it." }
   ],
-  "system": { "enabled": "always", "required": false, "legacySwitch": "discord_status", "offSwitch": "HOS_DISCORD",
-              "settingSwitches": { "appId": "HOS_DISCORD_APP_ID" } }
+  "system": { "enabled": "always", "required": false, "legacySwitch": "discord_status" }
 }

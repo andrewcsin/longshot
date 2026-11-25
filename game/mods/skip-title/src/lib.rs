@@ -39,17 +39,9 @@ const INSERT_MENU_OPTION: i32 = 1;
 /// How long a press holds A (the C's `"0:A/200"`).
 const PRESS_HOLD_NS: i64 = 200_000_000;
 
-/// Skip opening's value this run: `HOS_SKIP_OPENING` when it is set (a test run's, read by the switches' one rule:
-/// empty, `0`, `false`, `off` or `no` in any case is off, anything else on), else the row's.
+/// Skip opening's value this run: the row's (a test run sets it with `LONGSHOT_SET=system/skip-title:skip_opening=1`).
 fn opening_on(cx: &mut ModCx<'_>) -> bool {
-    opening_of(host_sys::paths::switch("HOS_SKIP_OPENING").as_deref(), || {
-        cx.settings().get_bool(OPENING_KEY).unwrap_or(false)
-    })
-}
-
-/// Skip opening from the switch's value `switch` (`None`: not set), else from the row.
-fn opening_of(switch: Option<&str>, row: impl FnOnce() -> bool) -> bool {
-    switch.map_or_else(row, |v| !oot::sysmods::switch_value_off(v))
+    cx.settings().get_bool(OPENING_KEY).unwrap_or(false)
 }
 
 /// What the sites' handlers share with the mod: the waits told, and whether the sites still read anything.
@@ -220,17 +212,6 @@ impl Mod for SkipTitle {
 mod tests {
     use super::*;
     use api::settings::Store;
-
-    #[test]
-    fn the_opening_switch_reads_as_every_switch() {
-        for on in ["1", "TRUE", "2", " 1", "on", "Yes"] {
-            assert!(opening_of(Some(on), || false), "{on:?}");
-        }
-        for off in ["", "0", "off", "False", " no "] {
-            assert!(!opening_of(Some(off), || true), "{off:?}");
-        }
-        assert!(opening_of(None, || true), "not set: the row");
-    }
 
     #[test]
     fn the_row_keeps_its_key_and_number() {

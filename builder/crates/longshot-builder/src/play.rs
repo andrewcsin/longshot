@@ -560,6 +560,13 @@ pub fn run_with(
     if crate::after::take_flag_before_dashes(&mut args, "--safe-start") {
         env.push((play::SAFE_START_VAR.into(), "1".into()));
     }
+    // (--set <mod id>:<key>=<value>, repeated: those settings for this play alone, LONGSHOT_SET; a comma of a value as \,)
+    let sets = crate::after::take_values_before_dashes(&mut args, "--set");
+    if !sets.is_empty() {
+        let joined = sets.iter().map(|s| s.replace(',', "\\,")).collect::<Vec<_>>().join(",");
+        env.retain(|(k, _)| k != play::SET_VAR);
+        env.push((play::SET_VAR.into(), joined.into()));
+    }
     let env = env.as_slice();
     // (a portable copy's daily update check, in the background; none with --no-self-update: a launcher's version)
     crate::self_update::in_background(exe, release, &mut args);

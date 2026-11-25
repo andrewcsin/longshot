@@ -241,6 +241,10 @@ With `--safe-start` (before a `--`), the game of that play (and its restarts) is
 (`build_driver::play::SAFE_START_VAR`), for a launcher's "Play without mods". The builder only passes it on: the Mod
 API's game side reads it (no mod starts, and the Mods tab says why); this release's game does not read it yet.
 
+With `--set <mod id>:<key>=<value>` (before a `--`, as many as wanted), the game of that play is given **`LONGSHOT_SET`**
+(`build_driver::play::SET_VAR`), those settings joined with `,` (a comma of a value as `\,`): each holds for that play
+alone, over the player's, and is never written ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)).
+
 ### One copy per profile
 
 Play holds its profile while it builds and while the game runs: an OS file lock on `<profile>/.longshot.lock`

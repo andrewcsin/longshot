@@ -202,7 +202,7 @@ elements retain their usual placement, including the width limit on very wide sc
 
 For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
 
-The **Debug** tab is for testing. Its **Debug tools** (or `HOS_OOT_CHEATS=1` in `longshot_env.txt`) add flight, a free
+The **Debug** tab is for testing. Its **Debug tools** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) add flight, a free
 camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a
 helper asks you to.
 

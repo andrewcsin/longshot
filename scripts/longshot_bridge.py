@@ -282,9 +282,9 @@ def check(reply):
 
 
 # What every run a tool starts (start_session, tours/drive.py start_game) has unless its caller's env says otherwise:
-# the Discord status system mod off (its offSwitch, game/mods/discord/mod.json), so no test run sets a live status on
-# the PC's Discord. A player's game is untouched: only these starts set it
-TEST_RUN_ENV = {"HOS_DISCORD": "0"}
+# the Discord status system mod off (HOS_SYSTEM_MODS_OFF=discord), so no test run sets a live status on the PC's
+# Discord. A player's game is untouched: only these starts set it
+TEST_RUN_ENV = {"HOS_SYSTEM_MODS_OFF": "discord"}
 
 
 def test_run_env(env):

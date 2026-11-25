@@ -100,7 +100,8 @@ It may also name a `"legacySwitch"`, the `longshot_options.ini` key whose line w
 leaves it unread and unstarted for the run, and `"settingSwitches"`, `{ "<setting id>": "<switch>" }`: each switch, set
 to one of that text, number or toggle setting's values, is the setting's value for the run (what the mod reads; the
 Mods tab keeps the player's). Both are system-only, the build's table's (`api::system::built`'s
-`SYSTEM_SWITCHES` and `system_switch_of`), for switches kept from before the mod was one.
+`SYSTEM_SWITCHES` and `system_switch_of`), for switches kept from before the mod was one; no system mod names one now.
+A run sets any mod's setting with `LONGSHOT_SET` instead ([below](#a-setting-for-one-run-longshot_set)).
 
 | `enabled` | Means |
 |---|---|
@@ -129,8 +130,19 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 
 `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` (or `*`, every one) keeps those system mods from being looked at in this run
 ([switches](../dev/reference/switches.md)). The parity gates set `*`. A switch a system mod was off by before it was a mod
-is its `"system"."offSwitch"`, which does the same for that one mod (the Discord status's `HOS_DISCORD=0`, kept:
-`HOS_DISCORD=0` and `HOS_SYSTEM_MODS_OFF=discord` are one thing).
+would be its `"system"."offSwitch"`, which does the same for that one mod (none has one: the Discord status's
+`HOS_DISCORD=0` is `HOS_SYSTEM_MODS_OFF=discord` now).
+
+### A setting for one run: LONGSHOT_SET
+
+`LONGSHOT_SET="<mod id>:<key>=<value>[,...]"` sets any mod's settings for one run, over the player's, and never writes
+them (not to `longshot_options.ini`, not to the mod's storage): `longshot-builder play --set <mod id>:<key>=<value>`
+(repeated for each) passes it. A value is written as the options file writes it (a toggle `1` or `0`, a choice's
+index, a number, a text; `\,` is a comma in it); one the setting does not take is said in the log and the player's value
+kept, a malformed entry said and left out (`game/crates/longshot-game/src/run_set.rs`). A test run's switches that set one
+setting each are these now: `system/cheats:debug_tools=1` (was `HOS_OOT_CHEATS=1`),
+`system/cheats:heart_protection=1` (`HOS_OOT_PROTECT_HEARTS=1`), `system/skip-title:skip_opening=1`
+(`HOS_SKIP_OPENING=1`) and `system/discord:appId=<id>` (`HOS_DISCORD_APP_ID`).
 
 ## The longshot/mods API for system mods
 
@@ -258,16 +270,15 @@ thing. The setting is gone.)
 | `text`, Status text | the place and age over the hearts; the version on the title | `discord_text=` |
 | `image`, Picture | `longshot` (the application's art): an art asset's key; a link is not taken (`longshot` is sent instead) | `discord_image=` |
 | `imageText`, Picture's text | `Longshot {version} {build}` | `discord_image_text=` |
-| `appId`, Discord application id | Longshot's application, `1570559772111933578` | `discord_app_id=`, `HOS_DISCORD_APP_ID` |
+| `appId`, Discord application id | Longshot's application, `1570559772111933578` | `discord_app_id=` |
 | `modsMaySet`, Let mods set my Discord status | off | (new: [other mods](#other-mods-and-the-discord-status)) |
 
 Each that was a line names it as its [`legacyOption`](#settings-that-were-the-engines), so a player's texts are carried
 over once. The Insert menu's row is gone: its key `discord_status` is retired, never reused
 (`tests/test_menu_ini_keys.py`, which reads it from the manifest's `legacySwitch`). It has no menu row and no place:
 the Mods tab switches the mod, and `game/crates/longshot-game/tests/menu_places.tsv` leaves it out
-(`game/mods/discord/README.md`). `HOS_DISCORD=0` still keeps the mod off for the run
-(its `"offSwitch"`), and `HOS_DISCORD_APP_ID` is still the application id for the run, over the `appId` setting (its
-`"settingSwitches"`).
+(`game/mods/discord/README.md`). `HOS_SYSTEM_MODS_OFF=discord` keeps the mod off for the run, and
+`LONGSHOT_SET=system/discord:appId=<id>` sets the application id for the run, over the `appId` setting.
 
 ### What it costs
 

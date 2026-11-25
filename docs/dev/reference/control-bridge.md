@@ -469,8 +469,8 @@ whole path) plays that one instead; a save copied into it needs its saves empty,
 `settings.ini`. The run's manifest names it (`game_profile`).
 
 Every run a tool starts (`launch`, `longshot_bridge.start_session`, `tours/drive.py`'s `start_game`) has the
-Discord status system mod off, `HOS_DISCORD=0` (`TEST_RUN_ENV`), so no test run sets a live status on the PC's Discord;
-`--env HOS_DISCORD=1` turns it back on for that run. A player's game is not changed.
+Discord status system mod off, `HOS_SYSTEM_MODS_OFF=discord` (`TEST_RUN_ENV`), so no test run sets a live status on the
+PC's Discord; `--env HOS_SYSTEM_MODS_OFF=` turns it back on for that run. A player's game is not changed.
 
 On Linux the socket lives in a short private folder (`hctl-*` under `$XDG_RUNTIME_DIR`, else the temporary folder, or
 `/tmp` when that path is over 48 bytes); on Windows the pipe is named

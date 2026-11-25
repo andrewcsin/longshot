@@ -334,7 +334,9 @@ fn services_config() -> ServicesConfig {
         save_user: Box::new(crate::host::save_user),
         options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
         setting_switch: Box::new(move |id, setting| {
-            crate::mod_tests::setting_switch(id, setting).or_else(|| switches.setting_switch(id, setting))
+            crate::mod_tests::setting_switch(id, setting)
+                .or_else(|| crate::run_set::get(id, setting))
+                .or_else(|| switches.setting_switch(id, setting))
         }),
     }
 }

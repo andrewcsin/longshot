@@ -28,7 +28,7 @@ use oot::sysmods::damage::{life_hit, life_written};
 /// The mod's id.
 pub const ID: &str = "system/damage";
 /// The row's value as the handlers read it: Normal (1) while the Debug tools are off (`oot::debug::tools_on`, which
-/// the Cheats mod sets from its row and HOS_OOT_CHEATS, and puts off when it stops or is not there).
+/// the Cheats mod sets from its row, and puts off when it stops or is not there).
 struct Gated {
     row: Arc<Published<i64>>,
 }
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn the_row_holds_only_while_the_tools_are_on() {
         assert_eq!(gated(3, true), 3);
-        assert_eq!(gated(3, false), settings::NORMAL, "the tools off (the row, HOS_OOT_CHEATS or the mod): Normal");
+        assert_eq!(gated(3, false), settings::NORMAL, "the tools off (the row or the mod): Normal");
     }
 
     #[test]

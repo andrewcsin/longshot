@@ -165,6 +165,15 @@ the table. The lift and its key do not change.
   republished live table was freed under its readers before).
 - **A mod's own sites** (its namespaced `sites.toml`, placed at build time) get slots of the `HOS_MODSITE` pool; a mod
   holding `hooks.unsafe` handles them through `api::hooks`.
+- **Every mod by the same tiers.** A handler, a rule or a listener at a site needs the tier of what it reaches
+  (`hooks.observe`, `hooks.change`, `hooks.unsafe`: docs/dev/reference/hooks.md#permissions), a built-in mod's native
+  handler too (`ModApi::site_handler`: `hooks.change` at the core's sites, `hooks.unsafe` at its own, never another
+  mod's). No hook gate asks whether a mod is a system mod.
+- **The site runtime is a script mod's.** A mod's TypeScript handlers (`src/sites.ts`) are made a site runtime by the
+  script host as the loader starts the mod from its folder. A native built-in mod has neither at run time (its code is
+  in the game, its folder is not shipped), so it cannot start one: a built-in mod whose handlers are to run in the site
+  runtime is a TypeScript mod. Shadows' fit is measured there game-free (`game/mods/shadows/tests/site_runtime.rs`)
+  and stays native until its port is the mod.
 
 ## The `Mod` trait
 

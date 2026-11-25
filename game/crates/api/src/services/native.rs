@@ -126,23 +126,31 @@ impl ModApi<'_> {
         self.services.natives.borrow().get(self.id).copied()
     }
 
-    /// `handler` put on the game's hook site `site` at `priority` (lower runs first), for a system mod with
-    /// `hooks.unsafe` whose manifest lists the site; taken off by the undo journal when the mod stops. An outcome
-    /// site refuses it (game/DESIGN.md, Site chains).
+    /// `handler` put on the game's hook site `site` at `priority` (lower runs first), for a mod whose manifest lists
+    /// the site, by the tiers every mod's handlers have (docs/dev/reference/hooks.md#permissions): at a site of its own
+    /// `hooks.unsafe`, at the core's `hooks.change`, never at another mod's. Native code runs anything at the hit, so
+    /// what it reaches is the mod's code's; the permissions say what it may be pointed at. Taken off by the undo
+    /// journal when the mod stops. An outcome site refuses it (game/DESIGN.md, Site chains).
     pub fn site_handler(
         &mut self,
         site: &str,
         priority: i32,
         handler: game_sites::SharedSiteFn,
     ) -> ApiResult<SiteHandler> {
-        self.system_only("a handler on the game's sites")?;
-        self.require("hooks.unsafe")?;
         let listed = self.manifest().is_some_and(|m| m.sites.contains(&site));
         if !listed {
             return Err(ApiError::argument(format!("the site {site} is not one of the mod's manifest's sites")));
         }
         let id = game_sites::SiteId::by_name(site)
             .ok_or_else(|| ApiError::not_available(&format!("the hook site {site}")))?;
+        let owner = id.owner();
+        let own = !owner.is_empty() && owner != site_table::CORE;
+        if own && owner != self.id.as_str() {
+            return Err(ApiError::argument(format!(
+                "the site {site} is {owner}'s: a mod uses the game's sites and its own"
+            )));
+        }
+        self.require(if own { "hooks.unsafe" } else { "hooks.change" })?;
         let handle = game_sites::chain::add(id, priority, game_sites::Handler::Shared(handler)).map_err(|e| {
             ApiError::new(crate::error::ErrorClass::Host, format!("the site {site} refused the handler: {e}"))
         })?;

@@ -502,6 +502,8 @@ declare module "longshot/testing" {
     readonly hdr?: boolean;
     readonly order?: number;
     readonly when?: "always" | "world" | "noWorld";
+    /** Its before/after line (Effect.setSplit), a share of the width; null: none. */
+    readonly split?: number | null;
   }
 
   /** One pass of an output effect as the renderer would draw it. */

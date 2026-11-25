@@ -45,6 +45,7 @@ struct Taken {
     std::vector<TakenStep> steps;
     int hdr = 0;
     int when = GAME_OUT_ALWAYS;   // (an output effect drawn every frame, or by the frame's world)
+    float split = -1.0f;          // (its before/after line, 0 to 1 of the width; below 0 none)
 };
 
 /// Why pass k of an output effect cannot be drawn (null: it can)
@@ -86,6 +87,7 @@ inline std::vector<Taken> take(const GamePassList* l, size_t words_cap) {
             t.e.on = p.enabled != 0;
             t.hdr = p.hdr != 0;
             t.when = p.when <= GAME_OUT_NO_WORLD ? (int)p.when : GAME_OUT_ALWAYS;
+            t.split = p.split >= 0.0f && p.split <= 1.0f ? p.split : -1.0f;
             if (p.owner) {
                 std::strncpy(t.e.mod, p.owner, MKWVK_FX_MOD - 1);
                 t.e.mod[MKWVK_FX_MOD - 1] = 0;

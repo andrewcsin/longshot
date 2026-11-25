@@ -61,7 +61,11 @@ fn keys_only(o: &serde_json::Map<String, J>, what: &str, allowed: &[&str]) -> Ap
 }
 
 fn size_of(at: &str, v: &J) -> ApiResult<StepSize> {
-    let bad = || ApiError::argument(format!("{at} is {{ scale }} (above 0, at most {SCALE_MAX}) or {{ lines, maxScale? }} (1 to {LINES_MAX} lines; maxScale above 0, at most 1)"));
+    let bad = || {
+        ApiError::argument(format!(
+            "{at} is {{ scale }} (above 0, at most {SCALE_MAX}) or {{ lines, maxScale? }} (1 to {LINES_MAX} lines; maxScale above 0, at most 1)"
+        ))
+    };
     let o = v.as_object().ok_or_else(bad)?;
     if let Some(s) = o.get("scale") {
         keys_only(o, at, &["scale"])?;
@@ -78,7 +82,8 @@ fn size_of(at: &str, v: &J) -> ApiResult<StepSize> {
 }
 
 fn input_of(at: &str, pass: usize, v: &J) -> ApiResult<StepInput> {
-    let o = v.as_object().ok_or_else(|| ApiError::argument(format!("{at} is an object {{ from?, filter?, edge? }}")))?;
+    let o =
+        v.as_object().ok_or_else(|| ApiError::argument(format!("{at} is an object {{ from?, filter?, edge? }}")))?;
     keys_only(o, at, &["from", "filter", "edge"])?;
     let from = match o.get("from") {
         None => InputFrom::Previous,
@@ -129,11 +134,11 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
     };
     let order = match o.get("order") {
         None => 0,
-        Some(n) => n
-            .as_i64()
-            .filter(|n| n.abs() <= ORDER_LIMIT)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| ApiError::argument(format!("options.order is a whole number from -{ORDER_LIMIT} to {ORDER_LIMIT}")))?,
+        Some(n) => {
+            n.as_i64().filter(|n| n.abs() <= ORDER_LIMIT).and_then(|n| i32::try_from(n).ok()).ok_or_else(|| {
+                ApiError::argument(format!("options.order is a whole number from -{ORDER_LIMIT} to {ORDER_LIMIT}"))
+            })?
+        }
     };
     let when = match o.get("when").map(J::as_str) {
         None | Some(Some("always")) => OutputWhen::Always,
@@ -144,7 +149,9 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
     let mut passes = Vec::with_capacity(list.len());
     for (i, p) in list.iter().enumerate() {
         let at = format!("options.passes[{i}]");
-        let po = p.as_object().ok_or_else(|| ApiError::argument(format!("{at} is an object {{ shader, size?, format?, inputs?, params? }}")))?;
+        let po = p.as_object().ok_or_else(|| {
+            ApiError::argument(format!("{at} is an object {{ shader, size?, format?, inputs?, params? }}"))
+        })?;
         keys_only(po, &at, &["shader", "size", "format", "inputs", "params"])?;
         let shader = po
             .get("shader")
@@ -155,7 +162,9 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
         let size = match po.get("size") {
             None => StepSize::Output,
             Some(_) if last => {
-                return Err(ApiError::argument(format!("{at}.size: the last pass draws the output itself, at its size")));
+                return Err(ApiError::argument(format!(
+                    "{at}.size: the last pass draws the output itself, at its size"
+                )));
             }
             Some(v) => size_of(&format!("{at}.size"), v)?,
         };
@@ -163,7 +172,9 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
             None | Some(Some("rgba16f")) => StepFormat::Rgba16f,
             Some(Some("rgba8")) if !last => StepFormat::Rgba8,
             Some(Some("rgba8")) => {
-                return Err(ApiError::argument(format!("{at}.format: the last pass draws the output, in the stage's format")));
+                return Err(ApiError::argument(format!(
+                    "{at}.format: the last pass draws the output, in the stage's format"
+                )));
             }
             _ => return Err(ApiError::argument(format!("{at}.format is \"rgba16f\" or \"rgba8\""))),
         };
@@ -289,8 +300,10 @@ mod tests {
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl", "size": { "scale": 0.5 } }] })).contains("last pass"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl", "format": "rgba8" }] })).contains("last pass"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl", "inputs": [{ "from": 0 }] }] })).contains("before this"));
-        assert!(bad(json!({ "passes": [{ "shader": "a.glsl", "size": { "scale": 9 } }, { "shader": "b.glsl" }] }))
-            .contains("scale"));
+        assert!(
+            bad(json!({ "passes": [{ "shader": "a.glsl", "size": { "scale": 9 } }, { "shader": "b.glsl" }] }))
+                .contains("scale")
+        );
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "order": 101 })).contains("-100 to 100"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "at": "output" })).contains("no field"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "when": "menus" })).contains("noWorld"));
@@ -298,7 +311,10 @@ mod tests {
 
     fn info(params: &[(&str, usize, usize)], inputs: u32) -> ShaderInfo {
         ShaderInfo {
-            params: params.iter().map(|(n, o, c)| ShaderParam { name: (*n).into(), offset: *o, components: *c }).collect(),
+            params: params
+                .iter()
+                .map(|(n, o, c)| ShaderParam { name: (*n).into(), offset: *o, components: *c })
+                .collect(),
             block_bytes: 64,
             inputs,
             source: None,

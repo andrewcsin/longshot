@@ -1368,6 +1368,19 @@ doc = "Switches the effect off (it costs nothing then) or on again, from the nex
 params = [{ name = "enabled", type = "bool", doc = "True to draw it." }]
 
 [[handle.function]]
+name = "setSplit"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = """An output effect's before/after on the live frame, from the next frame: with a share of the width (0 to 1), \
+the picture is shown as it was given to the effect left of that line and with the effect right of it; null shows \
+the effect over the whole picture again (the default). Costs nothing more than the effect: its last pass is drawn \
+right of the line, a copy of the picture left of it. The `longshot/ui` `Compare` divider drives it (docs/modding/ui.md). \
+An ArgumentError for an effect of `gfx.effect`, or a value outside 0 to 1."""
+ts = "setSplit(split: number | null): void"
+params = [{ name = "split", type = "value", doc = "The line, a share of the width from the left; null: none." }]
+
+[[handle.function]]
 name = "info"
 since = "0.1"
 permission = "none"

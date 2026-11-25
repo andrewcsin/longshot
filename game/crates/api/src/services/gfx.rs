@@ -81,6 +81,8 @@ struct Effect {
     order: i32,
     hdr: bool,
     when: OutputWhen,
+    /// An output effect's before/after line (`setSplit`).
+    split: Option<f32>,
 }
 
 /// One pass of an effect: its shader, its params, and (an output effect's) its image and inputs.
@@ -400,7 +402,9 @@ fn size_json(s: StepSize) -> serde_json::Value {
     match s {
         StepSize::Output => serde_json::Value::Null,
         StepSize::Scale(k) => json!({ "scale": f64::from(k) }),
-        StepSize::Lines { lines, max_scale } if max_scale > 0.0 => json!({ "lines": lines, "maxScale": f64::from(max_scale) }),
+        StepSize::Lines { lines, max_scale } if max_scale > 0.0 => {
+            json!({ "lines": lines, "maxScale": f64::from(max_scale) })
+        }
         StepSize::Lines { lines, .. } => json!({ "lines": lines }),
     }
 }
@@ -413,9 +417,9 @@ fn params_json(info: &ShaderInfo, block: &[u8]) -> serde_json::Value {
         let floats: Vec<f64> = (0..p.components)
             .map(|k| {
                 let at = p.offset + 4 * k;
-                block.get(at..at + 4).map_or(0.0, |b| {
-                    f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string().parse().unwrap_or(0.0)
-                })
+                block
+                    .get(at..at + 4)
+                    .map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string().parse().unwrap_or(0.0))
             })
             .collect();
         params.insert(p.name.clone(), serde_json::json!(floats));
@@ -523,6 +527,7 @@ impl Services {
                 v["hdr"] = json!(e.hdr);
                 v["order"] = json!(e.order);
                 v["when"] = json!(e.when.name());
+                v["split"] = json!(e.split.map(f64::from));
             }
             v
         });
@@ -665,6 +670,7 @@ impl Services {
                         steps,
                         hdr: e.hdr,
                         when: e.when,
+                        split: e.split,
                     },
                 ));
             }
@@ -849,7 +855,12 @@ impl Services {
     /// A shader of the mod's, its `.glsl` and the `.glsl.spv` compiled beside it: its SPIR-V checked against the
     /// effects' template, what the check found, and its source (the `.spv` keeps the source it was compiled from, which
     /// is to be the `.glsl` as it is now).
-    fn shader_load(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<(Arc<[u32]>, ShaderInfo, String)> {
+    fn shader_load(
+        &self,
+        id: &ModId,
+        rel: &str,
+        files: ShaderFiles<'_>,
+    ) -> ApiResult<(Arc<[u32]>, ShaderInfo, String)> {
         if !path_ok(rel) {
             return Err(ApiError::argument(format!(
                 "{rel:.200}: not a path inside the mod's folder ('/'-separated, no '..')"
@@ -916,8 +927,8 @@ impl Services {
             let mut g = self.gfx.borrow_mut();
             g.made += 1;
             let made = g.made;
-            let e =
-                Effect { point, enabled: true, made, revision: 0, live: LiveKey::default(), steps, order, hdr, when };
+            let live = LiveKey::default();
+            let e = Effect { point, enabled: true, made, revision: 0, live, steps, order, hdr, when, split: None };
             let h = g.effects.insert(id, e).ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h
@@ -1019,6 +1030,14 @@ impl EffectApi for Services {
         self.effect_params_set(cx.mod_id, this, &v)
     }
 
+    fn set_split(&self, cx: &mut CallCx<'_>, this: Handle, split: &Json) -> ApiResult<()> {
+        let split = match split.to_value()? {
+            serde_json::Value::Null => None,
+            v => Some(v.as_f64().ok_or_else(|| ApiError::argument("split is a share of the width, 0 to 1, or null"))?),
+        };
+        self.effect_split_set(cx.mod_id, this, split)
+    }
+
     fn set_enabled(&self, cx: &mut CallCx<'_>, this: Handle, enabled: bool) -> ApiResult<()> {
         let mut g = self.gfx.borrow_mut();
         let e = g.effects.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("effect"))?;
@@ -1041,6 +1060,30 @@ impl EffectApi for Services {
 }
 
 impl Services {
+    /// An output effect's before/after line set (`Effect.setSplit`): a share of the width, or `None` for none.
+    pub fn effect_split_set(&self, id: &ModId, this: Handle, split: Option<f64>) -> ApiResult<()> {
+        let mut g = self.gfx.borrow_mut();
+        let e = g.effects.get_mut(id, this).ok_or_else(|| ApiError::stale("effect"))?;
+        if e.point != EffectPoint::Output {
+            return Err(ApiError::argument(
+                "setSplit is an output effect's (gfx.outputEffect): this one is gfx.effect's",
+            ));
+        }
+        let split = match split {
+            None => None,
+            Some(v) if (0.0..=1.0).contains(&v) => Some(v as f32),
+            Some(v) => {
+                return Err(ApiError::argument(format!("split is a share of the width, 0 to 1 (or null), given {v}")));
+            }
+        };
+        if e.split != split {
+            e.split = split;
+            e.revision = e.revision.wrapping_add(1);
+            g.dirty = true;
+        }
+        Ok(())
+    }
+
     /// What the renderer last did with a mod's effect (`Effect.info`).
     pub fn effect_info_of(&self, id: &ModId, this: Handle) -> ApiResult<EffectInfo> {
         let g = self.gfx.borrow();

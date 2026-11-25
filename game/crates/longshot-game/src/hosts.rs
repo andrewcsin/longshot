@@ -215,9 +215,14 @@ mod tests {
         let d = drawn();
         assert!(d.prompts && d.effects && d.world);
         let present = api::services::features::present(false, d);
-        for name in
-            ["permissions.request", "gfx.effect", "gfx.outputEffect", "gfx.world", "gfx.world.line", "gfx.world.billboard"]
-        {
+        for name in [
+            "permissions.request",
+            "gfx.effect",
+            "gfx.outputEffect",
+            "gfx.world",
+            "gfx.world.line",
+            "gfx.world.billboard",
+        ] {
             assert!(present.iter().any(|n| n == name), "{name}");
         }
     }

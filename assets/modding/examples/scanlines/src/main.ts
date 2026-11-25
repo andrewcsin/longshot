@@ -24,8 +24,12 @@ const make = () => {
     ],
     hdr: true,
   });
+  split();
 };
+// (a live before/after: the picture as it is left of the line, with the lines right of it; null, off)
+const split = () => effect?.setSplit(settings.get("compare") ? settings.get("compare") / 100 : null);
 
 make();
 // (the lines are the first pass's image's size: a new effect; the strength a param of the one there is)
-changed.on(({ id }) => (id === "lines" ? make() : effect?.set({ strength: settings.get("strength") / 100 })));
+changed.on(({ id }) =>
+  id === "lines" ? make() : id === "compare" ? split() : effect?.set({ strength: settings.get("strength") / 100 }));

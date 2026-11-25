@@ -204,6 +204,19 @@ const again = load("octorok-1");             // a later session: ready at once (
   another mod's `<Image>` of it shows nothing.
 - A mod holds at most 16 thumbnails, 4 of them pending; each counts among its images' caps once shown.
 
+### A live before and after
+
+`Compare` with no children is a divider alone, over the game: for an output effect of `longshot/gfx`, its value drives
+the effect's split (`effect.setSplit`), and the renderer draws the frame itself without the effect left of the line
+and with it right of it ([gfx.md](gfx.md#output-effects)). Nothing is captured or copied for the mod: the picture is
+the live one.
+
+```tsx
+<Compare value={split} onChange={(v) => { split = v; crt.setSplit(v); }} />
+```
+
+Closing the window sets the split back to `null` (`crt.setSplit(null)`): the effect over the whole picture again.
+
 ## Free drawing: Canvas
 
 For what elements cannot say, a map, a graph, markers: `<Canvas onDraw>` is an element like any other, so its box sits in

@@ -379,6 +379,7 @@ typedef struct {
     uint32_t step, steps;        /* this pass's index in its effect, and how many it has */
     uint32_t hdr;                /* the effect takes linear nits while the game presents HDR (0: the SDR picture only) */
     uint32_t when;               /* GAME_OUT_ALWAYS, _WORLD, _NO_WORLD (version 59) */
+    float split;                 /* the before/after line, 0 to 1 of the width, the effect right of it; below 0 none (61) */
     const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's images; else NULL */
 } GamePass;
 typedef struct {

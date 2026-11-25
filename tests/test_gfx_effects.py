@@ -374,7 +374,8 @@ def check_wiring(c):
            "out.push_back({'f', i, k});" in menu and "fx_player_set(f.id," in menu)
     c.true("menu: a mod's help gives its effects' GPU time beside its script's", "Its screen effects: %.2f ms of GPU time" in menu)
     for src, header in (("fx.vert", "fx_vert_spv.h"), ("fx_load.comp", "fx_load_comp_spv.h"),
-                        ("fx_store.comp", "fx_store_comp_spv.h"), ("fx_store.comp", "fx_store_rgba_comp_spv.h")):
+                        ("fx_store.comp", "fx_store_comp_spv.h"), ("fx_store.comp", "fx_store_rgba_comp_spv.h"),
+                        ("fx_copy.frag", "fx_copy_frag_spv.h")):
         digest = hashlib.sha256((vk / "shaders" / src).read_bytes()).hexdigest()
         first = (vk / "shaders" / header).read_text(encoding="utf-8").splitlines()[0]
         c.true("shaders: %s is made from %s as it is" % (header, src), digest in first, first)
@@ -393,7 +394,8 @@ def check_headers(glslang, tmp, c):
     for src, header, vn, extra in (("fx.vert", "fx_vert_spv.h", "FX_VERT_SPV", []),
                                    ("fx_load.comp", "fx_load_comp_spv.h", "FX_LOAD_COMP_SPV", []),
                                    ("fx_store.comp", "fx_store_comp_spv.h", "FX_STORE_COMP_SPV", []),
-                                   ("fx_store.comp", "fx_store_rgba_comp_spv.h", "FX_STORE_RGBA_COMP_SPV", ["-DFX_RGBA16F"])):
+                                   ("fx_store.comp", "fx_store_rgba_comp_spv.h", "FX_STORE_RGBA_COMP_SPV", ["-DFX_RGBA16F"]),
+                                   ("fx_copy.frag", "fx_copy_frag_spv.h", "FX_COPY_FRAG_SPV", [])):
         out = tmp / header
         subprocess.run([glslang, "-V", "--target-env", "vulkan1.2", *extra, "--vn", vn, "-o", str(out), str(vk / src)],
                        check=True, capture_output=True)

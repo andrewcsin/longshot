@@ -148,6 +148,11 @@ crt.info();                // { at: "output", ... }
   encoded to HDR10 after them. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
   SDR picture is expanded, and **not at all while the game presents its own HDR** (Native HDR): `info().state` is
   `unsupported` and `reason` says so.
+- **A live before/after**: `effect.setSplit(0.5)` shows the picture as it was given to the effect left of half the
+  width and with the effect right of it, on the frame itself; `setSplit(null)` (the default) shows the effect over
+  all of it. It costs nothing more than the effect. `longshot/ui`'s `Compare` is the divider for it: give it no
+  pictures, only its value, and move the split as it moves:
+  `<Compare value={split} onChange={(v) => crt.setSplit(v)} />` over the game ([ui.md](ui.md#a-live-before-and-after)).
 - An output effect counts as one of the mod's 8 effects; its passes (1 to 8) are measured and capped together, and its
   page in the Mods tab lists it with its switch, as `effect`'s.
 
@@ -197,7 +202,7 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
 them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
 (`game.gfx.info(effect.id)` reads it as the mod's handle would). An output effect's (`at: "output"`) also has `passes` (each `{ shader, size,
-format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `order` and `when`.
+format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `order`, `when` and `split`.
 
 ## For contributors
 

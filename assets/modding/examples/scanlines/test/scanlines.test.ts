@@ -36,4 +36,15 @@ export default {
     assert.notEqual(game.gfx.effects[0].id, first);
     assert.deepEqual((game.gfx.effects[0].passes ?? [])[0].size, { lines: 480, maxScale: 0.5 });
   },
+
+  "the before/after setting moves the effect's split, and 0 takes it off": async (game, assert) => {
+    await game.frames(1);
+    assert.equal(game.gfx.effects[0].split, null);
+    game.setSetting("compare", 40);
+    await game.frames(1);
+    assert.ok(Math.abs((game.gfx.effects[0].split ?? 0) - 0.4) < 1e-6);
+    game.setSetting("compare", 0);
+    await game.frames(1);
+    assert.equal(game.gfx.effects[0].split, null);
+  },
 } satisfies Tests;

@@ -40,6 +40,7 @@ pub struct GamePass {
     steps: u32,
     hdr: u32,
     when: u32,
+    split: f32,
     out: *const GameOutStep,
 }
 
@@ -187,6 +188,7 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
                 OutputWhen::World => 1,
                 OutputWhen::NoWorld => 2,
             },
+            split: p.split.unwrap_or(-1.0),
             out: core::ptr::null(),
         };
         if p.kind == PostKind::Output {
@@ -211,7 +213,8 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
             }
         } else {
             let code = p.code.as_deref().map(text);
-            let (code_ptr, code_len) = code.as_ref().map_or((core::ptr::null(), 0), |c| (c.as_ptr(), len(c.as_bytes().len())));
+            let (code_ptr, code_len) =
+                code.as_ref().map_or((core::ptr::null(), 0), |c| (c.as_ptr(), len(c.as_bytes().len())));
             let (spirv, spirv_words) =
                 p.spirv.as_ref().map_or((core::ptr::null(), 0), |s| (s.as_ptr(), u32::try_from(s.len()).unwrap_or(0)));
             out.push(GamePass {
@@ -305,10 +308,7 @@ impl PostSink for Sink {
     }
 
     fn renderer(&self) -> RendererFacts {
-        facts(
-            host_sys::options::renderer(RENDER_STATE_OPTION, 0),
-            host_sys::options::renderer(MEMORY_TIER_OPTION, 0),
-        )
+        facts(host_sys::options::renderer(RENDER_STATE_OPTION, 0), host_sys::options::renderer(MEMORY_TIER_OPTION, 0))
     }
 }
 
@@ -350,6 +350,7 @@ mod tests {
             steps: Vec::new(),
             hdr: false,
             when: OutputWhen::Always,
+            split: None,
         }
     }
 
@@ -384,6 +385,7 @@ mod tests {
         fx.point = PostPoint::Present;
         fx.hdr = true;
         fx.when = OutputWhen::NoWorld;
+        fx.split = Some(0.25);
         fx.steps = vec![step(StepSize::Lines { lines: 240, max_scale: 0.5 }, 1), step(StepSize::Output, 2)];
         publish(&[fx, pass(3, PostKind::Shader, 0)]);
         // SAFETY: test: the list just published, valid until it is published twice more.
@@ -393,6 +395,7 @@ mod tests {
         let ps = unsafe { core::slice::from_raw_parts(l.passes, 3) };
         assert_eq!(ps.iter().map(|p| (p.id, p.kind, p.point)).collect::<Vec<_>>(), [(3, 3, 2), (9, 4, 3), (9, 4, 3)]);
         assert_eq!((ps[1].step, ps[1].steps, ps[2].step, ps[1].hdr, ps[1].when), (0, 2, 1, 1, 2));
+        assert_eq!((ps[1].split, ps[0].split), (0.25, -1.0), "the line, or none");
         // SAFETY: as above: an output pass's out points into the published list's own steps.
         let (a, b) = unsafe { (&*ps[1].out, &*ps[2].out) };
         assert_eq!((a.size, a.lines, a.max_scale, a.format, a.ninputs, a.nfills), (2, 240, 0.5, 1, 1, 1));

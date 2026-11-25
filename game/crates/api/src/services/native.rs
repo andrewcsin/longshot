@@ -20,8 +20,8 @@ use crate::error::{ApiError, ApiResult};
 use super::gfx::ShaderFiles;
 use super::{LogLevel, ModApi, Services};
 use crate::bindings::{EffectInfo, RendererState};
-use crate::value::Handle;
 use crate::journal::Live;
+use crate::value::Handle;
 
 /// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
 /// stick's press, the right's, the d-pad's left, up, right, down): the host's map, `host_sys::input`'s.
@@ -269,6 +269,12 @@ impl ModGfx<'_, '_> {
     pub fn set(&mut self, effect: Handle, params: &serde_json::Value) -> ApiResult<()> {
         self.api.require("gfx.shader")?;
         self.api.services.effect_params_set(self.api.id, effect, params)
+    }
+
+    /// `Effect.setSplit(split)`: the before/after line, a share of the width.
+    pub fn set_split(&mut self, effect: Handle, split: Option<f64>) -> ApiResult<()> {
+        self.api.require("gfx.shader")?;
+        self.api.services.effect_split_set(self.api.id, effect, split)
     }
 
     /// `Effect.info()`.

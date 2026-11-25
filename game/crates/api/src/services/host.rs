@@ -100,6 +100,9 @@ pub struct PostPass {
     /// When an output effect is drawn: always, or only in frames that drew the game's 3D world, or only in those
     /// that did not (a pause, the map, a loading screen, a movie).
     pub when: OutputWhen,
+    /// An output effect's before/after line, a share of the width (`Effect.setSplit`): the picture as given left of
+    /// it, the effect right of it. `None`: the effect over all of it.
+    pub split: Option<f32>,
 }
 
 /// When an output effect is drawn, by the frame's world (`gfx.outputEffect`'s `when`).

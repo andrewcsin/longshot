@@ -41,6 +41,7 @@
 #include "shaders/fx_store_comp_spv.h"
 #include "shaders/fx_store_rgba_comp_spv.h"
 #include "shaders/fx_vert_spv.h"
+#include "shaders/fx_copy_frag_spv.h"   // (an output effect's split: the picture as given, left of its line)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -72,6 +73,7 @@ struct Effect {
     std::vector<OutStep> steps;       // (an output effect's passes: e.point MKWVK_FX_OUTPUT; pipe unused)
     int hdr = 0;                      // (an output effect takes nits while the game presents HDR)
     int when = GAME_OUT_ALWAYS;       // (and whether it is drawn by the frame's world)
+    float split = -1.0f;              // (its before/after line, 0 to 1 of the width; below 0 none: Effect.setSplit)
     bool failed = false;              // (stopped for the session: refused here, or over the budget)
     bool unsupported = false;         // (its point was not reached in a form it can be drawn on, the last time)
     std::string why;
@@ -108,6 +110,7 @@ struct State {
     VkPipelineLayout olayout = VK_NULL_HANDLE;
     Img img[2][2];                    // [0 the render size, 1 the output size][ping, pong]
     Img out[2][2];                    // (the output effects' stages: [SDR RGBA8, nits RGBA16F][ping, pong], at the output size)
+    VkPipeline copy[2]{};             // (a split's left side, fx_copy.frag: [RGBA16F, RGBA8])
     std::unordered_map<uint64_t, VkImageView> views;   // (the pictures' views, by image and format)
     uint64_t views_gen = 0;
     VkQueryPool pool = VK_NULL_HANDLE;
@@ -165,6 +168,8 @@ bool make_compute(State& s, const BuiltinSpv& spv, bool flag, VkPipeline& pipe) 
     if (!ok) pipe = VK_NULL_HANDLE;
     return ok;
 }
+
+VkPipeline graphics(State& s, VkShaderModule frag, VkPipelineLayout layout, VkFormat format);   // (below)
 
 /// What every effect shares, once: the layouts, the vertex stage, the copies, the samplers, the timestamps. False (and
 /// never tried again) when the device lacks what they need
@@ -246,6 +251,18 @@ bool make_shared(State& s) {
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP, qi.queryCount = MKWVK_FX_MAX * kRing * 2;
         if (vkCreateQueryPool(dev.device, &qi, nullptr, &s.pool) != VK_SUCCESS) s.pool = VK_NULL_HANDLE;
         s.ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+    }
+    {   // (an output effect's split: the picture it was given, copied left of its line)
+        const auto copy = BUILTIN_SPV(FX_COPY_FRAG_SPV);
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = copy.size, mi.pCode = copy.code;
+        VkShaderModule m{};
+        IntelDriverGate gate;
+        if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return s.made = false;
+        s.copy[0] = graphics(s, m, s.olayout, VK_FORMAT_R16G16B16A16_SFLOAT);
+        s.copy[1] = graphics(s, m, s.olayout, VK_FORMAT_R8G8B8A8_UNORM);
+        vkDestroyShaderModule(dev.device, m, nullptr);
+        if (!s.copy[0] || !s.copy[1]) return s.made = false;
     }
     if (const char* v = getenv("RX_VK_FX_BUDGET_US"); v && atoi(v) > 0) s.budget_us = (uint32_t)atoi(v);
     s.made = true, s.make_failed = false;
@@ -393,6 +410,7 @@ void refresh(State& s, const GamePassList* l) {
             // (its params and switch; its shader is the one it was made with: an effect's shader never changes)
             Effect& kept = next.back();
             if (!t.why) kept.e = t.e;
+            if (!t.why) kept.split = t.split;
             if (!t.why && kept.steps.size() == t.steps.size())
                 for (size_t k = 0; k < t.steps.size(); k++) std::memcpy(kept.steps[k].params, t.steps[k].params, MKWVK_FX_PARAM_BYTES);
             continue;
@@ -401,6 +419,7 @@ void refresh(State& s, const GamePassList* l) {
         ef.e = t.e;
         ef.hdr = t.hdr;
         ef.when = t.when;
+        ef.split = t.split;
         for (int k = 0; k < MKWVK_FX_MAX && ef.slot < 0; k++)
             if (!s.slots[k]) s.slots[k] = true, ef.slot = k;
         if (t.why) ef.failed = true, ef.why = t.why;
@@ -865,10 +884,27 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
             ri.renderArea = {{0, 0}, {target.w, target.h}}, ri.layerCount = 1, ri.colorAttachmentCount = 1, ri.pColorAttachments = &ca;
             vkCmdBeginRendering(cmd, &ri);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st.pipe[fi]);
             const VkViewport viewport{0, 0, (float)target.w, (float)target.h, 0.0f, 1.0f};
-            const VkRect2D scissor{{0, 0}, {target.w, target.h}};
+            VkRect2D scissor{{0, 0}, {target.w, target.h}};
             vkCmdSetViewport(cmd, 0, 1, &viewport);
+            // (a split: the picture as the effect was given it left of the line, its last pass right of it)
+            const uint32_t line = last && ef->split >= 0.0f ? std::min(target.w, (uint32_t)(ef->split * (float)target.w + 0.5f)) : 0;
+            if (line) {
+                const VkDescriptorImageInfo pi{s.linear, picture.view, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet pw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                pw.dstBinding = 0, pw.descriptorCount = 1, pw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                pw.pImageInfo = &pi;
+                float size[MKWVK_FX_PARAM_BYTES / 4]{};
+                size[0] = (float)target.w, size[1] = (float)target.h, size[2] = 1.0f / (float)target.w, size[3] = 1.0f / (float)target.h;
+                const VkRect2D left{{0, 0}, {line, target.h}};
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.copy[fi]);
+                vkCmdSetScissor(cmd, 0, 1, &left);
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.olayout, 0, 1, &pw);
+                vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, size);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                scissor = {{(int32_t)line, 0}, {target.w - line, target.h}};
+            }
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st.pipe[fi]);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.olayout, 0, st.out.ninputs, wr);
             vkCmdPushConstants(cmd, s.olayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, MKWVK_FX_PARAM_BYTES, block);

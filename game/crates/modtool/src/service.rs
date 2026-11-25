@@ -472,6 +472,7 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             .map(|r| {
                 json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size,
                    "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease,
+                   "dependencies": r.dependencies,
                    "risk": crate::tier::of(r).0, "unsafe": crate::tier::is_unsafe(r),
                    "replaces_game_files": r.replaces_game_files})
             })
@@ -642,6 +643,85 @@ fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Resu
     Ok(m.code)
 }
 
+/// One mod an install fetches: the release, its source, and the mod that needs it (`None`: the one asked for).
+#[derive(Debug, Clone)]
+struct Step {
+    id: String,
+    source: Source,
+    release: Release,
+    needed_by: Option<String>,
+}
+
+/// The mods an install of `first` fetches: it, then every required dependency (and theirs) that the profile does
+/// not have at a version it takes, each the newest release its source lists that the dependency takes, in the order
+/// they are installed (each after what it needs). What cannot be had is in the second list:
+/// `{id, needs, range}`, the mod that needs it and the dependency as written.
+fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
+    use api::manifest::{Dep, Version};
+    let entries = entries_or_none(env);
+    let has = |id: &str, d: &Dep| {
+        entries.iter().find(|e| e.id() == id).is_some_and(|e| match e.pin() {
+            Some(Pin::Source { version, .. }) => Version::parse(&version, false).is_some_and(|v| d.takes(v)),
+            // (a mod of the profile's own folder: its version is the player's business)
+            _ => true,
+        })
+    };
+    let mut order: Vec<Step> = Vec::new();
+    let mut missing = Vec::new();
+    let mut todo = vec![first];
+    while let Some(step) = todo.pop() {
+        if order.iter().any(|s| s.id == step.id) || order.len() > 256 {
+            continue;
+        }
+        for text in &step.release.dependencies {
+            let Ok(d) = Dep::parse(text) else { continue };
+            if d.is_longshot() || !d.kind.needs() || has(&d.id, &d) {
+                continue;
+            }
+            if let Some(s) = order.iter().chain(&todo).find(|s| s.id == d.id) {
+                if !Version::parse(&s.release.version, false).is_some_and(|v| d.takes(v)) {
+                    missing.push(json!({"id": d.id, "needs": step.id, "range": text,
+                                        "why": format!("{} {} is planned already", s.id, s.release.version)}));
+                }
+                continue;
+            }
+            let found = find(env, &d.id, None).ok().and_then(|o| {
+                let release =
+                    o.m.releases
+                        .iter()
+                        .filter(|r| !r.prerelease && Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
+                        .max_by_key(|r| Version::parse(&r.version, false))
+                        .cloned()?;
+                Some(Step { id: d.id.clone(), source: o.source, release, needed_by: Some(step.id.clone()) })
+            });
+            match found {
+                Some(s) => todo.push(s),
+                None => missing.push(json!({"id": d.id, "needs": step.id, "range": text,
+                                            "why": "no configured source has a release it takes"})),
+            }
+        }
+        order.push(step);
+    }
+    // (what is needed goes in before what needs it)
+    order.reverse();
+    (order, missing)
+}
+
+fn step_json(s: &Step) -> Value {
+    json!({"id": s.id, "version": s.release.version, "sha256": s.release.sha256, "source": s.source.spec(),
+           "needed_by": s.needed_by})
+}
+
+/// A release installed into a profile that does not have it: the store, then the profile's pin. Whether it changes
+/// code.
+fn install_step(env: &Env<'_, '_>, dir: &Path, s: &Step) -> Result<bool, OpError> {
+    env.check()?;
+    let code = into_store(env, &s.id, &s.source, &s.release)?;
+    let pin = Pin::Source { version: s.release.version.clone(), hash: s.release.sha256.clone() };
+    profile::edit(dir, |prof| prof.add(&s.id, &pin, true))?;
+    Ok(code)
+}
+
 fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<Value, OpError> {
     if caller == Caller::Game && (p.source.is_none() || p.version.is_none() || p.sha256.is_none()) {
         return Err(OpError::refused("the game names the mod's source, version and sha256, as the source lists them"));
@@ -685,6 +765,37 @@ fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<
         && *h == release.sha256
     {
         return Ok(json!({"id": p.id, "from": v, "to": release.version, "code": false}));
+    }
+    // (an install brings what it needs: the plan, the dependencies first; an update moves one pin)
+    if !update {
+        let first = Step { id: p.id.clone(), source: o.source.clone(), release: release.clone(), needed_by: None };
+        let (steps, missing) = plan(env, first);
+        if p.plan {
+            return Ok(json!({"plan": steps.iter().map(step_json).collect::<Vec<_>>(), "missing": missing}));
+        }
+        if let Some(m) = missing.first() {
+            return Err(OpError::new(
+                "not_found",
+                format!(
+                    "{} needs {} ({}): {}",
+                    m["needs"].as_str().unwrap_or(""),
+                    m["range"].as_str().unwrap_or(""),
+                    m["id"].as_str().unwrap_or(""),
+                    m["why"].as_str().unwrap_or("")
+                ),
+            ));
+        }
+        let mut code = false;
+        let mut with = Vec::new();
+        for s in &steps {
+            code |= install_step(env, &dir, s)?;
+            if s.needed_by.is_some() {
+                with.push(step_json(s));
+            }
+        }
+        (env.events)(Event::ProfileChanged { code_changed: code });
+        return Ok(json!({"id": p.id, "version": release.version, "sha256": release.sha256, "code": code,
+                         "dependencies": with}));
     }
     env.check()?;
     let code = into_store(env, &p.id, &o.source, release)?;

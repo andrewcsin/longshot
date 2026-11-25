@@ -271,7 +271,7 @@ fn a_single_git_mod_releases_its_tags_and_follows_its_branch() {
     assert_eq!(d["versions"][0]["sha256"], hash(&mod_files("o/hud", "1.1.0", "")));
     // (follow the branch: its newest commit, a pre-release, is the newest)
     w.cli(Op::SourceAdd(SourceAdd { url: url.into(), follow_branch: true, yes: true, ..SourceAdd::default() }));
-    let r = w.cli(Op::Install(Pick { id: "o/hud".into(), source: None, version: None, sha256: None }));
+    let r = w.cli(Op::Install(Pick { id: "o/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!((r["version"].as_str(), r["sha256"].as_str()), (Some("1.2.0"), Some(hash(&head_files).as_str())));
     let d = w.cli(Op::Details(DetailsArgs { id: "o/hud".into(), source: None }));
     assert_eq!(d["versions"][0]["prerelease"], true);
@@ -285,7 +285,13 @@ fn an_lsmod_source_is_one_release_updated_when_its_content_changes() {
     let one = mod_files("o/pkg", "1.0.0", "first");
     w.net.serve(url, lsmod(&borrowed(&one)));
     w.add(url);
-    let r = w.cli(Op::Install(Pick { id: "o/pkg".into(), source: Some(url.into()), version: None, sha256: None }));
+    let r = w.cli(Op::Install(Pick {
+        id: "o/pkg".into(),
+        source: Some(url.into()),
+        version: None,
+        sha256: None,
+        plan: false,
+    }));
     assert_eq!(r["sha256"], hash(&one));
     assert_eq!(w.pin("o/pkg"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&one) }));
     assert!(matches!(w.store().check_pin("o/pkg", "1.0.0", &hash(&one)), Ok(mod_store::PinState::Ready(_))));
@@ -295,7 +301,7 @@ fn an_lsmod_source_is_one_release_updated_when_its_content_changes() {
     w.cli(Op::Sources(SourcesArgs { refresh: true }));
     let ups = w.cli(Op::CheckUpdates(SourcesArgs::default()));
     assert_eq!(ups[0]["to"]["sha256"], hash(&two), "{ups}");
-    let r = w.cli(Op::Update(Pick { id: "o/pkg".into(), source: None, version: None, sha256: None }));
+    let r = w.cli(Op::Update(Pick { id: "o/pkg".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!(r["to"], "1.0.0");
     assert_eq!(w.pin("o/pkg"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&two) }));
 }
@@ -320,7 +326,7 @@ fn installs_from_git_and_from_files_are_checked_by_their_hash() {
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
     w.add("https://site.example/longshot-repo.json");
     for id in ["o/hud", "o/pkg"] {
-        let r = w.cli(Op::Install(Pick { id: id.into(), source: None, version: None, sha256: None }));
+        let r = w.cli(Op::Install(Pick { id: id.into(), source: None, version: None, sha256: None, plan: false }));
         assert_eq!(r["version"], "1.0.0", "{id}");
         assert!(matches!(w.pin(id), Some(Pin::Source { .. })), "{id}");
     }
@@ -328,7 +334,10 @@ fn installs_from_git_and_from_files_are_checked_by_their_hash() {
         w.net.log.lock().unwrap().iter().any(|l| l == "https://mirror.example/gone.lsmod"),
         "the first mirror tried"
     );
-    let e = w.op(Caller::Cli, Op::Install(Pick { id: "o/bad".into(), source: None, version: None, sha256: None }));
+    let e = w.op(
+        Caller::Cli,
+        Op::Install(Pick { id: "o/bad".into(), source: None, version: None, sha256: None, plan: false }),
+    );
     assert_eq!(e.unwrap_err().code, "hash_mismatch");
     assert_eq!(w.pin("o/bad"), None);
     assert!(w.store().record("o/bad", "1.0.0").unwrap().is_none(), "nothing kept");
@@ -344,11 +353,17 @@ fn update_and_remove() {
                                                    release("1.1.0", &hash(&two), "https://cdn.example/2.lsmod")]}]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
     w.add("https://site.example/longshot-repo.json");
-    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: Some("1.0.0".into()), sha256: None }));
+    w.cli(Op::Install(Pick {
+        id: "a/hud".into(),
+        source: None,
+        version: Some("1.0.0".into()),
+        sha256: None,
+        plan: false,
+    }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
     assert_eq!(inst[0]["update"]["version"], "1.1.0");
     assert_eq!(inst[0]["source"], "https://site.example/longshot-repo.json");
-    let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None }));
+    let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("1.0.0"), Some("1.1.0")));
     assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.1.0".into(), hash: hash(&two) }));
     assert_eq!(w.cli(Op::CheckUpdates(SourcesArgs::default())), json!([]));
@@ -407,6 +422,7 @@ fn the_games_forged_requests_are_refused() {
             source: source.map(str::to_owned),
             version: version.map(str::to_owned),
             sha256: sha256.map(str::to_owned),
+            plan: false,
         })
     };
     let refused = Err("refused".to_owned());
@@ -442,7 +458,7 @@ fn a_cleared_cache_is_fetched_again_by_hash() {
     let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&files), "https://cdn.example/hud.lsmod")]}]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
     w.add("https://site.example/longshot-repo.json");
-    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None }));
+    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     let ensure = |version: &str, h: &str| {
         let net: Rc<dyn crate::net::Net> = w.net.clone();
         w.b.with(|cx| {
@@ -511,7 +527,7 @@ fn a_build_fetches_a_cleared_mod_again_or_stops_naming_it() {
     let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&files), url)]}]);
     w.serve_repo(src, 1, &mods);
     w.add(src);
-    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None }));
+    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     let ensure_on = || {
         let net: Rc<dyn crate::net::Net> = w.net.clone();
         w.b.with(|cx| super::ensure_on_mods(&Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false }))
@@ -550,7 +566,7 @@ fn the_build_reads_code_mods_from_a_cache_and_profile_of_its_own() {
     let src = "https://site.example/longshot-repo.json";
     w.serve_repo(src, 1, &json!([{"id": "a/code", "releases": [release("1.0.0", &hash(&files), url)]}]));
     w.add(src);
-    w.cli(Op::Install(Pick { id: "a/code".into(), source: None, version: None, sha256: None }));
+    w.cli(Op::Install(Pick { id: "a/code".into(), source: None, version: None, sha256: None, plan: false }));
     let profile = w.b.profile_dir.clone().unwrap();
     let mut log = Vec::new();
     let got = crate::profile::store_code_mods(w.b.cache.path(), &profile, &mut |l| log.push(l));
@@ -586,4 +602,46 @@ fn search_leaves_unsafe_mods_out_unless_asked_and_details_say_each_tier() {
         (Some("unsafe"), Some(true), Some(true))
     );
     assert_eq!(d["versions"][0]["risk"], "unsafe");
+}
+
+#[test]
+fn install_plans_and_brings_its_dependencies() {
+    let w = World::new("deps");
+    let lib = mod_files("a/lib", "1.2.0", "");
+    let mut app = mod_files("a/app", "1.0.0", "");
+    app[1].1 = br#"{"id": "a/app", "name": "a/app", "version": "1.0.0", "dependencies": ["a/lib>=1.1.0", "?a/extra"]}"#
+        .to_vec();
+    w.net.serve("https://cdn.example/lib.lsmod", lsmod(&borrowed(&lib)));
+    w.net.serve("https://cdn.example/app.lsmod", lsmod(&borrowed(&app)));
+    let mods = json!([
+        {"id": "a/lib", "releases": [release("1.0.0", &"3".repeat(64), "https://cdn.example/old.lsmod"),
+                                     release("1.2.0", &hash(&lib), "https://cdn.example/lib.lsmod")]},
+        {"id": "a/app", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&app), "size": 1,
+            "dependencies": ["a/lib>=1.1.0", "?a/extra"], "files": [{"url": "https://cdn.example/app.lsmod"}]}]},
+        {"id": "a/broken", "releases": [{"version": "1.0.0", "api": 1, "sha256": "4".repeat(64), "size": 1,
+            "dependencies": ["a/gone"], "files": [{"url": "https://cdn.example/b.lsmod"}]}]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let pick =
+        |id: &str, plan: bool| Op::Install(Pick { id: id.into(), source: None, version: None, sha256: None, plan });
+    let p = w.cli(pick("a/app", true));
+    let ids: Vec<(&str, &str)> = p["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(ids, [("a/lib", "1.2.0"), ("a/app", "1.0.0")], "what it needs first, the optional one not");
+    assert_eq!(p["plan"][0]["needed_by"], "a/app");
+    assert_eq!(w.pin("a/lib"), None, "a plan does nothing");
+    let r = w.cli(pick("a/app", false));
+    assert_eq!(r["dependencies"][0]["id"], "a/lib");
+    assert_eq!(w.pin("a/lib"), Some(Pin::Source { version: "1.2.0".into(), hash: hash(&lib) }));
+    assert!(w.pin("a/app").is_some());
+    let p = w.cli(pick("a/broken", true));
+    assert_eq!((p["missing"][0]["id"].as_str(), p["missing"][0]["needs"].as_str()), (Some("a/gone"), Some("a/broken")));
+    assert_eq!(w.op(Caller::Cli, pick("a/broken", false)).unwrap_err().code, "not_found");
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/app".into(), source: None }));
+    assert_eq!(d["versions"][0]["dependencies"], json!(["a/lib>=1.1.0", "?a/extra"]));
 }

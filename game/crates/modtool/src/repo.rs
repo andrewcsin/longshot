@@ -37,6 +37,8 @@ pub const INDEX_MAX: u64 = 16 << 20;
 pub const SIG_MAX: u64 = 1024;
 /// The most mods an index lists.
 pub const MODS_MAX: usize = 20_000;
+/// The most dependencies a release lists.
+pub const DEPENDENCIES_MAX: usize = 64;
 /// The most releases a mod lists.
 pub const RELEASES_MAX: usize = 1_000;
 
@@ -110,6 +112,10 @@ pub struct Release {
     /// A pre-release (a single mod's newest commit when the player follows the branch).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prerelease: bool,
+    /// The mods it needs, as its `mod.json`'s `dependencies` writes them (`owner/name>=1.2.0`, `?owner/name`...):
+    /// `install` fetches the required ones it can (`install --plan` lists them first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
     /// It replaces game files (it ships a `romfs/`): shown beside its tier.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaces_game_files: bool,
@@ -245,6 +251,12 @@ pub fn check_release(r: &Release) -> Result<(), String> {
         if g.path.as_deref().is_some_and(|p| !sub_path_ok(p)) {
             return Err("git.path is not a folder inside the repository".into());
         }
+    }
+    if r.dependencies.len() > DEPENDENCIES_MAX {
+        return Err(format!("more than {DEPENDENCIES_MAX} dependencies"));
+    }
+    if let Some(e) = r.dependencies.iter().find_map(|d| api::manifest::Dep::parse(d).err()) {
+        return Err(format!("dependencies: {e}"));
     }
     if let Some(f) = r.files.iter().find(|f| !crate::net::https_ok(&f.url)) {
         return Err(format!("{}: not an https:// URL", f.url));

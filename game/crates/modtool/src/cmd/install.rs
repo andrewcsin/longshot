@@ -56,7 +56,7 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
     match op {
         Op::Install => {
-            let a = Args::parse("install", args, &[], &["--version", "--source", "--sha256"])?;
+            let a = Args::parse("install", args, &["--plan"], &["--version", "--source", "--sha256"])?;
             let id = one(&a, "install", "id")?;
             let r = perform(cx, ops::Op::Install(pick(&a, id)))?;
             out.line(format!("installed {} {} ({})", s(&r, "id"), s(&r, "version"), s(&r, "sha256")));
@@ -185,5 +185,6 @@ fn pick(a: &Args, id: String) -> ops::Pick {
         source: a.value("--source").map(str::to_owned),
         version: a.value("--version").map(str::to_owned),
         sha256: a.value("--sha256").map(str::to_owned),
+        plan: a.has("--plan"),
     }
 }

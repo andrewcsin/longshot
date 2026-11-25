@@ -379,6 +379,8 @@ pub struct ModBundle {
     pub sha256: String,
     /// Its files' bytes together.
     pub size: u64,
+    /// Its `dependencies`, as `mod.json` writes them.
+    pub dependencies: Vec<String>,
     /// Its shipped files.
     pub files: Vec<(String, Vec<u8>)>,
 }
@@ -394,6 +396,12 @@ impl ModBundle {
             .map_err(|e| OpError::new("failed", format!("mod.json: {e}")))?;
         let sha256 = crate::hash::of_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())));
         let size = files.iter().map(|(_, b)| b.len() as u64).sum();
+        // (the dependencies as written: the manifest reader has them parsed, the listing keeps their text)
+        let raw: serde_json::Value = serde_json::from_slice(&manifest.1).unwrap_or_default();
+        let dependencies = raw["dependencies"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         let code = m.sites > 0
             || files.iter().any(|(r, _)| r.split('/').next().is_some_and(|t| t.eq_ignore_ascii_case("exefs")));
         Ok(Self {
@@ -405,6 +413,7 @@ impl ModBundle {
             code,
             sha256,
             size,
+            dependencies,
             files,
         })
     }
@@ -419,6 +428,7 @@ impl ModBundle {
             size,
             permissions: self.permissions.clone(),
             replaces_game_files: self.files.iter().any(|(p, _)| p.starts_with("romfs/")),
+            dependencies: self.dependencies.clone(),
             ..Release::default()
         }
     }

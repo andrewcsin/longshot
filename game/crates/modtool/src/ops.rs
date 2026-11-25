@@ -244,6 +244,9 @@ pub struct Pick {
     /// The release's content hash, as the source lists it (required from the game).
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Only the plan: every mod an install would fetch (the release and the dependencies it needs), nothing done.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 /// `remove`'s arguments.

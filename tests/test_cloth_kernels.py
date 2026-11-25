@@ -1,8 +1,8 @@
 """The cloth kernels (game/cloth_*.cpp, HOS_NATIVE_CLOTH): what can be held to them without the game.
 
-- FRSQRTE: three copies of the kernels' reciprocal square root estimate (cloth_common.hpp's and two kernels' exports)
-  against the Arm pseudocode's RecipSqrtEstimate (written here in Python) on every table entry (the exponent's parity and
-  the fraction's top 8 bits) at the lowest, middle and highest exponents, with random low fraction bits.
+- FRSQRTE: the kernels' reciprocal square root estimate (cloth_common.hpp's) against the Arm pseudocode's
+  RecipSqrtEstimate (written here in Python) on every table entry (the exponent's parity and the fraction's top 8 bits)
+  at the lowest, middle and highest exponents, with random low fraction bits.
 - The bending and anchor passes (whole functions, kernels written from a spec: no scalar twin, no why function): on the
   same random cloths, their interfaces: the bending pass's records done and its reason, every changed slot within the
   range it reports, and the call split in two (the second part on what the first left) the same bytes and flags as
@@ -10,28 +10,25 @@
   among the records' and within the range reported) or declined (a negative count, vertices not mapped: the reason
   given, nothing written). Their bytes go into the builds' digest. Their exactness against the game's routine is held
   offline in an Arm emulator (the kits' check.py), outside this repository.
-- Each of the three other kernels, vector (SSE4.1 where the compiler targets it) and scalar, on the same random cloth (grids,
-  folded and stretched; records sharing particles so each sees what the one before wrote; FZ on and off): the same records
-  done, the same particle bytes, the same registers left (the Last structs), the same FPSR bits and slot range. Edge
-  values (NaN, infinity, subnormal, huge) put into a record or a particle: both stop at the same record and write nothing
-  of it, unless the value is in lane 3 (w) of a particle, which no longer stops a kernel. A third of the trials put
-  garbage into every particle's lane 3 (the default NaN as in the game, other NaN payloads quiet and signalling,
-  infinities, huge, tiny and subnormal values, zeros) and the guest FPSR is drawn with and without IOC/OFC/UFC set: the
-  vector kernels take lane 3 from their own lanes where cloth_wlane.hpp proves that exact, the scalar ones always through
-  its Arm operations, and the two must give the same bytes, registers and flags; and every record is done.
+- The link, tether and bend link passes (loops, kernels written from a spec: no scalar twin, no why function), on random
+  cloth (grids, folded and stretched; records sharing particles so each sees what the one before wrote; FZ on and off;
+  a third of the trials with garbage in every particle's lane 3: the default NaN as in the game, other NaN payloads
+  quiet and signalling, infinities, huge, tiny and subnormal values, zeros; the guest FPSR drawn with and without
+  IOC/OFC/UFC set): their interfaces: every record done on plain cloth, whatever lane 3 holds; edge values (NaN,
+  infinity, subnormal, huge) in a record or a particle: the records done from the first, a reason when the kernel stops
+  (the call's own only with none done), every changed slot within the range it reports; the end values of a call done
+  whole (the last record's indices and stiffness as read, the slot it stored last); and the call split in two (the
+  second part on what the first left) the same bytes and flags as whole, as the hook's lifted rest relies on. A second
+  round of trials ("harsh") puts values at and around every bound into records, particles, particle data and the entry
+  values and scales whole cloths by 2^-90 .. 2^90; each kernel must have stopped somewhere. Their bytes go into the
+  builds' digest.
 - Two kernels against a plain model of the game's instructions written here (the link constraints and the tethers: each
   operation one IEEE rounding, FRSQRTS as one rounding of 3 - L*e then halved, Arm's FMIN; lane 3 through
-  cloth_wlane.hpp's Arm operations in the model's own order), record by record.
-- The why functions (HOS_CLOTH_DECLINES, game/cloth_why.h): every record of every trial, one at a time on the evolving
-  cloth, is put to the pass's why function and then to its scalar kernel: the kernel stops at it exactly when the why
-  function names a failing value, and the value named fails its rule; where a whole call stops, the why function names
-  that record too. A second round of trials ("harsh") puts values at and around every bound into records, particles,
-  particle data and the entry values and scales whole cloths by 2^-90 .. 2^90, and must reach every class (subnormals of
-  both signs, tiny, huge, infinity, NaN, the link kernel's 2^-74 floor).
-- Built four ways: for this CPU, for x86-64-v2 (SSE4.1 without FMA: FRSQRTS in binary64), for baseline x86-64 (the scalar
-  kernels alone) and with -ffp-contract=on, the compilers' default (the files' pragmas must keep products from being fused
-  into sums; -ffp-contract=fast disregards pragmas by design, so the build itself passes -ffp-contract=off). Every
-  build must print the same digest of all of the above.
+  cloth_wlane.hpp's Arm operations in the model's own order), on the records each did.
+- Built four ways: for this CPU, for x86-64-v2 (SSE4.1 without FMA: FRSQRTS in binary64), for baseline x86-64 (the
+  kernels' SSE2 forms) and with -ffp-contract=on, the compilers' default (the files' pragmas must keep products from
+  being fused into sums; -ffp-contract=fast disregards pragmas by design, so the build itself passes -ffp-contract=off).
+  Every build must print the same digest of all of the above.
 The game's own routines are not run here: that is the job of an exactness run against the game's code in an Arm emulator,
 outside this repository (it needs the game).
 
@@ -123,10 +120,8 @@ static void sheet(int side, float spacing) {
 static void edge_into(uint8_t *p, int floats) { const uint32_t e = EDGE[rnd() % 9]; memcpy(p + 4 * (rnd() % floats), &e, 4); }
 static void ab(void) { memcpy(posA, pos0, SLOTS), memcpy(posB, pos0, SLOTS); }
 
-/* ---- the why functions (HOS_CLOTH_DECLINES): record by record on the same cloth, each record's answer is the scalar
-   kernel's (it stops there exactly when the why function names a value), and the named value fails its rule ---- */
-static int harsh;   /* (the second round: values at and around every bound, scaled cloth) */
-static long why_records, why_declined, why_cls[CW_COUNT];
+/* ---- the second round ("harsh"): values at and around every bound, scaled cloth ---- */
+static int harsh;
 static const uint32_t HARSH[] = {0x1a000000u, 0x17800000u, 0x1fffffffu, 0x20000000u, 0x5effffffu, 0x5f000000u, 0x00800000u,
                                  0x00400000u, 0x80000001u, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x0f000000u, 0x01000000u,
                                  0x00ffffffu, 0x62000000u};
@@ -143,31 +138,9 @@ static void harsh_data(uint8_t *r, size_t rb, int np) {
     if (rnd() & 1) harsh_into(pos0, 16 * (size_t)np, 1 + (int)(rnd() % 2));
     if (rnd() % 4 == 0) harsh_into(pdata, 16 * (size_t)np, 1);
 }
-static void why_note(int bad, int stopped, const ClothWhy *w) {
-    CHECK(bad == stopped);
-    why_records++;
-    if (!bad) { CHECK(w->cls == CW_NONE); return; }
-    CHECK(w->what && w->cls > CW_NONE && w->cls < CW_CALL);
-    if (w->cls <= CW_FLOOR)   /* (a value's class: its bits fail a rule) */
-        CHECK(!cloth_why_rule_ok(w->bits, CR_R) || !cloth_why_rule_ok(w->bits, CR_P) || !cloth_why_rule_ok(w->bits, CR_PLAIN));
-    why_declined++, why_cls[w->cls]++;
-    dig(&w->cls, 4), dig(&w->lane, 4), dig(&w->bits, 4), dig(w->what, strlen(w->what));
-}
-#define WHY_EACH(T, why, scalar, size)                                                                  \
-    do {                                                                                                \
-        memcpy(posB, pos0, SLOTS);                                                                      \
-        for (uint32_t i_ = 0; i_ < t.n; i_++) {                                                         \
-            T s_ = t;                                                                                   \
-            ClothWhy w_;                                                                                \
-            s_.pos = posB, s_.rec = t.rec + (size_t)(size) * i_, s_.n = 1;                              \
-            const int bad_ = why(&s_, 0, &w_);                                                          \
-            scalar(&s_);                                                                                \
-            why_note(bad_, s_.done == 0, &w_);                                                          \
-        }                                                                                               \
-    } while (0)
 
 /* ---- the plain models (the game's instructions, one IEEE rounding each) ---- */
-static uint32_t rsqrte(uint32_t bits) { return cloth_link_81c86720_frsqrte(bits); }   /* (checked against the pseudocode) */
+static uint32_t rsqrte(uint32_t bits) { return kc::frsqrte_bits(bits); }   /* (checked against the pseudocode) */
 static float rsq(float L) {   /* FRSQRTE, x*x, FRSQRTS (one rounding of 3 - L*e, halved), x*step */
     if (!(L > 0.0f)) return 0.0f;
     const float v = bf(rsqrte(fb(L))), e = v * v;
@@ -212,8 +185,25 @@ static void model_tether(uint8_t *pos, const uint8_t *r, float s0, int fz) {
     memcpy(pos + 16 * j, Pj, 16);
 }
 
-/* ---- each kernel, vector against scalar (and the models) ---- */
+/* ---- the link, bend link and tether kernels (loops, written from a spec: no scalar twin, no why function) ---- */
 static int side_of(void) { return 3 + (int)(rnd() % 30); }
+enum { L_LINK, L_TETHER, L_BEND_LINK };
+static long loop_calls[3], loop_whole[3], loop_split[3], loop_records[3], loop_done[3];
+/* the interface: records done from the first (every one on plain cloth, lane 3 garbage or not), a reason exactly when it
+   stopped (the call's own, ENTRY, only with none done), every changed slot within the range reported */
+static void loop_check(int k, uint32_t n, uint32_t done, int why, int all, int entry, uint32_t lo, uint32_t hi, int plain,
+                       int side) {
+    CHECK(done <= n && (done == n) == (why == all));
+    if (why == entry) CHECK(done == 0);
+    if (plain) CHECK(done == n);
+    for (int s = 0; s < side * side; s++)
+        if (memcmp(posA + 16 * s, pos0 + 16 * s, 16)) CHECK(done && (uint32_t)s >= lo && (uint32_t)s <= hi);
+    loop_calls[k]++, loop_whole[k] += done == n, loop_records[k] += n, loop_done[k] += done;
+}
+static void loop_dig(uint32_t done, uint32_t fin, uint32_t fpsr, int why, int side) {
+    const uint32_t raised = done ? fin | fpsr : fin;   /* (a flag already set may be reported or not) */
+    dig(&done, 4), dig(&raised, 4), dig(&why, 4), dig(posA, 16 * (size_t)side * (size_t)side);
+}
 
 static void t_link(void) {
     const int side = side_of(), edge = rnd() % 4 == 0;
@@ -232,22 +222,37 @@ static void t_link(void) {
     if (harsh) harsh_data(rec, 12 * (size_t)n, side * side);
     ab();
     const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
-    ClothLink a, b;
-    memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
-    b = a, b.pos = posB;
-    const ClothLink t = a;
-    cloth_link_81c86720(&a), cloth_link_81c86720_scalar(&b);
-    CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
-    if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
-    if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge && !harsh) CHECK(a.done == n);
-    if (a.done < n) { ClothWhy w; CHECK(cloth_link_81c86720_why(&a, a.done, &w) == 1); }
+    ClothLinkPass a;
+    memset(&a, 0, sizeof a);
+    a.slots = posA, a.particles = pdata, a.links = rec, a.n = n, a.scale = fb(s0), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
+    ClothLinkPass b = a;
+    b.slots = posB;
+    cloth_link_pass(&a);
+    loop_check(L_LINK, n, a.done, a.why, CLOTH_LINK_ALL, CLOTH_LINK_ENTRY, a.slot_lo, a.slot_hi, !edge && !harsh, side);
+    if (a.done == n) {   /* (SPEC.md 5: the last link's indices and stiffness as read, slot b as it stored it) */
+        uint16_t ia, ib;
+        uint32_t k;
+        memcpy(&ia, rec + 12 * (size_t)(n - 1), 2), memcpy(&ib, rec + 12 * (size_t)(n - 1) + 2, 2);
+        memcpy(&k, rec + 12 * (size_t)(n - 1) + 8, 4);
+        CHECK(a.end.a == ia && a.end.b == ib && a.end.stiffness == k && !memcmp(a.end.pos_b_new, posA + 16 * ib, 16));
+    }
+    /* the call in two parts (links [0, h), then [h, done) on what the first left): the same bytes and flags as whole, as
+       the hook's lifted rest relies on (nothing but memory carried from one link to the next) */
+    if (a.done >= 2) {
+        const uint32_t h = 1 + rnd() % (a.done - 1);
+        b.n = h;
+        cloth_link_pass(&b);
+        CHECK(b.done == h);
+        ClothLinkPass c2 = b;
+        c2.links = rec + 12 * (size_t)h, c2.n = a.done - h, c2.done = 0, c2.fpsr = 0;
+        cloth_link_pass(&c2);
+        CHECK(c2.done == a.done - h && !memcmp(posA, posB, SLOTS) && (a.fpsr_in | a.fpsr) == (a.fpsr_in | b.fpsr | c2.fpsr));
+        loop_split[L_LINK]++;
+    }
     memcpy(posB, pos0, SLOTS);
     for (uint32_t i = 0; i < a.done; i++) model_link(posB, pdata, rec + 12 * i, s0, a.fz);
     CHECK(!memcmp(posA, posB, SLOTS));
-    dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
-    WHY_EACH(ClothLink, cloth_link_81c86720_why, cloth_link_81c86720_scalar, 12);
+    loop_dig(a.done, a.fpsr_in, a.fpsr, a.why, side);
 }
 
 static void t_tether(void) {
@@ -267,22 +272,34 @@ static void t_tether(void) {
     if (harsh) harsh_data(rec, 12 * (size_t)n, side * side);
     ab();
     const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
-    ClothTether a, b;
-    memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
-    b = a, b.pos = posB;
-    const ClothTether t = a;
-    cloth_tether_81c88940(&a), cloth_tether_81c88940_scalar(&b);
-    CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
-    if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
-    if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge && !harsh) CHECK(a.done == n);
-    if (a.done < n) { ClothWhy w; CHECK(cloth_tether_81c88940_why(&a, a.done, &w) == 1); }
+    const ClothTetherCall k = {posA, rec, n, fb(s0), (int)(rnd() & 1), fpsr_in()};
+    ClothTetherResult a;
+    memset(&a, 0, sizeof a);
+    cloth_tether_81c88940(&k, &a);
+    loop_check(L_TETHER, n, a.done, a.why, CLOTH_TETHER_DONE, -1, a.slot_lo, a.slot_hi, !edge && !harsh, side);
+    if (a.done == n) {   /* (SPEC.md 5: the last record's indices and stiffness as read, slot j as it stored it) */
+        uint16_t i, j;
+        uint32_t st;
+        memcpy(&i, rec + 12 * (size_t)(n - 1), 2), memcpy(&j, rec + 12 * (size_t)(n - 1) + 2, 2);
+        memcpy(&st, rec + 12 * (size_t)(n - 1) + 8, 4);
+        CHECK(a.last.i == i && a.last.j == j && a.last.stiffness == st && !memcmp(a.last.moved, posA + 16 * j, 16));
+    }
+    if (a.done >= 2) {   /* (in two parts: the same bytes and flags as whole) */
+        const uint32_t h = 1 + rnd() % (a.done - 1);
+        ClothTetherCall k1 = k, k2 = k;
+        ClothTetherResult b, c2;
+        k1.slots = posB, k1.count = h;
+        cloth_tether_81c88940(&k1, &b);
+        CHECK(b.done == h);
+        k2.slots = posB, k2.records = rec + 12 * (size_t)h, k2.count = a.done - h;
+        cloth_tether_81c88940(&k2, &c2);
+        CHECK(c2.done == a.done - h && !memcmp(posA, posB, SLOTS) && (k.fpsr | a.fpsr) == (k.fpsr | b.fpsr | c2.fpsr));
+        loop_split[L_TETHER]++;
+    }
     memcpy(posB, pos0, SLOTS);
-    for (uint32_t i = 0; i < a.done; i++) model_tether(posB, rec + 12 * i, s0, a.fz);
+    for (uint32_t i = 0; i < a.done; i++) model_tether(posB, rec + 12 * i, s0, k.fz);
     CHECK(!memcmp(posA, posB, SLOTS));
-    dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
-    WHY_EACH(ClothTether, cloth_tether_81c88940_why, cloth_tether_81c88940_scalar, 12);
+    loop_dig(a.done, k.fpsr, a.fpsr, a.why, side);
 }
 
 static void t_bend_link(void) {
@@ -302,20 +319,36 @@ static void t_bend_link(void) {
     if (edge) edge_into(rec + 20 * (rnd() % n) + 4, 4);
     if (harsh) harsh_data(rec, 20 * (size_t)n, side * side);
     ab();
-    ClothBendLink a, b;
-    memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(0.5f + unit()), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
-    if (harsh && rnd() % 8 == 0) a.s0 = harsh_value();
-    b = a, b.pos = posB;
-    const ClothBendLink t = a;
-    cloth_link_81c7d2e0(&a), cloth_link_81c7d2e0_scalar(&b);
-    CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
-    if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
-    if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge && !harsh) CHECK(a.done == n);
-    if (a.done < n) { ClothWhy w; CHECK(cloth_link_81c7d2e0_why(&a, a.done, &w) == 1); }
-    dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
-    WHY_EACH(ClothBendLink, cloth_link_81c7d2e0_why, cloth_link_81c7d2e0_scalar, 20);
+    ClothBendLinkPass a;
+    memset(&a, 0, sizeof a);   /* (the clamp pair +0, +0, as the game has it) */
+    a.slots = posA, a.particles = pdata, a.links = rec, a.n = n, a.scale = fb(0.5f + unit()), a.fz = (int)(rnd() & 1);
+    a.fpsr_in = fpsr_in();
+    if (harsh && rnd() % 8 == 0) a.scale = harsh_value();
+    if (harsh && rnd() % 8 == 0) a.clamp[rnd() & 1] = harsh_value();
+    ClothBendLinkPass b = a;
+    b.slots = posB;
+    cloth_bend_link_pass(&a);
+    loop_check(L_BEND_LINK, n, a.done, a.why, CLOTH_BEND_LINK_ALL, CLOTH_BEND_LINK_ENTRY, a.slot_lo, a.slot_hi, !edge && !harsh,
+               side);
+    if (a.done == n) {   /* (SPEC.md 5: the last link's indices and stiffnesses as read, slot p2 as it stored it) */
+        const uint8_t *r = rec + 20 * (size_t)(n - 1);
+        uint16_t p1, p2;
+        uint32_t klo, khi;
+        memcpy(&p1, r, 2), memcpy(&p2, r + 2, 2), memcpy(&klo, r + 12, 4), memcpy(&khi, r + 16, 4);
+        CHECK(a.end.p1 == p1 && a.end.p2 == p2 && a.end.k_lo == klo && a.end.k_hi == khi && !memcmp(a.end.p2_new, posA + 16 * p2, 16));
+    }
+    if (a.done >= 2) {   /* (in two parts: the same bytes and flags as whole) */
+        const uint32_t h = 1 + rnd() % (a.done - 1);
+        b.n = h;
+        cloth_bend_link_pass(&b);
+        CHECK(b.done == h);
+        ClothBendLinkPass c2 = b;
+        c2.links = rec + 20 * (size_t)h, c2.n = a.done - h, c2.done = 0, c2.fpsr = 0;
+        cloth_bend_link_pass(&c2);
+        CHECK(c2.done == a.done - h && !memcmp(posA, posB, SLOTS) && (a.fpsr_in | a.fpsr) == (a.fpsr_in | b.fpsr | c2.fpsr));
+        loop_split[L_BEND_LINK]++;
+    }
+    loop_dig(a.done, a.fpsr_in, a.fpsr, a.why, side);
 }
 
 static long bend_records, bend_done, bend_split, anchor_calls, anchor_declined, anchor_records;
@@ -467,23 +500,21 @@ int main(int argc, char **argv) {
         for (unsigned e = 0; e < sizeof ex / sizeof ex[0]; e++)
             for (uint32_t t = 0; t < 256; t++) {
                 const uint32_t u = (ex[e] << 23) | (t << 15) | (rnd() & 0x7fff);
-                printf("%08x %08x %08x %08x\n", u, kc::frsqrte_bits(u), cloth_link_frsqrte32(u), cloth_link_81c86720_frsqrte(u));
+                printf("%08x %08x\n", u, kc::frsqrte_bits(u));
             }
         return 0;
     }
     const int trials = argc > 1 ? atoi(argv[1]) : 300;
     for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();
-    const long plain_declined = why_declined;
     harsh = 1;
     for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();
-    /* (the harsh round must have reached each kind of failing value) */
-    static const int need[] = {CW_POS_SUB, CW_NEG_SUB, CW_TINY, CW_HUGE, CW_INF, CW_NAN, CW_FLOOR};
-    for (unsigned i = 0; i < sizeof need / sizeof need[0]; i++)
-        if (!why_cls[need[i]]) { fprintf(stderr, "FAIL: no record declined as %s\n", cloth_why_class_name(need[i])); return 1; }
-    printf("why %ld %ld %ld", why_records, why_declined, plain_declined);
-    for (int c = 0; c < CW_COUNT; c++) if (why_cls[c]) printf(" %s=%ld", cloth_why_class_name(c), why_cls[c]);
+    /* (each loop kernel stopped part way or declined somewhere, and was split in two somewhere) */
+    for (int k = 0; k < 3; k++)
+        if (loop_whole[k] == loop_calls[k] || !loop_split[k]) { fprintf(stderr, "FAIL: loop kernel %d never stopped or split\n", k); return 1; }
+    printf("loops");
+    for (int k = 0; k < 3; k++)
+        printf(" %ld %ld %ld %ld %ld", loop_calls[k], loop_whole[k], loop_split[k], loop_records[k], loop_done[k]);
     printf("\n");
-    printf("simd %d %d %d\n", cloth_link_81c86720_has_simd(), cloth_link_81c7d2e0_has_simd(), trials);
     printf("whole %ld %ld %ld %ld %ld %ld\n", bend_records, bend_done, bend_split, anchor_calls, anchor_declined, anchor_records);
     printf("digest %016llx\n", (unsigned long long)digest);
     return 0;
@@ -545,26 +576,28 @@ def main():
             if not digests:
                 out = subprocess.run([str(exe), "rsqrte"], capture_output=True, text=True, check=True).stdout.split("\n")
                 rows = [line.split() for line in out if line.strip()]
-                for u, e1, e2, e3 in rows:
+                for u, e1 in rows:
                     want = frsqrte_single(int(u, 16))
-                    if not int(e1, 16) == int(e2, 16) == int(e3, 16) == want:
-                        raise SystemExit("FAIL: FRSQRTE of %s: kernels %s %s %s, the Arm pseudocode %08x" % (u, e1, e2, e3, want))
-                print("PASS: FRSQRTE: three copies (cloth_common.hpp's, the link and bend link kernels' exports) give the Arm "
-                      "pseudocode's estimate on %d inputs (every table entry at 11 exponents)" % len(rows))
+                    if int(e1, 16) != want:
+                        raise SystemExit("FAIL: FRSQRTE of %s: the kernels' %s, the Arm pseudocode %08x" % (u, e1, want))
+                print("PASS: FRSQRTE: the kernels' estimate (cloth_common.hpp's) gives the Arm pseudocode's on %d inputs (every "
+                      "table entry at 11 exponents)" % len(rows))
             r = subprocess.run([str(exe), str(a.trials)], capture_output=True, text=True)
             if r.returncode:
                 raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
-            simd = [line for line in r.stdout.splitlines() if line.startswith("simd")][0]
-            why = [line for line in r.stdout.splitlines() if line.startswith("why ")][0].split(" ", 4)
+            loops = [line for line in r.stdout.splitlines() if line.startswith("loops ")][0].split()[1:]
             digests[name] = [line for line in r.stdout.splitlines() if line.startswith("digest")][0]
             whole = [line for line in r.stdout.splitlines() if line.startswith("whole ")][0].split()[1:]
-            print("PASS: %s (%s): vector and scalar kernels the same on %d trials of each, the link and tether models too"
-                  % (name, "vector kernels" if simd.split()[1] == "1" else "scalar only", a.trials))
+            print("PASS: %s: the link, tether and bend link kernels keep their interfaces on %d plain and %d harsh trials of "
+                  "each (every record done on plain cloth; the slots changed within the range reported; a reason when they "
+                  "stop; the end values of the last record; split in two the same as whole), the link and tether kernels as "
+                  "their models: %s" % (name, a.trials, a.trials, "; ".join(
+                      "%s %s calls, %s whole, %s split, records %s of %s done" % (k, *loops[5 * i:5 * i + 3], loops[5 * i + 4],
+                                                                                  loops[5 * i + 3])
+                      for i, k in enumerate(("link", "tether", "bend link")))))
             print("PASS: %s: the bending pass (%s records, %s done; %s calls split in two the same as whole) and the anchor "
                   "pass (%s calls, %s declined: a negative count or vertices not mapped, nothing written; %s records) keep "
                   "their interfaces: the slots changed within the range reported, the reasons given" % ((name,) + tuple(whole)))
-            print("PASS: %s: the why functions (HOS_CLOTH_DECLINES) answer as the scalar kernels, record by record: %s records, "
-                  "%s declined (%s in the plain trials; %s)" % (name, why[1], why[2], why[3], why[4] if len(why) > 4 else ""))
         if len(set(digests.values())) != 1:
             raise SystemExit("FAIL: the builds disagree: %s" % digests)
         print("PASS: every build gives the same bytes (%s)" % ", ".join(digests))

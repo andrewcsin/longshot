@@ -1,64 +1,67 @@
-/* Native kernel for the game's Havok cloth solver: the loop of f_81c7d2e0 ("TtBend Link Constraints", main+0x1c5d2e0),
-   the cloth's bend links.
+/* The cloth bend link pass: one pass of minimum / maximum distance constraints ("bend links") over the cloth's particles,
+   link by link (Gauss-Seidel: each link reads the particle positions that earlier links of the same pass may have just
+   moved). SPEC.md says what is computed; INTERFACE.md how this entry point is called and what it may read and write.
 
-   f_81c7d2e0 is a Havok timer scope (monitor stream begin / end, calls) around one Gauss-Seidel pass over n 20-byte
-   bend links: u16 particle slots p1 (+0), p2 (+2), then floats lo (+4), hi (+8), k_lo (+0xc), k_hi (+0x10). The native
-   side answers only the pass (the splice sits at the loop's entry block 0x81c7d468; the timer code stays lifted).
-
-   The kernel takes plain pointers (resolved and range-checked by the hook) and answers link by link. It does a link
-   only when it can prove the host's IEEE arithmetic gives the Arm bits and that the Arm loop raises no FPSR flag but
-   IXC (already set: the hook's RECOMP_FPX_OPEN gate) and IDC under FZ (reported in `fpsr`): every operand of every
-   float operation zero or of magnitude in [2^-63, 2^63), see cloth_bend_link.cpp. It stops before the first link it
-   cannot prove, having written nothing of that link; the hook hands the rest to the lifted loop. Lane 3 (w), which feeds
-   nothing else, is done whatever it holds, as the Arm does it (cloth_wlane.hpp); the rule above is then held on lanes
-   0-2 and the scalars. */
-#ifndef CLOTH_BEND_LINK_H
-#define CLOTH_BEND_LINK_H
+   The kernel does the links from the first, in order, while it can prove that the host's arithmetic gives the game's
+   exact bits and float status (SPEC.md section 4), and stops before the first link it cannot: that link and the ones
+   after it are then done by the game's own code. A link is either done whole (its two positions stored) or not touched
+   at all. When it does every link, it also hands back the values of SPEC.md section 5. */
+#ifndef CLOTH_BEND_LINK_PASS_H
+#define CLOTH_BEND_LINK_PASS_H
 #include <stddef.h>
 #include <stdint.h>
-#include "cloth_why.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* what the loop leaves in registers after its last link (the hook copies it to the Ctx when done == n) */
-typedef struct ClothBendLinkLast {
-    uint32_t p1, p2;        /* the link's slots (x13 = p1 << 4, x12 = p2 << 4) */
-    uint32_t v1[4];         /* p2's new position (the last store) */
-    uint32_t v2[4];         /* the step for p2: dir * corr * m2 */
-    uint32_t m2;            /* s3: the particle word at pdata + 16*p2 + 4 */
-    uint32_t r;             /* v4 = (r, r, r, r): the reciprocal length (0 for a zero length) */
-    uint32_t v5[2];         /* max(c, lo - len) * k_lo, two lanes */
-    uint32_t k_lo, k_hi;    /* s7, s6 */
-} ClothBendLinkLast;
+/* why the kernel stopped (ClothBendLinkPass.why) */
+enum {
+    CLOTH_BEND_LINK_ALL = 0,     /* every link done (done == n) */
+    CLOTH_BEND_LINK_ENTRY = 1,   /* a value given once for the whole pass is outside what the kernel takes (SPEC.md 4.1):
+                                    done = 0 */
+    CLOTH_BEND_LINK_CLASS = 2,   /* link `done` has a value outside the exactness class (SPEC.md 4.2) */
+    CLOTH_BEND_LINK_STEP = 3,    /* link `done`: the reciprocal square root step outside its proven range (SPEC.md 4.3) */
+    CLOTH_BEND_LINK_OTHER = 4    /* any other reason the kernel cannot prove link `done` (say which in a comment) */
+};
 
-typedef struct ClothBendLink {
-    /* in */
-    uint8_t *pos;           /* x23: 16-byte particle slots (4 floats), indexed by the links' u16s; read and written */
-    const uint8_t *pdata;   /* x24: 16 bytes a particle; the float at +4 is read (an inverse mass) */
-    const uint8_t *rec;     /* x10 = [x20 + 0x28]: n links of 20 bytes */
-    uint32_t n;             /* >= 1 */
-    uint32_t c[2];          /* v16 = [[0x84ca4680] + 0x50] (read once at the loop's entry) */
-    uint32_t s0;            /* the routine's s0 argument (> 0 or NaN here: the routine returned early otherwise) */
-    int fz;                 /* FPCR.FZ */
-    uint32_t fpsr_in;       /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
-    /* out */
-    uint32_t done;          /* links done (stored); link `done` (if < n) was not touched */
-    uint32_t fpsr;          /* FPSR bits the Arm loop raised over those links, IXC aside (IDC under FZ) */
-    uint32_t slot_lo, slot_hi; /* the lowest and highest slot written (slot_lo > slot_hi: none) */
-    ClothBendLinkLast last;     /* valid when done == n */
-} ClothBendLink;
+/* The values handed back at the loop's end (SPEC.md 5): all of the LAST link (link n - 1), float bits as computed or
+   read. Written only when done == n. */
+typedef struct ClothBendLinkEnd {
+    uint32_t p1, p2;             /* the last link's two slot numbers (its first and its second particle) */
+    uint32_t p2_new[4];          /* P2': the last link's second particle's new position as stored (x, y, z, w) */
+    uint32_t p2_step[4];         /* dv2: the move subtracted from the second particle's position (x, y, z, w) */
+    uint32_t m2;                 /* the second particle's inverse mass, as read */
+    uint32_t r;                  /* the reciprocal length r (+0 when the link's squared length failed the tiny test) */
+    uint32_t push[2];            /* the push term pa = MAX(c, lo - len) * k_lo, both lanes */
+    uint32_t k_lo, k_hi;         /* the last link's two stiffnesses, as read */
+} ClothBendLinkEnd;
 
-/* The vector kernel (SSE4.1) where the build has it, else the scalar one. Both give the same answers. */
-void cloth_link_81c7d2e0(ClothBendLink *b);
-void cloth_link_81c7d2e0_scalar(ClothBendLink *b);
-/* (HOS_CLOTH_DECLINES, game/oot_cloth.c) link i's first failing check as the scalar kernel makes them, the entry checks
-   first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the link is in the class. */
-int cloth_link_81c7d2e0_why(const ClothBendLink *b, uint32_t i, ClothWhy *w);
-/* (tests) 1 when the vector kernel is compiled in */
-int cloth_link_81c7d2e0_has_simd(void);
-/* (tests) the FRSQRTE estimate of a positive normal float as this kernel computes it */
-uint32_t cloth_link_frsqrte32(uint32_t bits);
+typedef struct ClothBendLinkPass {
+    /* ---- in (host pointers: resolved and range-checked by the hook) ---- */
+    uint8_t *slots;              /* particle positions: 16-byte slots of four floats (x, y, z, w), indexed by the links'
+                                    16-bit slot numbers (slot s at slots + 16 * s); read and written */
+    const uint8_t *particles;    /* particle data, 16 bytes a particle, the same indexing; only the float at +4 (the
+                                    particle's inverse mass) is read. May be the same memory as `slots`. */
+    const uint8_t *links;        /* n links of 20 bytes (SPEC.md 1.2); may lie inside the slots' memory */
+    uint32_t n;                  /* the number of links, >= 1 */
+    uint32_t clamp[2];           /* c: the clamp pair (float bits), given once for the pass (normally +0, +0) */
+    uint32_t scale;              /* s: the pass's scale (float bits; > 0 or a NaN: the pass is not run otherwise) */
+    int fz;                      /* 1 when the pass runs with flush to zero (the Arm FPCR.FZ bit), else 0 */
+    uint32_t fpsr_in;            /* the float status flags already set when the pass starts (Arm FPSR bit layout:
+                                    IOC 0x01, DZC 0x02, OFC 0x04, UFC 0x08, IXC 0x10, IDC 0x80); IXC is always set */
+    /* ---- out ---- */
+    uint32_t done;               /* links done and stored, 0..n; link `done` (when < n) was not touched */
+    uint32_t fpsr;               /* the float status flags the pass raises over those links, IXC aside (it is set
+                                    already); the hook ORs them into the guest's. May include flags already in
+                                    fpsr_in. Ignored when done == 0. */
+    uint32_t slot_lo, slot_hi;   /* the lowest and the highest slot number stored (slot_lo > slot_hi: none) */
+    int why;                     /* CLOTH_BEND_LINK_* : CLOTH_BEND_LINK_ALL when done == n, else why it stopped */
+    ClothBendLinkEnd end;        /* SPEC.md 5; written when done == n (and only then looked at) */
+} ClothBendLinkPass;
+
+/* Do the pass (as many links as can be proven, from the first). Writes guest memory only through `slots`, and only the
+   two slots of each link it does. */
+void cloth_bend_link_pass(ClothBendLinkPass *p);
 
 #ifdef __cplusplus
 }

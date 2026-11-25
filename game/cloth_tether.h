@@ -1,52 +1,60 @@
-/* Native kernel for the loop of f_81c88940 (main+0x1c68940, 387 instructions; the loop is 0x81c88ac0..0x81c88b64, the
-   rest of the function is a Havok timer scope around it): the cloth's tether pass (cloth-rewrite track,).
+/* The tether pass: the C interface of its host kernel (see INTERFACE.md; what it computes is SPEC.md).
 
-   For each 12-byte record (u16 i, u16 j, f32 rest, f32 stiff) it pulls particle j back towards particle i when they are
-   farther apart than rest (one-sided: i is not moved):
-     D = Pj - Pi, L = (D0^2 + D1^2) + D2^2, r = L > tiny ? rsqrt(L) : 0
-     g = (stiff * FMIN(rest - L*r, +0)) * s0, Pj += (D*r) * g
-   s0 is the function's s0 argument (v0 lane 0).
-
-   As cloth_anchor.h: plain pointers, record by record while provably exact (the class in
-   cloth_common.hpp, on lanes 0-2 and the scalars); stops before the first record it cannot prove, writing nothing of it.
-   Lane 3 (w), which feeds nothing else, is done whatever it holds, as the Arm does it (cloth_wlane.hpp). */
+   One call does the records of one tether pass in order, from the first, for as many records as it can give the game's
+   exact bits and status bits: all of them (the usual case), or the first `done` of them, stopping at a record boundary.
+   The caller runs the game's own loop for the records from `done` on, on the memory the kernel left. When every record
+   is done, the kernel also hands back the values of the last record that the rest of the game's routine can use
+   (ClothTetherLast, SPEC.md section 5). */
 #ifndef CLOTH_TETHER_H
 #define CLOTH_TETHER_H
-#include <stddef.h>
 #include <stdint.h>
-#include "cloth_why.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct ClothTetherLast {   /* the last record's values the loop leaves in registers */
-    uint32_t i, j;                 /* x14, x12 */
-    uint32_t P2[4];                /* v1: the stored Pj */
-    uint32_t delta[4];             /* v2: (D*r) * g */
-    uint32_t g;                    /* v3: four times */
-    uint32_t len;                  /* v4: (len, len, 0, 0) */
-    uint32_t r;                    /* v5: four times */
-    uint32_t stiff;                /* v6: (stiff, stiff, 0, 0) */
+/* Why the kernel stopped before the last record (ClothTetherResult.why) */
+enum {
+    CLOTH_TETHER_DONE = 0,    /* (every record done) */
+    CLOTH_TETHER_VALUE = 1,   /* a value for which the kernel cannot give the routine's exact bits or status bits */
+    CLOTH_TETHER_OTHER = 2    /* anything else */
+};
+
+typedef struct ClothTetherCall {
+    uint8_t *slots;           /* host pointer of particle slot 0: slot k is the vector (16 bytes) at slots + 16 k, for any
+                                 k from 0 to 65535 (the whole 1 MB is mapped); the only bytes the kernel writes */
+    const uint8_t *records;   /* host pointer of record 0: record k is the 12 bytes at records + 12 k, k < count (mapped).
+                                 May lie inside the slots: one flat mapping, so it overlaps them as in the guest */
+    uint32_t count;           /* the number of records, at least 1 and below 2^31 */
+    uint32_t scale;           /* the pass's scale factor `s` (the bits of a binary32; SPEC.md 1.3) */
+    int fz;                   /* 1 when flush-to-zero is on for this call, else 0 (the only float control bit allowed) */
+    uint32_t fpsr;            /* the guest's float status at the call (Inexact, bit 4, is always set) */
+} ClothTetherCall;
+
+/* The last record's values (SPEC.md section 5); valid only when done == count. Bits of binary32 values; vectors lane x
+   first. */
+typedef struct ClothTetherLast {
+    uint32_t i;               /* its anchor particle (the record's first index) */
+    uint32_t j;               /* its pulled particle (the record's second index) */
+    uint32_t moved[4];        /* P': the vector it stored into slot j */
+    uint32_t delta[4];        /* DELTA: the move it added to slot j's vector */
+    uint32_t pull;            /* g: the factor the scaled direction was multiplied by */
+    uint32_t len;             /* len: the distance as the pass computes it */
+    uint32_t rlen;            /* r: the reciprocal length (+0 when the squared length was not above the threshold) */
+    uint32_t stiffness;       /* its stiffness, as read */
 } ClothTetherLast;
 
-typedef struct ClothTether {
-    /* in */
-    uint8_t *pos;              /* x23: 16-byte particle slots; read and written */
-    const uint8_t *rec;        /* [x20+0x28]: n records of 12 bytes */
-    uint32_t n;                /* >= 1 */
-    uint32_t s0;               /* v0 lane 0 */
-    int fz;                    /* FPCR.FZ */
-    uint32_t fpsr_in;          /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
-    /* out */
-    uint32_t done, fpsr, slot_lo, slot_hi;
-    ClothTetherLast last;      /* valid when done == n */
-} ClothTether;
+typedef struct ClothTetherResult {
+    uint32_t done;            /* records done, 0 .. count: records 0 .. done - 1 are stored, nothing of the others */
+    uint32_t fpsr;            /* status bits raised by the records done, ORed into the guest's by the caller (a bit
+                                 already set in call->fpsr may be left out) */
+    uint32_t slot_lo, slot_hi;/* the lowest and highest slot index stored; slot_lo > slot_hi when nothing was stored */
+    int why;                  /* CLOTH_TETHER_DONE when done == count, else why the kernel stopped at record `done` */
+    ClothTetherLast last;     /* when done == count */
+} ClothTetherResult;
 
-void cloth_tether_81c88940(ClothTether *t);          /* SSE4.1 where the build has it, else the scalar one */
-void cloth_tether_81c88940_scalar(ClothTether *t);
-/* (HOS_CLOTH_DECLINES, game/oot_cloth.c) record k's first failing check as the scalar kernel makes them, the entry check
-   first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */
-int cloth_tether_81c88940_why(const ClothTether *t, uint32_t k, ClothWhy *w);
+/* Does the records from the first on (see above) and fills *res. Leaves the host's float environment (MXCSR) as it
+   found it. */
+void cloth_tether_81c88940(const ClothTetherCall *call, ClothTetherResult *res);
 
 #ifdef __cplusplus
 }

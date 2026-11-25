@@ -14,26 +14,29 @@ game/sites.def place them).
     line for is named in the start line;
   - off (0 or off): every callback answers 0 and writes nothing; the lifted routines are not called;
   - on (unset or 1): each pass's call is answered with the kernel's bytes (the kernel run on a copy says what they are),
-    the loop passes with the registers the loop leaves, the two whole routines (bending, anchor) with no register
-    written; FPSR is left as it was; the written pages marked; a record the kernel cannot take: the records before it
-    are the host's and the callback answers 0 with the registers set for it (the loop passes: x9, x10, x11 for the
-    loop's first record; the bending pass: the lifted routine called for the rest, x0 and x3 given back); the anchor
+    the link, bend link and tether loops and the two whole routines (bending, anchor) with no register written (nothing
+    is handed back: the site jumps to the loop's way out); FPSR is left as it was; the written pages marked; a record the
+    kernel cannot take: the records before it are the host's and the callback answers 0 with the registers set for it
+    (the loop passes: x9, x10, x11 for the loop's first record, the tethers' v7 too; the bending pass: the lifted routine
+    called for the rest, x0 and x3 given back); the anchor
     pass is answered whole or declined whole (a NaN radius is done, a negative count declined); another float mode
     (FPCR) and memory past the window are left to the lifted code, untouched, whatever FPSR holds; a64_lookup with no
     routine at the address: the whole routines' callbacks answer 0 and write nothing;
   - check: the lifted code runs and stays; the host's copy is compared with it at the loop's way out (the loop passes,
     their cloth.*End callbacks) or after the lifted routine (the bending and anchor passes): an exact lift counts as
-    compared, a byte or register that differs is a MISMATCH (logged once, counted); the whole routines are compared on
-    what a caller can see (memory, FPSR, the callee-saved registers: NZCV or a scratch register off is not looked at);
+    compared, a byte or register that differs is a MISMATCH (logged once, counted); the link, bend link and tether loops
+    and the whole routines are compared on what the routine or a caller can see (memory, FPSR, the callee-saved
+    registers: NZCV or a scratch register off is not looked at);
     the anchor's slots are kept and put back around its kernel; records among the particles a call writes: not
     compared; the "oot: cloth" line every 10 s with the counts;
   - HOS_CLOTH_DECLINES=1 with HOS_CLOTH_CAPTURE (a folder) and HOS_CLOTH_CAPTURE_N=3: the hooks answer as without them;
-    each declined call is put down to its reason (the kernel's first failing value: its name, lane and class, e.g. a NaN
-    rest length, a subnormal stiffness, D under the link kernel's 2^-74 floor; the bending kernel's own reason; or the
-    whole call's: the gate, memory, the anchor kernel's negative count) with the records it left to the lifted code; an
-    "oot: cloth declines" line a pass with the "oot: cloth" line and at the end (hos_oot_cloth_end), the failing values'
-    range as powers of two; the capture files hold at most 3 calls a pass and one a reason, each from its declined
-    record (x0/x3 or x9 for the rest), with its regions and reason, read back here as the replay tool reads them.
+    each declined call is put down to its reason (the kernel's own: a link value outside the link kernel's class, e.g.
+    a NaN rest length, a subnormal stiffness or D under its 2^-74 floor, a scale it does not take, the tether and bend
+    link kernels' stops, the bending kernel's; or the whole call's: the gate, memory, the anchor kernel's negative
+    count) with the records it left to the lifted code; an "oot: cloth declines" line a pass with the "oot: cloth" line
+    and at the end (hos_oot_cloth_end); the capture files hold one call a reason (a quarter of HOS_CLOTH_CAPTURE_N),
+    each from its declined record (x0/x3 or x9 for the rest), with its regions and reason, read back here as the replay
+    tool reads them.
     Without the switches nothing is counted or logged.
 - The hooks as the lift lowers them (tests/sitehooks.py, `longshot-builder dev site-hooks`), in stand-ins for the link
   loop's function (cloth.links at the end of its set-up, cloth.linksEnd at its way out) and the bending routine's
@@ -226,11 +229,12 @@ static Ctx link_ctx(uint32_t n) {
     c.x[9] = n, c.x[20] = OBJ, c.x[23] = SLOTS, c.x[24] = PDATA, c.vreg[0][0] = fbits_(0.9f);
     return c;
 }
-static ClothLink link_want(uint32_t n) {
-    ClothLink b;
+static ClothLinkPass link_want(uint32_t n) {
+    ClothLinkPass b;
     memset(&b, 0, sizeof b);
-    b.pos = want_slots, b.pdata = window + PDATA, b.rec = window + REC, b.n = n, b.s0 = fbits_(0.9f), b.fpsr_in = CLOTH_FPSR_IN;
-    cloth_link_81c86720_scalar(&b);
+    b.slots = want_slots, b.particles = window + PDATA, b.links = window + REC, b.n = n, b.scale = fbits_(0.9f);
+    b.fpsr_in = CLOTH_FPSR_IN;
+    cloth_link_pass(&b);
     return b;
 }
 static void bend_link_recs(uint32_t n) {
@@ -374,18 +378,17 @@ static void run_on(void) {
     lookup_none = 0;
     puts("PASS: on: no lifted routine at the bending or anchor routine's address: the callbacks answer 0, nothing written");
 
-    /* the link loop: answered whole */
+    /* the link loop: answered whole, no register written (the routine reads none of what the loop leaves) */
     setup();
     uint32_t n = link_recs(SIDE * (SIDE - 1));
     begin();
-    ClothLink w = link_want(n);
+    ClothLinkPass w = link_want(n);
     CHECK(w.done == n);
-    c = link_ctx(n);
+    c0 = link_ctx(n), c = c0;
     CHECK(hos_site_cloth_links(&c) == 1);
     CHECK(!memcmp(window + SLOTS, want_slots, SPAN) && marked(SLOTS) && !marked(PDATA) && c.fpsr == 0x10);
-    CHECK(c.x[9] == 0 && c.x[10] == REC + 4 + 12ull * n && c.x[11] == 0x7fffff && c.x[13] == (uint64_t)w.last.ia << 4);
-    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
-    puts("PASS: on: the link loop is answered with the kernel's bytes and the registers it leaves, FPSR as it was, its pages marked");
+    CHECK(regs_same(&c, &c0));
+    puts("PASS: on: the link loop is answered with the kernel's bytes and no register written, FPSR as it was, its pages marked");
     /* a NaN in link 5: links 0-4 the host's, the callback answers 0 with the loop's registers at link 5 */
     setup(), n = link_recs(SIDE * (SIDE - 1)), put32(REC + 12 * 5 + 4, 0x7fc00000u), begin();
     w = link_want(n);
@@ -419,26 +422,41 @@ static void run_on(void) {
 
     /* the bend link and tether loops */
     setup(), bend_link_recs(40), begin();
-    ClothBendLink bl;
+    ClothBendLinkPass bl;
     memset(&bl, 0, sizeof bl);
-    bl.pos = want_slots, bl.pdata = window + PDATA, bl.rec = window + REC, bl.n = 40, bl.s0 = fbits_(0.9f), bl.fpsr_in = CLOTH_FPSR_IN;
-    cloth_link_81c7d2e0_scalar(&bl);
+    bl.slots = want_slots, bl.particles = window + PDATA, bl.links = window + REC, bl.n = 40, bl.scale = fbits_(0.9f);
+    bl.fpsr_in = CLOTH_FPSR_IN;   /* (the clamp pair: the constants' +0x50, zero here) */
+    cloth_bend_link_pass(&bl);
     CHECK(bl.done == 40);
-    c = link_ctx(40);
-    CHECK(hos_site_cloth_bend_links(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && c.x[9] == 0 && c.x[10] == REC + 20 * 40);
-    CHECK(c.vreg[16][0] == 0 && c.x[14] == PDATA + ((uint64_t)bl.last.p2 << 4) && c.fpsr == 0x10);
+    c0 = link_ctx(40), c = c0;
+    CHECK(hos_site_cloth_bend_links(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && regs_same(&c, &c0) && c.fpsr == 0x10);
+    CHECK(marked(SLOTS));
+    /* a huge max length at link 2: links 0-1 the host's, the callback answers 0 with x9, x10, x11 and v16 at link 2 */
+    setup(), bend_link_recs(40), putf(REC + 20 * 2 + 8, 1e30f), begin();
+    memset(&bl, 0, sizeof bl);
+    bl.slots = want_slots, bl.particles = window + PDATA, bl.links = window + REC, bl.n = 40, bl.scale = fbits_(0.9f);
+    bl.fpsr_in = CLOTH_FPSR_IN;
+    cloth_bend_link_pass(&bl);
+    CHECK(bl.done == 2);
+    c = link_ctx(40), c.vreg[16][0] = 0x5555, c.vreg[16][1] = 0x5555;
+    CHECK(hos_site_cloth_bend_links(&c) == 0 && c.x[9] == 38 && c.x[10] == REC + 40 && c.x[11] == 0x7fffff);
+    CHECK(c.vreg[16][0] == 0 && c.vreg[16][1] == 0 && !memcmp(window + SLOTS, want_slots, SPAN));
     setup(), tether_recs(30), begin();
-    ClothTether t;
-    memset(&t, 0, sizeof t);
-    t.pos = want_slots, t.rec = window + REC, t.n = 30, t.s0 = fbits_(0.9f), t.fpsr_in = CLOTH_FPSR_IN;
-    cloth_tether_81c88940_scalar(&t);
-    CHECK(t.done == 30);
-    c = link_ctx(30);
-    CHECK(hos_site_cloth_tethers(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && c.x[9] == 0 && c.x[12] == t.last.j);
-    setup(), tether_recs(30), put32(REC + 12 * 7 + 8, 0x00000001u), begin(), c = link_ctx(30);
-    CHECK(hos_site_cloth_tethers(&c) == 0 && c.x[9] == 23 && c.x[10] == REC + 4 + 12 * 7 && c.vreg[7][0] == 0);
-    puts("PASS: on: the bend link and tether loops are answered with the kernels' bytes; at a subnormal the callback answers 0 "
-         "with the loop's registers there");
+    ClothTetherCall tc = {want_slots, window + REC, 30, fbits_(0.9f), 0, CLOTH_FPSR_IN};
+    ClothTetherResult tr;
+    cloth_tether_81c88940(&tc, &tr);
+    CHECK(tr.done == 30);
+    c0 = link_ctx(30), c = c0;
+    CHECK(hos_site_cloth_tethers(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && regs_same(&c, &c0) && c.fpsr == 0x10);
+    CHECK(marked(SLOTS));
+    setup(), tether_recs(30), put32(REC + 12 * 7 + 8, 0x00000001u), begin();
+    cloth_tether_81c88940(&tc, &tr);
+    CHECK(tr.done == 7);
+    c = link_ctx(30), c.vreg[7][0] = c.vreg[7][1] = 0x7777;
+    CHECK(hos_site_cloth_tethers(&c) == 0 && c.x[9] == 23 && c.x[10] == REC + 4 + 12 * 7 && c.x[11] == 0x7fffff);
+    CHECK(c.vreg[7][0] == 0 && c.vreg[7][1] == 0 && !memcmp(window + SLOTS, want_slots, SPAN));
+    puts("PASS: on: the bend link and tether loops are answered with the kernels' bytes and no register written; at a value "
+         "they do not take the callback answers 0 with the loop's registers there");
 
     /* the bending pass: whole, then an infinite weight in record 3 (the lifted routine does the rest, x0 and x3 given
        back); no register written */
@@ -517,10 +535,12 @@ static uint64_t fnv(const uint8_t *p, size_t n) {
 
 static void run_declines(void) {
     CHECK(cloth_dx() == 1 && !strcmp(cloth_cap_dir, getenv("HOS_CLOTH_CAPTURE")) && cloth_cap_max == 3);
-    /* the link loop, a NaN rest length at link 5, three times: the same answer as without the switch; one reason, three
-       calls, 3 x 51 records; one captured (a quarter of HOS_CLOTH_CAPTURE_N a reason) */
+    /* the link loop, a NaN rest length at link 5, three times: the same answer as without the switch; the kernel's
+       reason (a link value outside its class), three calls, 3 x 51 records; one captured (a quarter of
+       HOS_CLOTH_CAPTURE_N a reason) */
     uint32_t n = 0;
-    Ctx c;
+    Ctx c, c0;
+    const char *const link_class = label_why_name[CLOTH_LINK_CLASS];
     for (int rep = 0; rep < 3; rep++) {
         setup(), n = link_recs(SIDE * (SIDE - 1)), put32(REC + 12 * 5 + 4, 0x7fc00000u), begin();
         CHECK(link_want(n).done == 5);
@@ -529,20 +549,20 @@ static void run_declines(void) {
         CHECK(!memcmp(window + SLOTS, want_slots, SPAN));
         if (!rep) printf("EXPECT link slots %016llx\n", (unsigned long long)fnv(window + SLOTS + 16 * 5, 16 * 59));
     }
-    ClothDxKey *e = find_key(K_LINK, "rest length", -1, CW_NAN);
+    ClothDxKey *e = find_key(K_LINK, link_class, -1, CW_KERNEL);
     CHECK(e->calls == 3 && e->records == 3 * (long)(n - 5) && e->captured == 1);
-    /* a subnormal stiffness at link 0 (the call declined whole after the kernel ran), D = B - A of 2^-80 at link 0 (under
-       the product operands' floor 2^-74), a third reason for the link file (now full: 3 a pass) */
-    setup(), n = link_recs(20), put32(REC + 8, 0x00000003u), c = link_ctx(n);
-    CHECK(hos_site_cloth_links(&c) == 0);
-    e = find_key(K_LINK, "stiffness", -1, CW_POS_SUB);
-    CHECK(e->calls == 1 && e->records == 20 && e->captured == 1 && e->lo == 3 && e->hi == 3);
+    /* a subnormal stiffness at link 0 and D = B - A of 2^-80 at link 0 (under the kernel's 2^-74 floor): the same
+       reason, each call declined whole after the kernel ran, nothing written; not captured again */
+    setup(), n = link_recs(20), put32(REC + 8, 0x00000003u), memcpy(before, window, WINDOW), c0 = link_ctx(n), c = c0;
+    CHECK(hos_site_cloth_links(&c) == 0 && regs_same(&c, &c0) && !memcmp(before, window, WINDOW));
     setup(), n = link_recs(20), memset(window + SLOTS, 0, 32), putf(SLOTS + 16, 0x1p-80f), c = link_ctx(n);
     CHECK(hos_site_cloth_links(&c) == 0);
-    CHECK(find_key(K_LINK, "D = B-A", 0, CW_FLOOR)->captured == 1);
-    setup(), n = link_recs(20), put32(REC + 12 * 2 + 8, 0x7f800000u), c = link_ctx(n);
-    CHECK(hos_site_cloth_links(&c) == 0 && c.x[9] == 18);
-    CHECK(find_key(K_LINK, "stiffness", -1, CW_INF)->captured == 0 && cloth_dx_tab[K_LINK].captured == 3);
+    CHECK(e->calls == 5 && e->records == 3 * (long)(SIDE * (SIDE - 1) - 5) + 40 && e->captured == 1);
+    /* a scale the kernel does not take (subnormal): the call declined whole, a reason of its own, captured */
+    setup(), n = link_recs(20), c0 = link_ctx(n), c0.vreg[0][0] = 1, c = c0;
+    CHECK(hos_site_cloth_links(&c) == 0 && regs_same(&c, &c0));
+    e = find_key(K_LINK, label_why_name[CLOTH_LINK_ENTRY], -1, CW_KERNEL);
+    CHECK(e->calls == 1 && e->records == 20 && e->captured == 1 && cloth_dx_tab[K_LINK].captured == 2);
     /* whole calls before the kernel: counted, not captured */
     setup(), n = link_recs(20), c = link_ctx(n), c.fpcr = 1u << 25;
     CHECK(hos_site_cloth_links(&c) == 0);
@@ -553,17 +573,18 @@ static void run_declines(void) {
     /* all native: counted, not declined */
     setup(), n = link_recs(20), c = link_ctx(n);
     CHECK(hos_site_cloth_links(&c) == 1);
-    CHECK(cloth_dx_tab[K_LINK].calls == 9 && cloth_dx_tab[K_LINK].declined == 8 && cloth_dx_tab[K_LINK].nkeys == 6);
-    puts("PASS: declines: the link loop's reasons (a value, its lane and class; the gate; memory), the same answers as without");
+    CHECK(cloth_dx_tab[K_LINK].calls == 9 && cloth_dx_tab[K_LINK].declined == 8 && cloth_dx_tab[K_LINK].nkeys == 4);
+    puts("PASS: declines: the link loop's reasons (the kernel's own; the gate; memory), the same answers as without");
 
-    /* the other passes: a subnormal stiffness at tether 7, a huge max length at bend link 2, an infinite weight at bend
-       record 3 (the bending kernel's own reason), the anchor's whole calls (the gate, the kernel's negative count) */
+    /* the other passes: a subnormal stiffness at tether 7, a huge max length at bend link 2 (the kernels' own reasons),
+       an infinite weight at bend record 3 (the bending kernel's), the anchor's whole calls (the gate, the kernel's
+       negative count) */
     setup(), tether_recs(30), put32(REC + 12 * 7 + 8, 1u), c = link_ctx(30);
     CHECK(hos_site_cloth_tethers(&c) == 0 && c.x[9] == 23);
-    CHECK(find_key(K_TETHER, "stiffness", -1, CW_POS_SUB)->records == 23);
+    CHECK(find_key(K_TETHER, tether_why_name[CLOTH_TETHER_VALUE], -1, CW_KERNEL)->records == 23);
     setup(), bend_link_recs(40), putf(REC + 20 * 2 + 8, 1e30f), c = link_ctx(40);
     CHECK(hos_site_cloth_bend_links(&c) == 0 && c.x[9] == 38);
-    CHECK(find_key(K_BEND_LINK, "hi (max length)", -1, CW_HUGE)->records == 38);
+    CHECK(find_key(K_BEND_LINK, label_why_name[CLOTH_BEND_LINK_CLASS], -1, CW_KERNEL)->records == 38);
     lifted_calls = 0;
     setup(), bend_recs(SIDE - 1), put32(REC + 32 * 3, 0x7f800000u), c = bend_ctx(SIDE - 1);
     CHECK(hos_site_cloth_bend(&c) == 1 && lifted_calls == 1 && lifted_x0 == SIDE - 1 - 3 && c.x[0] == SIDE - 1);
@@ -580,30 +601,31 @@ static void run_declines(void) {
     for (int k = 0; k < K_COUNT; k++) CHECK(cloth_dx_tab[k].cap_failed == 0 && cloth_dx_tab[k].cap_skipped == 0);
     CHECK(cloth_dx_tab[K_TETHER].captured == 1 && cloth_dx_tab[K_BEND_LINK].captured == 1 && cloth_dx_tab[K_BEND].captured == 1);
     CHECK(cloth_dx_tab[K_ANCHOR].captured == 0);
-    puts("PASS: declines: the tether, bend link, bending and anchor passes' reasons (the bending kernel's own; the anchor's "
+    puts("PASS: declines: the tether, bend link, bending and anchor passes' reasons (the kernels' own; the anchor's "
          "whole calls, counted, not captured)");
 
     /* the lines: with the "oot: cloth" line every 10 s, and at the end of the run */
     cloth_flush();   /* (the first starts the clock) */
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
-    CHECK(strstr(dx_last[K_LINK], "oot: cloth declines link f_81c86720: calls 9 (declined 8), records ") &&
-          strstr(dx_last[K_LINK], "; rest length NaN: calls 3, records 153 (") && strstr(dx_last[K_LINK], "; D = B-A [x] under 2^-74: calls 1"));
-    CHECK(strstr(dx_last[K_LINK], "stiffness +subnormal: calls 1, records 20 (") && strstr(dx_last[K_LINK], "|v| 2^-148..2^-148") &&
-          strstr(dx_last[K_LINK], "under 2^-74: calls 1, records 20 (6.9 %), |v| 2^-80..2^-80"));
+    CHECK(strstr(dx_last[K_LINK], "oot: cloth declines link f_81c86720: calls 9 (declined 8), records 288, lifted 253 (") &&
+          strstr(dx_last[K_LINK], "; a link value outside the exactness class (kernel): calls 5, records 193 (") &&
+          strstr(dx_last[K_LINK], "; an entry value outside what it takes (kernel): calls 1, records 20 (6.9 %)"));
+    CHECK(strstr(dx_last[K_TETHER], "; a value it cannot give the game's bits for (kernel): calls 1, records 23 ("));
     CHECK(strstr(dx_last[K_BEND], "; a record value outside the exactness class (kernel): calls 1, records 4 (") &&
           strstr(dx_last[K_ANCHOR], "; kernel: a negative record count call: calls 1"));
-    CHECK(strstr(cap_line, "bend f_81c7f880 1 (skipped 0), link f_81c86720 3 (skipped 0)"));
+    CHECK(strstr(cap_line, "bend f_81c7f880 1 (skipped 0), link f_81c86720 2 (skipped 0)"));
     const int before = dx_lines;
     hos_oot_cloth_end();
     CHECK(dx_lines == before + K_COUNT);
-    puts("PASS: declines: an oot: cloth declines line a pass every 10 s and at the end, by records, with the values' range");
+    puts("PASS: declines: an oot: cloth declines line a pass every 10 s and at the end, by records");
     printf("EXPECT bend x0 %d x3 %llu\n", SIDE - 1 - 3, (unsigned long long)(REC + 96));
 }
 
 static void run_check(void) {
-    /* the link loop: the callback answers 0 (the lifted loop runs), the way out's site compares */
-    for (int bad = 0; bad <= 2; bad++) {
+    /* the link loop: the callback answers 0 (the lifted loop runs), the way out's site compares on what the routine can
+       see after the loop: a byte or a callee-saved register off is a MISMATCH, NZCV or a scratch register is not looked at */
+    for (int bad = 0; bad <= 4; bad++) {
         setup(), link_recs(SIDE * (SIDE - 1)), begin();
         Ctx c = link_ctx(SIDE * (SIDE - 1)), c0 = c;
         CHECK(hos_site_cloth_links(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window + SLOTS, want_slots, SPAN));
@@ -616,8 +638,10 @@ static void run_check(void) {
         at_end("cloth.linksEnd", &c);   /* (once only) */
     }
     cloth_flush();
-    CHECK(cloth_total[K_LINK][S_CHECKED] == 3 && cloth_total[K_LINK][S_MISMATCH] == 2 && logged_first == 1);
-    puts("PASS: check: the link loop runs lifted, its way out compares: an exact lift passes, a byte or a register off is a MISMATCH");
+    CHECK(cloth_total[K_LINK][S_CHECKED] == 5 && cloth_total[K_LINK][S_MISMATCH] == 2 && cloth_total[K_LINK][S_FLAGS] == 0 &&
+          logged_first == 1);
+    puts("PASS: check: the link loop runs lifted, its way out compares: an exact lift passes, a byte or a callee-saved register "
+         "off is a MISMATCH, NZCV or a scratch register off is not");
     /* links among the particles the call writes: not compared */
     setup(), link_recs(20);
     memcpy(window + SLOTS + 16 * 4, window + REC, 12 * 20), put64(OBJ + 0x28, SLOTS + 16 * 4);   /* (slots 4-18: within 0-22) */
@@ -653,8 +677,8 @@ static void run_check(void) {
     CHECK(lifted_calls == 10);
     CHECK(cloth_total[K_BEND][S_CHECKED] == 5 && cloth_total[K_BEND][S_MISMATCH] == 2 && cloth_total[K_BEND][S_FLAGS] == 0);
     CHECK(cloth_total[K_ANCHOR][S_CHECKED] == 5 && cloth_total[K_ANCHOR][S_MISMATCH] == 2 && cloth_total[K_ANCHOR][S_FLAGS] == 0);
-    puts("PASS: check: the bend link, tether, bending and anchor passes compared; the two whole routines on memory, FPSR and "
-         "the callee-saved registers only");
+    puts("PASS: check: the bend link, tether, bending and anchor passes compared, on memory, FPSR and the callee-saved "
+         "registers only");
     /* the anchor's kernel writes guest memory itself: check mode keeps the slots and puts them back before the lifted
        routine, so the lifted routine starts from the game's bytes (a stand-in that sees the kernel's bytes fails) */
     setup(), anchor_setup(40), c = anchor_ctx();
@@ -669,7 +693,7 @@ static void run_check(void) {
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
-    CHECK(logged_lines == 3 && strstr(all_lines, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));
+    CHECK(logged_lines == 3 && strstr(all_lines, "link f_81c86720: calls 6 (native 5") && strstr(last_line, "MISMATCHES in all 6"));
     puts("PASS: check: the oot: cloth lines (three, each under 1023 characters), every pass with its counts and the mismatches");
 }
 
@@ -679,11 +703,11 @@ static void run_sites(void) {
     setup();
     uint32_t n = link_recs(SIDE * (SIDE - 1));
     begin(), memcpy(before, window, WINDOW);
-    ClothLink w = link_want(n);
+    CHECK(link_want(n).done == n);
     Ctx c = link_ctx(n);
     f_81c86720(&c);
     CHECK(c.x[25] == 0x2525 && !memcmp(window + SLOTS, mode == CLOTH_OFF ? before + SLOTS : want_slots, SPAN));
-    if (mode == CLOTH_ON) CHECK(loop_runs == 0 && c.x[9] == 0 && c.x[13] == (uint64_t)w.last.ia << 4);
+    if (mode == CLOTH_ON) CHECK(loop_runs == 0 && c.x[9] == n && c.x[10] == link_ctx(n).x[10]);   /* (nothing handed back) */
     else CHECK(loop_runs == 1 && loop_x9 == n && loop_x10 == link_ctx(n).x[10]);
     if (mode == CLOTH_CHECK) {
         cloth_flush();
@@ -785,10 +809,8 @@ def main():
                             "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
             objs.append(str(o))
         fo = tmp / "fixture.o"
-        # (oot_cloth.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on; label_declined's
-        # fpsr is no longer read)
-        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
-                        "-ffp-contract=off",
+        # (oot_cloth.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "fixture.c"), "-o", str(fo)], check=True)
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
@@ -847,24 +869,25 @@ def check_capture(cap, out):
     files = sorted(p.name for p in cap.iterdir())
     assert files == ["cloth_81c7d2e0.bin", "cloth_81c7f880.bin", "cloth_81c86720.bin", "cloth_81c88940.bin"], files
     ver, pas, name, link = read_capture(cap / "cloth_81c86720.bin")
-    assert (ver, pas, name) == (1, 1, "link f_81c86720") and len(link) == 3, (ver, pas, name, len(link))
+    assert (ver, pas, name) == (1, 1, "link f_81c86720") and len(link) == 2, (ver, pas, name, len(link))
     c = link[0]
-    assert (c["n"], c["done"], c["why"], c["x"][9], c["meta"][:2], c["fpsr"]) == (56, 5, "rest length NaN", 51, (REC + 60, 51), 0x10), c
+    link_class = "a link value outside the exactness class (kernel)"
+    assert (c["n"], c["done"], c["why"], c["x"][9], c["meta"][:2], c["fpsr"]) == (56, 5, link_class, 51, (REC + 60, 51), 0x10), c
     roles = {r: (a, b) for a, r, b in c["regions"]}
     assert sorted(roles) == [1, 2, 3, 4], roles.keys()
     assert roles[3][0] == REC + 60 and len(roles[3][1]) == 12 * 51
     assert roles[1][0] == SLOTS + 16 * 5 and len(roles[1][1]) == 16 * 59 and "%016x" % fnv(roles[1][1]) == expect["link"][1]
     assert roles[4] == (OBJ + 0x28, struct.pack("<Q", REC)), roles[4]
-    assert [k["why"] for k in link[1:]] == ["stiffness +subnormal", "D = B-A [x] under 2^-74"] and link[1]["done"] == 0
+    assert link[1]["why"] == "an entry value outside what it takes (kernel)" and link[1]["done"] == 0, link[1]
     _, _, _, bend = read_capture(cap / "cloth_81c7f880.bin")
     b = bend[0]
     assert len(bend) == 1 and b["why"] == "a record value outside the exactness class (kernel)", b
     assert b["x"][0] == int(expect["bend"][1]) and b["x"][3] == int(expect["bend"][3])
     assert b["meta"][0] == REC + 96 and sorted(r for _, r, _ in b["regions"]) == [1, 2, 3, 5, 6, 7, 8]
     _, _, _, tether = read_capture(cap / "cloth_81c88940.bin")
-    assert (len(tether), tether[0]["why"], tether[0]["x"][9]) == (1, "stiffness +subnormal", 23)
+    assert (len(tether), tether[0]["why"], tether[0]["x"][9]) == (1, "a value it cannot give the game's bits for (kernel)", 23)
     _, _, _, bl = read_capture(cap / "cloth_81c7d2e0.bin")
-    assert (len(bl), bl[0]["why"], bl[0]["x"][9]) == (1, "hi (max length) huge", 38)
+    assert (len(bl), bl[0]["why"], bl[0]["x"][9]) == (1, link_class, 38)
     assert sorted(r for _, r, _ in bl[0]["regions"]) == [1, 2, 3, 4, 7, 8]
     print("PASS: declines: the capture files (HOS_CLOTH_CAPTURE_N=3, a quarter a reason): each declined call from its declined "
           "record, its registers (x0/x3, x9 for the rest), regions and reason")

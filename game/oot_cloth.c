@@ -39,8 +39,9 @@
                                  state the game would have)
      HOS_NATIVE_CLOTH=check      the kernel into a copy of the particles and a copy of the registers, then the lifted code
                                  for real, then both compared: every byte the call could write, every x and v register,
-                                 FPSR and NZCV; for the three whole functions (bend, anchor, pm) what a caller can see:
-                                 the memory, FPSR, the callee-saved registers (and pm's seven vectors it hands back). The
+                                 FPSR and NZCV; for the three whole functions (bend, anchor, pm) and the link, bend link
+                                 and tether loops what a caller can see: the memory, FPSR, the callee-saved registers
+                                 (and pm's seven vectors it hands back). The
                                  lifted result is the one kept. A call the kernel did only in part, or whose copy would
                                  not see what the game sees (its records or particle data among the particles written),
                                  is not compared (counted). Slow: for a look in the game
@@ -71,6 +72,7 @@
 #include "cloth_skin.h"
 #include "cloth_tether.h"
 #include "cloth_verlet.h"
+#include "cloth_why.h"   /* (the declines' reasons; the link, bend link and tether headers brought it before) */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -923,18 +925,26 @@ int hos_site_cloth_bend(Ctx *A64_NOESC c) {
     return 1;
 }
 
-/* ---- f_81c86720's loop: the standard link constraints ------------------------------------------------------------- */
-/* At cloth.links, the end of the loop's set-up: x9 = the count (>= 1), x20 the constraint set (+0x28: the links, 12
-   bytes: u16 a, u16 b, rest length, stiffness), x23 the particle slots, x24 the particle data, v0 lane 0 the solve's
-   scalar (the set-up's own registers, the record pointer and the mask, are not read). 1: every link done, the registers
-   as the loop leaves them (the site jumps to the loop's way out); 2: the first `done` links done, x9-x11 as the loop's
-   first record wants them for the next (the lifted loop does the rest); 0: no register written */
-/* HOS_CLOTH_DECLINES, the three loop passes: the kernel stopped at record `done` of `n` (its reason in cloth_dn.why, `found`
-   the why function's answer): counted, and the call captured from there (x9 = the records left) */
-static void label_declined(int k, int found, const Ctx *c, uint64_t n, uint32_t d, uint32_t fpsr, uint64_t recs, size_t size,
+/* ---- the three loop passes at the end of their loop's set-up: the links, the bend links, the tethers ------------------- */
+/* Each loop sits in a Havok timer scope (f_81c86720, f_81c7d2e0, f_81c88940). Its site is the last instruction of the
+   loop's set-up, a jump to the loop's way out. At the site: x9 = the count (>= 1), x20 the constraint set (+0x28: its
+   records), x23 the particle slots, v0 lane 0 the pass's scale (and for the links and bend links x24 the particle data).
+   The answer runs the kernel, which does the records from the first while it can give the game's bits:
+     1  every record done. Nothing is handed back: after the loop the routine loads the count's register afresh, closes
+        the timer scope and returns, and reads none of what the loop leaves in registers or flags (at the return those
+        are scratch registers and flags, no caller's to read); so the site's jump to the loop's way out is all it needs.
+     2  the first `done` records done: the count left, the record pointer and the constants the loop's set-up put in
+        registers are set for record `done`, and the lifted loop does the rest (nothing but memory is carried from one
+        record to the next)
+     0  declined: no register written, the lifted loop does every record */
+
+/* HOS_CLOTH_DECLINES, the three loop passes: the kernel stopped at record `d` of `n` for the reason `why` (its name; NULL:
+   none the hook knows): counted, and the call captured from there (x9 = the records left) */
+static void label_declined(int k, const char *why, const Ctx *c, uint64_t n, uint32_t d, uint64_t recs, size_t size,
                            const uint8_t *rec, const uint8_t *pos, const uint8_t *pd, const uint8_t *op, uint64_t p,
                            const uint8_t *tp, const uint8_t *t) {
-    ClothDxKey *e = cloth_dx_record(k, found, n, d);
+    if (why) cloth_dn.why.what = why, cloth_dn.why.lane = -1, cloth_dn.why.cls = CW_KERNEL, cloth_dn.why.bits = 0;
+    ClothDxKey *e = cloth_dx_record(k, why != NULL, n, d);
     if (!e) return;
     static const int at[2] = {0, 2};
     uint32_t lo, hi;
@@ -953,6 +963,19 @@ static void label_declined(int k, int found, const Ctx *c, uint64_t n, uint32_t 
     cloth_cap_write(k, e, &s, n, d, meta, r, nr);
 }
 
+/* (HOS_CLOTH_DECLINES) why the link and bend link kernels stopped (CLOTH_LINK_*, CLOTH_BEND_LINK_*: the same numbers), as
+   the log names it */
+_Static_assert(CLOTH_LINK_ENTRY == 1 && CLOTH_LINK_CLASS == 2 && CLOTH_LINK_STEP == 3 && CLOTH_LINK_OTHER == 4 &&
+               CLOTH_BEND_LINK_ENTRY == 1 && CLOTH_BEND_LINK_CLASS == 2 && CLOTH_BEND_LINK_STEP == 3 &&
+               CLOTH_BEND_LINK_OTHER == 4, "the link kernels' reasons");
+static const char *const label_why_name[5] = {"every link (no stop)", "an entry value outside what it takes",
+                                              "a link value outside the exactness class",
+                                              "a reciprocal square root step outside its proven range", "another reason"};
+static const char *label_why(int why) { return why > 0 && why < 5 ? label_why_name[why] : NULL; }
+
+/* ---- f_81c86720's loop: the standard link constraints ------------------------------------------------------------- */
+/* At cloth.links: the links are 12 bytes (u16 a, u16 b, rest length, stiffness) at [x20 + 0x28]; the kernel
+   (game/cloth_link.h) writes the slots of the links it does. 2: x9-x11 for the link left */
 static int link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     const uint64_t n = c->x[9];
     if (n - 1 >= 0x7fffffffull) return decline("count");   /* (not reachable at the site) */
@@ -974,42 +997,24 @@ static int link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         if (!cloth_copy(cp, pos, top, reg, reg_n, 2, rec, n, 12, at, 2)) return -1;
         pos = cp->buf;
     }
-    ClothLink b;
-    b.pos = pos, b.pdata = pd, b.rec = rec, b.n = (uint32_t)n, b.fz = (int)((c->fpcr >> 24) & 1);
-    b.fpsr_in = CLOTH_FPSR_IN;
-    b.s0 = (uint32_t)c->vreg[0][0];
-    cloth_link_81c86720(&b);
+    ClothLinkPass b;
+    b.slots = pos, b.particles = pd, b.links = rec, b.n = (uint32_t)n, b.scale = (uint32_t)c->vreg[0][0];
+    b.fz = (int)((c->fpcr >> 24) & 1), b.fpsr_in = CLOTH_FPSR_IN;
+    cloth_link_pass(&b);
     *done = b.done;
     if (__builtin_expect(b.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
-        label_declined(K_LINK, cloth_link_81c86720_why(&b, b.done, &cloth_dn.why), c, n, b.done, b.fpsr, r0, 12, rec, b.pos, pd, op,
-                       0, NULL, NULL);
+        label_declined(K_LINK, label_why(b.why), c, n, b.done, r0, 12, rec, pos, pd, op, 0, NULL, NULL);
     if (b.done == 0) return 0;
-    WRITTEN(cp, pos + 16 * (size_t)b.slot_lo, 16 * (size_t)(b.slot_hi - b.slot_lo + 1));
-    c->x[11] = 0x7fffff;
-    if (b.done == n) {
-        const ClothLinkLast *z = &b.last;
-        c->x[9] = 0, c->x[10] = r0 + 4 + 12 * n;
-        c->x[12] = (uint64_t)z->ib << 4, c->x[13] = (uint64_t)z->ia << 4, c->x[14] = r0 + 12 * n - 4;
-        c->vreg[1][0] = lo64(z->b2[0], z->b2[1]), c->vreg[1][1] = lo64(z->b2[2], z->b2[3]);
-        c->vreg[2][0] = lo64(z->br[0], z->br[1]), c->vreg[2][1] = lo64(z->br[2], z->br[3]);
-        c->vreg[3][0] = c->vreg[3][1] = lo64(z->r, z->r);
-        c->vreg[4][0] = z->ima, c->vreg[4][1] = 0;
-        c->vreg[5][0] = z->imb, c->vreg[5][1] = 0;
-        c->vreg[6][0] = z->k, c->vreg[6][1] = 0;
-        c->vreg[7][0] = lo64(z->a[0], z->a[1]), c->vreg[7][1] = lo64(z->a[2], z->a[3]);
-        c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* subs x9, x9, #1 reaching 0 */
-        return 1;
-    }
-    c->x[9] = n - b.done, c->x[10] = r0 + 4 + 12ull * b.done;
+    if (b.slot_lo <= b.slot_hi) WRITTEN(cp, pos + 16 * (size_t)b.slot_lo, 16 * (size_t)(b.slot_hi - b.slot_lo + 1));
+    if (b.done == n) return 1;
+    c->x[9] = n - b.done, c->x[10] = r0 + 4 + 12ull * b.done, c->x[11] = 0x7fffff;
     return 2;
 }
 
 /* ---- f_81c7d2e0's loop: the bend link constraints ------------------------------------------------------------------ */
-/* At cloth.bendLinks, the end of the loop's set-up: x9 = the count (>= 1), x20 the constraint set (+0x28: the links, 20
-   bytes: u16 p1, u16 p2, lo, hi, k_lo, k_hi), x23 the particle slots, x24 the particle data, v0 the scale; the set-up
-   reads the constants' +0x50 pair into d16, which the answer reads again itself (the set-up's record pointer, mask and
-   d16 are not read). 1: every link done (the site jumps to the loop's way out); 2: the first `done` links done, x9-x11
-   and v16 as the loop's first record wants them for the next; 0: no register written */
+/* At cloth.bendLinks: the links are 20 bytes (u16 p1, u16 p2, lo, hi, k_lo, k_hi) at [x20 + 0x28]; the set-up reads the
+   clamp pair at the constants' +0x50 into v16, which the answer reads again itself (no store comes between); the kernel
+   (game/cloth_bend_link.h) writes the slots of the links it does. 2: x9-x11 and v16 for the link left */
 static int bend_link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     const uint64_t n = c->x[9];
     if (n < 1 || n >= 0x80000000ull) return decline("count");   /* (cannot happen at the site) */
@@ -1035,43 +1040,30 @@ static int bend_link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         if (!cloth_copy(cp, pos, top, reg, reg_n, 2, rec, n, 20, at, 2)) return -1;
         pos = cp->buf;
     }
-    ClothBendLink b;
-    b.pos = pos, b.pdata = pd, b.rec = rec, b.n = (uint32_t)n, b.fz = (int)((c->fpcr >> 24) & 1);
-    b.fpsr_in = CLOTH_FPSR_IN;
-    memcpy(b.c, t, 8);
-    b.s0 = (uint32_t)c->vreg[0][0];
-    cloth_link_81c7d2e0(&b);
+    uint32_t clamp[2];   /* (as the set-up read it: a slot store may reach the constants) */
+    memcpy(clamp, t, 8);
+    ClothBendLinkPass b;
+    b.slots = pos, b.particles = pd, b.links = rec, b.n = (uint32_t)n, b.clamp[0] = clamp[0], b.clamp[1] = clamp[1];
+    b.scale = (uint32_t)c->vreg[0][0], b.fz = (int)((c->fpcr >> 24) & 1), b.fpsr_in = CLOTH_FPSR_IN;
+    cloth_bend_link_pass(&b);
     *done = b.done;
     if (__builtin_expect(b.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
-        label_declined(K_BEND_LINK, cloth_link_81c7d2e0_why(&b, b.done, &cloth_dn.why), c, n, b.done, b.fpsr, x10, 20, rec, b.pos,
-                       pd, op, p, tp, t);
+        label_declined(K_BEND_LINK, label_why(b.why), c, n, b.done, x10, 20, rec, pos, pd, op, p, tp, t);
     if (b.done == 0) return 0;
-    WRITTEN(cp, pos + 16 * (size_t)b.slot_lo, 16 * (size_t)(b.slot_hi - b.slot_lo + 1));
-    c->x[11] = 0x7fffff;
-    c->vreg[16][0] = lo64(b.c[0], b.c[1]), c->vreg[16][1] = 0;
-    if (b.done == n) {
-        const ClothBendLinkLast *z = &b.last;
-        c->x[9] = 0, c->x[10] = x10 + 20 * n;
-        c->x[12] = (uint64_t)z->p2 << 4, c->x[13] = (uint64_t)z->p1 << 4, c->x[14] = x24 + ((uint64_t)z->p2 << 4);
-        c->vreg[1][0] = lo64(z->v1[0], z->v1[1]), c->vreg[1][1] = lo64(z->v1[2], z->v1[3]);
-        c->vreg[2][0] = lo64(z->v2[0], z->v2[1]), c->vreg[2][1] = lo64(z->v2[2], z->v2[3]);
-        c->vreg[3][0] = z->m2, c->vreg[3][1] = 0;
-        c->vreg[4][0] = c->vreg[4][1] = lo64(z->r, z->r);
-        c->vreg[5][0] = lo64(z->v5[0], z->v5[1]), c->vreg[5][1] = 0;
-        c->vreg[6][0] = z->k_hi, c->vreg[6][1] = 0;
-        c->vreg[7][0] = z->k_lo, c->vreg[7][1] = 0;
-        c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* subs x9, x9, #1 reaching 0 */
-        return 1;
-    }
-    c->x[9] = n - b.done, c->x[10] = x10 + 20ull * b.done;
+    if (b.slot_lo <= b.slot_hi) WRITTEN(cp, pos + 16 * (size_t)b.slot_lo, 16 * (size_t)(b.slot_hi - b.slot_lo + 1));
+    if (b.done == n) return 1;
+    c->x[9] = n - b.done, c->x[10] = x10 + 20ull * b.done, c->x[11] = 0x7fffff;
+    c->vreg[16][0] = lo64(clamp[0], clamp[1]), c->vreg[16][1] = 0;
     return 2;
 }
 
 /* ---- f_81c88940's loop: the tethers --------------------------------------------------------------------------------- */
-/* At cloth.tethers, the end of the loop's set-up: x9 = the count (>= 1), x20 the constraint (+0x28: the records, 12
-   bytes: u16 i, u16 j, rest, stiffness), x23 the particle slots (the only memory written), v0 lane 0 the scalar (the
-   set-up's record pointer, mask and zeroed v7 are not read). 1: every record done (the site jumps to the loop's way
-   out); 2: the first `done` done, x9-x11 and v7 as the loop's first record wants them; 0: no register written */
+/* At cloth.tethers: the records are 12 bytes (u16 i, u16 j, rest, stiffness) at [x20 + 0x28]; the kernel
+   (game/cloth_tether.h) writes slot j of each record it does, the only memory written. 2: x9-x11 and the zero vector v7
+   for the record left */
+static const char *const tether_why_name[3] = {"every record (no stop)", "a value it cannot give the game's bits for",
+                                               "another reason"};   /* (CLOTH_TETHER_*, as the log names them) */
+
 static int tether_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_TETHER, S_GATE, 1), decline("gate: FPCR");
     const uint64_t n = c->x[9], x23 = c->x[23];
@@ -1091,37 +1083,26 @@ static int tether_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         if (!cloth_copy(cp, pos, top, reg, reg_n, 1, rec, n, 12, at, 2)) return -1;
         pos = cp->buf;
     }
-    ClothTether t;
-    t.pos = pos, t.rec = rec, t.n = (uint32_t)n, t.s0 = (uint32_t)c->vreg[0][0], t.fz = (int)((c->fpcr >> 24) & 1);
-    t.fpsr_in = CLOTH_FPSR_IN;
-    cloth_tether_81c88940(&t);
-    *done = t.done;
-    if (__builtin_expect(t.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
-        label_declined(K_TETHER, cloth_tether_81c88940_why(&t, t.done, &cloth_dn.why), c, n, t.done, t.fpsr, recs, 12, rec, t.pos,
+    ClothTetherCall k;
+    k.slots = pos, k.records = rec, k.count = (uint32_t)n, k.scale = (uint32_t)c->vreg[0][0];
+    k.fz = (int)((c->fpcr >> 24) & 1), k.fpsr = CLOTH_FPSR_IN;
+    ClothTetherResult r;
+    cloth_tether_81c88940(&k, &r);
+    *done = r.done;
+    if (__builtin_expect(r.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
+        label_declined(K_TETHER, r.why > 0 && r.why < 3 ? tether_why_name[r.why] : NULL, c, n, r.done, recs, 12, rec, pos,
                        NULL, o, 0, NULL, NULL);
-    if (t.done == 0) return 0;
-    if (t.slot_lo <= t.slot_hi) WRITTEN(cp, pos + 16 * (size_t)t.slot_lo, 16 * (size_t)(t.slot_hi - t.slot_lo + 1));
-    c->x[11] = 0x7fffff;
+    if (r.done == 0) return 0;
+    if (r.slot_lo <= r.slot_hi) WRITTEN(cp, pos + 16 * (size_t)r.slot_lo, 16 * (size_t)(r.slot_hi - r.slot_lo + 1));
+    if (r.done == n) return 1;
+    c->x[9] = n - r.done, c->x[10] = recs + 4 + 12ull * r.done, c->x[11] = 0x7fffff;
     setq(c, 7, 0, 0, 0, 0);
-    if (t.done < n) {
-        c->x[9] = n - t.done, c->x[10] = recs + 4 + 12ull * t.done;
-        return 2;
-    }
-    const ClothTetherLast *z = &t.last;
-    c->x[9] = 0, c->x[10] = recs + 4 + 12 * n, c->x[12] = z->j, c->x[13] = recs + 12 * (n - 1) + 8, c->x[14] = z->i;
-    setq(c, 1, z->P2[0], z->P2[1], z->P2[2], z->P2[3]);
-    setq(c, 2, z->delta[0], z->delta[1], z->delta[2], z->delta[3]);
-    setq(c, 3, z->g, z->g, z->g, z->g);
-    setq(c, 4, z->len, z->len, 0, 0);
-    setq(c, 5, z->r, z->r, z->r, z->r);
-    setq(c, 6, z->stiff, z->stiff, 0, 0);
-    c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* subs x9, x9, #1 reaching 0 */
-    return 1;
+    return 2;
 }
 
-/* the three loop hooks at the end of their loop's set-up: the answer (on), or the answer into copies and the lifted loop
-   for real, compared at the loop's way out (check mode). 1: every record done, the site jumps to the way out; 0: the
-   loop runs, from its first record or, a call done in part, with the registers the answer set for record `done` */
+/* the three loop hooks: the answer (on), or the answer into copies and the lifted loop for real, compared at the loop's
+   way out (check mode). 1: every record done, the site jumps to the way out; 0: the loop runs, from its first record or,
+   a call done in part, with the registers the answer set for record `done` */
 static int label_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint32_t *)) {
     const int mode = cloth_mode();
     if (!mode) return 0;
@@ -1137,7 +1118,7 @@ static int label_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint32_t 
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(k, rn, h == 1 ? rn : h >= 2 ? done : 0, h != 1);
         if (h == 1) {
             cloth_count(k, S_ALL, 1), cloth_count(k, S_REC_NATIVE, (long)n);
-            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n;
             return 0;   /* (the lifted loop runs; its exit compares) */
         }
         cloth_check_other(k, h);
@@ -1153,15 +1134,24 @@ static int label_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint32_t 
     return h == 1;
 }
 
-/* cloth.links (jump to the loop's way out), cloth.linksEnd (before the way out, check mode only: the compare) */
+/* (check mode, a loop pass's cloth.*End site: the pending answer against the lifted loop on what the routine can see after
+   the loop: the memory written, FPSR and the callee-saved registers; the loop hands back nothing else) */
+static void label_exit(Ctx *c, int k) {
+    if (cloth_pending.k != k) return;
+    cloth_pending.k = -1;
+    cloth_compare_seen(k, &cloth_pending.want, c, &cloth_pending.cp, 0, cloth_pending.records);
+    cloth_call_done();
+}
+
+/* cloth.links (jump to the loop's way out), cloth.linksEnd (at the way out, check mode only: the compare) */
 int hos_site_cloth_links(Ctx *A64_NOESC c) { return label_hook(c, K_LINK, link_answer); }
-static int cloth_links_end(Ctx *A64_NOESC c) { cloth_exit(c, K_LINK); return 0; }
+static int cloth_links_end(Ctx *A64_NOESC c) { label_exit(c, K_LINK); return 0; }
 /* cloth.bendLinks, cloth.bendLinksEnd: the same for the bend links */
 int hos_site_cloth_bend_links(Ctx *A64_NOESC c) { return label_hook(c, K_BEND_LINK, bend_link_answer); }
-static int cloth_bend_links_end(Ctx *A64_NOESC c) { cloth_exit(c, K_BEND_LINK); return 0; }
+static int cloth_bend_links_end(Ctx *A64_NOESC c) { label_exit(c, K_BEND_LINK); return 0; }
 /* cloth.tethers, cloth.tethersEnd: the same for the tethers */
 int hos_site_cloth_tethers(Ctx *A64_NOESC c) { return label_hook(c, K_TETHER, tether_answer); }
-static int cloth_tethers_end(Ctx *A64_NOESC c) { cloth_exit(c, K_TETHER); return 0; }
+static int cloth_tethers_end(Ctx *A64_NOESC c) { label_exit(c, K_TETHER); return 0; }
 
 /* ---- f_81c7bd00: the skinned-anchor distance pass ----------------------------------------------------------------- */
 /* A leaf (game/cloth_anchor.h): x0 the anchor constraint, x1 the particle slots (the only memory it writes), x3 the skin,

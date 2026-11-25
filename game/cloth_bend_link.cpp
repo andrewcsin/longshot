@@ -1,400 +1,497 @@
-/* Native kernel for the loop of f_81c7d2e0, the bend link pass of the game's Havok cloth (see cloth_bend_link.h).
-
-   What the game's loop does (0x81c7d468..0x81c7d558, read from its instructions): for each
-   of n 20-byte links (u16 p1 at +0, p2 at +2; floats lo +4, hi +8, k_lo +0xc, k_hi +0x10) it loads the 4-float
-   positions P2 = [x23 + 16*p2], P1 = [x23 + 16*p1] and computes
-     d = P2 - P1 (4 lanes), q = d*d (4 lanes), L = (q.x + q.y) + q.z
-     r = L > tiny ? rsqrt(L) : 0, len = L*r                  (tiny = 0x007fffff; rsqrt = FRSQRTE, x*x, FRSQRTS, x*step)
-     a = max(c, lo - len), b = max(c, len - hi)              (FMAX, 2 lanes; c = v16)
-     corr = ((b*k_hi) - (a*k_lo)) * s0                       (2 lanes; lanes 2/3 of the 4-lane uses repeat 0/1)
-     dn = (d*r) * corr, then m1 = [x24 + 16*p1 + 4], m2 = [x24 + 16*p2 + 4]
-     P1 += dn*m1 -> stored; P2 = reload(P2) - dn*m2 -> stored  (the reload sees P1's store when p1 == p2)
-   Lanes 0/1 of the 2-lane values differ only through c. All four position lanes (w too) take part, so lane 3's flags
-   count. "tiny": with FZ clear L > tiny means L >= FLT_MIN; with FZ set the constant is flushed (IDC on every link)
-   and it means L > 0. In the class below both mean L != 0.
-
-   Exactness. The hook only calls this under RECOMP_FPX_OPEN (RMode nearest, no DN/AHP/FZ16/AFP/traps, FPSR.IXC set).
-   A link is done only when every operand of every float operation it executes (all lanes the Arm code computes) is
-   zero or of magnitude in R = [2^-63, 2^63) (bits 0x20000000..0x5effffff). Then: a product of two R values lies in
-   [2^-126, 2^126), normal; a nonzero sum or difference of two R values is a multiple of 2^-86 and below 2^64, normal;
-   zeros are exact (a zero operand; a sum of opposites: +0 in both). So no result is tiny, infinite or NaN, IEEE
-   round-to-nearest gives the Arm bits, FZ has nothing to flush, and the only flags are IXC (already set) and IDC under
-   FZ (the compare with the subnormal constant), which `fpsr` reports. FMAX of two non-NaN values: the larger; of two
-   zeros, +0 unless both are -0 (the bitwise AND), as the Arm pseudocode. c and s0 must be in R or zero.
-   FRSQRTE: the architecture's 8-bit estimate, exactly (the Arm pseudocode's RecipSqrtEstimate table; the same table as
-   cloth_bend.cpp's, checked there).
-   FRSQRTS(L, e) = round((3 - L*e) / 2), fused: with FMA3 fmaf(-L, e, 3) * 0.5f; without, (float)(3.0 - (double)L*e)
-   * 0.5f, exact when L*e is in [1/8, 8] (the product is exact in binary64, 3 - L*e then too; one rounding to binary32;
-   halving is exact). L*e is ~1 by the estimate's accuracy; outside [1/8, 8] the link is declined.
-   CPUs: the vector kernel needs SSE4.1 (x86-64-v2), chosen at compile time; FMA3 only speeds up FRSQRTS; the scalar
-   kernel runs on any IEEE host with FLT_EVAL_METHOD 0. */
+/* Bend-link pass: Gauss-Seidel min/max distance constraints, bit-exact inside SPEC.md 4.
+   Lanes x,y,z (and a provable lane w) stay on SSE. The hand-back is written once, after the last link. */
 #include "cloth_bend_link.h"
-#include <float.h>
-#include <string.h>
-#if defined(__SSE4_1__)
-#include <smmintrin.h>
-#define CLOTH_SIMD 1
-#else
-#define CLOTH_SIMD 0
-#endif
-
 #include "cloth_wlane.hpp"
-
-#if defined(__FAST_MATH__)
-#error "cloth_bend_link.cpp must not be built with -ffast-math: it relies on IEEE arithmetic"
-#endif
+#include "cloth_common.hpp"
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #elif defined(__GNUC__)
 #pragma GCC optimize("fp-contract=off")
 #endif
+#include <string.h>
+#if KC_SIMD
+#include <immintrin.h>
+#endif
 
-namespace {
-
-/* ---- FRSQRTE, single precision, positive normal input (as cloth_bend.cpp) ------------------------------ */
-struct RsqTab {
-    uint8_t t[512];
-    constexpr RsqTab() : t() {
-        for (uint32_t idx = 0; idx < 512; idx++) {
-            uint32_t a = 0;
-            if (idx >= 256) a = 2 * (128 + ((idx & 0xff) >> 1)) + 1;   /* biased exponent odd: 0.25 <= x < 0.5 */
-            else a = 2 * ((256 + idx) | 1);                             /* even: 0.5 <= x < 1 */
-            uint32_t lo = 512, hi = 1024;
-            while (lo + 1 < hi) {
-                const uint32_t mid = (lo + hi) / 2;
-                if ((uint64_t)a * mid * mid < (UINT64_C(1) << 28)) lo = mid; else hi = mid;
-            }
-            t[idx] = (uint8_t)(((lo + 1) / 2) & 255);
-        }
-    }
-};
-constexpr RsqTab RSQ{};
-
-inline uint32_t frsqrte_bits(uint32_t u) {
-    const uint32_t e = u >> 23, f = u & 0x7fffffu;
-    return (((380u - e) >> 1) << 23) | ((uint32_t)RSQ.t[((e & 1u) << 8) | (f >> 15)] << 15);
-}
-
-inline uint32_t fb(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-inline float bf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-inline float ld1(const uint8_t *p) { float f; memcpy(&f, p, 4); return f; }
-inline uint32_t ld16(const uint8_t *p) { uint16_t u; memcpy(&u, p, 2); return u; }
-/* zero, or magnitude in [2^-63, 2^63) */
-inline bool in_r(float x) { const uint32_t a = fb(x) & 0x7fffffffu; return a == 0 || a - 0x20000000u < 0x3f000000u; }
-inline bool entry_ok(const ClothBendLink *b) {
-    return in_r(bf(b->c[0])) && in_r(bf(b->c[1])) && in_r(bf(b->s0));
-}
-/* FMAX of two non-NaN floats, as the Arm pseudocode (FPMax): the larger; two zeros: +0 unless both are -0 */
-inline float fmax_arm(float a, float b) {
-    if (a == b) return bf(fb(a) & fb(b));
-    return a > b ? a : b;
-}
-
-#if defined(__FMA__) && !defined(CLOTH_NO_FMA)
-#define CLOTH_FRSQRTS_FMA 1
+#if defined(__GNUC__)
+#define BL_COLD __attribute__((noinline, cold))
+#define BL_AINLINE __attribute__((always_inline)) inline
+#define BL_LIKELY(x) __builtin_expect(!!(x), 1)
+#define BL_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else
-#define CLOTH_FRSQRTS_FMA 0
+#define BL_COLD
+#define BL_AINLINE inline
+#define BL_LIKELY(x) (x)
+#define BL_UNLIKELY(x) (x)
 #endif
-/* r = v*FRSQRTS(L, v*v), v = FRSQRTE(L); L > 0 and in R here (anything else declines through the checks) */
-inline float rsq_step(float L, unsigned &bad) {
-    const float v = bf(frsqrte_bits(fb(L)));
-    const float e = v * v;
-    const double le = (double)L * (double)e;
-    bad |= !(le >= 0.125 && le <= 8.0);
-#if CLOTH_FRSQRTS_FMA
-    const float s = __builtin_fmaf(-L, e, 3.0f) * 0.5f;
-#else
-    const float s = (float)(3.0 - le) * 0.5f;
+
+static inline void bl_barrier(void) {
+#if defined(__GNUC__)
+    asm volatile("" ::: "memory");
 #endif
-    return v * s;
 }
 
-inline void begin(ClothBendLink *b) {
-    b->done = 0;
-    b->fpsr = 0;
-    b->slot_lo = 0xffffffffu;
-    b->slot_hi = 0;
-}
-inline void note_slots(ClothBendLink *b, uint32_t p1, uint32_t p2) {
-    const uint32_t lo = p1 < p2 ? p1 : p2, hi = p1 < p2 ? p2 : p1;
-    if (lo < b->slot_lo) b->slot_lo = lo;
-    if (hi > b->slot_hi) b->slot_hi = hi;
+static void bl_stop(ClothBendLinkPass *p, uint32_t done, int why, uint32_t fl, int fz, uint32_t slo,
+                    uint32_t shi) {
+    p->done = done;
+    p->why = why;
+    p->fpsr = fl | ((fz && done) ? (uint32_t)cw::IDC : 0u);
+    p->slot_lo = slo;
+    p->slot_hi = shi;
 }
 
-/* Lane 3 (w) feeds no other lane (read: d^2's lane 3 is summed into nothing; r, corr, m1, m2 come from lanes 0-2 and the
-   link). The class is held on lanes 0-2 and the scalars; where a lane 3 value leaves it the link is still done, lane 3 as
-   the Arm computes it (cloth_wlane.hpp: the vector's own lane with its NaNs made the default NaN where that is proven,
-   else w_lane), its flags reported in `fpsr` unless the guest FPSR has them already.
-   w_lane: lane 3 with the same operations as the other lanes, in the game's order (corr's lane 1 for lane 3, as lanes 2/3
-   repeat corr's 0/1): P1'.w, P2'.w (stored; P2'.w also v1's) and dv2.w (v2's) */
-struct BendLinkW { uint32_t p1n, p2n, dv2; };
-inline BendLinkW w_lane(uint32_t p1, uint32_t p2, bool alias, uint32_t r, uint32_t corr1, uint32_t m1, uint32_t m2, uint32_t fz,
-                        uint32_t &fl) {
-    using namespace cw;
-    const uint32_t d = arm_sub(p2, p1, fz, fl);
-    (void)arm_mul(d, d, fz, fl);
-    const uint32_t dn = arm_mul(d, r, fz, fl);
-    const uint32_t dn2 = arm_mul(dn, corr1, fz, fl);
-    const uint32_t p1n = arm_add(p1, arm_mul(dn2, m1, fz, fl), fz, fl);
-    const uint32_t dv2 = arm_mul(dn2, m2, fz, fl);
-    return {p1n, arm_sub(alias ? p1n : p2, dv2, fz, fl), dv2};
+static inline void bl_note(uint32_t &slo, uint32_t &shi, uint32_t s) {
+    if (s < slo) slo = s;
+    if (s > shi) shi = s;
 }
 
-}  // namespace
+#if KC_SIMD
 
-extern "C" uint32_t cloth_link_frsqrte32(uint32_t bits) { return frsqrte_bits(bits); }
-extern "C" int cloth_link_81c7d2e0_has_simd(void) { return CLOTH_SIMD; }
-
-/* ---- the scalar kernel: lane by lane, in the game's float order ----------------------------------------------------- */
-extern "C" void cloth_link_81c7d2e0_scalar(ClothBendLink *b) {
-    begin(b);
-#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0
-    return;   /* (x87-style excess precision: nothing proven) */
-#endif
-    if (!entry_ok(b)) return;
-    const float c[2] = {bf(b->c[0]), bf(b->c[1])}, s0 = bf(b->s0);
-    const uint32_t fzflag = b->fz ? 0x80u : 0u;
-    for (uint32_t i = 0; i < b->n; i++) {
-        const uint8_t *r = b->rec + (size_t)20 * i;
-        const uint32_t p2 = ld16(r + 2), p1 = ld16(r);
-        uint8_t *q2 = b->pos + 16 * p2, *q1 = b->pos + 16 * p1;
-        float P2[4], P1[4];
-        memcpy(P2, q2, 16), memcpy(P1, q1, 16);
-        unsigned bad = 0, badw = 0;
-#define CK(x) (bad |= !in_r(x))
-#define CKQ(x, q) ((q) < 3 ? bad |= !in_r(x) : badw |= !in_r(x))   /* (lane 3: done the Arm's way when out of the class) */
-        float d[4], sq[4];
-        for (int k = 0; k < 4; k++) {
-            CKQ(P1[k], k), CKQ(P2[k], k);
-            d[k] = P2[k] - P1[k];
-            sq[k] = d[k] * d[k];
-            CKQ(d[k], k), CKQ(sq[k], k);
-        }
-        const float S = sq[0] + sq[1], L = S + sq[2];
-        CK(S), CK(L);
-        const float rr = L > 0.0f ? rsq_step(L, bad) : 0.0f;
-        const float len = L * rr;
-        CK(rr), CK(len);
-        const float lo = ld1(r + 4), hi = ld1(r + 8);
-        CK(lo), CK(hi);
-        float dn[4];
-        for (int k = 0; k < 4; k++) dn[k] = d[k] * rr, CKQ(dn[k], k);
-        const float klo = ld1(r + 12), khi = ld1(r + 16);
-        CK(klo), CK(khi);
-        float as[2], corr[2];
-        for (int j = 0; j < 2; j++) {
-            const float a0 = lo - len, b0 = len - hi;
-            CK(a0), CK(b0);
-            const float a = fmax_arm(c[j], a0), bb = fmax_arm(c[j], b0);
-            as[j] = a * klo;
-            const float bs = bb * khi, df = bs - as[j];
-            corr[j] = df * s0;
-            CK(as[j]), CK(bs), CK(df), CK(corr[j]);
-        }
-        float dn2[4];
-        for (int k = 0; k < 4; k++) dn2[k] = dn[k] * corr[k & 1], CKQ(dn2[k], k);
-        const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
-        CK(m1), CK(m2);
-        float P1n[4], dv2[4], P2r[4], P2n[4];
-        for (int k = 0; k < 4; k++) {
-            const float dv1 = dn2[k] * m1;
-            CKQ(dv1, k);
-            P1n[k] = P1[k] + dv1;
-            dv2[k] = dn2[k] * m2;
-            CKQ(dv2[k], k);
-        }
-        /* the reload: p2's slot reads back p1's store when they are the same slot */
-        memcpy(P2r, p1 == p2 ? P1n : P2, 16);
-        for (int k = 0; k < 4; k++) CKQ(P2r[k], k), P2n[k] = P2r[k] - dv2[k];
-#undef CK
-#undef CKQ
-        if (bad) return;
-        if (badw) {
-            uint32_t fl = 0;
-            const BendLinkW w = w_lane(fb(P1[3]), fb(P2[3]), p1 == p2, fb(rr), fb(corr[1]), fb(m1), fb(m2), b->fz ? 1u : 0u, fl);
-            P1n[3] = bf(w.p1n), P2n[3] = bf(w.p2n), dv2[3] = bf(w.dv2);
-            b->fpsr |= fl & ~b->fpsr_in;
-        }
-        memcpy(q1, P1n, 16);
-        memcpy(q2, P2n, 16);
-        b->fpsr |= fzflag;
-        note_slots(b, p1, p2);
-        b->done = i + 1;
-        if (i + 1 == b->n) {
-            ClothBendLinkLast *z = &b->last;
-            z->p1 = p1, z->p2 = p2;
-            for (int k = 0; k < 4; k++) z->v1[k] = fb(P2n[k]), z->v2[k] = fb(dv2[k]);
-            z->m2 = fb(m2), z->r = fb(rr), z->v5[0] = fb(as[0]), z->v5[1] = fb(as[1]);
-            z->k_lo = fb(klo), z->k_hi = fb(khi);
-        }
+struct BlAcc {
+    __m128i mx, mn;
+    BL_AINLINE void reset() {
+        mx = _mm_setzero_si128();
+        mn = _mm_set1_epi32(-1);
     }
-}
-
-/* ---- the SSE4.1 kernel ----------------------------------------------------------------------------------------------- */
-#if CLOTH_SIMD
-namespace {
-struct Checks {
-    __m128i mx, mn;   /* unsigned max of |bits|, unsigned min of |bits| - 1 (a zero: all ones, never the min) */
-    inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1); }
-    inline void add(__m128 v) {
-        const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
+    BL_AINLINE void add(__m128 v, __m128i amask) {
+        const __m128i a = _mm_and_si128(_mm_castps_si128(v), amask);
         mx = _mm_max_epu32(mx, a);
         mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
     }
-    /* byte mask of the lanes whose nonzero |bits| are all in [0x20000000, 0x5f000000) (0xffff: every lane; 0x0fff: 0-2) */
-    inline int mask() const {
+    BL_AINLINE bool ok() const {
         const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
-        const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi), _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
-        return _mm_movemask_epi8(e);
+        const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi),
+                                        _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
+        return _mm_movemask_epi8(e) == 0xffff;
     }
-    inline bool ok() const { return mask() == 0xffff; }
 };
-inline __m128 ld4(const uint8_t *p) { return _mm_loadu_ps((const float *)(const void *)p); }
-inline void st4(uint8_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }
-inline void st4u(uint32_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }
-/* FMAX lane by lane for non-NaN lanes (Arm FPMax): equal lanes (two zeros, or the same value) give the AND */
-inline __m128 fmax4(__m128 a, __m128 b) { return _mm_blendv_ps(_mm_max_ps(a, b), _mm_and_ps(a, b), _mm_cmpeq_ps(a, b)); }
 
-template <bool LAST>
-inline __attribute__((always_inline)) bool link(ClothBendLink *b, uint32_t i, __m128 C, __m128 S0, uint32_t fzflag,
-                                                  bool fastw, uint32_t &wfl) {
-    const uint8_t *r = b->rec + (size_t)20 * i;
-    const uint32_t p2 = ld16(r + 2), p1 = ld16(r);
-    uint8_t *q2 = b->pos + 16 * p2, *q1 = b->pos + 16 * p1;
-    const __m128 P2 = ld4(q2), P1 = ld4(q1);
-    Checks k, v;   /* (k: the scalars, every lane; v: the 4-lane values, lane 3 apart) */
-    k.reset(), v.reset();
-    unsigned bad = 0;
-    const __m128 D = _mm_sub_ps(P2, P1);
-    const __m128 SQ = _mm_mul_ps(D, D);
-    v.add(P1), v.add(P2), v.add(D), v.add(SQ);
-    const __m128 Sv = _mm_add_ss(SQ, _mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(1, 1, 1, 1)));
-    const __m128 Lv = _mm_add_ss(Sv, _mm_movehl_ps(SQ, SQ));
-    const float L = _mm_cvtss_f32(Lv);
-    const float rr = L > 0.0f ? rsq_step(L, bad) : 0.0f;
-    const float len = L * rr;
-    const float lo = ld1(r + 4), hi = ld1(r + 8), klo = ld1(r + 12), khi = ld1(r + 16);
-    k.add(_mm_setr_ps(_mm_cvtss_f32(Sv), L, rr, len)), k.add(_mm_setr_ps(lo, hi, klo, khi));
-    const __m128 R = _mm_set1_ps(rr);
-    const __m128 DN = _mm_mul_ps(D, R);
-    /* (lo - len, lo - len, len - hi, len - hi), then FMAX(c, .), times (k_lo, k_lo, k_hi, k_hi) */
-    const __m128 AB = _mm_sub_ps(_mm_setr_ps(lo, lo, len, len), _mm_setr_ps(len, len, hi, hi));
-    const __m128 SS = _mm_mul_ps(fmax4(C, AB), _mm_setr_ps(klo, klo, khi, khi));
-    const __m128 DF = _mm_sub_ps(_mm_movehl_ps(SS, SS), SS);   /* lanes 0/1: b*k_hi - a*k_lo */
-    const __m128 CR = _mm_mul_ps(DF, S0);                      /* lanes 0/1: corr */
-    const __m128 CORR = _mm_movelh_ps(CR, CR);
-    const __m128 DN2 = _mm_mul_ps(DN, CORR);
-    const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
-    const __m128 DV1 = _mm_mul_ps(DN2, _mm_set1_ps(m1));
-    __m128 P1n = _mm_add_ps(P1, DV1);
-    __m128 DV2 = _mm_mul_ps(DN2, _mm_set1_ps(m2));
-    v.add(DN), k.add(AB), k.add(SS), k.add(_mm_movelh_ps(DF, CR)), v.add(DN2), v.add(DV1), v.add(DV2);
-    k.add(_mm_setr_ps(m1, m2, 0.0f, 0.0f));
-    __m128 P2r = P2;
-    if (__builtin_expect(p1 == p2, 0)) P2r = P1n, v.add(P1n);
-    __m128 P2n = _mm_sub_ps(P2r, DV2);
-    const int mv = v.mask();
-    if (bad || !k.ok() || (mv & 0x0fff) != 0x0fff) return false;
-    if (__builtin_expect(mv != 0xffff, 0)) {   /* lane 3 out of the class (cloth_wlane.hpp) */
-        const uint32_t p13 = cw::lane3(P1), p23 = cw::lane3(P2);
-        if (fastw && cw::canon_in(p13) && cw::canon_in(p23) &&
-            (!b->fz || (cw::fz_safe_min3(v.mn) && cw::fz_safe(cw::lane3(P1n)) && cw::fz_safe(cw::lane3(P2n))))) {
-            P1n = cw::w_canon(P1n), P2n = cw::w_canon(P2n), DV2 = cw::w_canon(DV2);
-        } else {
-            const BendLinkW w = w_lane(p13, p23, p1 == p2, fb(rr), (uint32_t)_mm_extract_ps(CR, 1), fb(m1), fb(m2),
-                                       b->fz ? 1u : 0u, wfl);
-            P1n = cw::with3(P1n, w.p1n), P2n = cw::with3(P2n, w.p2n), DV2 = cw::with3(DV2, w.dv2);
+static inline __m128 bl_fmax4(__m128 a, __m128 b) {
+    const __m128 eq = _mm_cmpeq_ps(a, b);
+    return _mm_blendv_ps(_mm_max_ps(a, b), _mm_and_ps(a, b), eq);
+}
+
+/* Normalize L by an even power of two into [0.5, 2). Each bucket then has
+   a fixed estimate and exact half-square (the significand has only 9 bits). */
+struct BlRsqTable {
+    struct Entry { uint32_t est; float half_square; };
+    Entry t[512]{};
+    constexpr BlRsqTable() {
+        for (unsigned i = 0; i < 512; ++i) {
+            const unsigned exponent = 127 - (i >> 8);
+            const unsigned fraction = kc::RSQ.t[i];
+            const float e = (256 + fraction) * ((i >> 8) ? 0x1p-9f : 0x1p-8f);
+            t[i] = {(exponent << 23) | (fraction << 15), e * e * 0.5f};
         }
     }
-    st4(q1, P1n);
-    st4(q2, P2n);
-    b->fpsr |= fzflag;
-    note_slots(b, p1, p2);
-    if (LAST) {
-        ClothBendLinkLast *z = &b->last;
-        z->p1 = p1, z->p2 = p2;
-        st4u(z->v1, P2n), st4u(z->v2, DV2);
-        uint32_t s[4];
-        st4u(s, SS);
-        z->v5[0] = s[0], z->v5[1] = s[1];
-        z->m2 = fb(m2), z->r = fb(rr), z->k_lo = fb(klo), z->k_hi = fb(khi);
-    }
-    return true;
-}
-}  // namespace
-#endif
 
-extern "C" void cloth_link_81c7d2e0(ClothBendLink *b) {
-#if CLOTH_SIMD
-    begin(b);
-    if (!entry_ok(b)) return;
-    const __m128 C = _mm_castsi128_ps(_mm_setr_epi32((int)b->c[0], (int)b->c[1], (int)b->c[0], (int)b->c[1]));
-    const __m128 S0 = _mm_set1_ps(bf(b->s0));
-    const uint32_t fzflag = b->fz ? 0x80u : 0u;
-    const bool fastw = (b->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
-    const uint32_t n = b->n;
-    uint32_t i = 0, wfl = 0;
-    for (; i + 1 < n; i++)
-        if (!link<false>(b, i, C, S0, fzflag, fastw, wfl)) break;
-    if (i + 1 == n && link<true>(b, i, C, S0, fzflag, fastw, wfl)) i++;
-    b->done = i;
-    b->fpsr |= wfl & ~b->fpsr_in;
+    /* Check the full normalized interval of each bucket, including both endpoints.
+       The product is linear in L and the binary64 endpoint products are exact. */
+    constexpr bool step_in_range() const {
+        for (unsigned i = 0; i < 512; ++i) {
+            const double width = i < 256 ? 0x1p-9 : 0x1p-8;
+            const double lo = (256 + (i & 255)) * width;
+            if (lo * t[i].half_square < 0.25 || (lo + width) * t[i].half_square > 0.75)
+                return false;
+        }
+        return true;
+    }
+};
+static constexpr BlRsqTable bl_rsq_table{};
+static_assert(bl_rsq_table.step_in_range(), "L * estimate^2 must stay in [0.5, 1.5]");
+
+static BL_AINLINE __m128 bl_rsq(__m128 Lv) {
+    const uint32_t u = (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(Lv));
+    if (BL_UNLIKELY(!u)) return _mm_setzero_ps();
+    const auto &entry = bl_rsq_table.t[(u >> 15) & 511];
+    const float normalized = cw::f32((u & 0xffffffu) | 0x3f000000u);
+    /* L = normalized * 2^(2k). Subtract k from the table estimate's exponent. */
+    const uint32_t adjust = (63u << 23) - ((u >> 1) & (127u << 23));
+    const float estimate = cw::f32(entry.est + adjust);
+    /* The table bounds prove the STEP check for all L in R. The factor
+       1/2 is exact in half_square, so the subtraction still rounds only once. */
+#if KC_FRSQRTS_FMA
+    const __m128 step = _mm_fnmadd_ss(_mm_set_ss(normalized), _mm_set_ss(entry.half_square), _mm_set_ss(1.5f));
 #else
-    cloth_link_81c7d2e0_scalar(b);
+    const __m128 step = _mm_set_ss((float)(1.5 - (double)normalized * entry.half_square));
 #endif
+    const __m128 r = _mm_mul_ss(_mm_set_ss(estimate), step);
+    return _mm_shuffle_ps(r, r, 0);
 }
 
-/* ---- HOS_CLOTH_DECLINES: link i's first failing check (cloth_why.h) -------------------------------------------------- */
-/* The scalar kernel's link, its checks named, in its order and with its arithmetic; nothing is written. */
-extern "C" int cloth_link_81c7d2e0_why(const ClothBendLink *b, uint32_t i, ClothWhy *out) {
-    ClothWhyFirst W(out);
-    W.r(bf(b->c[0]), "c table+0x50", 0), W.r(bf(b->c[1]), "c table+0x50", 1), W.r(bf(b->s0), "s0 (v0)");   /* (entry_ok) */
-    if (W.hit || i >= b->n) return W.hit;
-    const float c[2] = {bf(b->c[0]), bf(b->c[1])}, s0 = bf(b->s0);
-    const uint8_t *r = b->rec + (size_t)20 * i;
-    const uint32_t p2 = ld16(r + 2), p1 = ld16(r);
-    float P2[4], P1[4];
-    memcpy(P2, b->pos + 16 * p2, 16), memcpy(P1, b->pos + 16 * p1, 16);
-    float d[4];
-    for (int k = 0; k < 4; k++) {
-        W.r(P1[k], "P1", k), W.r(P2[k], "P2", k);
-        d[k] = P2[k] - P1[k];
-        W.r(d[k], "d = P2-P1", k), W.r(d[k] * d[k], "d^2", k);
-    }
-    const float S = d[0] * d[0] + d[1] * d[1], L = S + d[2] * d[2];
-    W.r(S, "d^2 partial sum"), W.r(L, "L = |d|^2");
-    unsigned bad = 0;
-    const float rr = L > 0.0f ? rsq_step(L, bad) : 0.0f;
-    W.flag(bad != 0, CW_RSQRTS, "L*e (rsqrt step)", -1, L);
-    const float len = L * rr;
-    W.r(rr, "r = rsqrt(L)"), W.r(len, "len = L*r");
-    const float lo = ld1(r + 4), hi = ld1(r + 8);
-    W.r(lo, "lo (min length)"), W.r(hi, "hi (max length)");
-    for (int k = 0; k < 4; k++) W.r(d[k] * rr, "d*r", k);
-    const float klo = ld1(r + 12), khi = ld1(r + 16);
-    W.r(klo, "k_lo"), W.r(khi, "k_hi");
-    float corr[2];
-    for (int j = 0; j < 2; j++) {
-        const float a0 = lo - len, b0 = len - hi;
-        W.r(a0, "lo - len", j), W.r(b0, "len - hi", j);
-        const float a = fmax_arm(c[j], a0), bb = fmax_arm(c[j], b0);
-        const float as = a * klo, bs = bb * khi, df = bs - as;
-        corr[j] = df * s0;
-        W.r(as, "max(c, lo - len)*k_lo", j), W.r(bs, "max(c, len - hi)*k_hi", j), W.r(df, "the two's difference", j);
-        W.r(corr[j], "corr = difference*s0", j);
-    }
-    float dn2[4];
-    for (int k = 0; k < 4; k++) dn2[k] = (d[k] * rr) * corr[k & 1], W.r(dn2[k], "d*r*corr", k);
-    const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
-    W.r(m1, "invmass p1"), W.r(m2, "invmass p2");
-    float P1n[4], P2r[4];
-    for (int k = 0; k < 4; k++) {
-        const float dv1 = dn2[k] * m1;
-        W.r(dv1, "d*r*corr*invmass p1", k);
-        P1n[k] = P1[k] + dv1;
-        W.r(dn2[k] * m2, "d*r*corr*invmass p2", k);
-    }
-    memcpy(P2r, p1 == p2 ? P1n : P2, 16);
-    for (int k = 0; k < 4; k++) W.r(P2r[k], "P2 reloaded", k);
-    return W.hit;
+/* Lane w from the original bits, when the host lane is not provable. */
+BL_COLD static void bl_patch_w(__m128 &P1n, __m128 &P2n, __m128 &dv2, uint32_t w1, uint32_t w2, uint32_t rb,
+                               uint32_t corr1, uint32_t m1b, uint32_t m2b, int same, uint32_t fz,
+                               uint32_t &wflags) {
+    uint32_t fl = 0;
+    const uint32_t dw = cw::arm_sub(w2, w1, fz, fl);
+    (void)cw::arm_mul(dw, dw, fz, fl);
+    const uint32_t dnw = cw::arm_mul(dw, rb, fz, fl);
+    const uint32_t dn2w = cw::arm_mul(dnw, corr1, fz, fl);
+    const uint32_t dv1w = cw::arm_mul(dn2w, m1b, fz, fl);
+    const uint32_t p1w = cw::arm_add(w1, dv1w, fz, fl);
+    const uint32_t dv2w = cw::arm_mul(dn2w, m2b, fz, fl);
+    const uint32_t p2rw = same ? p1w : w2;
+    const uint32_t p2w = cw::arm_sub(p2rw, dv2w, fz, fl);
+    P1n = cw::with3(P1n, p1w);
+    P2n = cw::with3(P2n, p2w);
+    dv2 = cw::with3(dv2, dv2w);
+    wflags |= fl;
 }
+
+/* 0: signed zeros. 1: all w outputs are the default NaN. 2: Arm lane w.
+   3: host lane with NaN canonicalization. */
+static BL_AINLINE int bl_w_early(uint32_t w1, uint32_t w2, int fz, int fast) {
+    if (((w1 | w2) & 0x7fffffffu) == 0u) return 0;
+    const int cin = (int)cw::canon_in(w1) & (int)cw::canon_in(w2);
+    if (cin && (w1 == cw::DEFAULT_NAN || w2 == cw::DEFAULT_NAN)) return 1;
+    if (cin && !fz && fast) return 3;
+    return 2;
+}
+
+template <bool ZeroClamp>
+static void bl_loop(ClothBendLinkPass *p) {
+    const int fz = p->fz;
+    const uint32_t n = p->n;
+    const int fast = ((p->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS);
+    uint8_t *const slots = p->slots;
+    const uint8_t *const particles = p->particles;
+    const uint8_t *const links = p->links;
+    const float scale = cw::f32(p->scale);
+    const __m128 clamp4 = ZeroClamp ? _mm_setzero_ps()
+                                     : _mm_set_ps(cw::f32(p->clamp[1]), cw::f32(p->clamp[0]),
+                                                  cw::f32(p->clamp[1]), cw::f32(p->clamp[0]));
+    const __m128 zero = _mm_setzero_ps();
+    const __m128i abs4 = _mm_set1_epi32(0x7fffffff);
+    const __m128i abs3 = _mm_set_epi32(0, 0x7fffffff, 0x7fffffff, 0x7fffffff);
+
+    uint32_t slo = 0xffffffffu, shi = 0, wflags = 0;
+    __m128 end_P2 = zero, end_dv = zero;
+    uint32_t end_i1 = 0, end_i2 = 0, end_pa0 = 0, end_pa1 = 0, end_klo = 0, end_khi = 0;
+    float end_m2 = 0.f, end_r = 0.f;
+
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *lp = links + (size_t)i * 20u;
+        uint32_t hdr;
+        memcpy(&hdr, lp, 4);
+        const uint32_t i1 = hdr & 0xffffu;
+        const uint32_t i2 = hdr >> 16;
+        const __m128 lf = _mm_loadu_ps((const float *)(const void *)(lp + 4));
+        uint8_t *const sp1 = slots + ((size_t)i1 << 4);
+        uint8_t *const sp2 = slots + ((size_t)i2 << 4);
+        const __m128 P1 = _mm_loadu_ps((const float *)(const void *)sp1);
+        const __m128 P2 = _mm_loadu_ps((const float *)(const void *)sp2);
+        const __m128 m1s = _mm_load_ss((const float *)(const void *)(particles + ((size_t)i1 << 4) + 4));
+        const __m128 m2s = _mm_load_ss((const float *)(const void *)(particles + ((size_t)i2 << 4) + 4));
+        const __m128 m1v = _mm_shuffle_ps(m1s, m1s, 0);
+        const __m128 m2v = _mm_shuffle_ps(m2s, m2s, 0);
+
+        const uint32_t w1 = (uint32_t)_mm_extract_ps(P1, 3);
+        const uint32_t w2 = (uint32_t)_mm_extract_ps(P2, 3);
+        const int early = bl_w_early(w1, w2, fz, fast);
+        const int same = (i1 == i2);
+
+        const __m128 d = _mm_sub_ps(P2, P1);
+        const __m128 q = _mm_mul_ps(d, d);
+        const __m128 Sy = _mm_add_ss(q, _mm_movehdup_ps(q));
+        const __m128 Lv = _mm_add_ss(Sy, _mm_movehl_ps(q, q));
+
+        BlAcc acc;
+        acc.reset();
+        acc.add(P1, abs3);
+        acc.add(P2, abs3);
+        acc.add(lf, abs4);
+        /* q is nonnegative. Once q and L are in R, the partial sum is too. */
+        acc.add(_mm_movelh_ps(_mm_unpacklo_ps(m1s, m2s), Lv), abs3);
+        acc.add(d, abs3);
+        acc.add(q, abs3);
+
+        const __m128 rv = bl_rsq(Lv);
+        const __m128 lenv = _mm_mul_ps(_mm_shuffle_ps(Lv, Lv, 0), rv);
+        const __m128 dn = _mm_mul_ps(d, rv);
+        /* For nonzero L in R, |k| <= 31. The normalized estimate is in [0.5,2)
+           and the step in [0.75,1.25]. Scaling their product by 2^-k for r,
+           or by normalized * 2^k for len, stays well inside R after rounding. */
+        acc.add(dn, abs3);
+
+        /* Evaluate the low and high bound together, with one pair of lanes per bound. */
+        const __m128 limits = _mm_unpacklo_ps(lf, lf);
+        __m128 errors;
+        if constexpr (ZeroClamp) {
+            /* Reversing the high subtraction can change the sign of an exact zero.
+               Both signs pass the class test and max(error, +0) gives +0. */
+            errors = _mm_xor_ps(_mm_sub_ps(limits, lenv), _mm_set_ps(-0.f, -0.f, 0.f, 0.f));
+        } else {
+            errors = _mm_sub_ps(_mm_blend_ps(limits, lenv, 12), _mm_blend_ps(lenv, limits, 12));
+        }
+        const __m128 bounded = ZeroClamp ? _mm_max_ps(errors, zero) : bl_fmax4(clamp4, errors);
+        const __m128 stiffness = _mm_unpackhi_ps(lf, lf);
+        const __m128 pushes = _mm_mul_ps(bounded, stiffness);
+        const __m128 df = _mm_sub_ps(_mm_movehl_ps(pushes, pushes), _mm_movelh_ps(pushes, pushes));
+        const __m128 corr = _mm_mul_ps(df, _mm_set1_ps(scale));
+        acc.add(errors, abs4);
+        acc.add(pushes, abs4);
+        acc.add(df, abs4);
+        acc.add(corr, abs4);
+
+        const __m128 dn2 = _mm_mul_ps(dn, corr);
+        const __m128 dv1 = _mm_mul_ps(dn2, m1v);
+        const __m128 dv2m = _mm_mul_ps(dn2, m2v);
+        acc.add(dn2, abs3);
+        acc.add(dv1, abs3);
+        acc.add(dv2m, abs3);
+        __m128 P1n = _mm_add_ps(P1, dv1);
+        __m128 P2r = P2;
+        if (BL_UNLIKELY(same)) {
+            P2r = P1n;
+            acc.add(P1n, abs3);
+        }
+        __m128 dv2 = dv2m;
+        __m128 P2n = _mm_sub_ps(P2r, dv2);
+
+        if (BL_UNLIKELY(!acc.ok())) {
+            bl_stop(p, i, CLOTH_BEND_LINK_CLASS, wflags, fz, slo, shi);
+            return;
+        }
+
+        if (BL_UNLIKELY(early == 2)) {
+            const uint32_t corr1 = (uint32_t)_mm_extract_ps(corr, 1);
+            const uint32_t m1b = (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(m1s));
+            const uint32_t m2b = (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(m2s));
+            bl_patch_w(P1n, P2n, dv2, w1, w2, (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(rv)), corr1, m1b,
+                       m2b, same, (uint32_t)fz, wflags);
+        } else if (early == 1) {
+            /* The default NaN propagates through every w result. A subnormal
+               other input under FZ can only add IDC, already due to the tiny test. */
+            const __m128 nan = _mm_castsi128_ps(_mm_set1_epi32(cw::DEFAULT_NAN));
+            P1n = _mm_blend_ps(P1n, nan, 8);
+            P2n = _mm_blend_ps(P2n, nan, 8);
+            dv2 = _mm_blend_ps(dv2, nan, 8);
+        } else if (early == 3) {
+            P1n = cw::w_canon(P1n);
+            P2n = cw::w_canon(P2n);
+            dv2 = cw::w_canon(dv2);
+        }
+
+        if (BL_UNLIKELY(i + 1u == n)) {
+            end_i1 = i1;
+            end_i2 = i2;
+            end_P2 = P2n;
+            end_dv = dv2;
+            end_pa0 = (uint32_t)_mm_extract_ps(pushes, 0);
+            end_pa1 = (uint32_t)_mm_extract_ps(pushes, 1);
+            end_klo = (uint32_t)_mm_extract_ps(lf, 2);
+            end_khi = (uint32_t)_mm_extract_ps(lf, 3);
+            end_m2 = _mm_cvtss_f32(m2s);
+            end_r = _mm_cvtss_f32(rv);
+        }
+        _mm_storeu_ps((float *)(void *)sp1, P1n);
+        bl_barrier();
+        _mm_storeu_ps((float *)(void *)sp2, P2n);
+        bl_barrier();
+        bl_note(slo, shi, i1);
+        bl_note(slo, shi, i2);
+    }
+
+    p->done = n;
+    p->why = CLOTH_BEND_LINK_ALL;
+    p->fpsr = wflags | (fz ? (uint32_t)cw::IDC : 0u);
+    p->slot_lo = slo;
+    p->slot_hi = shi;
+    p->end.p1 = end_i1;
+    p->end.p2 = end_i2;
+    kc::st4u(p->end.p2_new, end_P2);
+    kc::st4u(p->end.p2_step, end_dv);
+    p->end.m2 = cw::u32(end_m2);
+    p->end.r = cw::u32(end_r);
+    p->end.push[0] = end_pa0;
+    p->end.push[1] = end_pa1;
+    p->end.k_lo = end_klo;
+    p->end.k_hi = end_khi;
+}
+
+void cloth_bend_link_pass(ClothBendLinkPass *p) {
+    if (!kc::in_r_bits(p->clamp[0]) || !kc::in_r_bits(p->clamp[1]) || !kc::in_r_bits(p->scale)) {
+        bl_stop(p, 0, CLOTH_BEND_LINK_ENTRY, 0, p->fz, 1u, 0u);
+        return;
+    }
+    if (p->clamp[0] == 0u && p->clamp[1] == 0u) bl_loop<true>(p);
+    else bl_loop<false>(p);
+}
+
+#else
+
+static inline int bl_in(float x) { return (int)kc::in_r(x); }
+
+static inline float bl_fmax(float a, float b) {
+    if (a > b) return a;
+    if (b > a) return b;
+    return cw::f32(cw::u32(a) & cw::u32(b));
+}
+
+struct BlV {
+    float x, y, z, w;
+};
+
+static inline BlV bl_ld4(const uint8_t *p) {
+    BlV v;
+    memcpy(&v, p, 16);
+    return v;
+}
+
+static inline void bl_st4(uint8_t *p, float x, float y, float z, float w) {
+    float a[4] = {x, y, z, w};
+    memcpy(p, a, 16);
+}
+
+void cloth_bend_link_pass(ClothBendLinkPass *p) {
+    const int fz = p->fz;
+    const uint32_t fz_u = (uint32_t)fz;
+    const uint32_t n = p->n;
+    if (!kc::in_r_bits(p->clamp[0]) || !kc::in_r_bits(p->clamp[1]) || !kc::in_r_bits(p->scale)) {
+        bl_stop(p, 0, CLOTH_BEND_LINK_ENTRY, 0, fz, 1u, 0u);
+        return;
+    }
+    uint8_t *const slots = p->slots;
+    const uint8_t *const particles = p->particles;
+    const uint8_t *const links = p->links;
+    const float scale = cw::f32(p->scale);
+    const float c0 = cw::f32(p->clamp[0]);
+    const float c1 = cw::f32(p->clamp[1]);
+
+    uint32_t slo = 0xffffffffu, shi = 0, wflags = 0;
+    uint32_t last_i1 = 0, last_i2 = 0, last_p2w = 0, last_dv2w = 0;
+    float last_p2x = 0, last_p2y = 0, last_p2z = 0;
+    float last_dv2x = 0, last_dv2y = 0, last_dv2z = 0;
+    float last_m2 = 0, last_r = 0, last_pa0 = 0, last_pa1 = 0, last_klo = 0, last_khi = 0;
+
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *lp = links + (size_t)i * 20u;
+        const uint32_t i1 = kc::ld16(lp);
+        const uint32_t i2 = kc::ld16(lp + 2);
+        float linkf[4];
+        memcpy(linkf, lp + 4, 16);
+        const float lo = linkf[0], hi = linkf[1], klo = linkf[2], khi = linkf[3];
+        const BlV P1 = bl_ld4(slots + ((size_t)i1 << 4));
+        const BlV P2 = bl_ld4(slots + ((size_t)i2 << 4));
+        const float m1 = kc::ld1(particles + ((size_t)i1 << 4) + 4);
+        const float m2 = kc::ld1(particles + ((size_t)i2 << 4) + 4);
+        const int same = (i1 == i2);
+
+        int ok = bl_in(P1.x) & bl_in(P1.y) & bl_in(P1.z);
+        ok &= bl_in(P2.x) & bl_in(P2.y) & bl_in(P2.z);
+        ok &= bl_in(lo) & bl_in(hi) & bl_in(klo) & bl_in(khi);
+        ok &= bl_in(m1) & bl_in(m2);
+
+        const float dx = P2.x - P1.x, dy = P2.y - P1.y, dz = P2.z - P1.z;
+        ok &= bl_in(dx) & bl_in(dy) & bl_in(dz);
+        const float qx = dx * dx, qy = dy * dy, qz = dz * dz;
+        ok &= bl_in(qx) & bl_in(qy) & bl_in(qz);
+        const float S = qx + qy;
+        const float L = S + qz;
+        ok &= bl_in(S) & bl_in(L);
+
+        unsigned bad = 0;
+        const float r = kc::rsq_step(L, bad);
+        const float len = L * r;
+        ok &= bl_in(r) & bl_in(len);
+        const float dnx = dx * r, dny = dy * r, dnz = dz * r;
+        ok &= bl_in(dnx) & bl_in(dny) & bl_in(dnz);
+
+        const float ea = lo - len;
+        const float eb = len - hi;
+        ok &= bl_in(ea) & bl_in(eb);
+        const float a0 = bl_fmax(c0, ea), a1 = bl_fmax(c1, ea);
+        const float b0 = bl_fmax(c0, eb), b1 = bl_fmax(c1, eb);
+        const float pa0 = a0 * klo, pa1 = a1 * klo;
+        const float pb0 = b0 * khi, pb1 = b1 * khi;
+        ok &= bl_in(pa0) & bl_in(pa1) & bl_in(pb0) & bl_in(pb1);
+        const float df0 = pb0 - pa0, df1 = pb1 - pa1;
+        ok &= bl_in(df0) & bl_in(df1);
+        const float corr0 = df0 * scale, corr1 = df1 * scale;
+        ok &= bl_in(corr0) & bl_in(corr1);
+
+        const float dn2x = dnx * corr0, dn2y = dny * corr1, dn2z = dnz * corr0;
+        ok &= bl_in(dn2x) & bl_in(dn2y) & bl_in(dn2z);
+        const float dv1x = dn2x * m1, dv1y = dn2y * m1, dv1z = dn2z * m1;
+        ok &= bl_in(dv1x) & bl_in(dv1y) & bl_in(dv1z);
+        const float p1x = P1.x + dv1x, p1y = P1.y + dv1y, p1z = P1.z + dv1z;
+        const float dv2x = dn2x * m2, dv2y = dn2y * m2, dv2z = dn2z * m2;
+        ok &= bl_in(dv2x) & bl_in(dv2y) & bl_in(dv2z);
+        const float p2rx = same ? p1x : P2.x;
+        const float p2ry = same ? p1y : P2.y;
+        const float p2rz = same ? p1z : P2.z;
+        ok &= bl_in(p2rx) & bl_in(p2ry) & bl_in(p2rz);
+        const float p2x = p2rx - dv2x, p2y = p2ry - dv2y, p2z = p2rz - dv2z;
+
+        if (!ok) {
+            bl_stop(p, i, CLOTH_BEND_LINK_CLASS, wflags, fz, slo, shi);
+            return;
+        }
+        if (bad) {
+            bl_stop(p, i, CLOTH_BEND_LINK_STEP, wflags, fz, slo, shi);
+            return;
+        }
+
+        uint32_t fl = 0;
+        const uint32_t uw1 = cw::u32(P1.w), uw2 = cw::u32(P2.w);
+        const uint32_t dw = cw::arm_sub(uw2, uw1, fz_u, fl);
+        (void)cw::arm_mul(dw, dw, fz_u, fl);
+        const uint32_t dnw = cw::arm_mul(dw, cw::u32(r), fz_u, fl);
+        const uint32_t dn2w = cw::arm_mul(dnw, cw::u32(corr1), fz_u, fl);
+        const uint32_t dv1w = cw::arm_mul(dn2w, cw::u32(m1), fz_u, fl);
+        const uint32_t p1w = cw::arm_add(uw1, dv1w, fz_u, fl);
+        const uint32_t dv2w = cw::arm_mul(dn2w, cw::u32(m2), fz_u, fl);
+        const uint32_t p2rw = same ? p1w : uw2;
+        const uint32_t p2w = cw::arm_sub(p2rw, dv2w, fz_u, fl);
+        wflags |= fl;
+
+        bl_st4(slots + ((size_t)i1 << 4), p1x, p1y, p1z, cw::f32(p1w));
+        bl_barrier();
+        bl_st4(slots + ((size_t)i2 << 4), p2x, p2y, p2z, cw::f32(p2w));
+        bl_barrier();
+        bl_note(slo, shi, i1);
+        bl_note(slo, shi, i2);
+
+        last_i1 = i1;
+        last_i2 = i2;
+        last_p2x = p2x;
+        last_p2y = p2y;
+        last_p2z = p2z;
+        last_p2w = p2w;
+        last_dv2x = dv2x;
+        last_dv2y = dv2y;
+        last_dv2z = dv2z;
+        last_dv2w = dv2w;
+        last_m2 = m2;
+        last_r = r;
+        last_pa0 = pa0;
+        last_pa1 = pa1;
+        last_klo = klo;
+        last_khi = khi;
+    }
+
+    p->done = n;
+    p->why = CLOTH_BEND_LINK_ALL;
+    p->fpsr = wflags | (fz ? (uint32_t)cw::IDC : 0u);
+    p->slot_lo = slo;
+    p->slot_hi = shi;
+    p->end.p1 = last_i1;
+    p->end.p2 = last_i2;
+    p->end.p2_new[0] = cw::u32(last_p2x);
+    p->end.p2_new[1] = cw::u32(last_p2y);
+    p->end.p2_new[2] = cw::u32(last_p2z);
+    p->end.p2_new[3] = last_p2w;
+    p->end.p2_step[0] = cw::u32(last_dv2x);
+    p->end.p2_step[1] = cw::u32(last_dv2y);
+    p->end.p2_step[2] = cw::u32(last_dv2z);
+    p->end.p2_step[3] = last_dv2w;
+    p->end.m2 = cw::u32(last_m2);
+    p->end.r = cw::u32(last_r);
+    p->end.push[0] = cw::u32(last_pa0);
+    p->end.push[1] = cw::u32(last_pa1);
+    p->end.k_lo = cw::u32(last_klo);
+    p->end.k_hi = cw::u32(last_khi);
+}
+
+#endif

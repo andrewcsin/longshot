@@ -1200,6 +1200,12 @@ def source_problems():
     prep = function_body(src, "int prepare(")
     if "s.context->model != want" not in prep or "make_context(ow, oh, hdr, want)" not in prep:
         problems.append("prepare does not rebuild when the FSR 4 model changes")
+    load = function_body(src, "bool load(")
+    gate = load.find("tune::expanded_unroll = best[0] == 4 && best[1] == 1 && best[2] == 2;")
+    if gate < 0 or load.count("tune::expanded_unroll =") != 1:
+        problems.append("load does not give the expanded unroller to FSR 4.1.2 alone (the shader set it was checked against)")
+    elif not (load.rfind("pick_newest();") < gate < load.find("l.ok = true;")):
+        problems.append("load sets expanded_unroll before the version is final (pick_newest) or after l.ok lets contexts start")
     main_cpp = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     closer = function_body(main_cpp, "void mkwvk_close_asked(void)")
     if "fsr4_close();" not in closer or closer.find("fsr4_close();") > closer.find("pipeline_cache_close();"):

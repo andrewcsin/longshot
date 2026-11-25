@@ -138,22 +138,23 @@ fn vars_of(v: Option<&Value>) -> Vec<(String, String)> {
                 _ => None,
             })
             .collect(),
-        Some(Value::Json(j)) => serde_json::from_str::<serde_json::Value>(j.as_str())
-            .ok()
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| match v {
-                        serde_json::Value::String(s) => Some((k.clone(), s.clone())),
-                        serde_json::Value::Number(n) => n.as_f64().map(|n| (k.clone(), num(n))),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        // (a script's object: structured, or as the text a variadic `value` gives it, its JSON)
+        Some(Value::Json(j)) => json_vars(j.as_str(), num),
+        Some(Value::Text(t)) => json_vars(t, num),
         _ => Vec::new(),
     }
+}
+
+/// An object's strings and numbers, from its JSON text.
+fn json_vars(text: &str, num: impl Fn(f64) -> String) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
+    o.iter()
+        .filter_map(|(k, v)| match v {
+            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
+            serde_json::Value::Number(n) => n.as_f64().map(|n| (k.clone(), num(n))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The language lookups are made in now: the menu's, `en` when the renderer gives none.
@@ -223,7 +224,8 @@ impl I18nApi for Services {
                     cx.mod_id
                 ));
             }
-            return Ok(key.to_owned());
+            // (the key is the English of a mod keyed by its English words: its parts filled in as a text's)
+            return Ok(fill(key, &vars_of(vars.first())));
         };
         Ok(fill(text, &vars_of(vars.first())))
     }
@@ -272,6 +274,8 @@ mod tests {
         assert_eq!(fill("a { brace", &vars), "a { brace");
         let rec = Value::Record(vec![("name".into(), Value::String("Zelda".into())), ("n".into(), Value::Int(2))]);
         assert_eq!(fill("{name} {n}", &vars_of(Some(&rec))), "Zelda 2");
+        let text = Value::Text(r#"{"name":"Impa","n":3,"x":[1]}"#.into());
+        assert_eq!(fill("{name} {n}", &vars_of(Some(&text))), "Impa 3", "a script's object as its JSON text");
     }
 
     #[test]

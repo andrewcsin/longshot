@@ -1,0 +1,12 @@
+{
+  "id": "system/heart-containers",
+  "name": "Heart containers",
+  "version": "1.0.0",
+  "description": "How many of the eight boss heart containers Link has taken, so the mods know his pieces of heart.",
+  "author": "Longshot",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "rust": "sysmod-heart-containers",
+  "permissions": ["state.read", "romfs.read"],
+  "system": { "enabled": "always" }
+}

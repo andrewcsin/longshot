@@ -12,19 +12,17 @@
 //! game as shipped has no such count). The ids are read on a thread of their own at the first ask, which is the game
 //! side's first refresh in a map (the C read them at the first `player.state()`).
 
-use std::borrow::Cow;
+use api::manifest::native;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use api::journal::Live;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use oot::flags::GameData;
 use oot::sysmods::hearts::{self, Taken};
 
 /// The mod's id.
 pub const ID: &str = "system/heart-containers";
-
-const PERMISSIONS: &[&str] = &["state.read", "romfs.read"];
 
 /// The mod runs: the count is given.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -51,20 +49,17 @@ pub fn pieces(max_life: i32, containers: i32, held: i32) -> Option<i32> {
     hearts::pieces_total(max_life, containers, held)
 }
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/heart-containers/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Heart containers"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(PERMISSIONS),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Borrowed(&[]),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// The Heart containers mod.
@@ -117,5 +112,19 @@ mod tests {
         assert_eq!(m.id, ID);
         assert!(m.settings.is_empty());
         assert!(m.permissions.contains(&"romfs.read"));
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 0] = [];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

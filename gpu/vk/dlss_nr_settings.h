@@ -37,4 +37,18 @@ struct Edits {
     }
     void commit(int64_t now) { applied = pending; applied_ms = now; }
 };
+
+/// The model resolution row's percent, settled: a change takes once it has held for 350 ms, as the model's other settings
+/// do, so the row's arrows stepped from 100% to 65% make the model once, at the size they stop at, not at each 5% step.
+/// The first value takes at once
+struct Settled {
+    int applied = -1, wanted = -1;
+    int64_t since = 0;
+    int take(int value, int64_t now) {
+        if (applied < 0) return applied = wanted = value;
+        if (value != wanted) wanted = value, since = now;
+        if (wanted != applied && now - since >= 350) applied = wanted;
+        return applied;
+    }
+};
 } // namespace mkwvk::dlss_nr

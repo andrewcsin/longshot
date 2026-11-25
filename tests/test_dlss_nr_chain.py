@@ -28,6 +28,7 @@ def main():
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include "gpu/vk/dlss_nr_settings.h"
 #include "gpu/vk/dlss_nr_support.h"
 using namespace mkwvk;
@@ -56,6 +57,7 @@ struct State {
     int nr_feature=1,nr_inputs=0,nr_inputs_set=0,nr_inputs_layout=0,point=0,nr_last_debug=0;
     TemporalImage color,depth,motion,nr_depth,nr_motion,nr_output{3,3,1,1920,1080},nr_composed{4,4,1,1920,1080};
     std::chrono::steady_clock::time_point nr_last_check{};
+    dlss_nr::Settled nr_scale;
 } state;
 State& st() { return state; }
 std::mutex nr_controls_mutex;
@@ -101,7 +103,7 @@ void fresh() {
     nr_controls={};
     state.nr_scaled=false;state.nr_hdr_active=false;state.nr_proxy_pipe=state.nr_proxy_set=state.nr_proxy_layout=0;
     state.nr_failed=false; state.nr_feature=1;state.nr_inputs=state.point=0;
-    state.nr_last_check={}; state.nr_last_debug=0; state.nr_running=true;
+    state.nr_last_check={}; state.nr_last_debug=0; state.nr_running=true; state.nr_scale={};
     issue=dlss_nr::Issue::none; nr_resources=true;
     checks=drops=allocations=dispatches=evaluations=composites=barriers=0;
     image_ok=pipeline_ok=evaluate_ok=true;
@@ -142,6 +144,11 @@ int main() {
     assert(out.view==state.nr_composed.view && composites==1 && dispatches==2);
     fresh();f.nr_scale=25;
     assert(dlss_nr_chain(1,f,true,out));assert(eval_w==480 && eval_h==272);
+    // (the row stepped while it runs: the model stays at its size until the new one has held for 350 ms, one make)
+    f.nr_scale=30; assert(dlss_nr_chain(1,f,true,out)); assert(eval_w==480);
+    f.nr_scale=35; assert(dlss_nr_chain(1,f,true,out)); assert(eval_w==480);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    assert(dlss_nr_chain(1,f,true,out)); assert(eval_w==dlss_nr::extent(1920,35) && eval_h==dlss_nr::extent(1080,35));
     f.nr_scale=100;
     // (failures: let go once, the upscaler's picture shown, no retry each frame)
     fresh();f.depth.view=0;assert(!dlss_nr_chain(1,f,false,out));assert(drops==1&&!allocations); f.depth.view=1;

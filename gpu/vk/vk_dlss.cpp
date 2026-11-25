@@ -172,6 +172,7 @@ struct State {
     bool nr_failed = false;
     uint64_t nr_frames = 0;
     dlss_nr::Edits nr_edits;
+    dlss_nr::Settled nr_scale;   // (the model resolution row's percent, settled before the model is made at it)
     uint64_t nr_created_frame = 0;
     bool nr_requested = false, nr_running = false;
     bool nr_checked = false;
@@ -1219,7 +1220,9 @@ bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, Tempo
     nr_resources.store(true,std::memory_order_relaxed);
     s.color=f.output;
     const uint32_t full_w=f.output.width, full_h=f.output.height;
-    const uint32_t w=dlss_nr::extent(full_w,f.nr_scale), h=dlss_nr::extent(full_h,f.nr_scale);
+    const int64_t now_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int scale=s.nr_scale.take(f.nr_scale,now_ms);   // (the row's arrows: one make at the size they stop at)
+    const uint32_t w=dlss_nr::extent(full_w,scale), h=dlss_nr::extent(full_h,scale);
     s.nr_scaled=w!=full_w || h!=full_h;
     s.nr_original_w=full_w;s.nr_original_h=full_h;
     s.nr_hdr_original=s.color;

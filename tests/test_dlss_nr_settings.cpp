@@ -36,5 +36,15 @@ int main() {
     assert(extent(3416, 50) == 1712 && extent(1440, 50) == 720);
     assert(extent(3416, 25) == 856 && extent(20, 25) == 8 && extent(6, 25) == 6);
     assert(extent(1440, 10) == extent(1440, 25) && extent(1440, 150) == 1440);
-    std::puts("NR edit coalescing, rate limit, cancellation, bounds and working size: PASS");
+    // The model resolution row stepped 100 -> 65 by its arrows: one size taken, once it held for 350 ms.
+    Settled scale;
+    assert(scale.take(100, 0) == 100);   // (the first takes at once)
+    int value = 100;
+    for (int64_t t = 100; value > 65; t += 100) {
+        value -= 5;
+        assert(scale.take(value, t) == 100);   // (each step within 350 ms of the last: still the old size)
+    }
+    assert(scale.take(65, 649) == 100 && scale.take(65, 1050) == 65);
+    assert(scale.take(70, 2000) == 65 && scale.take(65, 2100) == 65 && scale.take(65, 5000) == 65);   // (back before it took)
+    std::puts("NR edit coalescing, rate limit, cancellation, bounds, working size and its settle: PASS");
 }

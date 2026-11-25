@@ -47,6 +47,9 @@ bool modui_settings_back();
 bool modui_settings_tab(int dir);
 /// The help of that page's focused control ("" none): the menu's help box shows it
 const char* modui_settings_help();
+/// The name of that page's focused control ("" none): its label, else its title, else its first Text's (a Button's words).
+/// The menu's help box shows it as its title, as the menu's own rows name themselves there
+std::string modui_settings_title();
 /// (12) Delete on that page's focused input: its default asked for (an onReset). False when it takes none
 bool modui_settings_reset();
 /// (12) That page's focused control is a Keybind that takes a gamepad's button (pad)

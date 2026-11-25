@@ -3881,11 +3881,17 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     if (const char* mod = hosted_mod()) modui_draw_settings(c, mod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
     c.d->PopClipRect();
     // (the help after the page: the focused row is the page's drawing's, the overlay's windows drawn first clear it)
+    // (as the menu's own rows: the focused control's name its title, then its help and the hint; a box with nothing to say
+    // is not drawn: a control with no name, help or hint, or none focused)
+    const std::string title = modui_settings_title();
     const char* help = modui_settings_help();
-    if (narrow)
-        help_box(c, hx0, hx1, bottom + 8 * s, "", help, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
-    else
-        help_box(c, hx0, hx1, kHelpCentre, "", help, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
+    const char* t = title.empty() ? nullptr : title.c_str();
+    const char* h = help && *help ? help : nullptr;
+    if (hint && !*hint) hint = nullptr;
+    if ((t || h || hint) && narrow)
+        help_box(c, hx0, hx1, bottom + 8 * s, t, h, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
+    else if (t || h || hint)
+        help_box(c, hx0, hx1, kHelpCentre, t, h, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
     const float view = (bottom - top) / (c.s / 1.5f);
     host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
     const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},

@@ -2173,6 +2173,27 @@ const char* modui_settings_help() {
     return node >= 0 && snap->nodes[node].help ? snap->nodes[node].help : "";
 }
 
+std::string modui_settings_title() {
+    if (!snap || !settings_focused) return "";
+    const int cur = focused_index();
+    const int node = cur >= 0 ? node_of(focusables[(size_t)cur].key) : -1;
+    if (node < 0) return "";
+    const MkwVkUiNode& n = snap->nodes[node];
+    if (n.label && *n.label) return n.label;
+    if (n.title && *n.title) return n.title;
+    std::vector<int> todo{n.first};   // (a Button's words: its first Text, in reading order)
+    while (!todo.empty()) {
+        const int c = todo.back();
+        todo.pop_back();
+        if (c < 0) continue;
+        const MkwVkUiNode& t = snap->nodes[c];
+        todo.push_back(t.next);
+        if (t.type == MKWVK_UI_TEXT && t.text && t.text_len) return std::string(t.text, t.text_len);
+        todo.push_back(t.first);
+    }
+    return "";
+}
+
 bool modui_settings_reset() {
     if (!snap || !settings_focused || focusables.empty()) return false;
     const int cur = focused_index();

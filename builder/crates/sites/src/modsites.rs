@@ -38,7 +38,7 @@
 //! the game calls their listeners in the list's order, one chain.
 
 use crate::code::{Lift, Space};
-use crate::host::{HostList, HostValue};
+use site_table::host::{HostList, HostValue};
 use crate::place::{Placed, Point, place};
 use crate::resolve::{Found, Location};
 use crate::table::{self, Arg, Form, Kind, RegClass, Rule, Shape, Site, TableError, Thread};

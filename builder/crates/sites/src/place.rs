@@ -4,9 +4,9 @@
 
 use crate::ResolveError;
 use crate::code::{InsnKind, Lift};
-use crate::host::HostList;
 use crate::resolve::Found;
 use crate::table::{Arg, Form, Rule, Site};
+use site_table::host::HostList;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a site's hook goes, by form. `pc` is the site's instruction.

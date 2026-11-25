@@ -18,31 +18,30 @@
 //! worker thread. Nothing here matches lifted text.
 
 mod code;
-mod host;
 pub mod modsites;
 mod named;
 mod place;
 mod resolve;
-mod signature;
-mod table;
 pub mod vslot;
 
 pub use code::{Function, InsnKind, Lift, Space};
-pub use host::{HostList, HostValue};
 pub use named::{Named, NamedKind, check_named, game_list, locations_c, main_data, parse_named};
 pub use place::{Hook, Placed, Placement, Point, place, summary};
 pub use resolve::{Found, Location, locate, resolve, string_addresses};
-pub use signature::{MAX_WORDS, MaskedWord, Signature};
-pub use table::{
+pub use site_table::{HostList, HostValue, MAX_WORDS, MaskedWord, Signature};
+pub use site_table::table::{
     Anchor, AnchorKind, Arg, ArgType, CodeSite, End, Fingerprint, Form, Guard, Kind, Part, RegClass, Returns, Rule,
     RuleUse, Shape, Site, TABLE_TYPE, TableError, Thread, check_site, function_address, ident, is_name, join,
-    parse_definitions, parse_locations, parse_table, table_readers,
+    parse_definitions, parse_locations, table_readers,
 };
 
 use cfg::plan::Plan;
 use image::Image;
 use std::path::{Path, PathBuf};
 use toml::Table;
+
+// (the tables' reader, site-table's: `crate::table` in this crate)
+use site_table::table;
 
 /// The owner of the core's sites (`game/sites/sites.toml`), as [`Tables::owned_definitions`] names it.
 pub const CORE: &str = "core";

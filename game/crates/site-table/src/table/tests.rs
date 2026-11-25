@@ -2,53 +2,7 @@
 //! that follows the format reads; each rule broken stops with the file, the site and the rule.
 
 use super::*;
-
-pub(crate) const BUILD: &str = "0123456789abcdef0123456789abcdef01234567";
-
-pub(crate) fn head() -> String {
-    format!("format = 1\nbuild = \"{BUILD}\"\n")
-}
-
-pub(crate) const SITE: &str = r#"
-[[site]]
-name = "test.step"
-doc = "A step"
-function = "f_80001000"
-at = "after"
-offset = 0x8
-signature = "d10043ff 9100?3fd f9400000/ffc003e0"
-shape = "event"
-thread = "worker"
-args = ["x19:ptr:anim", "s0:f32:time", "w9:u32"]
-"#;
-
-/// SITE with keys replaced (`None`: the key taken out), new ones added at the end.
-pub(crate) fn site(changes: &[(&str, Option<&str>)]) -> String {
-    let mut left: Vec<(&str, Option<&str>)> = changes.to_vec();
-    let mut out = Vec::new();
-    for line in SITE.trim().lines() {
-        let key = line.split_once(" = ").map(|(k, _)| k);
-        match key.and_then(|k| left.iter().position(|(c, _)| *c == k)) {
-            Some(i) => {
-                let (k, v) = left.remove(i);
-                if let Some(v) = v {
-                    out.push(format!("{k} = {v}"));
-                }
-            }
-            None => out.push(line.to_string()),
-        }
-    }
-    out.extend(left.into_iter().filter_map(|(k, v)| v.map(|v| format!("{k} = {v}"))));
-    format!("\n{}\n", out.join("\n"))
-}
-
-pub(crate) fn table(sites: &[&str]) -> String {
-    head() + &sites.concat()
-}
-
-pub(crate) fn read(text: &str, engine: Option<&BTreeSet<String>>) -> Result<Vec<Site>, TableError> {
-    parse_table(text, "game/sites/x/sites.toml", Some(BUILD), engine)
-}
+use crate::fixtures::*;
 
 fn bad(text: &str, words: &[&str]) -> String {
     let e = read(text, None).expect_err(text).to_string();
@@ -149,10 +103,6 @@ fn names_are_one_each() {
     bad(&table(&[SITE, &again]), &["taken"]);
 }
 
-pub(crate) const VSLOT: &str = "\n[[site]]\nname = \"actor.update\"\nkind = \"vslot\"\ndoc = \"An actor's update\"\n\
-                                vtable = 0x84000000\nslot = 5\nshape = \"event\"\nthread = \"worker\"\n\
-                                args = [\"x0:ptr:actor\"]\n";
-
 #[test]
 fn a_vslot_site_reads() {
     let sites = read(&table(&[VSLOT]), None).unwrap();
@@ -161,21 +111,6 @@ fn a_vslot_site_reads() {
     bad(&table(&[&VSLOT.replace("slot = 5", "slot = -1")]), &["slot"]);
     bad(&table(&[&VSLOT.replace("vtable = 0x84000000", "vtable = 0x84000004")]), &["vtable"]);
     bad(&table(&[&VSLOT.replace("slot = 5", "slot = 5\nsignature = \"d10043ff\"")]), &["unknown key", "signature"]);
-}
-
-/// A mul_f32 rule site, with keys changed.
-pub(crate) fn rule(more: &[(&str, Option<&str>)]) -> String {
-    let mut keys = vec![
-        ("rule", Some("\"mul_f32\"")),
-        ("value", Some("\"frame.seconds\"")),
-        ("shape", Some("\"data\"")),
-        ("args", Some("[\"s8:f32:out\", \"s1:f32:in\"]")),
-    ];
-    for &(k, v) in more {
-        keys.retain(|(kk, _)| *kk != k);
-        keys.push((k, v));
-    }
-    site(&keys)
 }
 
 #[test]
@@ -245,23 +180,6 @@ fn who_may_change_the_outcome_on_a_worker_thread() {
         read(&table(&[&site(&[("at", Some(at))])]), Some(&engine)).unwrap();
     }
     read(&table(&[&site(&[("at", Some("\"return\"")), ("offset", None)])]), Some(&engine)).unwrap();
-}
-
-pub(crate) const SIG_F: &str = "\"d10043ff\"";
-
-/// A site of the anchor checks' shape: name, function, form, then its other keys as written.
-pub(crate) fn one(name: &str, function: u64, at: &str, keys: &[(&str, &str)]) -> String {
-    let mut lines = vec![
-        "[[site]]".to_string(),
-        format!("name = \"{name}\""),
-        "doc = \"d\"".into(),
-        format!("function = \"f_{function:08x}\""),
-        format!("at = \"{at}\""),
-        "shape = \"event\"".into(),
-        "thread = \"worker\"".into(),
-    ];
-    lines.extend(keys.iter().map(|(k, v)| format!("{k} = {v}")));
-    lines.join("\n") + "\n"
 }
 
 #[test]

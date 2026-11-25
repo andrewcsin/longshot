@@ -32,6 +32,7 @@ members = [
     "game/crates/guest",
     "game/crates/host-sys",
     "game/crates/oot",
+    "game/crates/site-table",
     "game/crates/game-sites",
     "game/crates/schema",
     "game/crates/content",
@@ -77,6 +78,7 @@ crash = { path = "builder/crates/crash" }
 game-files = { path = "builder/crates/game-files" }
 cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }
+site-table = { path = "game/crates/site-table" }
 sites = { path = "builder/crates/sites" }
 edits = { path = "builder/crates/edits" }
 mir = { path = "builder/crates/mir" }

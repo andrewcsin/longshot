@@ -8,18 +8,13 @@ turns into mid IR.
 ## Main parts
 
 - [`src/lib.rs`](src/lib.rs): `Tables` (where the tables are), `load` (the definitions joined with a build's
-  locations), `apply` (all of it for an image and a plan, the host's list checked too), `ResolveError`.
-- [`src/table.rs`](src/table.rs): the format: `game/sites/sites.toml` (each site's definition) joined with
-  `game/sites/<build id>/locations.toml`, every rule checked before anything is placed (`parse_definitions`,
-  `Site`, `ident`, `is_name`).
-- [`src/signature.rs`](src/signature.rs): `Signature`, `MaskedWord`: a few instruction words with masked nibbles or
-  bits.
+  locations), `apply` (all of it for an image and a plan, the host's list checked too), `ResolveError`. The tables'
+  format, its reader and the host's list are [site-table](../../../game/crates/site-table)'s, re-exported here (`Site`, `Signature`,
+  `HostList`, `parse_definitions`, ...).
 - [`src/resolve.rs`](src/resolve.rs): `resolve` (a signature's place, from the module's code alone) and `locate` (with
   the lift's functions: another site's function, an anchor, a fingerprint).
 - [`src/place.rs`](src/place.rs): `place`: each found site checked against the lift and its form (`Placed`, `Point`,
   `Hook`, `Placement`).
-- [`src/host.rs`](src/host.rs): `HostList`, the host's list `game/sites.def` (a flag and a callback slot per site,
-  the values the inline rules read), with a slot for each built-in mod's own site.
 - [`src/code.rs`](src/code.rs): what the resolver reads of the game: a module's code and the lift's functions.
 - [`src/modsites.rs`](src/modsites.rs): the mods' own sites (a manifest mod's `sites.toml`, the unsafe tier): the
   mods' rules, each mod's sites found and placed after the game's, whole or not at all, a slot of the game side's pool
@@ -30,7 +25,7 @@ turns into mid IR.
 ## Used by / uses
 
 Used by `edits`, `lift`, `build-driver` (its `clashes.rs` refuses the mods' ExeFS patches where they would stop a
-site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserror and toml.
+site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, `site-table`, thiserror and toml.
 
 ## Rules it keeps
 
@@ -51,7 +46,7 @@ site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserro
 cargo test -p sites
 ```
 
-[`src/tests.rs`](src/tests.rs) and [`src/table/tests.rs`](src/table/tests.rs) cover the reader's rules, the resolver, the anchors, the fingerprints and each form's
+[`src/tests.rs`](src/tests.rs) and site-table's tests cover the reader's rules, the resolver, the anchors, the fingerprints and each form's
 placement on made-up code. [`tests/repository.rs`](tests/repository.rs) reads the repository's own tables: every
 build's locations with its definitions, every site with its host line. On a work folder,
 `longshot-builder dev sites --image <dir>/image --tables game` places them without a lift.

@@ -119,7 +119,7 @@ fn builds_settle_a_signature_found_twice_and_a_branch_is_one_sites() {
     });
     let wrapped = BTreeSet::new();
     let around = Around { placed: Some(&placed), sites: &game, wrapped: &wrapped };
-    let build = crate::table::tests::BUILD;
+    let build = site_table::fixtures::BUILD;
     let mods = [
         module("a/twice", &own("step", "at = \"entry\"")),
         module("b/named", &own("step", &format!("at = \"entry\"\nbuilds = {{ {build} = \"f_80002000\" }}"))),

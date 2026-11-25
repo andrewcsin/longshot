@@ -3,7 +3,7 @@
 //! instruction words in a made-up image, the functions a plan.
 
 use super::*;
-use crate::table::tests::{SIG_F, SITE, VSLOT, one, read, rule, site, table};
+use site_table::fixtures::{BUILD, SIG_F, SITE, VSLOT, one, read, rule, site, table};
 use cfg::plan::Function as PlanFunction;
 use image::{Module, Segment};
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,7 +123,7 @@ impl Fx {
             name: "main".into(),
             base: F,
             size: HI - F,
-            build_id: crate::table::tests::BUILD.into(),
+            build_id: BUILD.into(),
             segments: vec![Segment { name: ".text".into(), addr: F, size: HI - F }],
         };
         Image::new(F, mem, vec![module]).unwrap()
@@ -774,7 +774,7 @@ impl TempTables {
     fn new(name: &str, defs: &str, locs: &str, host: &str) -> TempTables {
         let root = target_dir().join("sites-tests").join(name);
         let game = root.join("game");
-        let build = game.join("sites").join(crate::table::tests::BUILD);
+        let build = game.join("sites").join(BUILD);
         std::fs::create_dir_all(&build).unwrap();
         std::fs::write(game.join("sites").join("sites.toml"), defs).unwrap();
         std::fs::write(build.join("locations.toml"), locs).unwrap();
@@ -853,12 +853,12 @@ fn a_site_only_a_built_in_mod_defines_is_read_and_placed() {
     std::fs::write(own.join("sites.toml"), &defs).unwrap();
     let tables = Tables::new(&t.0);
     let host = tables.host().unwrap();
-    let loaded = load(&tables, crate::table::tests::BUILD, host.as_ref()).unwrap().unwrap();
+    let loaded = load(&tables, BUILD, host.as_ref()).unwrap().unwrap();
     assert_eq!(loaded.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["test.step"]);
     let (s, _) = apply(&tables, &image, &fx.plan).unwrap().unwrap();
     assert_eq!(s[0].name, "test.step");
     std::fs::remove_dir_all(&own).unwrap();
-    let e = load(&tables, crate::table::tests::BUILD, host.as_ref()).unwrap_err().to_string();
+    let e = load(&tables, BUILD, host.as_ref()).unwrap_err().to_string();
     assert!(e.contains("does not define it"), "{e}");
 }
 
@@ -962,7 +962,6 @@ fn a_rule_over_a_table_needs_the_table_s_line_on_the_host() {
 
 #[test]
 fn a_vslot_sites_slot_is_checked_and_named_for_the_game() {
-    use crate::table::tests::BUILD;
     // (main from 0x80000000: its data before the code at F, the vtable at 0x80000100, slot 5 holding G)
     let fx = Fx::new().func(G, &straight(G, 2));
     let base = 0x8000_0000u64;

@@ -37,6 +37,7 @@ fn whole_file(place: &str, what: impl Into<String>) -> TableError {
 /// The format of the definitions and a build's locations (two files).
 pub const FORMAT: i64 = 2;
 /// The format of a table with both in one file (as the checks write them).
+#[cfg(any(test, feature = "fixtures"))]
 pub const ONE_FILE: i64 = 1;
 /// The most places a fingerprint's most specific part may be found in.
 pub const MOST_PLACES: usize = 256;
@@ -1235,12 +1236,13 @@ fn list_error(key: &str) -> String {
 
 // ---- whole tables
 
-pub(crate) fn parse_toml(text: &str, place: &str) -> Result<Table, TableError> {
+/// `text` read as TOML, or the fault naming `place`.
+pub fn parse_toml(text: &str, place: &str) -> Result<Table, TableError> {
     text.parse::<Table>().map_err(|e| whole_file(place, format!("not TOML: {}", e.message())))
 }
 
 /// A table's top level checked: its `[[site]]` tables.
-pub(crate) fn top(
+pub fn top(
     doc: &Table,
     place: &str,
     keys: &[&str],
@@ -1325,7 +1327,9 @@ fn sites(
     Ok(out)
 }
 
-/// A table with the definitions and the locations in one file (format = 1, as the checks write them), checked whole.
+/// A table with the definitions and the locations in one file (format = 1, as the checks write them), checked whole:
+/// the tests' form of a table.
+#[cfg(any(test, feature = "fixtures"))]
 pub fn parse_table(
     text: &str,
     place: &str,
@@ -1368,11 +1372,11 @@ pub fn parse_definitions(text: &str, place: &str) -> Result<Vec<Table>, TableErr
 }
 
 /// The top-level keys of a build's locations file: its sites' `[[site]]` and its named locations' `[[location]]`
-/// ([`crate::named`]).
-pub(crate) const BUILD_KEYS: &[&str] = &["format", "build", "site", "location"];
+/// (the lifter's `sites::named`).
+pub const BUILD_KEYS: &[&str] = &["format", "build", "site", "location"];
 
 /// A build's locations (format = 2, its build): each name with its location's table, in the file's order. Its
-/// `[[location]]` tables are the named locations', read by [`crate::parse_named`].
+/// `[[location]]` tables are the named locations', read by the lifter's `sites::parse_named`.
 pub fn parse_locations(text: &str, place: &str, build_id: Option<&str>) -> Result<Vec<(String, Table)>, TableError> {
     let mut out: Vec<(String, Table)> = Vec::new();
     for (i, raw) in top(&parse_toml(text, place)?, place, BUILD_KEYS, FORMAT, build_id)?.into_iter().enumerate() {
@@ -1470,4 +1474,4 @@ pub fn join(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

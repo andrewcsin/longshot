@@ -5351,12 +5351,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
+name = "site-table"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "sites"
 version = "0.1.0"
 dependencies = [
  "a64",
  "cfg",
  "image 0.1.0",
+ "site-table",
  "thiserror 2.0.21",
  "toml",
 ]

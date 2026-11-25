@@ -179,6 +179,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Rust (rustfmt, clippy, cargo test, end to end)
     runs-on: ubuntu-24.04
+    env:
+      LLVM_MC: /usr/bin/llvm-mc   # (named, the a64 decoder's check against it runs rather than skips)
     container:
       image: ${{ needs.changes.outputs.checks }}
     timeout-minutes: 40
@@ -456,7 +458,7 @@ jobs:
       # (the checks that run the release longshot-builder (test_lifter_semantics.py) or build-driver's redact example
       # (test_log_redact.py) build it with cargo first: from cold, under this part's other checks, that took more than a
       # check's 600 s. Built here, before them, in the part that has them; their own cargo build then finds it made)
-      - name: The release longshot-builder, for the checks that run it
+      - name: The release builds, for the checks that run them
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -464,6 +466,11 @@ jobs:
           checks=$(python3 -I -B tests/run_all.py --list --shard "$SHARD")
           if grep -qx 'tests/test_lifter_semantics.py' <<< "$checks"; then
             cargo build --locked --release -q -p longshot-builder
+          fi
+          # (test_lifter.py is the rust job's three checks again, its tests in release and with llvm-mc named: its
+          # clippy and its release test build made here, alone, it then only runs them)
+          if grep -qx 'tests/test_lifter.py' <<< "$checks"; then
+            (cd builder && cargo clippy --locked -q --workspace --all-targets && cargo test --locked -q --release --workspace --no-run)
           fi
           if grep -qx 'tests/test_log_redact.py' <<< "$checks"; then
             (cd builder && cargo build -q --release -p build-driver --example redact)

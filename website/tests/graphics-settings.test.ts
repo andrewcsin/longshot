@@ -14,6 +14,15 @@ const modules = await Promise.all((await readdir(moduleDir)).filter(name => name
 const menu = await readFile(new URL('../../gpu/vk/vk_menu.cpp', import.meta.url), 'utf8') + MODULES_MARKER + modules.join('\n');
 const processor = await createMarkdownProcessor();
 
+test('game rows supply the published menu help, section and restart flag', async () => {
+  const game = await readFile(new URL('../../game/menu/rows.c', import.meta.url), 'utf8');
+  const groups = readGraphicsSettings(page, menu + '\n// ---- game menu rows ----\n' + game);
+  const find = name => groups.flatMap(group => group.settings).find(setting => setting.name === name);
+  assert(groups.find(group => group.name === 'Screen')?.settings.some(setting => setting.name === 'Ultrawide menus'));
+  assert.match(find('Field of view').summary, /100% is the original view/);
+  assert.equal(find('Skip title screen').restart, true);
+});
+
 test('frame-generation visibility has a badge and still requires its documented condition', () => {
   const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings)
     .find(setting => setting.name === 'Frame generation by');

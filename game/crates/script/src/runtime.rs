@@ -1199,6 +1199,85 @@ mod tests {
         (m, r)
     }
 
+    /// Hits a bench times (`cargo test -p script --release -- --ignored hit_cost --nocapture`).
+    const HITS: u32 = 200_000;
+
+    fn per_hit(what: &str, mut f: impl FnMut(u32)) -> f64 {
+        for i in 0..HITS / 10 {
+            f(i); // (warm)
+        }
+        let t = std::time::Instant::now();
+        for i in 0..HITS {
+            f(i);
+        }
+        let ns = t.elapsed().as_nanos() as f64 / f64::from(HITS);
+        println!("hit_cost: {what}: {ns:.0} ns a hit");
+        ns
+    }
+
+    /// What a worker site's synchronous TypeScript handler costs a hit (mod-ownership.md, extension 4, option B):
+    /// QuickJS-ng's call of a small handler over text.letterStep's arguments, with their marshalling, bare and with
+    /// the mod runtime's budgeted call around it. Game-free, timed: run through the queue, never in CI's plain tests.
+    #[test]
+    #[ignore = "a timing, run on its own: cargo test -p script --release -- --ignored hit_cost --nocapture"]
+    fn hit_cost_of_a_script_handler() {
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        // (the bare calls run with no deadline: the entry's would interrupt them once past)
+        m.deadline_off();
+        let cx = &m.cx;
+        // (positional numbers in, a number out: the least a call can marshal)
+        let pos = cx
+            .eval_global("(function (anim, letters, time) { return letters === 0 ? time : time * 2; })", "b.js", true)
+            .unwrap();
+        per_hit("QuickJS call, 3 numbers in, 1 out (bare)", |i| {
+            let args = [cx.float64(f64::from(0x8500_0000u32)), cx.uint32(i & 15), cx.float64(1.0 / 60.0)];
+            let v = cx.call(&pos, &cx.undefined(), &args).unwrap();
+            std::hint::black_box(cx.to_f64(&v).unwrap());
+        });
+        // (a draft record, as a serial filter gets one: made, handed in, its field read back)
+        let rec = cx.eval_global("(function (a) { if (a.letters !== 0) a.time = a.time * 2; })", "b.js", true).unwrap();
+        per_hit("QuickJS call, a draft record of 3 fields, 1 read back (bare)", |i| {
+            let a = cx.new_object().unwrap();
+            cx.define(&a, "anim", cx.float64(f64::from(0x8500_0000u32)), 7).unwrap();
+            cx.define(&a, "letters", cx.uint32(i & 15), 7).unwrap();
+            cx.define(&a, "time", cx.float64(1.0 / 60.0), 7).unwrap();
+            cx.call(&rec, &cx.undefined(), std::slice::from_ref(&a)).unwrap();
+            std::hint::black_box(cx.to_f64(&cx.get(&a, "time").unwrap()).unwrap());
+        });
+        // (Text size as a script: four guest reads through native calls, as a memory API would answer them)
+        let read = cx
+            .new_function("read", 2, |cx, _, a| {
+                let base = cx.to_f64(&a[0])?;
+                Ok(cx.float64(std::hint::black_box(base + 8.0)))
+            })
+            .unwrap();
+        let make = cx
+            .eval_global(
+                "(function (read) { return function (anim, letters, time) { if (letters === 0) return time; \
+                 const w = read(anim, 0x28); if (read(w, 0x08) === 0) return time; \
+                 const x = read(w, 0x28), y = read(w, 0x38); return time * 2 + (x + y) * 0; }; })",
+                "b.js",
+                true,
+            )
+            .unwrap();
+        let size = cx.call(&make, &cx.undefined(), &[read]).unwrap();
+        // (budgeted: a native call is where the interrupt looks at the deadline, so a bare call would be cut)
+        per_hit("ModState::call_ex, 3 numbers, 4 native reads (budgeted)", |i| {
+            let args = [cx.float64(f64::from(0x8500_0000u32)), cx.uint32(1 + (i & 15)), cx.float64(1.0 / 60.0)];
+            let v = m.call_ex(&size, &cx.undefined(), &args, "bench", 1_000_000, false);
+            assert!(matches!(v, Called::Returned(_)), "the handler faulted: {:?}", m.last_error.borrow());
+            m.frame_ns.set(0);
+        });
+        // (the mod runtime's own call: budget, deadline, the CPU and wall clocks, the jobs after)
+        per_hit("ModState::call_ex, 3 numbers in (budgeted)", |i| {
+            let args = [cx.float64(f64::from(0x8500_0000u32)), cx.uint32(i & 15), cx.float64(1.0 / 60.0)];
+            std::hint::black_box(m.call_ex(&pos, &cx.undefined(), &args, "bench", 1_000_000, false));
+            m.frame_ns.set(0); // (no frame budget in a bench)
+        });
+        m.destroy();
+    }
+
     #[test]
     fn the_prelude_cuts_eval_and_makes_the_error_classes() {
         let (m, r) = with_entry(

@@ -230,9 +230,42 @@ pub fn key_ok(k: &str) -> bool {
 /// The names a controller button may have, by the Switch's own labels.
 #[must_use]
 pub fn pad_ok(p: &str) -> bool {
-    const NAMES: [&str; 16] =
-        ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "Up", "Down", "Left", "Right", "LStick", "RStick"];
-    NAMES.contains(&p)
+    pad_chord(p).is_some()
+}
+
+/// The controller's buttons in the API's order (`PadButton`'s): each by its `PadButton` name, and the Mods tab's name
+/// where it has another (`Up`, `LStick`).
+const PAD_NAMES: [(&str, &str); 16] = [
+    ("a", "a"),
+    ("b", "b"),
+    ("x", "x"),
+    ("y", "y"),
+    ("l", "l"),
+    ("r", "r"),
+    ("zl", "zl"),
+    ("zr", "zr"),
+    ("plus", "plus"),
+    ("minus", "minus"),
+    ("ls", "lstick"),
+    ("rs", "rstick"),
+    ("dpadLeft", "left"),
+    ("dpadUp", "up"),
+    ("dpadRight", "right"),
+    ("dpadDown", "down"),
+];
+
+/// A keybind's `pad`: one controller button or a chord of them joined with `+` (`"ZR"`, `"L+R"`, `"minus+rs"`), each
+/// by its `PadButton` name or the Mods tab's (`Up`, `LStick`), in any case. Its buttons' bits in `PadButton`'s order,
+/// `None` when a part is no button. The one reader of a pad: the manifest's check and `input.action` both.
+#[must_use]
+pub fn pad_chord(text: &str) -> Option<u32> {
+    let mut out = 0;
+    for part in text.split('+') {
+        let i =
+            PAD_NAMES.iter().position(|(n, alias)| n.eq_ignore_ascii_case(part) || alias.eq_ignore_ascii_case(part))?;
+        out |= 1 << i;
+    }
+    Some(out)
 }
 
 fn color_ok(c: &str) -> bool {
@@ -630,12 +663,22 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             let (key, pad) = match def {
                 None => (None, None),
                 Some(J::String(k)) => {
-                    // ("F6": the key alone)
+                    // ("F6": the key alone; a "pad" beside it, the controller's button or chord: settings.md)
                     if !key_ok(k) {
                         let k: String = k.chars().take(32).collect();
                         return bad(format!("its default \"{k}\" is not a key's name"));
                     }
-                    (Some(k.clone()), None)
+                    let pad = match obj.get("pad") {
+                        None | Some(J::Null) => None,
+                        Some(J::String(p)) if pad_ok(p) => Some(p.clone()),
+                        Some(_) => {
+                            return bad(
+                                "\"pad\" is a controller button or a chord joined with +, such as \"ZR\" or \"L+R\""
+                                    .into(),
+                            );
+                        }
+                    };
+                    (Some(k.clone()), pad)
                 }
                 Some(d) => {
                     if let Err(why) = value_ok(&spec, d) {
@@ -728,6 +771,19 @@ mod tests {
     }
 
     #[test]
+    fn a_keybinds_pad_beside_its_key_is_its_default_chord() {
+        // (settings.md: a default may be just a key's name, with "pad" beside it, a controller chord for its action)
+        let k =
+            spec(json!({ "id": "turbo", "type": "keybind", "label": "T", "default": "T", "pad": "zl+zr" })).unwrap();
+        assert_eq!(k.default_json(), "{\"key\":\"T\",\"pad\":\"zl+zr\"}");
+        let k = spec(json!({ "id": "m", "type": "keybind", "label": "M", "default": { "key": "F7", "pad": "L+R" } }));
+        assert_eq!(k.unwrap().default_json(), "{\"key\":\"F7\",\"pad\":\"L+R\"}");
+        let e =
+            spec(json!({ "id": "t", "type": "keybind", "label": "T", "default": "T", "pad": "zl+home" })).unwrap_err();
+        assert!(e.contains("a chord joined with +"), "{e}");
+    }
+
+    #[test]
     fn key_and_pad_names() {
         for k in ["A", "7", "F1", "F24", "Num5", "Space", "\\"] {
             assert!(key_ok(k), "{k}");
@@ -736,5 +792,8 @@ mod tests {
             assert!(!key_ok(k), "{k}");
         }
         assert!(pad_ok("ZR") && !pad_ok("Home"));
+        assert!(pad_ok("zl+zr") && pad_ok("minus+RS") && pad_ok("L+R") && !pad_ok("l+") && !pad_ok("q"));
+        assert_eq!(pad_chord("l+R"), Some(1 << 4 | 1 << 5));
+        assert_eq!(pad_chord("Up"), pad_chord("dpadUp"));
     }
 }

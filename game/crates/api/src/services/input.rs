@@ -134,12 +134,7 @@ fn button_index(b: PadButton) -> u32 {
 
 /// A chord's buttons by `PadButton`'s names (any case), joined with `+`; `None` when a name is not one.
 fn parse_chord(text: &str) -> Option<u32> {
-    let mut out = 0;
-    for part in text.split('+') {
-        let i = PAD_BUTTONS.iter().position(|b| b.name().eq_ignore_ascii_case(part))?;
-        out |= 1 << i;
-    }
-    Some(out)
+    crate::manifest::setting::pad_chord(text)
 }
 
 fn buttons_record(b: u32) -> PadButtons {

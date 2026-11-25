@@ -152,11 +152,21 @@ jobs:
           echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs),
-      # made with the bundle's tools, as a player's build compiles them)
+      # made with the bundle's tools, as a player's build compiles them.
+      # Each object whose key (the compiler, the flags, the source, every header it read) is the channel's newest
+      # release's is taken from that release, its SHA256SUMS signature checked first (`dev release last-objects`): the
+      # same bytes, so the pack's member and the deltas stay the same; the rest are compiled. None to be had: all compiled)
       - name: The third-party objects
-        run: >-
-          "$RUNNER_TEMP/host/longshot-builder" compile --work "$RUNNER_TEMP/third-party-work" --root "$PWD"
-          --store "$RUNNER_TEMP/third-party-work/store" --jobs "$(nproc)" --third-party-objects "$RUNNER_TEMP/third_party_objects"
+        env:
+          FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
+        run: |
+          "$RUNNER_TEMP/host/longshot-builder" dev release last-objects --version "$TAG" --platform linux-x64 \
+            --out "$RUNNER_TEMP/last-objects"
+          last="$RUNNER_TEMP/last-objects/objects/third_party_objects"
+          [ -f "$last/set.json" ] || last=0
+          LONGSHOT_THIRD_PARTY_OBJECTS="$last" "$RUNNER_TEMP/host/longshot-builder" compile \
+            --work "$RUNNER_TEMP/third-party-work" --root "$PWD" --store "$RUNNER_TEMP/third-party-work/store" \
+            --jobs "$(nproc)" --third-party-objects "$RUNNER_TEMP/third_party_objects"
 
       # (the game's Rust, longshot-rs over game/crates: liblongshot_rs.a with the pinned Rust, and beside it the key of the
       # sources it was built from, which a player's build checks before it links it instead of compiling Rust:

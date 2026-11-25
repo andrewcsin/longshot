@@ -18,6 +18,11 @@
 //!                      compiles there, no unit missing, every third-party object taken from the tools' set.
 //!                      <program>: a release's longshot-builder (its own tree: --clean, nothing of this environment
 //!                      but PATH and HOME, first its `sources`, timed), or one that carries nothing with --root
+//! last-objects --version <tag> --platform <p> --out <folder> [--api <url>] [--repo <o/n>]
+//!                      the third-party objects of the channel's newest release with the platform's files, its signed
+//!                      SHA256SUMS checked first (release_objects.rs), into <folder>/objects/third_party_objects: the
+//!                      set `compile --third-party-objects` takes the objects of this build's keys from
+//!                      (LONGSHOT_THIRD_PARTY_OBJECTS). Nothing there when none could be had: said, never a failure
 //! fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>] [--api <url>] [--repo <o/n>]
 //!             [--keep N]
 //!                      the last releases' full files of a channel (a nightly's: and the latest stable's), to make
@@ -49,6 +54,8 @@ const USAGE: &str = "usage: longshot-builder dev release sources --out <pack> --
        longshot-builder dev release unpack <pack> <folder>
        longshot-builder dev release attach <program> <pack> --out <file>
        longshot-builder dev release dry-run <program> --work <folder> [--root <tree>] [--cache <folder>] [--clean]
+       longshot-builder dev release last-objects --version <tag> --platform <p> --out <folder> [--api <url>]
+                         [--repo <owner/name>]
        longshot-builder dev release fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>]
                          [--api <url>] [--repo <owner/name>] [--keep N]
        longshot-builder dev release deltas <full file> --version <tag> --channel nightly|stable --platform <p>
@@ -58,11 +65,12 @@ const USAGE: &str = "usage: longshot-builder dev release sources --out <pack> --
        longshot-builder dev release recomplauncher <full file> [--out <folder>] [--root <checkout>]";
 
 /// Each command: its words after the command, the options it must have, the others it takes (`--clean` a flag).
-const COMMANDS: [(&str, usize, &[&str], &[&str]); 8] = [
+const COMMANDS: [(&str, usize, &[&str], &[&str]); 9] = [
     ("sources", 0, &["--out", "--version"], &["--root", "--third-party-objects", "--add", "--tool", "--tools"]),
     ("unpack", 2, &[], &[]),
     ("attach", 2, &["--out"], &[]),
     ("dry-run", 1, &["--work"], &["--root", "--cache", "--clean"]),
+    ("last-objects", 0, &["--version", "--platform", "--out"], &["--api", "--repo"]),
     ("fetch-bases", 0, &["--platform", "--channel", "--out"], &["--not", "--api", "--repo", "--keep"]),
     ("deltas", 1, &["--version", "--channel", "--platform", "--out"], &["--bases", "--stamps"]),
     ("files", 1, &["--version", "--platform", "--work"], &["--runner", "--api", "--repo"]),
@@ -471,6 +479,43 @@ fn run_parsed(a: &Args) -> Result<(), String> {
         "unpack" => unpack_cmd(a),
         "attach" => attach_cmd(a),
         "dry-run" => dry_run_cmd(a),
+        "last-objects" => {
+            use super::release_objects as ro;
+            let bytes = |url: &str, most: u64| {
+                let dir = Path::new(a.one("--out").unwrap_or("."));
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let to = dir.join(format!(".download-{}", std::process::id()));
+                let got = build_driver::tools::store::download(url, &to, most)
+                    .and_then(|()| std::fs::read(&to).map_err(|e| format!("{}: {e}", to.display())));
+                let _ = std::fs::remove_file(&to);
+                got
+            };
+            let curl = Net::curl();
+            let mirror = mirror();
+            let api = a.one("--api").unwrap_or(rd::API);
+            // (the full file through FORGEJO_UPLOAD_API's server first, as fetch-bases takes it, then the public address)
+            let file = |url: &str, to: &Path, sha: &str, size: u64| {
+                if let Some(m) = mirror.as_deref().and_then(|m| rd::through(url, api, m))
+                    && (curl.file)(&m, to, sha, size).is_ok()
+                {
+                    return Ok(());
+                }
+                (curl.file)(url, to, sha, size)
+            };
+            let net = ro::Net { json: curl.json, bytes: &bytes, file: &file };
+            let l = ro::Last {
+                platform: a.one("--platform").unwrap_or(""),
+                version: a.one("--version").unwrap_or(""),
+                out: Path::new(a.one("--out").unwrap_or(".")),
+                api,
+                repo: a.one("--repo").unwrap_or(rd::REPO),
+            };
+            let keys = release::trust::keys(&|k| std::env::var(k).ok());
+            if let Some((tag, dir)) = ro::last_objects(&l, &net, &keys, &mut say) {
+                say(format!("{tag}'s set: {}", dir.display()));
+            }
+            Ok(())
+        }
         "fetch-bases" => {
             let mirror = mirror();
             let keep = a.one("--keep").map_or(rd::KEEP, |k| k.parse().unwrap_or(rd::KEEP));

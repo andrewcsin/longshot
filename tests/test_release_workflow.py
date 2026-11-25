@@ -145,6 +145,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # (publish takes the release's files only, never the tool)
         self.assertNotIn("longshot-builder-linux-tool", text("release.yml"))
 
+    def test_the_third_party_objects_seed_from_the_last_signed_release(self):
+        # (dev release last-objects checks the release's signed SHA256SUMS first; the set it writes reaches the one
+        # compile that makes the release's set, never a later step (the build checks compile everything themselves))
+        for name, platform in (("build-linux.yml", "linux-x64"), ("build-windows.yml", "windows-x64")):
+            wf = text(name)
+            with self.subTest(name):
+                step = wf[wf.index("- name: The third-party objects"):]
+                step = step[:step.index("\n      - ", 1)]
+                self.assertIn('dev release last-objects --version "$TAG" --platform %s' % platform, step)
+                self.assertLess(step.index("last-objects"), step.index("--third-party-objects"))
+                self.assertIn('LONGSHOT_THIRD_PARTY_OBJECTS="$last"', step)
+                self.assertNotIn("GITHUB_ENV", step)
+                self.assertEqual(wf.count("LONGSHOT_THIRD_PARTY_OBJECTS"), 1)
+
     def test_the_version_builds_nothing(self):
         version = jobs(text("release.yml"))["version"]
         for gone in ("cargo", "ci_rust.sh", "longshot-builder dev", "actions/cache"):

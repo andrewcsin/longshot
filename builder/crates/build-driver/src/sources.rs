@@ -196,6 +196,36 @@ pub fn verify(file: &[u8]) -> Result<&[u8]> {
     Ok(pack)
 }
 
+/// The pack a release's program carries, wherever it is: after its trailer's check ([`carried_in`]) and its SHA-256's,
+/// or, in a program from before the pack was appended, compiled into it (the first place a whole pack starts at, each
+/// member inside it). None when it carries none.
+pub fn find_pack(file: &[u8]) -> Option<&[u8]> {
+    if has_trailer(file) {
+        return verify(file).ok();
+    }
+    let mut from = 0;
+    while let Some(i) = file[from..].windows(PACK_MAGIC.len()).position(|w| w == PACK_MAGIC) {
+        let pack = &file[from + i..];
+        if let Ok(all) = members(pack) {
+            let end = all.iter().map(|m| m.bytes.as_ptr() as usize + m.bytes.len() - pack.as_ptr() as usize).max();
+            return Some(&pack[..end.unwrap_or(0)]);
+        }
+        from += i + 1;
+    }
+    None
+}
+
+/// One member of `pack` written into `folder`, its SHA-256 and every file's checked: its files (paths in the tree, as
+/// [`unpack_into`] writes them).
+pub fn unpack_member(pack: &[u8], name: &str, folder: &Path) -> Result<u64> {
+    let all = members(pack)?;
+    let m = all.iter().find(|m| m.name == name).ok_or_else(|| bad(format!("no member {name}")))?;
+    if hex(&Sha256::digest(m.bytes)) != m.sha {
+        return Err(bad(format!("{name} is damaged")));
+    }
+    write_files(m, folder)
+}
+
 fn at_u16(b: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?) as usize)
 }
@@ -324,7 +354,8 @@ fn members(pack: &[u8]) -> Result<Vec<Member<'_>>> {
     }
     let count = u32::from_le_bytes(pack.get(8..12).ok_or_else(short)?.try_into().unwrap_or_default()) as usize;
     let mut at = 12;
-    let mut out = Vec::with_capacity(count);
+    // (a count no table of this size can hold is a damaged one: no room made for it)
+    let mut out = Vec::with_capacity(count.min(pack.len() / 58));
     for _ in 0..count {
         let len = u16::from_le_bytes(pack.get(at..at + 2).ok_or_else(short)?.try_into().unwrap_or_default()) as usize;
         at += 2;
@@ -1365,6 +1396,30 @@ mod tests {
         file[last] ^= 0xff;
         let e = verify(&file).unwrap_err().to_string();
         assert!(e.contains("SHA-256") && e.contains("Download longshot-builder again"), "{e}");
+    }
+
+    #[test]
+    fn a_pack_is_found_appended_or_compiled_in() {
+        let p = pack(&[
+            ("tree/files", member(&[("VERSION", b"v9.9.9\n")])),
+            ("tree/third_party_objects", member(&[("third_party_objects/set.json", b"{}")])),
+        ]);
+        let appended = attach(&tiny_elf(200), &p).unwrap();
+        assert_eq!(find_pack(&appended), Some(&p[..]));
+        // (an earlier release's program: the pack among its bytes, a stray magic before it)
+        let mut old = tiny_elf(200);
+        old.extend_from_slice(PACK_MAGIC);
+        old.extend_from_slice(b"junk");
+        old.extend_from_slice(&p);
+        old.extend_from_slice(b"the program's other sections");
+        assert_eq!(find_pack(&old), Some(&p[..]));
+        assert_eq!(find_pack(&tiny_elf(200)), None);
+        let d = scratch("one-member");
+        assert_eq!(unpack_member(&p, "tree/third_party_objects", &d).unwrap(), 1);
+        assert_eq!(std::fs::read(d.join("third_party_objects/set.json")).unwrap(), b"{}");
+        assert!(!d.join("VERSION").exists(), "that member alone");
+        assert!(unpack_member(&p, "tree/nothing", &d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

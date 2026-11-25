@@ -83,6 +83,53 @@ pub struct Game {
     pub log_from: usize,
     /// The save notes of saves and loads a test made before the mod started, told the stores once it has.
     pub notes_waiting: Vec<api::storage::Note>,
+    /// The system mods the mod depends on, run beside it as the game runs the ones its build ships.
+    pub systems: Vec<SystemMod>,
+}
+
+/// A system mod a tested mod names in its dependencies (`"system/discord"`): this build's own, run beside it.
+#[derive(Debug)]
+pub struct SystemMod {
+    /// Its short name ("discord").
+    pub name: String,
+    /// Its id ("system/discord").
+    pub id: String,
+    /// Its folder.
+    pub root: PathBuf,
+    /// Its manifest.
+    pub manifest: Arc<ModManifest>,
+    /// Switched off by the player (`game.systemMod(name, { off: true })`): not started.
+    pub off: bool,
+    /// Its settings set before it started.
+    pub settings_waiting: Vec<(String, String)>,
+}
+
+/// A system mod's folder: beside the game (`system_mods/<name>`), else this checkout's `game/mods/<name>`.
+fn system_dir(name: &str) -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("system_mods").join(name)));
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods").join(name);
+    [beside, Some(checkout)].into_iter().flatten().find(|d| d.join("mod.json").is_file())
+}
+
+/// The system mods `manifest` depends on that this build has.
+fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
+    let mut out = Vec::new();
+    for d in &manifest.dependencies {
+        let Some(name) = d.id.strip_prefix("system/") else { continue };
+        let Some(root) = system_dir(name) else { continue };
+        let Ok(text) = std::fs::read(root.join("mod.json")) else { continue };
+        let Ok(m) = api::manifest::parse(&text, api::manifest::Reader::System) else { continue };
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        out.push(SystemMod {
+            name: name.to_owned(),
+            id: d.id.clone(),
+            root,
+            manifest: Arc::new(m),
+            off: false,
+            settings_waiting: Vec::new(),
+        });
+    }
+    out
 }
 
 impl Game {
@@ -169,6 +216,7 @@ impl Session {
             fault_rings.push(id, level, line);
         }));
         let grants = default_grants(&manifest);
+        let manifest_for_systems = Arc::clone(&manifest);
         let game = Game {
             world,
             id: manifest.id.clone(),
@@ -193,6 +241,7 @@ impl Session {
             restart_wanted: false,
             log_from: 0,
             notes_waiting: Vec::new(),
+            systems: systems_of(&manifest_for_systems),
         };
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
     }
@@ -294,7 +343,18 @@ impl Session {
         let grants = Grants::from_names(names.iter().copied());
         self.services.set_dev_mode(self.game.borrow().dev);
         self.services.set_start(&root, true, Vec::new());
-        self.services.set_resolved(vec![(id.clone(), Arc::clone(&manifest))]);
+        // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
+        // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
+        let mut resolved: Vec<(ModId, Arc<ModManifest>)> = self
+            .game
+            .borrow()
+            .systems
+            .iter()
+            .map(|m| (ModId::new(m.id.as_str()), Arc::clone(&m.manifest)))
+            .collect();
+        resolved.push((id.clone(), Arc::clone(&manifest)));
+        self.services.set_resolved(resolved);
+        self.start_systems();
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
         self.services.set_mod_root(&id, Some(root.clone()));
         // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
@@ -338,6 +398,39 @@ impl Session {
             Err(e) => {
                 self.services.mod_stopped(&self.main, &id);
                 Err(e.0)
+            }
+        }
+    }
+
+    /// The system mods it depends on started (each not switched off): every permission they list held, their
+    /// settings set, their entries run.
+    fn start_systems(&mut self) {
+        let starts: Vec<(ModId, PathBuf, Arc<ModManifest>, Vec<(String, String)>)> = {
+            let mut g = self.game.borrow_mut();
+            g.systems
+                .iter_mut()
+                .filter(|m| !m.off)
+                .map(|m| {
+                    let settings = std::mem::take(&mut m.settings_waiting);
+                    (ModId::new(m.id.as_str()), m.root.clone(), Arc::clone(&m.manifest), settings)
+                })
+                .collect()
+        };
+        for (id, root, m, settings) in starts {
+            let names: Vec<&str> = m.all_permissions().map(|(p, _)| p).collect();
+            let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+            let grants = Grants::from_names(names.iter().copied());
+            self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), true);
+            self.services.set_mod_root(&id, Some(root.clone()));
+            self.services.mod_starting(&self.main, &id, &m, &grants, true);
+            for (key, json) in settings {
+                self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
+            }
+            let Some(entry) = m.entry.clone() else { continue };
+            let sm = ScriptMod { id: id.clone(), root, entry, system: true };
+            if let Err(e) = self.scripts.start(&self.main, &mut self.services, &sm) {
+                self.services.mod_stopped(&self.main, &id);
+                host_sys::log::warn(&format!("mods: {id}: it did not start: {}", e.0));
             }
         }
     }

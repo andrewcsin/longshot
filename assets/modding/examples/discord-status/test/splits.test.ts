@@ -1,14 +1,16 @@
 // Discord Splits' tests, run with `longshot-mod test` against the fake game. The mod names system/discord in its
 // dependencies, so the fake game runs this checkout's system/discord beside it (game/mods/discord), as the game runs
 // the one its build ships; game.systemMod("discord") reaches it, { off: true } is the player having switched it off.
-// A fake Discord client (system/discord's test/fake-discord.js) answers at Discord's endpoint, as the Discord app on
-// the PC does. Map names are made up: tests hold no game data.
+// A fake Discord app (game.discord(): the fake game's own) answers at Discord's endpoint, as the Discord app on the PC
+// does. Map names are made up: tests hold no game data.
 
 import type { FakeGame, Tests } from "@longshot/mod-tools";
-import { fakeDiscord } from "../../../system/discord/test/fake-discord.js";
 
-/** s seconds of game frames, one a second */
-const seconds = (game: FakeGame, s: number) => game.frames(s, { dt: 1 });
+const fakeDiscord = (game: FakeGame) => game.discord();
+
+/** s seconds of game frames, ten a second (the network's answers come at the frames after: frames of a whole second
+ *  would make Discord's handshake, a frame each way, take longer than system/discord's 2 s wait for it) */
+const seconds = (game: FakeGame, s: number) => game.frames(s * 10, { dt: 0.1 });
 const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
 /** The player lets mods set the status (system/discord's "Let mods set my Discord status", off until they do) */
 const allowed = (game: FakeGame) => game.systemMod("discord").setSetting("modsMaySet", true);

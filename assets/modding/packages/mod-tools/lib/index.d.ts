@@ -939,6 +939,16 @@ export declare class FakeGame {
    * reaches its game (its log, its settings). `{ off: true }`: the player switched it off. Before the first frame.
    */
   systemMod(name: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
+  /** (`Longshot.exe mod test`) A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the
+   *  Discord app speaks its IPC: the handshake answered by READY (unless `ready: false`), each command answered, a
+   *  ping ponged. last(): the activity it shows now (null none); stop(): Discord quits. */
+  discord(options?: { endpoint?: string; ready?: boolean }): {
+    readonly handshakes: readonly { time: number; json: unknown }[];
+    readonly activities: readonly { time: number; json: any }[];
+    readonly pongs: readonly string[];
+    last(): any;
+    stop(): void;
+  };
   /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. */
   fakeMod(id: string, spec?: FakeModSpec): FakeModStandIn;
   /** A mod of this game by id (this one, an added one, a stand-in), or null. */

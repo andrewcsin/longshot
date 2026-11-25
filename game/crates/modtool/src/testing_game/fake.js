@@ -688,6 +688,13 @@
         call("stop");
         return self();
       },
+      /** The player switches the mod off in the Mods tab: it stops at the next step. */
+      async turnOff() {
+        stoppedByTest = true;
+        call("stop");
+        await runner.framesLater(1);
+        return self();
+      },
       enterMap(map, { age = "child", timeOfDay = 12 } = {}) {
         call("enterMap", { map, age, timeOfDay });
         return self();
@@ -749,6 +756,35 @@
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       get net() { return net; },
+      /** A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the Discord app speaks its
+       *  IPC: { handshakes, activities, pongs, last(), stop() }. last(): the activity it shows now (null none). */
+      discord({ endpoint = "unix:$XDG_RUNTIME_DIR/discord-ipc-0", ready = true } = {}) {
+        call("discord", { endpoint, ready });
+        const state = () => call("discordState", { endpoint }) ?? { handshakes: [], activities: [], pongs: [] };
+        return {
+          get handshakes() { return state().handshakes; },
+          get activities() { return state().activities; },
+          get pongs() { return state().pongs; },
+          last() {
+            const a = state().activities;
+            return a.length ? a[a.length - 1].json.args?.activity ?? null : null;
+          },
+          stop() { call("discordStop", { endpoint }); },
+        };
+      },
+      systemMod(name, { off = false } = {}) {
+        const { id } = call("systemMod", { name, off });
+        return {
+          id,
+          setSetting(key, value) {
+            call("systemSetSetting", { name, id: key, value });
+            return this;
+          },
+          get logs() {
+            return call("logs", { mod: id }).filter((l) => !/^fault in |^stopped after /.test(l.text));
+          },
+        };
+      },
       saveGame(slot) {
         call("saveGame", { slot: slot ?? null });
         return self();

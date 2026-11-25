@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use api::ModId;
 use api::services::Services;
@@ -165,7 +166,8 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
             let (from, to) = (slot_arg("from")?, slot_arg("to")?);
             g.world.copy_slot(from, to);
             s.storage.borrow().wait_written(5_000_000_000);
-            // (the game copies the slot's files: the mods' stores of it are files of the slot's too)
+            // (a slot copied takes its mods' data along: the launcher copies modstore/save/<uid>/slot_NN with the
+            // slot, LongshotLauncher's "a slot copied or moved to another profile takes its mods' data")
             copy_store(g, i64::from(from), i64::from(to));
         }
     }
@@ -375,6 +377,45 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "granted" => Ok(json!(g.grants.iter().collect::<Vec<_>>())),
+        "systemMod" => {
+            let name = str_of(&a["name"], "systemMod(name): the system mod's name")?;
+            let m = g
+                .systems
+                .iter_mut()
+                .find(|m| m.name == name)
+                .ok_or_else(|| format!("systemMod(\"{name}\"): the mod names no system/{name} in its dependencies, or this build has none"))?;
+            if a["off"].as_bool() == Some(true) {
+                if started {
+                    return Err("systemMod(name, { off: true }): before the game starts".into());
+                }
+                m.off = true;
+            }
+            Ok(json!({ "id": m.id }))
+        }
+        "systemSetSetting" => {
+            let name = str_of(&a["name"], "systemMod(name): the name")?;
+            let key = str_of(&a["id"], "setSetting(id, value): the id")?.to_owned();
+            let value = a["value"].to_string();
+            let m = g.systems.iter_mut().find(|m| m.name == name).ok_or("systemMod: no such system mod")?;
+            match (started && !m.off, services) {
+                (true, Some(s)) => {
+                    let man = Arc::clone(&m.manifest);
+                    let ok = s.settings.borrow_mut().player_set(
+                        &mut s.storage.borrow_mut(),
+                        &m.id,
+                        &man,
+                        &key,
+                        Some(value.as_str()),
+                        true,
+                    );
+                    if !ok {
+                        return Err(format!("setSetting(\"{key}\", {value}): not one of the setting's values"));
+                    }
+                }
+                _ => m.settings_waiting.push((key, value)),
+            }
+            Ok(J::Null)
+        }
         "setSetting" => {
             let id = str_of(&a["id"], "setSetting(id, value): the id")?;
             let value = a["value"].to_string();
@@ -483,6 +524,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "netTake" => Ok(g.net.take()),
+        "discord" => {
+            let endpoint = str_of(&a["endpoint"], "discord(endpoint): the endpoint")?;
+            g.net.discord(endpoint, a["ready"].as_bool().unwrap_or(true));
+            Ok(J::Null)
+        }
+        "discordState" => Ok(g.net.discord_state(str_of(&a["endpoint"], "the endpoint")?)),
+        "discordStop" => {
+            g.net.discord_stop(str_of(&a["endpoint"], "the endpoint")?);
+            Ok(J::Null)
+        }
         "fresh" => {
             g.restart();
             Ok(J::Null)
@@ -662,11 +713,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "logs" => {
             // (the mod's whole log from its start, its faults' and its stop's lines among them)
-            let lines = g.rings.lines(&ModId::new(g.id.as_str()), 0);
+            // (another mod's: a system mod's beside it, `{ mod }`)
+            let who = a["mod"].as_str().unwrap_or(g.id.as_str()).to_owned();
+            let from = if who == g.id { g.log_from } else { 0 };
+            let lines = g.rings.lines(&ModId::new(who.as_str()), 0);
             Ok(J::Array(
                 lines
                     .into_iter()
-                    .skip(g.log_from)
+                    .skip(from)
                     .map(|l| {
                         let level = match l.level {
                             api::services::LogLevel::Debug => "debug",

@@ -19,6 +19,30 @@ pub struct Net {
     opens: usize,
     sends: usize,
     closes: usize,
+    /// The fake Discord apps, by the endpoint each listens at.
+    discords: HashMap<String, Discord>,
+    /// Each IPC connection to one: its endpoint and the bytes of a frame not whole yet.
+    ipc: HashMap<u32, (String, Vec<u8>)>,
+}
+
+/// A fake Discord app on the PC (`game.discord()`): it speaks Discord's IPC as the app does. The handshake (opcode 0)
+/// is answered by READY (unless `ready` is false), each frame (1) by its command's answer with its nonce, a ping (3)
+/// by a pong (4). What a mod sent is kept with the game's time (seconds) it came at.
+#[derive(Debug, Default)]
+struct Discord {
+    ready: bool,
+    handshakes: Vec<J>,
+    activities: Vec<J>,
+    pongs: Vec<String>,
+}
+
+/// A frame of Discord's IPC: its opcode and length (u32 LE each), then its JSON.
+fn frame(op: u32, json: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + json.len());
+    out.extend_from_slice(&op.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(json.len()).unwrap_or(u32::MAX).to_le_bytes());
+    out.extend_from_slice(json.as_bytes());
+    out
 }
 
 /// A URL's origin (`wss://host[:port]`) and host.
@@ -57,6 +81,7 @@ impl Net {
     pub fn start() {
         engine::set_available(Kind::WebSocket, true);
         engine::set_available(Kind::Fetch, true);
+        engine::set_available(Kind::Ipc, true);
     }
 
     /// A test's server at `origin` (`local`: on the player's own network).
@@ -72,6 +97,16 @@ impl Net {
         let opens = engine::opens();
         let grants = engine::grants();
         for (no, conn, o) in opens.iter().skip(self.opens) {
+            if o.kind == Kind::Ipc {
+                // (a local endpoint: a fake Discord there answers, else nothing listens, in the broker's words)
+                if self.discords.contains_key(&o.url) {
+                    self.ipc.insert(*conn, (o.url.clone(), Vec::new()));
+                    engine::push(event(EventKind::Opened, *conn, NetResult::Ok));
+                } else {
+                    refuse(*conn, NetResult::Failed, format!("{}: nothing listens there", o.url));
+                }
+                continue;
+            }
             let (origin, host) = origin(&o.url);
             let lan = grants.iter().rev().find(|(n, _)| n == no).is_some_and(|(_, g)| g.lan);
             match self.servers.get(&origin) {
@@ -91,6 +126,10 @@ impl Net {
         self.opens = opens.len();
         let sends = engine::sends();
         for (conn, binary, data) in sends.iter().skip(self.sends) {
+            if self.ipc.contains_key(conn) {
+                self.discord_data(*conn, data);
+                continue;
+            }
             let text = if *binary { None } else { std::str::from_utf8(data).ok() };
             let bytes = if text.is_some() { J::Null } else { json!(data) };
             out.push(json!({ "type": "message", "conn": conn, "text": text, "bytes": bytes }));
@@ -98,10 +137,81 @@ impl Net {
         self.sends = sends.len();
         let closes = engine::closes();
         for (conn, code, reason) in closes.iter().skip(self.closes) {
+            if self.ipc.remove(conn).is_some() {
+                continue;
+            }
             out.push(json!({ "type": "close", "conn": conn, "code": code, "reason": reason }));
         }
         self.closes = closes.len();
         J::Array(out)
+    }
+
+    /// A fake Discord listening at `endpoint` from now on.
+    pub fn discord(&mut self, endpoint: &str, ready: bool) {
+        self.discords.insert(endpoint.to_owned(), Discord { ready, ..Discord::default() });
+    }
+
+    /// What the fake Discord at `endpoint` was sent: `{ handshakes, activities, pongs }` (each kept with its `time`).
+    pub fn discord_state(&self, endpoint: &str) -> J {
+        self.discords.get(endpoint).map_or(J::Null, |d| {
+            json!({ "handshakes": d.handshakes, "activities": d.activities, "pongs": d.pongs })
+        })
+    }
+
+    /// The fake Discord at `endpoint` quits: it listens no more, and its connections close.
+    pub fn discord_stop(&mut self, endpoint: &str) {
+        self.discords.remove(endpoint);
+        let gone: Vec<u32> = self.ipc.iter().filter(|(_, (e, _))| e == endpoint).map(|(c, _)| *c).collect();
+        for c in gone {
+            self.ipc.remove(&c);
+            engine::push(event(EventKind::Closed, c, NetResult::Ok));
+        }
+    }
+
+    /// Bytes a mod sent to a fake Discord: each whole frame answered.
+    fn discord_data(&mut self, conn: u32, data: &[u8]) {
+        let time = host_sys::time::now_ns() as f64 / 1e9;
+        let Some((endpoint, buf)) = self.ipc.get_mut(&conn) else { return };
+        buf.extend_from_slice(data);
+        let endpoint = endpoint.clone();
+        let mut frames = Vec::new();
+        while buf.len() >= 8 {
+            let op = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            let len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+            if buf.len() < 8 + len {
+                break;
+            }
+            frames.push((op, String::from_utf8_lossy(&buf[8..8 + len]).into_owned()));
+            buf.drain(..8 + len);
+        }
+        let Some(d) = self.discords.get_mut(&endpoint) else { return };
+        for (op, text) in frames {
+            let j: J = serde_json::from_str(&text).unwrap_or(J::Null);
+            let answer = match op {
+                0 => {
+                    d.handshakes.push(json!({ "time": time, "json": j }));
+                    d.ready.then(|| frame(1, r#"{"cmd":"DISPATCH","evt":"READY","data":{"v":1}}"#))
+                }
+                1 => {
+                    let nonce = j.get("nonce").cloned().unwrap_or(J::Null);
+                    let cmd = j.get("cmd").cloned().unwrap_or(J::Null);
+                    d.activities.push(json!({ "time": time, "json": j }));
+                    Some(frame(1, &json!({ "cmd": cmd, "nonce": nonce, "evt": null, "data": {} }).to_string()))
+                }
+                3 => Some(frame(4, &text)),
+                4 => {
+                    d.pongs.push(text);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(bytes) = answer {
+                let mut e = event(EventKind::Data, conn, NetResult::Ok);
+                e.binary = true;
+                e.data = bytes;
+                engine::push(e);
+            }
+        }
     }
 
     /// A server's answer, an engine event at the next poll: `{ conn, type: "opened", protocol }`, `{ conn, type:

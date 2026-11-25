@@ -248,6 +248,8 @@ impl World {
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
         // CPU time it spends would take it there in the game)
         host_sys::fake::set_tick(1_000);
+        // (the game's start, as longshot/time's gameStarted() gives it: a fixed one, as the fake game has always had)
+        api::services::time::set_game_started(1_700_000_000);
         let mut w = World {
             next: BASE,
             containers: Vec::new(),

@@ -57,6 +57,12 @@ pub fn note_game_start() {
     let _ = GAME_STARTED.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
 }
 
+/// The game's start set (Unix seconds): a fake game's (`Longshot.exe mod test`: 1700000000, so a test's times are
+/// the same each run). Not for the game, whose start is noted once as it starts.
+pub fn set_game_started(unix_s: i64) {
+    GAME_STARTED.store(unix_s, Ordering::SeqCst);
+}
+
 fn real_now() -> f64 {
     host_sys::time::now_ns() as f64 / 1e9
 }

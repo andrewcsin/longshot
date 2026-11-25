@@ -215,6 +215,7 @@ def main():
         re.search(r"static const uint16_t stick_code\[15\] = \{[^}]*\};", src).group(0),
         *move_tables(src),
         block(src, "static int first_key("),
+        *([block(src, "static int first_pad(")] if "static int first_pad(" in src else []),
         block(src, "static void current_binds("),
         *([block(src, "static unsigned stick_shows(")] if "static unsigned stick_shows(" in src else []),
         re.search(r"static unsigned rd16\(.*", src).group(0),
@@ -274,6 +275,10 @@ def main():
         second = subprocess.run([str(exe), "binds"], check=True, capture_output=True, text=True,
                                 env=dict(move_env(WASD), DPAD_SECOND="3")).stdout.split()
         check(int(second[12]) == 3 and second != binds["W A S D"], "second pad binding is missing from live detection")
+        startup = subprocess.run([str(exe), str(bin_), "0", str(prompt_assets.SWITCH[12])],
+                                 check=True, capture_output=True, text=True,
+                                 env=dict(move_env(WASD), DPAD_SECOND="3")).stdout.split()
+        check(int(startup[1]) == 203, "startup glyph ignored the same secondary pad binding used by live text")
         # (a font whose cmap names a subtable at 0xFFFFFFF4: offset + 14 wrapped, and the check read 4 GB past the font)
         font = Path(tmp) / "wrap.otf"
         cmap_table = (0).to_bytes(2, "big") + (1).to_bytes(2, "big") + bytes(4) + (0xFFFFFFF4).to_bytes(4, "big")

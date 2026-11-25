@@ -897,8 +897,8 @@ dlss_nr::Model nr_model_now() {
                          nr_model_choice.load(std::memory_order_relaxed));
 }
 
-/// The folder of this module, longshot_vk.dll (the forwarder is linked beside it: nx2/build.py, make_game.py BESIDE); empty
-/// when Windows does not say
+/// The folder of this module, longshot_vk.dll (the forwarder is linked beside it: the builder's link_forwarder, and the game
+/// folder's finished_files); empty when Windows does not say
 fs::path nr_module_dir() {
     static const int marker = 0;
     HMODULE self = nullptr;

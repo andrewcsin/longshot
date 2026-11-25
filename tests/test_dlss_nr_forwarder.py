@@ -5,8 +5,9 @@ nr_create_feature, nr_evaluate_feature, nr_release_feature), with no GPU, NGX or
   a stand-in for the model's export: every argument reaches the model as given, its result comes back, and the model sees
   a caller (the address its call returns to) inside a module whose name holds "nvngx.dll", the model's own check. A call
   compiled as a jump (a tail call) would return into this program instead, and fails here.
-- The names agree: the forwarder's file and its four exports as vk_dlss.cpp loads them, nx2/build.py links them,
-  make_game.py puts it beside the game and a renderer pack carries it; it is not compiled into longshot_vk.dll.
+- The names agree: the forwarder's file and its four exports as vk_dlss.cpp loads them, the builder links it
+  (builder/crates/build-compile link_forwarder, after the renderer) and puts it beside the game (build-driver
+  finished_files); it is not compiled into longshot_vk.dll (plan.rs takes gpu/vk's .cpp files only).
 - Windows: the back ends, cut from vk_dlss.cpp. With NVIDIA's file, NGX's own calls (a capability block, unsigned
   integers); with the FP16 file, the model's exports through the real forwarder (a block NGX allocates, signed integers,
   the model's own handle), and nothing of NGX's feature calls.
@@ -212,7 +213,7 @@ int main(int, char** argv) {
 
 
 def compile_forwarder(cxx, out):
-    """gpu/vk/dlss_nr_forwarder.c as a library of its own, as nx2/build.py links it (-O2, C)"""
+    """gpu/vk/dlss_nr_forwarder.c as a library of its own, as the builder's link_forwarder links it (-O2, C)"""
     src = ROOT / "gpu" / "vk" / "dlss_nr_forwarder.c"
     flags = ["-x", "c", "-O2", "-g0", "-Wall", "-Wextra", "-Werror", "-shared"]
     if sys.platform != "win32":
@@ -225,20 +226,23 @@ def check_names():
     failed = []
     vk = (ROOT / "gpu" / "vk" / "vk_dlss.cpp").read_text(encoding="utf-8")
     forwarder = (ROOT / "gpu" / "vk" / "dlss_nr_forwarder.c").read_text(encoding="utf-8")
-    build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    make_game = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")
-    packs = (ROOT / "scripts" / "devtools" / "packs.py").read_text(encoding="utf-8")
+    crates = ROOT / "builder" / "crates"
+    compile_lib = (crates / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    plan = (crates / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
+    driver_build = (crates / "build-driver" / "src" / "build.rs").read_text(encoding="utf-8")
     if "nvngx.dll" not in NAME:
         failed.append("the forwarder's name lacks nvngx.dll: the model refuses its calls")
     if 'kNrForwarder = L"%s"' % NAME not in vk:
         failed.append("vk_dlss.cpp does not load %s" % NAME)
-    if 'NR_FORWARDER = "%s"' % NAME not in build or "link_nr_forwarder(cc, out)" not in build:
-        failed.append("nx2/build.py does not link %s" % NAME)
-    beside = between(make_game, "BESIDE = (", "\n\n") if "BESIDE = (" in make_game else ""
-    if '"%s"' % NAME not in beside:
-        failed.append("nx2/make_game.py's BESIDE does not put %s beside the game" % NAME)
-    if 'RENDERER_BESIDE = ("%s",)' % NAME not in packs:
-        failed.append("scripts/devtools/packs.py's RENDERER_BESIDE does not carry %s" % NAME)
+    link = block(compile_lib, "fn link_forwarder(")
+    if 'pub const NR_FORWARDER: &str = "%s";' % NAME not in compile_lib or "gpu/vk/dlss_nr_forwarder.c" not in link:
+        failed.append("build-compile does not link %s from gpu/vk/dlss_nr_forwarder.c" % NAME)
+    if "link_forwarder(r, tc, l, p, cc_id)" not in block(compile_lib, "fn link_renderer("):
+        failed.append("build-compile's link_renderer does not link the forwarder after the renderer")
+    if "!tc.windows || p.ngx.is_none()" not in link or '"/Brepro"' not in link:
+        failed.append("the forwarder is linked other than on Windows with the NGX SDK, or with a time stamp in it")
+    if "build_compile::NR_FORWARDER" not in block(driver_build, "fn finished_files("):
+        failed.append("build-driver's finished_files does not put %s beside the game" % NAME)
     for name in EXPORTS:
         if not re.search(r"\bint NR_CALL %s\(" % name, forwarder):
             failed.append("dlss_nr_forwarder.c has no export %s" % name)
@@ -246,9 +250,8 @@ def check_names():
             failed.append("vk_dlss.cpp does not take %s from the forwarder" % name)
     if forwarder.count("volatile int result") != 4 or "disable_tail_calls" not in forwarder:
         failed.append("a forwarder call may compile to a jump: each result goes through a volatile, with disable_tail_calls")
-    sources = block(build, "def vk_sources():")
-    if 'f.endswith(".cpp")' not in sources:
-        failed.append("nx2/build.py vk_sources may take dlss_nr_forwarder.c into longshot_vk.dll")
+    if 'sorted_files(&vk, |f| f.ends_with(".cpp") && f != NGX_MSVC_RT)' not in plan:
+        failed.append("build-compile's plan may take dlss_nr_forwarder.c into longshot_vk.dll")
     # (the model's feature lives through the back ends only: no NGX feature call of its own where DLSS 5's is made, used
     # or let go)
     for where in ("bool neural_render(", "void drop_nr() {", "bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f,"):

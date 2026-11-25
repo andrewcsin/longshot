@@ -4,7 +4,8 @@
 //
 // (longshot) longshot_nvngx.dll_nr.dll, Windows only: makes the calls into the community FP16 conversion of NVIDIA's DLSS 5
 // model (nvngx_dlssnr.dll in an ngx folder's fp16 folder) for the renderer's direct path (vk_dlss.cpp NrDirect), and
-// nothing else. nx2/build.py links it beside longshot_vk.dll; it is not part of longshot_vk.dll (vk_sources takes .cpp only).
+// nothing else. The builder links it beside longshot_vk.dll (builder/crates/build-compile link_forwarder); it is not
+// part of longshot_vk.dll (the plan takes gpu/vk's .cpp files only).
 //
 // The model looks up the module its caller returns to and refuses every call whose module path lacks "nvngx.dll" (NVIDIA's
 // own caller is the driver's _nvngx.dll). This file's name carries it. The renderer passes the model's entry point and its

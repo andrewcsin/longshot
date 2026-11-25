@@ -87,7 +87,8 @@ export default {
           "the Mods tab's body is the slot system/mods-tab fills");
         continue;
       }
-      assert.deepEqual(drawnKeys(game), wantKeys(tab.key), `the ${tab.key} tab's inputs and their order`);
+      const own = tab.key === "debug" ? ["@about"] : [];   // (the menu mod's own About page, the Debug tab's last line)
+      assert.deepEqual(drawnKeys(game), [...wantKeys(tab.key), ...own], `the ${tab.key} tab's inputs and their order`);
       assert.deepEqual(game.ui.findAll({ type: "Section" }).map((s: any) => s.props.title), wantSections(tab.key),
         `the ${tab.key} tab's sections`);
       for (const d of decls.filter((x) => x.page === tab.key && INPUT[x.kind])) {
@@ -188,6 +189,29 @@ export default {
     const choice = input(game, "page_of");
     assert.deepEqual(choice.props.options, ["3 sur 9", "Unknown text"], "a made text through its format; one no table has as it is");
     game.menu.setLang("en");
+  },
+
+  "About lists the credits, and a vendor's mark only while its upscaler is in use": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "debug", label: "Debug", opens: "" },
+      { page: "debug", kind: "toggle", key: "frame_pacing", label: "Frame pacing", opens: "" },
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "", lo: 0, hi: 8 },
+    ]);
+    game.menu.setRow("dlss", { value: 3, text: "AMD FSR 3.1" });
+    await game.frames(2);
+    game.ui.press(input(game, "@about"));
+    await game.frames(2);
+    assert.ok(game.ui.find({ type: "Section", title: "Credits" }), "the credits");
+    assert.ok(game.ui.find("QuickJS-ng: MIT. https://github.com/quickjs-ng/quickjs"), "a part with its licence");
+    assert.ok(game.ui.find(/^AMD FidelityFX Super Resolution/), "FSR's mark");
+    assert.ok(game.ui.findAll(/^NVIDIA DLSS\./).length === 0, "no other vendor's");
+    game.menu.setRow("dlss", { value: 6, text: "Off (no upscaling)" });
+    game.ui.press(input(game, "@back"));
+    await game.frames(2);
+    game.ui.press(input(game, "@about"));
+    await game.frames(2);
+    assert.ok(game.ui.findAll({ type: "Section", title: "Upscaler" }).length === 0, "no upscaler: no mark");
   },
 
   "a row with a question asks it first, and only a yes acts": async (game: Game, assert: Assert) => {

@@ -22,6 +22,7 @@ import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue,
   questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.js";
 import type { Asking, View } from "./view.js";
 import { tr } from "./tr.js";
+import { CREDITS, MARKS, vendorOf } from "./credits.js";
 
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
@@ -286,6 +287,32 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
   return <>{out}</>;
 }
 
+/** The About page's id, a page of the menu mod's own (the Debug tab's last line opens it). */
+const ABOUT = "@about";
+/** The renderer's Upscaler row: its text names the upscaler in use, whose vendor's mark the About page shows. */
+const UPSCALER_ROW = "dlss";
+
+/** About: the version is the banner's; the third-party parts Longshot ships, each with its licence, and the vendor's mark
+ *  of the upscaler in use (NVIDIA DLSS, AMD FSR, Intel XeSS), only while it is. */
+function AboutPage() {
+  const vendor = vendorOf(host.raw.rows([UPSCALER_ROW])[0]?.text ?? "");
+  return (
+    <>
+      {MARKS.filter((m) => m.vendor === vendor).map((m) => (
+        <Section key={m.vendor} title={tr("Upscaler")}>
+          <Text>{m.line}</Text>
+        </Section>
+      ))}
+      <Section title={tr("Credits")}>
+        <Text color="muted">{tr("Longshot is built with these, each under its own licence:")}</Text>
+        {CREDITS.map((c) => (
+          <Text key={c.folder}>{`${c.name}: ${c.licence}. ${c.url}`}</Text>
+        ))}
+      </Section>
+    </>
+  );
+}
+
 function Menu() {
   const [view, setView] = useState<View>(START);
   const [data, setData] = useState<Data>(EMPTY);
@@ -359,7 +386,7 @@ function Menu() {
             <Text>{`< ${p.label}`}</Text>
           </Button>
           <Section title={title}>
-            <PageRows data={data} page={p.id} ask={ask} open={open} />
+            {p.id === ABOUT ? <AboutPage /> : <PageRows data={data} page={p.id} ask={ask} open={open} />}
           </Section>
         </Column>
       </SettingsPage>
@@ -372,8 +399,17 @@ function Menu() {
       <Tabs selected={shown} onChange={(i) => setView({ tab: i, page: null, asking: null })}>
         {tabs.map((t, i) => (
           <Tab key={t.key} title={t.label}>
-            {i !== shown ? null : t.key === MODS_TAB ? <Slot name={MODS_SLOT} /> :
-              <PageRows data={data} page={t.key} ask={ask} open={open} />}
+            {i !== shown ? null : t.key === MODS_TAB ? <Slot name={MODS_SLOT} /> : (
+              <>
+                <PageRows data={data} page={t.key} ask={ask} open={open} />
+                {t.key === "debug" ? (
+                  <Button focusKey={ABOUT} help={tr("The third-party parts Longshot is built with, and their licences.")}
+                    onPress={() => open(ABOUT, tr("About"))}>
+                    <Text>{`${tr("About")} >`}</Text>
+                  </Button>
+                ) : null}
+              </>
+            )}
           </Tab>
         ))}
       </Tabs>

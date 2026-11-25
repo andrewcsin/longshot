@@ -393,10 +393,11 @@ core's site through its manifest's `sites`, and the shared game access stays in 
 | `camera.lens` | Field of view; the camera API | The core's engine callback there tells a mod's camera the angle and puts an override's in place (`api::services::camera`, over `oot::camera`), whether Field of view runs or not. Field of view's handler only hands its row down the chain |
 | `player.lifeHit`, `player.lifeWrite` | Damage taken; heart protection (the Cheats mod's Debug row, input movies, the test runs' switch) | The core's engine callbacks there are heart protection, which works whether Damage taken runs or not. Owned by Damage taken, they would make Cheats depend on it and heart protection go with it. `rules.lifeHit`, the mods' damage rules at the same instruction, is the core's too |
 
-A setting of a built-in Rust mod may say what an Insert menu row has that a mod's own setting has not, in a `"native"`
-object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which never changes; `"run"`: never kept),
-`legacyId` (its old option number, for input movies), `presetExempt`, `shownIf`, `defaultText` (a slider's default's
-own text) and `hints` (a line of help per choice); and it may be a `"button"`.
+A built-in mod's settings are any mod's ([settings](settings.md)): `store` (`"options"`: kept in `longshot_options.ini`
+under its id, which never changes; `"run"`: never kept), `place`, `presetExempt`, `shownIf`, `defaultText` and `hints`
+are fields every mod's setting may have, and a script mod's and a Rust mod's are read and kept by the same code. What a
+built-in mod's alone may have is a `"button"`, and, until input movies name settings by key, a `legacyId` (its old
+option number).
 
 **The registry.** `longshot-game`'s `build.rs` walks `game/mods/*/` and makes the registry of the native mods
 (`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.json` checked by the game's reader

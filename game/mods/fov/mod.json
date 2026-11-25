@@ -16,7 +16,7 @@
       "help": "How much of the world you see: 100% is the original view. Higher is wider, lower is closer. Changes apply at once during gameplay. Cutscenes keep their own view.",
       "min": 50, "max": 150, "step": 5, "default": 100, "unit": "%",
       "place": { "tab": "gameplay", "order": 310, "before": "bug_report" },
-      "native": { "store": "options", "legacyId": 51, "presetExempt": true, "defaultText": "100% (original)" }
+      "store": "options", "legacyId": 51, "presetExempt": true, "defaultText": "100% (original)"
     }
   ]
 }

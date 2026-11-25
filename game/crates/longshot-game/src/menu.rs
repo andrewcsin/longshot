@@ -383,9 +383,9 @@ mod tests {
     use api::settings::Section;
 
     /// Every system mod's row keeps the place it had on screen (the Game settings mod's table, gone now that each
-    /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A row of a
-    /// script system mod is its `mod.json`'s `legacySwitch` (none has one now: Discord's `discord_status` is a
-    /// `legacySwitch` with no row and no place, so it is not in the table).
+    /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A script system
+    /// mod's row is its `mod.json`'s setting with that `place` (Discord's `discord_status` is a `legacySwitch` with no
+    /// row and no place, so it is not in the table).
     #[test]
     fn every_system_mods_row_keeps_its_place() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -409,11 +409,17 @@ mod tests {
                 assert_eq!(id, owner, "{key}'s owner");
                 assert_eq!(d.section, want, "{key}'s place");
             } else {
+                // (a script system mod's row: its mod.json's setting with that place, read as the game reads it)
                 let name = owner.strip_prefix("system/").expect("a system mod");
                 let manifest = root.join("../../mods").join(name).join("mod.json");
-                let text = std::fs::read_to_string(&manifest).unwrap_or_else(|_| panic!("{key}: no mod declares it"));
-                let j: serde_json::Value = serde_json::from_str(&text).expect("mod.json");
-                assert_eq!(j["system"]["legacySwitch"].as_str(), Some(key), "{key}: no mod declares it");
+                let text = std::fs::read(&manifest).unwrap_or_else(|_| panic!("{key}: no mod declares it"));
+                let m = api::manifest::parse(&text, api::manifest::Reader::System).expect("its mod.json");
+                if let Some((_, s)) = m.setting(key) {
+                    assert_eq!(s.place.as_ref(), Some(&want), "{key}'s place");
+                } else {
+                    let j: serde_json::Value = serde_json::from_slice(&text).expect("mod.json");
+                    assert_eq!(j["system"]["legacySwitch"].as_str(), Some(key), "{key}: no mod declares it");
+                }
             }
             n += 1;
         }

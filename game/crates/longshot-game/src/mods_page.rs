@@ -1051,8 +1051,14 @@ mod tests {
             scope: SettingScope::Profile,
             restart: false,
             default: serde_json::Value::Null,
-            legacy_option: None,
+            store: api::settings::Store::Profile,
             place: None,
+            preset_exempt: false,
+            shown_if: None,
+            hints: Vec::new(),
+            default_text: None,
+            legacy_option: None,
+            legacy_id: None,
         }
     }
 

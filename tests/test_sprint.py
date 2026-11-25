@@ -248,7 +248,7 @@ class SprintTests(unittest.TestCase):
         manifest = json.loads((ROOT / "game" / "mods" / "sprint-walk" / "mod.json").read_text(encoding="utf-8"))
         sprint_row = next(s for s in manifest["settings"] if s["id"] == "sprint")
         self.assertEqual((sprint_row["type"], sprint_row.get("default")), ("toggle", False), "Sprint is not off by default")
-        self.assertEqual(sprint_row["native"]["legacyId"], 97)
+        self.assertEqual(sprint_row["legacyId"], 97)
         names = test_bound_keys.block(hid, "static const char *const bind_names[HOS_KEY_N]")
         menu_names = test_bound_keys.block(menu, "const char* const bind_names[HOS_KEY_N]")
         self.assertEqual(re.findall(r'"(\w+)"', names), re.findall(r'"(\w+)"', menu_names),

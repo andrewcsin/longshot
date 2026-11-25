@@ -1,13 +1,19 @@
 //! The settings service (`longshot/settings`, spec 11.5): every mod's declared settings, their values, and
-//! `settings.changed`; the game's own settings (native system mods' [`SettingDecl`]s) and the menu's rows of them.
+//! `settings.changed`; and the menu's rows of them. A native mod's settings are declared at its registration
+//! ([`Settings::declare_native`]), a script mod's at its start ([`Settings::attach`]) from the same `mod.json` fields:
+//! a setting is kept and shown the same whichever kind of mod declares it.
 //!
-//! Where a value is kept:
+//! Where a value is kept (its [`Store`]):
 //!
-//! - a script mod's setting, and a native one with a mod scope ([`Store::Global`], [`Store::Profile`],
-//!   [`Store::Save`]): in the mod's settings store beside its data ([`Storage::setting_get`]), each in its scope's
-//!   file, so it persists across restarts and the launcher reads it with the game closed;
-//! - a native setting with [`Store::Options`]: in `longshot_options.ini` under its key ([`OptionsFile`]), so a
-//!   player's file reads as before.
+//! - with a scope ([`Store::Global`], [`Store::Profile`], [`Store::Save`]): in the mod's settings store beside its data
+//!   ([`Storage::setting_get`]), each in its scope's file, so it persists across restarts and the launcher reads it
+//!   with the game closed;
+//! - with `"store": "options"` ([`Store::Options`]): in `longshot_options.ini` under its key ([`OptionsFile`]), so a
+//!   player's file reads as before; a key one mod holds no other may take, nor a mod not Longshot's a key of the
+//!   renderer's own ([`Settings::refused`]);
+//! - with `"store": "run"` ([`Store::Run`]): in memory for the run alone.
+//!
+//! A setting with a `"place"` is a row of the menu ([`Settings::publish_menu`]), a native mod's every setting.
 //!
 //! A value read back is checked against its setting again: one that is not one of its values any more reads as the
 //! default. Three places change a value: the mod (`settings.set`, main thread), the player in the Mods tab or the
@@ -21,6 +27,7 @@
 //!
 //! Site handlers on game threads read a setting through a [`Published`] value the service stores on each change.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use game_sites::MainThread;
 use serde_json::Value as J;
 
-use super::decl::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use super::decl::{self, Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use super::options::OptionsFile;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
@@ -80,8 +87,7 @@ fn sound_volume() -> SettingSpec {
         scope: SettingScope::Global,
         restart: false,
         default: J::from(100),
-        legacy_option: None,
-        place: None,
+        ..host_row()
     }
 }
 
@@ -96,8 +102,7 @@ fn debug_key() -> SettingSpec {
         scope: SettingScope::Global,
         restart: false,
         default: setting::keybind(None, None),
-        legacy_option: None,
-        place: None,
+        ..host_row()
     }
 }
 
@@ -110,8 +115,28 @@ fn hud_layout() -> SettingSpec {
         scope: SettingScope::Global,
         restart: false,
         default: J::String("{}".into()),
-        legacy_option: None,
+        ..host_row()
+    }
+}
+
+/// A row of the host's own: kept in the mod's global store, on its page alone.
+fn host_row() -> SettingSpec {
+    SettingSpec {
+        id: String::new(),
+        label: String::new(),
+        help: None,
+        kind: SettingType::Toggle,
+        scope: SettingScope::Global,
+        restart: false,
+        default: J::Null,
+        store: Store::Global,
         place: None,
+        preset_exempt: false,
+        shown_if: None,
+        hints: Vec::new(),
+        default_text: None,
+        legacy_option: None,
+        legacy_id: None,
     }
 }
 
@@ -155,19 +180,27 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         Store::Profile => SettingScope::Profile,
         Store::Save => SettingScope::Save,
     };
-    let mut s = SettingSpec {
+    let hints = match &d.kind {
+        SettingKind::Choice { hints, .. } => hints.iter().map(|h| (*h).to_owned()).collect(),
+        _ => Vec::new(),
+    };
+    SettingSpec {
         id: d.key.to_string(),
         label: d.label.to_string(),
         help: (!d.help.is_empty()).then(|| d.help.to_string()),
         kind,
         scope,
         restart: d.restart,
-        default: J::Null,
+        default: to_json(&d.default),
+        store: d.store,
+        place: (d.section.tab != "mods").then(|| d.section.clone()),
+        preset_exempt: d.preset_exempt,
+        shown_if: d.shown_if.as_ref().map(ToString::to_string),
+        hints,
+        default_text: d.format.default_text.as_ref().map(ToString::to_string),
         legacy_option: None,
-        place: None,
-    };
-    s.default = to_json(&d.default);
-    s
+        legacy_id: d.legacy_id,
+    }
 }
 
 /// A setting's value as JSON.
@@ -425,10 +458,13 @@ impl Kept {
     }
 }
 
+/// A mod's declared settings, as the menu's rows and the menu's edits reach them.
 struct Native {
     decls: Vec<SettingDecl>,
     specs: Vec<SettingSpec>,
     ver: Version,
+    /// A script mod's (declared at its start, gone at its stop; told by `settings.changed`), else a native mod's.
+    script: bool,
 }
 
 /// A system mod's setting set by a switch this run (the build's table's `settingSwitches`): (mod, setting) to its
@@ -457,8 +493,8 @@ pub struct Settings {
     menu_dirty: bool,
     /// The values of the settings kept for the run alone ([`Store::Run`]), by mod and key.
     run: BTreeMap<(String, String), J>,
-    /// A native choice row's hints as its mod set them now, in place of its declaration's, by mod and key.
-    hints_now: BTreeMap<(String, String), &'static [&'static str]>,
+    /// A choice row's hints as its mod set them now, in place of its declaration's, by mod and key.
+    hints_now: BTreeMap<(String, String), Cow<'static, [&'static str]>>,
 }
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
@@ -498,8 +534,41 @@ impl Settings {
     /// A native mod's settings declared (at its registration): their rows join the menu's.
     pub fn declare_native(&mut self, id: &str, ver: Version, decls: &[SettingDecl]) {
         let specs = decls.iter().map(spec_of).collect();
-        self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver });
+        self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver, script: false });
         self.menu_dirty = true;
+    }
+
+    /// Why a mod may not start with its settings, `None` when it may: a key of the options file (`"store":
+    /// "options"`) that another mod's setting holds, or, for a mod not Longshot's own (`system`), one of the
+    /// renderer's own rows' keys.
+    #[must_use]
+    pub fn refused(&self, id: &str, m: &ModManifest, system: bool) -> Option<String> {
+        let lines: Vec<&str> = m.settings.iter().filter(|s| s.store == Store::Options).map(|s| s.id.as_str()).collect();
+        if lines.is_empty() {
+            return None;
+        }
+        for (other, n) in self.native.iter().filter(|(o, _)| o.as_str() != id) {
+            if let Some(d) = n.decls.iter().find(|d| d.store == Store::Options && lines.contains(&d.key.as_ref())) {
+                return Some(format!(
+                    "its setting {} is kept in the options file under a key {other}'s setting holds",
+                    d.key
+                ));
+            }
+        }
+        if !system {
+            // (the renderer's own rows, not the mods' rows it shows)
+            let (_, decls) = host_sys::renderer_settings::list();
+            if let Some(d) = decls
+                .iter()
+                .find(|d| !d.has(host_sys::renderer_settings::flag::GAME) && lines.contains(&d.key.as_str()))
+            {
+                return Some(format!(
+                    "its setting {} is kept in the options file under a key of Longshot's own",
+                    d.key
+                ));
+            }
+        }
+        None
     }
 
     fn queue(&mut self, id: &str, key: &str, by: Source) {
@@ -602,10 +671,27 @@ impl Settings {
 
     // ---- script mods ----
 
-    /// A mod that starts with declared settings (or the host's rows): their store opened.
+    /// A mod that starts with declared settings (or the host's rows): their store opened, and a script mod's settings
+    /// declared, for the menu's rows (those with a `"place"`), its edits and the other mods' `shownIf`. A native mod's
+    /// were declared at its registration.
     pub fn attach(&mut self, main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest) {
         if !m.settings.is_empty() || m.asks("audio") || m.asks("ui.settings") {
             storage.settings_attach(main, id, m.version);
+        }
+        if !m.settings.is_empty() && self.native.get(id).is_none_or(|n| n.script) {
+            let decls = m.settings.iter().map(decl::decl_of).collect();
+            let n = Native { decls, specs: m.settings.clone(), ver: m.version, script: true };
+            self.native.insert(id.to_owned(), n);
+            self.menu_dirty = true;
+        }
+    }
+
+    /// A script mod that stopped: its settings are no rows of the menu any more (their values stay where they are kept).
+    pub fn detach(&mut self, id: &str) {
+        if self.native.get(id).is_some_and(|n| n.script) {
+            self.native.remove(id);
+            self.hints_now.retain(|(m, _), _| m != id);
+            self.menu_dirty = true;
         }
     }
 
@@ -650,7 +736,7 @@ impl Settings {
     /// module runs before the game; a setting of scope `save` reads its default there, no save being loaded).
     pub fn value(&self, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> ApiResult<String> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
-        Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::Mod)))
+        Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::of(s.store))))
     }
 
     /// `settings.set`: a declared setting changed by the mod (`null`: its default); `settings.changed` at the next
@@ -666,8 +752,13 @@ impl Settings {
     ) -> ApiResult<()> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
         let s = s.clone();
-        if self.put(storage, id, m.version, &s, Kept::Mod, Some(value), false)? {
+        let kept = Kept::of(s.store);
+        if self.put(storage, id, m.version, &s, kept, Some(value), false)? {
+            if kept == Kept::Options {
+                host_sys::options::changed();
+            }
             self.queue(id, key, Source::Mod);
+            self.menu_dirty |= s.place.is_some();
         }
         Ok(())
     }
@@ -692,7 +783,7 @@ impl Settings {
             Some(Ok(v)) => Some(v),
             Some(Err(_)) => return false,
         };
-        match self.put(storage, id, m.version, &s, Kept::Mod, v.as_ref(), true) {
+        match self.put(storage, id, m.version, &s, Kept::of(s.store), v.as_ref(), true) {
             Err(e) => {
                 host_sys::log::warn(&format!("mods: {id}: the setting {key} was not changed: {}", e.message));
                 false
@@ -718,6 +809,7 @@ impl Settings {
                         ));
                     }
                     self.queue(id, key, Source::Player);
+                    self.menu_dirty |= s.place.is_some();
                 }
                 true
             }
@@ -756,7 +848,7 @@ impl Settings {
         running: bool,
         save_open: bool,
     ) -> SettingRow {
-        let (v, stored) = self.value_of(storage, id, ver, &s, Kept::Mod);
+        let (v, stored) = self.value_of(storage, id, ver, &s, Kept::of(s.store));
         SettingRow {
             value: setting::json_of(&s, &v),
             is_default: !stored,
@@ -804,7 +896,7 @@ impl Settings {
         if s.kind != SettingType::Keybind {
             return Err(NotKeybind);
         }
-        let v = self.value_of(storage, id, m.version, &s, Kept::Mod).0;
+        let v = self.value_of(storage, id, m.version, &s, Kept::of(s.store)).0;
         let part = |k: &str| v.get(k).and_then(J::as_str).map(str::to_owned);
         Ok(Some((part("key"), part("pad"))))
     }
@@ -815,7 +907,7 @@ impl Settings {
     /// Keybinds page's; none for a mod that is not native or has none).
     #[must_use]
     pub fn native_keybinds(&self, storage: &Storage, id: &str) -> Vec<(String, String, Keybind)> {
-        let Some(n) = self.native.get(id) else { return Vec::new() };
+        let Some(n) = self.native.get(id).filter(|n| !n.script) else { return Vec::new() };
         n.decls
             .iter()
             .zip(&n.specs)
@@ -865,6 +957,25 @@ impl Settings {
     /// declaration's until set again; `None` puts the declaration's back. A row that is not a choice, or a list not
     /// one a choice, is an ArgumentError.
     pub fn native_set_hints(&mut self, id: &str, key: &str, hints: Option<&'static [&'static str]>) -> ApiResult<()> {
+        self.set_hints(id, key, hints.map(Cow::Borrowed))
+    }
+
+    /// `settings.setHints`: a choice's hints (a line an option, shown under its row in the menu) in place of its
+    /// declaration's until set again; `None` puts the declaration's back. As [`Self::native_set_hints`].
+    pub fn script_set_hints(
+        &mut self,
+        id: &str,
+        m: &ModManifest,
+        key: &str,
+        hints: Option<&[String]>,
+    ) -> ApiResult<()> {
+        if m.setting(key).is_none() {
+            return Err(unknown(key));
+        }
+        self.set_hints(id, key, hints.map(|h| Cow::Owned(h.iter().map(|t| decl::interned(t)).collect())))
+    }
+
+    fn set_hints(&mut self, id: &str, key: &str, hints: Option<Cow<'static, [&'static str]>>) -> ApiResult<()> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let SettingKind::Choice { choices, .. } = &n.decls[i].kind else {
             return Err(ApiError::argument(format!("{key}: not a choice, which alone has a hint a choice")));
@@ -875,7 +986,8 @@ impl Settings {
                 return Err(ApiError::argument(format!("{key}: {} hints for {} choices", h.len(), choices.len())));
             }
             Some(h) => {
-                if self.hints_now.insert(k, h) != Some(h) {
+                if self.hints_now.get(&k) != Some(&h) {
+                    self.hints_now.insert(k, h);
                     self.menu_dirty = true;
                 }
             }
@@ -963,6 +1075,7 @@ impl Settings {
             let natives: Vec<(String, String)> = self
                 .native
                 .iter()
+                .filter(|(_, n)| !n.script)
                 .flat_map(|(id, n)| {
                     n.decls.iter().filter(|d| d.store == Store::Save).map(move |d| (id.clone(), d.key.to_string()))
                 })
@@ -980,7 +1093,10 @@ impl Settings {
         }
         let mut out = Vec::new();
         for (id, key, by) in std::mem::take(&mut self.changes) {
-            if let Ok(v) = self.native_get_any(storage, &id, &key) {
+            if self.native.get(&id).is_some_and(|n| n.script) {
+                // (a script mod's row: the menu shows its new value; the mod hears it by settings.changed, below)
+                self.menu_dirty = true;
+            } else if let Ok(v) = self.native_get_any(storage, &id, &key) {
                 if let Some(ps) = self.published.get(&(id.clone(), key.clone())) {
                     for p in ps {
                         p(&v);
@@ -1010,7 +1126,8 @@ impl Settings {
     pub fn publish_menu(&self, storage: &Storage) {
         let mut rows = Vec::new();
         for (id, n) in &self.native {
-            for (d, s) in n.decls.iter().zip(&n.specs) {
+            // (a script mod's settings with a place: a native mod's every one)
+            for (d, s) in n.decls.iter().zip(&n.specs).filter(|(_, s)| !n.script || s.place.is_some()) {
                 let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
                 // (`key`: the mod's own setting; `system/<mod>:key`: another system mod's)
                 let shown = d.shown_if.as_deref().is_none_or(|other| {
@@ -1020,7 +1137,7 @@ impl Settings {
                 // (hints its mod set now, in place of the declaration's)
                 let kind = match (&d.kind, self.hints_now.get(&(id.clone(), d.key.to_string()))) {
                     (SettingKind::Choice { choices, .. }, Some(h)) => {
-                        SettingKind::Choice { choices: choices.clone(), hints: std::borrow::Cow::Borrowed(*h) }
+                        SettingKind::Choice { choices: choices.clone(), hints: h.clone() }
                     }
                     (k, _) => k.clone(),
                 };
@@ -1132,6 +1249,64 @@ mod tests {
         assert!(s.player_set(&mut st, "system/x", &m, SOUND_VOLUME, Some("50"), true));
         assert!((s.sound_volume(&st, "system/x", m.version) - 0.25).abs() < 1e-9);
         assert!(s.fire(&main, &mut st, &[("system/x".into(), m)]).is_empty(), "the host's rows tell nothing");
+    }
+
+    #[test]
+    fn a_script_mods_setting_kept_in_the_options_file_is_a_row_of_the_menu() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::with(&[("hearts_on", "1")]));
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let m = Arc::new(
+            parse(
+                br#"{"id":"mooki/hearts","name":"H","version":"1.0.0","settings":[
+                  {"id":"hearts_on","type":"toggle","label":"Hearts","store":"options","presetExempt":true,
+                   "place":{"tab":"gameplay","order":5}},
+                  {"id":"hearts-style","type":"choice","label":"Style","options":["A","B"],"store":"options",
+                   "hints":["a","b"],"shownIf":"hearts_on","place":{"tab":"gameplay","order":6}},
+                  {"id":"note","type":"text","label":"Note"}]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        assert_eq!(s.refused("mooki/hearts", &m, false), None);
+        s.attach(&main, &mut st, "mooki/hearts", &m);
+        assert_eq!(s.get(&main, &st, "mooki/hearts", &m, "hearts_on").unwrap(), "true", "the file's line is its value");
+        s.set(&main, &mut st, "mooki/hearts", &m, "hearts-style", &J::from(1)).unwrap();
+        assert_eq!(opts.line("hearts-style").as_deref(), Some("1"), "kept in the file under its id");
+        let running = [("mooki/hearts".to_owned(), Arc::clone(&m))];
+        assert_eq!(s.fire(&main, &mut st, &running).len(), 1, "settings.changed, by the mod");
+        let rows = s.menu().rows();
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["hearts_on", "hearts-style"], "the rows with a place alone");
+        assert!(rows[0].preset_exempt && rows[1].shown);
+        s.script_set_hints("mooki/hearts", &m, "hearts-style", Some(&["x".to_owned(), "y".to_owned()])).unwrap();
+        assert!(s.script_set_hints("mooki/hearts", &m, "hearts-style", Some(&["x".to_owned()])).is_err());
+        assert!(s.script_set_hints("mooki/hearts", &m, "hearts_on", None).is_err(), "not a choice");
+        // (the player's change in the menu: kept in the file, told to the mod by "player", the row's new value shown)
+        s.menu().set("mooki/hearts", "hearts_on", SettingValue::Bool(false));
+        let told = s.fire(&main, &mut st, &running);
+        assert_eq!(opts.line("hearts_on").as_deref(), Some("0"));
+        assert_eq!(told.len(), 1);
+        let rows = s.menu().rows();
+        assert!(!rows[1].shown, "shown only while hearts_on is on");
+        assert!(matches!(&rows[1].kind, SettingKind::Choice { hints, .. } if hints.as_ref() == ["x", "y"]));
+        // (another mod may not take its lines; its own start again may)
+        let other = Arc::new(
+            parse(
+                br#"{"id":"other/x","name":"X","version":"1.0.0","settings":[
+                  {"id":"hearts_on","type":"toggle","label":"Mine","store":"options"}]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        assert!(s.refused("other/x", &other, false).is_some_and(|w| w.contains("mooki/hearts")));
+        assert_eq!(s.refused("mooki/hearts", &m, false), None);
+        s.detach("mooki/hearts");
+        s.fire(&main, &mut st, &[]);
+        assert!(s.menu().rows().is_empty(), "its rows go with it");
+        assert_eq!(s.refused("other/x", &other, false), None);
     }
 
     fn decls() -> Vec<SettingDecl> {

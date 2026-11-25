@@ -15,7 +15,7 @@
       "help": "Shows the name of the place at the top of the screen for a few seconds when you enter a new area.",
       "default": false,
       "place": { "tab": "gameplay", "order": 510, "before": "bug_report" },
-      "native": { "store": "options", "presetExempt": true }
+      "store": "options", "presetExempt": true
     }
   ]
 }

@@ -65,7 +65,7 @@ class FieldOfViewTests(unittest.TestCase):
         (row,) = json.loads(read("game/mods/fov/mod.json"))["settings"]
         self.assertEqual((row["id"], row["type"], row["min"], row["max"], row["step"], row["default"]),
                          ("field_of_view", "slider", 50, 150, 5, 100))
-        self.assertEqual((row["native"]["store"], row["native"]["legacyId"]), ("options", 51))
+        self.assertEqual((row["store"], row["legacyId"]), ("options", 51))
         frozen = read("tests/test_menu_ini_keys.py")
         self.assertTrue(re.search(r'"field_of_view"', frozen), "field_of_view is not in test_menu_ini_keys.py's FROZEN")
 

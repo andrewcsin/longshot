@@ -883,6 +883,16 @@
       setting(id) {
         return call("setting", id);
       },
+      menuRow(id) {
+        return call("menuRow", id);
+      },
+      optionsLine(key) {
+        return call("optionsLine", key);
+      },
+      setOptionsLine(key, text) {
+        call("setOptionsLine", { key, text });
+        return self();
+      },
       set devMode(on) { call("dev", !!on); },
       storedData(scope, slot) {
         return call("storedData", { scope, slot: slot ?? null });

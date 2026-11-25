@@ -353,6 +353,7 @@ impl Services {
         self.journal.get_mut().undo(id);
         self.claims.get_mut().gone(id.as_str());
         self.perms.get_mut().gone(id.as_str());
+        self.settings.get_mut().detach(id.as_str());
         self.running.get_mut().remove(id);
         self.load_order.get_mut().retain(|o| o != id);
         self.log.get_mut().gone(id);

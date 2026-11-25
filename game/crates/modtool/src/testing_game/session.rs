@@ -210,17 +210,20 @@ impl Session {
         game_sites::modsite::fake_reset();
         let disk = Arc::new(TestDisk::new());
         let main = MainThread::for_tests();
-        let config = |disk: &Arc<TestDisk>| ServicesConfig {
+        // (longshot_options.ini, as a test sets and reads its lines: game.setOptionsLine, game.optionsLine)
+        let options = Arc::new(api::settings::options::MemOptions::default());
+        super::hooks::OPTIONS.with(|o| *o.borrow_mut() = Arc::clone(&options));
+        let config = |disk: &Arc<TestDisk>, options: Arc<dyn api::settings::OptionsFile>| ServicesConfig {
             disk: Arc::clone(disk) as Arc<dyn api::disk::Disk>,
             storage_root: TestDisk::user().join("modstore"),
             save_storage_root: None,
             save_profile: None,
             mods_list: None,
             save_user: Box::new(|| None),
-            options: Arc::new(api::settings::options::MemOptions::default()),
+            options,
             setting_switch: Box::new(|_, _| None),
         };
-        let mut services = Services::new(config(&disk));
+        let mut services = Services::new(config(&disk, Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>));
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
         let renderer = Arc::new(FakeRenderer::default());
@@ -249,7 +252,7 @@ impl Session {
         let made = Arc::clone(&worker_rings);
         let beside = rings.clone();
         let workers: script::worker::WorkerServices = Arc::new(move || {
-            let mut s = Services::new(config(&worker_disk));
+            let mut s = Services::new(config(&worker_disk, Arc::new(api::settings::options::MemOptions::default())));
             let r = beside.beside();
             made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(r.clone());
             s.set_log_rings(r);

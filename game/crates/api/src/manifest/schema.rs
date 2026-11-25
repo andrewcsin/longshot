@@ -4,8 +4,7 @@
 //! at [`URL`]. Its descriptions are `docs/modding/manifest.md`'s and `settings.md`'s wording.
 //!
 //! The schema takes every manifest [`super::parse`] takes, for every reader: Longshot's own built-in mods' fields
-//! (a setting's `native` and `place`, `legacyOption`, `ipc`, `system`) are in it, each said to be built-in
-//! only. What a schema cannot say is left to the reader, and `mod check` says it: a value twice across two lists (a
+//! (a setting's `legacyOption`, `legacyId` and `button`, `ipc`, `system`) are in it, each said to be built-in only. What a schema cannot say is left to the reader, and `mod check` says it: a value twice across two lists (a
 //! permission in both lists, a setting's id, a dependency), a mod naming itself, a default against its own bounds, the
 //! reserved owners `longshot/` and `system/`, and the strict JSON rules (no key twice). The tests hold it to the
 //! shared vectors: every manifest they take passes it, and every one they refuse fails it, but for those.
@@ -112,8 +111,10 @@ fn setting() -> J {
                      "description": "A controller button, or a chord joined with +, such as \"ZR\" or \"L+R\""});
     let types = ["toggle", "choice", "slider", "number", "text", "keybind", "color", "button"];
     // (a field of another type's is refused)
-    let own: [(&str, &[&str]); 7] = [
+    let own: [(&str, &[&str]); 9] = [
         ("options", &["choice"]),
+        ("hints", &["choice"]),
+        ("defaultText", &["slider", "number"]),
         ("min", &["slider", "number"]),
         ("max", &["slider", "number"]),
         ("step", &["slider", "number"]),
@@ -150,12 +151,13 @@ fn setting() -> J {
         ),
         of("color", json!({"properties": {"default": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}}})),
         of("button", json!({"properties": {"default": false}})),
-        // (a built-in mod's row kept in the options file may have a `-` in its id, its options line's key)
-        json!({"if": {"required": ["native"]},
-               "then": {"properties": {"id": {"pattern": format!("^[a-z][a-z0-9_-]{{0,{}}}$", ID_MAX - 1)}}},
+        // (a setting kept in the options file or for the run may have a `-` in its id, its options line's key)
+        json!({"if": {"required": ["store"]},
+               "then": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_-]{{0,{}}}$", ID_MAX - 1)}}},
                "else": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_]{{0,{}}}$", ID_MAX - 1)}}}}),
         json!({"if": {"required": ["legacyOption"]},
                "then": {"properties": {"type": {"enum": ["toggle", "text", "number"]}}}}),
+        json!({"if": {"required": ["store"]}, "then": {"not": {"required": ["scope"]}}}),
     ]);
     let number = |d: &str| json!({"type": "number", "description": d});
     let place = json!({
@@ -163,10 +165,10 @@ fn setting() -> J {
         "additionalProperties": false,
         "required": ["tab"],
         "not": {"required": ["after", "before"]},
-        "description": "(Longshot's own system mods only) where its row goes in the Insert menu: tab required; section \
-                        a heading's id, the tab's top when not given; one of after and before, a row's key; order a \
-                        whole number, lower first among the rows at the same anchor, 0 when not given. A player's mod \
-                        naming it is refused",
+        "description": "Its row in the Insert menu, beside the game's own (else it is on the mod's page alone): tab \
+                        required; section a heading's id, the tab's top when not given; one of after and before, a \
+                        row's key; order a whole number, lower first among the rows at the same anchor, 0 when not \
+                        given",
         "properties": {
             "tab": bounded(64, "The Insert menu's tab"),
             "section": bounded(64, "A heading's id, the tab's top when not given"),
@@ -176,34 +178,17 @@ fn setting() -> J {
                       "description": "Lower first among the rows at the same anchor, 0 when not given"}
         }
     });
-    let native = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "(Longshot's own built-in Rust mods only) what an Insert-menu row has that a mod's own setting \
-                        has not",
-        "properties": {
-            "store": {"enum": ["options", "run"], "description":
-                "options: kept in longshot_options.ini under its id; run: never kept (else its scope's storage)"},
-            "legacyId": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Its old HOS_OPT_* number"},
-            "presetExempt": {"type": "boolean", "description": "Quality presets leave it alone"},
-            "shownIf": {"type": "string", "description":
-                "The row shown only while this setting is on (another mod's as <id>:<setting>)"},
-            "defaultText": {"type": "string", "description": "A slider's default's own text"},
-            "hints": {"type": "array", "items": {"type": "string"}, "description": "(choice) a line of help per option"}
-        }
-    });
     let properties = fields(vec![
         (
             "id",
             json!({"type": "string", "minLength": 1, "maxLength": ID_MAX, "description":
-                "A lower-case letter, then letters, digits and _, at most 64; unique in the mod. What get and set \
-                 take"}),
+                "A lower-case letter, then letters, digits and _ (and - with a store), at most 64; unique in the mod. \
+                 What get and set take, and with store options its line's key in longshot_options.ini"}),
         ),
         (
             "type",
             json!({"enum": types, "description":
-                "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in Rust mods \
-                 only)"}),
+                "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in mods only)"}),
         ),
         ("label", bounded(LABEL_MAX, "Its row's name, 1 to 128 bytes, no control character")),
         ("help", bounded(HELP_MAX, "What the help box says when its row is selected, up to 1024 bytes")),
@@ -253,8 +238,38 @@ fn setting() -> J {
                  was the mod's: taken once as its first value. A toggle, a text or a number; a player's mod naming it \
                  is refused"}),
         ),
+        (
+            "store",
+            json!({"enum": ["options", "run"], "description":
+                "In place of scope: options, kept in longshot_options.ini under its id (a key no other mod's setting \
+                 holds, and none of Longshot's own); run, kept for the run alone"}),
+        ),
         ("place", place),
-        ("native", native),
+        ("presetExempt", json!({"type": "boolean", "description": "Quality presets leave its row alone"})),
+        (
+            "shownIf",
+            json!({"type": "string", "minLength": 1, "maxLength": 160, "description":
+                "Its row shown only while this setting is on (not 0): one of the mod's own by its id, or another mod's \
+                 as <mod id>:<setting id>"}),
+        ),
+        (
+            "hints",
+            json!({"type": "array", "maxItems": OPTIONS_MAX,
+                   "items": {"type": "string", "maxLength": HELP_MAX, "pattern": NO_CONTROL},
+                   "description": "(choice) a line of help an option, shown under its row; settings.setHints changes \
+                                   them"}),
+        ),
+        (
+            "native",
+            json!({"not": {}, "description": "Gone: its fields (store, presetExempt, shownIf, hints, \
+                                                      defaultText) are the setting's own"}),
+        ),
+        ("defaultText", bounded(LABEL_MAX, "(slider, number) its row's text at its default (\"100% (original)\")")),
+        (
+            "legacyId",
+            json!({"type": "integer", "minimum": 0, "maximum": 65535, "description":
+                "(Longshot's own system mods only, until input movies name settings by key) its old HOS_OPT_* number"}),
+        ),
     ]);
     json!({"type": "object", "required": ["id", "type", "label"], "properties": properties, "allOf": all})
 }

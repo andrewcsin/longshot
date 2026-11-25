@@ -48,6 +48,24 @@ params = [
 throws = ["UnknownNameError", "NewerDataError", "QuotaError"]
 unknown_name = { list = "settings", param = "id" }
 
+[[function]]
+name = "setHints"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """A choice's hints, the line of help under its row in the Insert menu for each option (its `hints` in mod.json), \
+set in place of its declaration's until set again; null puts the declaration's back (and a stop of the mod does). \
+For a row whose meaning changes with what the game does: a filter the renderer bypasses now. Not kept: the next \
+start shows the declaration's. A setting that is not a choice, or a list that is not a text an option, is \
+ArgumentError."""
+ts = "setHints<K extends SettingId>(id: K, hints: readonly string[] | null): void"
+params = [
+  { name = "id", type = "string", doc = "The choice's id, as mod.json declares it." },
+  { name = "hints", type = "value", doc = "A text an option (empty for none), or null for the declaration's." },
+]
+throws = ["UnknownNameError"]
+unknown_name = { list = "settings", param = "id" }
+
 [[event]]
 name = "changed"
 since = "0.1"

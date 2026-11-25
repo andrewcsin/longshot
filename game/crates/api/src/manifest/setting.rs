@@ -8,6 +8,7 @@
 use serde_json::Value as J;
 
 use crate::json;
+use crate::settings::{Section, Store};
 
 /// Settings one mod declares, at most.
 pub const SETTINGS_MAX: usize = 64;
@@ -126,8 +127,8 @@ impl SettingType {
 /// One declared setting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingSpec {
-    /// Its id: a lower-case letter, then letters, digits and `_` (a property name in every language the API has); for a
-    /// native mod's, its key in the options file.
+    /// Its id: a lower-case letter, then letters, digits and `_` (a property name in every language the API has); one
+    /// kept in the options file or for the run (`"store"`) may hold a `-` too, as an options line's key may.
     pub id: String,
     /// Its row's label.
     pub label: String,
@@ -141,12 +142,27 @@ pub struct SettingSpec {
     pub restart: bool,
     /// Its default, in its canonical JSON form ([`json_of`] of it).
     pub default: J,
-    /// (system mods only) the `longshot_options.ini` key whose line was this setting before it was a mod's, taken once
-    /// as its first value.
+    /// Where its value is kept: `"store"` (`"options"`: `longshot_options.ini` under its id; `"run"`: for the run
+    /// alone), else its scope's storage ([`Store::Global`], [`Store::Profile`], [`Store::Save`]).
+    pub store: Store,
+    /// Its row's place in the Insert menu (`"place"`: tab, section, after or before a key, order); `None` for the mod's
+    /// own page in the Mods tab alone.
+    pub place: Option<Section>,
+    /// Quality presets leave it alone (`"presetExempt"`).
+    pub preset_exempt: bool,
+    /// Its row is shown only while this setting is not 0 or off (`"shownIf"`): one of the mod's own by its id, or
+    /// another mod's as `<mod id>:<id>`.
+    pub shown_if: Option<String>,
+    /// A choice's line of help per option, shown under its row (`"hints"`; empty for none).
+    pub hints: Vec<String>,
+    /// A slider's or a number's own text at its default (`"defaultText"`: `"100% (original)"`).
+    pub default_text: Option<String>,
+    /// (system mods only, until input movies name settings by key: the clean break takes it away) the
+    /// `longshot_options.ini` key whose line was this setting before it was a mod's, taken once as its first value.
     pub legacy_option: Option<String>,
-    /// (system mods only) its row's place in the Insert menu (`"place"`: tab, section, after or before a key, order), as
-    /// a native system mod's declaration gives it; `None` for the mod's own page.
-    pub place: Option<crate::settings::Section>,
+    /// (system mods only, until input movies name settings by key: the clean break takes it away) its old `HOS_OPT_*`
+    /// number, which an input movie recorded before holds.
+    pub legacy_id: Option<u16>,
 }
 
 impl SettingSpec {
@@ -407,13 +423,22 @@ pub fn json_of(s: &SettingSpec, v: &J) -> String {
     }
 }
 
-/// A setting's id as `mod.json` may give it.
-fn id_ok(s: &str) -> bool {
+/// A setting's id as `mod.json` may give it: `line`, one kept in the options file or for the run, may hold a `-` (an
+/// options line's key: `no-clip_flight`).
+fn id_ok(s: &str, line: bool) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= ID_MAX
         && b[0].is_ascii_lowercase()
-        && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+        && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || (line && c == b'-'))
+}
+
+/// A `"shownIf"`: a setting's id, or a mod's id and a setting's (`system/crt:crt_filter`).
+fn shown_if_ok(s: &str) -> bool {
+    match s.split_once(':') {
+        Some((m, k)) => super::id_valid(m) && id_ok(k, true),
+        None => id_ok(s, true),
+    }
 }
 
 /// A setting's `"place"`: `{"tab": .., "section"?: .., "after"? | "before"?: <key>, "order"?: <integer>}`, each name 1
@@ -456,12 +481,22 @@ pub(crate) fn place_of(p: &J) -> Result<crate::settings::Section, String> {
 }
 
 /// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
-/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption` or a `place`.
+/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption` or a `legacyId` (until input
+/// movies name settings by key: the clean break) and have a `"button"`.
 pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     let Some(obj) = x.as_object() else { return Err("an entry that is not an object".into()) };
+    let store = match obj.get("store") {
+        None => None,
+        Some(J::String(s)) if s == "options" => Some(Store::Options),
+        Some(J::String(s)) if s == "run" => Some(Store::Run),
+        Some(_) => {
+            let id: String = obj.get("id").and_then(J::as_str).unwrap_or("").chars().take(80).collect();
+            return Err(format!("\"{id}\": \"store\" is \"options\" or \"run\""));
+        }
+    };
     let id = match obj.get("id").and_then(J::as_str) {
         None => return Err("a setting without an \"id\" (a string)".into()),
-        Some(id) if !id_ok(id) => {
+        Some(id) if !id_ok(id, store.is_some()) => {
             let id: String = id.chars().take(80).collect();
             return Err(format!(
                 "\"{id}\" is not a setting's id (a lower-case letter, then letters, digits and _, at most {ID_MAX})"
@@ -471,8 +506,14 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     };
     let what = format!("\"{id}\"");
     let bad = |m: String| Err(format!("{what}: {m}"));
+    if obj.contains_key("native") {
+        return bad("there is no \"native\" object: its fields (store, presetExempt, shownIf, hints, defaultText) are the setting's own".into());
+    }
     let ty = obj.get("type").and_then(J::as_str).unwrap_or("");
-    if !["toggle", "choice", "slider", "number", "text", "keybind", "color"].contains(&ty) {
+    if ty == "button" && !system {
+        return bad("\"button\" is for Longshot's own built-in mods".into());
+    }
+    if !["toggle", "choice", "slider", "number", "text", "keybind", "color", "button"].contains(&ty) {
         return bad("\"type\" is one of toggle, choice, slider, number, text, keybind, color".into());
     }
     let label = match obj.get("label").and_then(J::as_str) {
@@ -488,10 +529,60 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     };
     let scope = match obj.get("scope") {
         None => SettingScope::Profile,
+        Some(_) if store.is_some() => return bad("\"store\" or \"scope\": one, not both".into()),
         Some(s) => match s.as_str().and_then(SettingScope::by_name) {
             Some(s) => s,
             None => return bad("\"scope\" is \"global\", \"profile\" or \"save\"".into()),
         },
+    };
+    let store = store.unwrap_or(match scope {
+        SettingScope::Global => Store::Global,
+        SettingScope::Profile => Store::Profile,
+        SettingScope::Save => Store::Save,
+    });
+    // (a value kept in the options file or for the run is one for the PC: its scope as the checks see it)
+    let scope = if matches!(store, Store::Options | Store::Run) { SettingScope::Global } else { scope };
+    let flag = |field: &str| -> Result<bool, String> {
+        match obj.get(field) {
+            None => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| format!("{what}: \"{field}\" is true or false")),
+        }
+    };
+    let preset_exempt = flag("presetExempt")?;
+    let shown_if = match obj.get("shownIf") {
+        None => None,
+        Some(J::String(s)) if shown_if_ok(s) => Some(s.clone()),
+        Some(_) => return bad("\"shownIf\" is a setting's id, or a mod's id and a setting's: \"owner/name:id\"".into()),
+    };
+    let hints = match obj.get("hints") {
+        None => Vec::new(),
+        Some(_) if ty != "choice" => return bad("\"hints\" is for a choice".into()),
+        Some(J::Array(a)) => {
+            let mut out = Vec::with_capacity(a.len());
+            for h in a {
+                match h.as_str() {
+                    Some(h) if setting_text_ok(h, HELP_MAX) => out.push(h.to_owned()),
+                    _ => return bad(format!("a hint is text of at most {HELP_MAX} bytes, with no control character")),
+                }
+            }
+            out
+        }
+        Some(_) => return bad("\"hints\" is a list of texts, one an option".into()),
+    };
+    let default_text = match obj.get("defaultText") {
+        None => None,
+        Some(_) if ty != "slider" && ty != "number" => return bad("\"defaultText\" is for a slider or a number".into()),
+        Some(J::String(t)) if text_ok(t, LABEL_MAX) => Some(t.clone()),
+        Some(_) => return bad(format!("\"defaultText\" is text of 1 to {LABEL_MAX} bytes")),
+    };
+    let legacy_id = match obj.get("legacyId") {
+        None => None,
+        Some(_) if !system => return bad("\"legacyId\" is for Longshot's own built-in mods".into()),
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| format!("{what}: \"legacyId\" is an option's old number, 0 to 65535"))?,
+        ),
     };
     let restart = match obj.get("restart") {
         None => false,
@@ -528,7 +619,6 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     };
     let place = match obj.get("place") {
         None => None,
-        Some(_) if !system => return bad("\"place\" is for Longshot's own built-in mods".into()),
         Some(p) => match place_of(p) {
             Ok(p) => Some(p),
             Err(m) => return bad(format!("\"place\": {m}")),
@@ -564,8 +654,14 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         scope,
         restart,
         default: J::Bool(false),
-        legacy_option,
+        store,
         place,
+        preset_exempt,
+        shown_if,
+        hints,
+        default_text,
+        legacy_option,
+        legacy_id,
     };
     match ty {
         "toggle" => {
@@ -597,6 +693,9 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
                 && !whole_in(d, 0.0, n as f64 - 1.0)
             {
                 return bad(format!("its default is an option's index, 0 to {}", n - 1));
+            }
+            if !spec.hints.is_empty() && spec.hints.len() != n {
+                return bad(format!("\"hints\" has one line an option: {n}"));
             }
             spec.default = J::from(def.and_then(J::as_f64).unwrap_or(0.0));
             spec.kind = SettingType::Choice { options };
@@ -692,6 +791,13 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             };
             spec.default = keybind(key.as_deref(), pad.as_deref());
         }
+        "button" => {
+            if def.is_some() {
+                return bad("a button has no default".into());
+            }
+            spec.kind = SettingType::Button;
+            spec.default = J::Null;
+        }
         _ => {
             // color
             spec.kind = SettingType::Color;
@@ -754,11 +860,10 @@ mod tests {
     }
 
     #[test]
-    fn a_system_mods_setting_may_say_its_place() {
+    fn any_mods_setting_may_say_its_place() {
         let at = json!({"id": "t", "type": "toggle", "label": "T",
                         "place": {"tab": "gameplay", "before": "bug_report", "order": 500}});
-        assert!(spec(at.clone()).is_err(), "a player's mod's place is refused");
-        let p = read(&at, true).expect("a system mod's").place.expect("its place");
+        let p = spec(at).expect("a player's mod's, as a built-in's").place.expect("its place");
         assert_eq!((&*p.tab, &*p.heading, p.order), ("gameplay", "", 500));
         assert_eq!((p.after, p.before.as_deref()), (None, Some("bug_report")));
         for bad in [
@@ -770,6 +875,39 @@ mod tests {
             assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "place": bad}), true).is_err());
         }
         assert!(spec(json!({"id": "s", "type": "slider", "label": "S", "min": 0, "max": 100_000})).is_err());
+    }
+
+    #[test]
+    fn a_setting_kept_in_the_options_file_and_its_rows_fields() {
+        let s = spec(json!({"id": "crt_filter", "type": "choice", "label": "CRT", "options": ["Off", "On"],
+                            "store": "options", "presetExempt": true, "hints": ["", "Yes."]}))
+        .unwrap();
+        assert_eq!((s.store, s.scope, s.preset_exempt), (Store::Options, SettingScope::Global, true));
+        assert_eq!(s.hints, ["", "Yes."]);
+        let r = spec(json!({"id": "no-clip_flight", "type": "toggle", "label": "F", "store": "run",
+                            "shownIf": "system/cheats:cheats_on"}))
+        .unwrap();
+        assert_eq!((r.store, r.shown_if.as_deref()), (Store::Run, Some("system/cheats:cheats_on")));
+        let d = spec(json!({"id": "fov", "type": "slider", "label": "F", "min": 50, "max": 150, "default": 100,
+                            "defaultText": "100% (original)"}))
+        .unwrap();
+        assert_eq!((d.store, d.default_text.as_deref()), (Store::Profile, Some("100% (original)")));
+        for bad in [
+            json!({"id": "no-clip", "type": "toggle", "label": "T"}),
+            json!({"id": "t", "type": "toggle", "label": "T", "store": "disk"}),
+            json!({"id": "t", "type": "toggle", "label": "T", "store": "options", "scope": "save"}),
+            json!({"id": "t", "type": "toggle", "label": "T", "hints": ["a"]}),
+            json!({"id": "c", "type": "choice", "label": "C", "options": ["a", "b"], "hints": ["a"]}),
+            json!({"id": "t", "type": "toggle", "label": "T", "defaultText": "x"}),
+            json!({"id": "t", "type": "toggle", "label": "T", "presetExempt": 1}),
+            json!({"id": "t", "type": "toggle", "label": "T", "shownIf": "Not an id"}),
+            json!({"id": "t", "type": "toggle", "label": "T", "legacyId": 4}),
+            json!({"id": "b", "type": "button", "label": "B"}),
+        ] {
+            assert!(spec(bad.clone()).is_err(), "{bad}");
+        }
+        let b = read(&json!({"id": "b", "type": "button", "label": "B", "legacyId": 4}), true).unwrap();
+        assert_eq!((b.kind, b.default, b.legacy_id), (SettingType::Button, J::Null, Some(4)));
     }
 
     #[test]

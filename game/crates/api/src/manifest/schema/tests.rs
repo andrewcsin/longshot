@@ -22,7 +22,7 @@ fn why(validator: &jsonschema::Validator, v: &J) -> String {
 
 /// The refused vectors a schema cannot say: a value twice across lists or objects, a mod naming itself, a default
 /// against its own bounds, a pad's button names (case-insensitive), the reserved owners, all the origins together.
-const NOT_FOR_A_SCHEMA: [&str; 19] = [
+const NOT_FOR_A_SCHEMA: [&str; 22] = [
     "an id under longshot/",
     "an id under system/ (Longshot's own system mods: never one a player installs)",
     "an optional permission that is required too",
@@ -42,6 +42,9 @@ const NOT_FOR_A_SCHEMA: [&str; 19] = [
     "more than 64 origins counting the net: permissions",
     "save flags: a default outside the range",
     "save flags: an id twice",
+    "a shownIf naming no setting of the mod",
+    "a choice's hints not one an option",
+    "a player's mod's button (a built-in mod's may be one: one schema for both)",
 ];
 
 #[test]
@@ -133,13 +136,30 @@ fn more_refusals_the_schema_says() {
         assert!(parse(m.to_string().as_bytes(), Reader::System).is_err(), "taken: {m}");
         assert!(!check.is_valid(m), "passes the schema: {m}");
     }
-    // (a built-in Rust mod's setting's "native", which its own reader checks)
-    let native = with(
-        &base,
-        json!({"settings": [{"id": "a", "type": "toggle", "label": "A",
-                                                   "native": {"store": "disk"}}]}),
-    );
-    assert!(!check.is_valid(&native), "passes the schema: {native}");
+    // (a setting's fields of the menu's: any mod's, and checked alike; the old "native" object is gone)
+    let toggle = |extra: J| {
+        let mut s = json!({"id": "a", "type": "toggle", "label": "A"});
+        for (k, v) in extra.as_object().expect("fields") {
+            s[k] = v.clone();
+        }
+        with(&script, json!({ "settings": [s] }))
+    };
+    for m in [
+        toggle(json!({"native": {"store": "options"}})),
+        toggle(json!({"store": "disk"})),
+        toggle(json!({"store": "options", "scope": "save"})),
+        toggle(json!({"hints": ["x"]})),
+        toggle(json!({"defaultText": "x"})),
+        toggle(json!({"presetExempt": "yes"})),
+        toggle(json!({"id": "a-b"})),
+    ] {
+        assert!(parse(m.to_string().as_bytes(), Reader::Player).is_err(), "taken: {m}");
+        assert!(!check.is_valid(&m), "passes the schema: {m}");
+    }
+    let line = toggle(json!({"id": "a-b", "store": "options", "presetExempt": true,
+                             "place": {"tab": "graphics", "section": "screen", "order": 3}}));
+    assert!(parse(line.to_string().as_bytes(), Reader::Player).is_ok(), "a player's mod's options line and place");
+    assert!(check.is_valid(&line), "fails the schema: {line}");
 }
 
 /// The mod.json files of Longshot's built-in mods, its examples and `mod init`'s template: each passes the schema and

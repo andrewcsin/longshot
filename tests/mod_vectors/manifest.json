@@ -983,6 +983,175 @@
    }
   },
   {
+   "name": "a setting kept in the options file, with its row in the Insert menu",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "tracker_on",
+      "type": "toggle",
+      "label": "Tracker",
+      "store": "options",
+      "presetExempt": true,
+      "place": {
+       "tab": "gameplay",
+       "section": "hud",
+       "after": "bug_report",
+       "order": 10
+      }
+     },
+     {
+      "id": "tracker-style",
+      "type": "choice",
+      "label": "Style",
+      "options": [
+       "Hearts",
+       "Numbers"
+      ],
+      "store": "options",
+      "hints": [
+       "Hearts as icons.",
+       "Hearts as a number."
+      ],
+      "shownIf": "tracker_on",
+      "place": {
+       "tab": "gameplay",
+       "order": 11
+      }
+     },
+     {
+      "id": "size",
+      "type": "slider",
+      "label": "Size",
+      "min": 50,
+      "max": 150,
+      "default": 100,
+      "unit": "%",
+      "store": "run",
+      "defaultText": "100% (original)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting with a store and a scope",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "store": "options",
+      "scope": "save"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting with the old native object",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "native": {
+       "store": "options"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's id with a - and no store",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a-b",
+      "type": "toggle",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a shownIf naming no setting of the mod",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "shownIf": "b"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice's hints not one an option",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A",
+      "options": [
+       "x",
+       "y"
+      ],
+      "hints": [
+       "x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a player's mod's button (a built-in mod's may be one: one schema for both)",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "button",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
    "name": "settings not an array",
    "valid": false,
    "field": "settings",

@@ -972,6 +972,43 @@
                 "type": {
                   "not": {
                     "enum": [
+                      "choice"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "hints": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "slider",
+                      "number"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "defaultText": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
                       "slider",
                       "number"
                     ]
@@ -1352,13 +1389,13 @@
             },
             "if": {
               "required": [
-                "native"
+                "store"
               ]
             },
             "then": {
               "properties": {
                 "id": {
-                  "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                  "pattern": "^[a-z][A-Za-z0-9_-]{0,63}$"
                 }
               }
             }
@@ -1380,11 +1417,32 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "required": [
+                "store"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "scope"
+                ]
+              }
+            }
           }
         ],
         "properties": {
           "default": {
             "description": "Its value until the player changes it (each type's: settings.md)"
+          },
+          "defaultText": {
+            "description": "(slider, number) its row's text at its default (\"100% (original)\")",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+            "type": "string"
           },
           "help": {
             "description": "What the help box says when its row is selected, up to 1024 bytes",
@@ -1393,8 +1451,18 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]*$",
             "type": "string"
           },
+          "hints": {
+            "description": "(choice) a line of help an option, shown under its row; settings.setHints changes them",
+            "items": {
+              "maxLength": 1024,
+              "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
           "id": {
-            "description": "A lower-case letter, then letters, digits and _, at most 64; unique in the mod. What get and set take",
+            "description": "A lower-case letter, then letters, digits and _ (and - with a store), at most 64; unique in the mod. What get and set take, and with store options its line's key in longshot_options.ini",
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
@@ -1405,6 +1473,12 @@
             "minLength": 1,
             "pattern": "^[^\\x00-\\x1f\\x7f]*$",
             "type": "string"
+          },
+          "legacyId": {
+            "description": "(Longshot's own system mods only, until input movies name settings by key) its old HOS_OPT_* number",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           },
           "legacyOption": {
             "description": "(Longshot's own system mods only) a longshot_options.ini key whose line was this setting before it was the mod's: taken once as its first value. A toggle, a text or a number; a player's mod naming it is refused",
@@ -1427,43 +1501,8 @@
             "type": "number"
           },
           "native": {
-            "additionalProperties": false,
-            "description": "(Longshot's own built-in Rust mods only) what an Insert-menu row has that a mod's own setting has not",
-            "properties": {
-              "defaultText": {
-                "description": "A slider's default's own text",
-                "type": "string"
-              },
-              "hints": {
-                "description": "(choice) a line of help per option",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "legacyId": {
-                "description": "Its old HOS_OPT_* number",
-                "maximum": 65535,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "presetExempt": {
-                "description": "Quality presets leave it alone",
-                "type": "boolean"
-              },
-              "shownIf": {
-                "description": "The row shown only while this setting is on (another mod's as <id>:<setting>)",
-                "type": "string"
-              },
-              "store": {
-                "description": "options: kept in longshot_options.ini under its id; run: never kept (else its scope's storage)",
-                "enum": [
-                  "options",
-                  "run"
-                ]
-              }
-            },
-            "type": "object"
+            "description": "Gone: its fields (store, presetExempt, shownIf, hints, defaultText) are the setting's own",
+            "not": {}
           },
           "options": {
             "description": "(choice) 1 to 64 labels, none twice; the value is an option's index",
@@ -1495,7 +1534,7 @@
           },
           "place": {
             "additionalProperties": false,
-            "description": "(Longshot's own system mods only) where its row goes in the Insert menu: tab required; section a heading's id, the tab's top when not given; one of after and before, a row's key; order a whole number, lower first among the rows at the same anchor, 0 when not given. A player's mod naming it is refused",
+            "description": "Its row in the Insert menu, beside the game's own (else it is on the mod's page alone): tab required; section a heading's id, the tab's top when not given; one of after and before, a row's key; order a whole number, lower first among the rows at the same anchor, 0 when not given",
             "not": {
               "required": [
                 "after",
@@ -1543,6 +1582,10 @@
             ],
             "type": "object"
           },
+          "presetExempt": {
+            "description": "Quality presets leave its row alone",
+            "type": "boolean"
+          },
           "restart": {
             "description": "true: it applies at the next start, and its row says so (the mod still reads the new value at once)",
             "type": "boolean"
@@ -1559,13 +1602,26 @@
             "description": "(text) Shown as dots, never logged",
             "type": "boolean"
           },
+          "shownIf": {
+            "description": "Its row shown only while this setting is on (not 0): one of the mod's own by its id, or another mod's as <mod id>:<setting id>",
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          },
           "step": {
             "description": "(slider, number) More than 0 (a slider's 1 when not given, at most 10000 steps); the value is on a step from min (or 0)",
             "exclusiveMinimum": 0,
             "type": "number"
           },
+          "store": {
+            "description": "In place of scope: options, kept in longshot_options.ini under its id (a key no other mod's setting holds, and none of Longshot's own); run, kept for the run alone",
+            "enum": [
+              "options",
+              "run"
+            ]
+          },
           "type": {
-            "description": "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in Rust mods only)",
+            "description": "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in mods only)",
             "enum": [
               "toggle",
               "choice",

@@ -13,6 +13,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::manifest::ModManifest;
 use crate::storage::{Scope, Storage};
 use crate::value::Json;
+use serde_json::Value as J;
 
 use super::Services;
 
@@ -212,6 +213,32 @@ impl SettingsApi for Services {
         let v = value.to_value()?;
         let mut storage = self.storage.borrow_mut();
         self.settings.borrow_mut().set(main, &mut storage, cx.mod_id.as_str(), &m, id, &v)
+    }
+
+    fn set_hints(&self, cx: &mut CallCx<'_>, id: &str, hints: &Json) -> ApiResult<()> {
+        cx.main()?;
+        let m = self.manifest_of(cx)?;
+        let hints = match hints.to_value()? {
+            J::Null => None,
+            J::Array(a) => Some(
+                a.iter()
+                    .map(|h| match h.as_str() {
+                        Some(t)
+                            if t.len() <= crate::manifest::setting::HELP_MAX
+                                && !t.bytes().any(|c| c < 0x20 || c == 0x7f) =>
+                        {
+                            Ok(t.to_owned())
+                        }
+                        _ => Err(ApiError::argument(format!(
+                            "setHints(\"{id}\"): a hint is text of at most {} bytes, with no control character",
+                            crate::manifest::setting::HELP_MAX
+                        ))),
+                    })
+                    .collect::<ApiResult<Vec<String>>>()?,
+            ),
+            _ => return Err(ApiError::argument(format!("setHints(\"{id}\"): a list of texts, or null"))),
+        };
+        self.settings.borrow_mut().script_set_hints(cx.mod_id.as_str(), &m, id, hints.as_deref())
     }
 }
 

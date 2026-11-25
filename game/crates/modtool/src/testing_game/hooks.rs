@@ -13,6 +13,11 @@ use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
 use super::session::Game;
+
+thread_local! {
+    /// The game's `longshot_options.ini` this test's game has: its lines in memory.
+    pub(super) static OPTIONS: RefCell<Arc<api::settings::options::MemOptions>> = RefCell::default();
+}
 use super::world::{ActorSpec, FlagValue, Mode, World};
 
 /// The fake game's JavaScript: one function expression of the runner's `native` (runner.js's fake mode).
@@ -475,6 +480,34 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 .get(main, &s.storage.borrow(), &g.id, &m, id)
                 .map_err(|e| format!("setting(\"{id}\"): {}", e.message))?;
             serde_json::from_str(&text).map_err(|e| e.to_string())
+        }
+        "optionsLine" => {
+            use api::settings::OptionsFile as _;
+            let key = str_of(a, "optionsLine(key): the key")?;
+            Ok(OPTIONS.with(|o| o.borrow().line(key)).map_or(J::Null, J::String))
+        }
+        "setOptionsLine" => {
+            use api::settings::OptionsFile as _;
+            let key = str_of(&a["key"], "setOptionsLine(key, text): the key")?;
+            let text = str_of(&a["text"], "setOptionsLine(key, text): the text")?;
+            OPTIONS.with(|o| o.borrow().set_line(key, text));
+            Ok(J::Null)
+        }
+        "menuRow" => {
+            // (the row of the game's menu one of the mod's settings with a place is, as the settings point last made it)
+            let id = str_of(a, "menuRow(id): the id")?;
+            let Some(s) = services else { return Ok(J::Null) };
+            let rows = s.settings.borrow().menu().rows();
+            let Some(r) = rows.iter().find(|r| r.mod_id == g.id && r.key == id) else { return Ok(J::Null) };
+            let hints: Vec<&str> = match &r.kind {
+                api::settings::SettingKind::Choice { hints, .. } => hints.to_vec(),
+                _ => Vec::new(),
+            };
+            Ok(json!({
+                "tab": r.section.tab, "section": r.section.heading, "order": r.section.order,
+                "after": r.section.after, "before": r.section.before, "label": r.label, "text": r.text,
+                "shown": r.shown, "presetExempt": r.preset_exempt, "hints": hints,
+            }))
         }
         "uiPlaced" => {
             // (each World root as the game's host placed it in the last snapshot: on the picture, by its root's node)

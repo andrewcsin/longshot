@@ -613,6 +613,13 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         if let Some(t) = twice(settings.iter().map(|s| s.id.as_str())) {
             return bad("settings", format!("the id \"{}\" twice", short(t, 80)));
         }
+        // (a "shownIf" of the mod's own names one of its settings; another mod's is looked up when the rows are made)
+        if let Some(s) = settings
+            .iter()
+            .find(|s| s.shown_if.as_deref().is_some_and(|o| !o.contains(':') && !settings.iter().any(|t| t.id == o)))
+        {
+            return bad("settings", format!("\"{}\": \"shownIf\" names no setting of the mod", short(&s.id, 80)));
+        }
     }
     let save_flags = match root.get("saveFlags") {
         Some(v) => read_save_flags(v, asks("storage"))?,

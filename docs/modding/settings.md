@@ -30,15 +30,21 @@ At most 64 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|
-| `id` | yes | A lower-case letter, then letters, digits and `_`, at most 64; unique in the mod. What `get` and `set` take |
+| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `"store": "options"` its line's key in `longshot_options.ini` |
 | `type` | yes | `toggle`, `choice`, `slider`, `number`, `text`, `keybind` or `color` |
 | `label` | yes | Its row's name, 1 to 128 bytes, no control character |
 | `help` | no | What the help box says when its row is selected, up to 1024 bytes |
 | `scope` | no | Where its value is kept: `global`, `profile` (the default) or `save` ([Scopes](#scopes)) |
+| `store` | no | In place of `scope`: `"options"`, kept in `longshot_options.ini` under its id, as Longshot's own settings are ([The options file](#the-options-file)); `"run"`, kept for the run alone (its default at every start) |
 | `restart` | no | `true`: it applies at the next start, and its row says so (the mod still reads the new value at once) |
 | `default` | no | Its value until the player changes it (each type's below) |
-| `legacyOption` | no | (Longshot's own system mods only) a `longshot_options.ini` key whose line was this setting before it was the mod's: taken once as its first value ([system mods](system-mods.md#settings-that-were-the-engines)). A toggle, a text or a number; a player's mod naming it is refused |
-| `place` | no | (Longshot's own system mods only) where its row goes in the Insert menu, as a native system mod's declaration says it: `{"tab": "gameplay", "section": "screen", "before": "bug_report", "order": 500}` (`tab` required; `section` a heading's id, the tab's top when not given; one of `after` and `before`, a row's key; `order` a whole number, lower first among the rows at the same anchor, 0 when not given). A player's mod naming it is refused |
+| `place` | no | Its row in the Insert menu, beside Longshot's own ([Rows in the Insert menu](#rows-in-the-insert-menu)): `{"tab": "gameplay", "section": "screen", "before": "bug_report", "order": 500}` (`tab` required; `section` a heading's id, the tab's top when not given; one of `after` and `before`, a row's key; `order` a whole number, lower first among the rows at the same anchor, 0 when not given). Without one it is on the mod's page of the Mods tab alone |
+| `presetExempt` | no | `true`: the Quality presets leave its row alone |
+| `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
+| `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
+| `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
+| `legacyOption` | no | (Longshot's own system mods only, until input movies name settings by key) a `longshot_options.ini` key whose line was this setting before it was the mod's: taken once as its first value ([system mods](system-mods.md#settings-that-were-the-engines)). A toggle, a text or a number; a player's mod naming it is refused |
+| `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 
 and the fields of its type (a field of another type is refused, so a typo does not go unnoticed; fields the reader does
 not know are kept for later versions):
@@ -54,6 +60,33 @@ not know are kept for later versions):
 | `color` | `"#rrggbb"` (kept in lower case) | | `"#ffffff"` |
 
 A default must be one of its setting's values, or the manifest is refused and the mod stays off, saying which setting.
+
+### The options file
+
+A setting with `"store": "options"` is kept in `longshot_options.ini` as a line of its own, `<id>=<value>` (a toggle `0`
+or `1`, a choice its option's index, a number as written, a text as it is, a keybind `<key>+<pad>`), read and written
+as Longshot's own settings are: the player's file keeps it across updates, and a line already there is its value. Its
+id is the line's key, so it may hold a `-`, and it never changes once players have it. A key belongs to one mod: a mod
+whose options key another mod's setting holds, or one of Longshot's own rows, does not start, and the Mods tab says
+why. `scope` is not given with it: the file is one for the PC.
+
+### Rows in the Insert menu
+
+A setting with a `place` is also a row of the Insert menu, in that tab and section, beside Longshot's own, with its
+`label`, `help`, `hints` and `defaultText`; `shownIf` hides it while another setting is off, and `presetExempt` keeps
+the Quality presets off it. The player's change there is the same change as in the Mods tab: kept where the setting is
+kept, and told to the mod by `changed` (by `"player"`). The row goes when the mod stops. Longshot's own built-in mods
+declare their rows the same way (their keys are in `tests/test_menu_ini_keys.py`).
+
+### Setting the hints
+
+`settings.setHints(id, hints)` puts a choice's hints, a text an option, in place of its declaration's until it is set
+again; `null` puts the declaration's back, and the next start shows the declaration's. For a row whose meaning changes
+with what the game does: the CRT filter's says the filter is bypassed while the game presents its own HDR.
+
+```ts
+settings.setHints("crt_filter", gfx.renderer().nativeHdr ? BYPASSED : null);
+```
 
 **Keys** are named as the menu names them: `A` to `Z`, `0` to `9`, `F1` to `F24`, `Num0` to `Num9`, and `Space`,
 `Enter`, `Tab`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Up`, `Right`, `Down`, `Shift`,

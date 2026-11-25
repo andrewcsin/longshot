@@ -57,14 +57,16 @@ class MenuI18nTests(unittest.TestCase):
         # its own: their labels, help, choices and hints, as game/mods/*/src writes them, a Rust string's line breaks joined)
         for path in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
             self.menu.update(c_strings(re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))))
-        # (and a built-in Rust mod's settings as its mod.json declares them)
+        # (and a built-in mod's rows of the menu as its mod.json declares them: a Rust mod's every setting, a script
+        # mod's with a place)
         for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
             manifest = json.loads(path.read_text(encoding="utf-8"))
-            if not (path.parent / "Cargo.toml").is_file():
-                continue
+            rust = (path.parent / "Cargo.toml").is_file()
             for s in manifest.get("settings", []):
-                self.menu.update(t for t in (s.get("label"), s.get("help"), s.get("native", {}).get("defaultText")) if t)
-                self.menu.update(s.get("options", []) + [h for h in s.get("native", {}).get("hints", []) if h])
+                if not rust and "place" not in s:
+                    continue
+                self.menu.update(t for t in (s.get("label"), s.get("help"), s.get("defaultText")) if t)
+                self.menu.update(s.get("options", []) + [h for h in s.get("hints", []) if h])
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))

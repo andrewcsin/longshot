@@ -223,7 +223,12 @@ clears. Hot reload is a stop and a start through the same path, so it is uniform
 
 ## Settings
 
-Every setting, the game's own included, is declared through the settings API:
+Every setting, the game's own included, is declared in a mod's `mod.json` (`settings`), read by one reader
+(`api::manifest::setting::read`, the fields of `docs/modding/settings.md`) and made a `SettingDecl`
+(`api::settings::decl::decl_of`): a script mod's at its start, a built-in Rust mod's at its registration. There is no
+built-in-only path: `store`, `place`, `presetExempt`, `shownIf`, `hints` and `defaultText` are any mod's, so a TypeScript
+mod's row in the Insert menu, kept in `longshot_options.ini`, is a Rust mod's (a button, and until input movies name
+settings by key `legacyId`, are a system mod's alone):
 
 ```rust
 pub struct SettingDecl {
@@ -235,7 +240,7 @@ pub struct SettingDecl {
     pub section: Section,           // its place: tab, heading, after/before a key, order
     pub restart: bool,
     pub preset_exempt: bool,
-    pub store: Store,               // Options (longshot_options.ini) or Mod(scope): global, profile or save
+    pub store: Store,               // Options (longshot_options.ini), Run, or the scope's: global, profile or save
     pub legacy_id: Option<u16>,     // the old HOS_OPT_* number, for input movies recorded before
     pub shown_if: Option<Cow<str>>, // shown only while this other setting is on
     pub format: Format,             // a slider's text: its unit ("%"), the default's own text ("100% (original)")

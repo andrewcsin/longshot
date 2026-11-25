@@ -2605,6 +2605,13 @@ impl Loader {
             services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
+        if let Some(why) = services.settings.borrow().refused(id.as_str(), &m, system) {
+            // (a line of the options file is one setting's: another mod's, or the renderer's own)
+            warn(&format!("mods: {id}: not started: {why}"));
+            self.rows[i].set(State::Failed, why);
+            services.claims.get_mut().undeclare(id.as_str());
+            return true;
+        }
         let grants = self.rows[i].start_grants.clone();
         services.mod_starting(main, &id, &m, &grants, system);
         let started = if let Some(k) = self.found[c].native {

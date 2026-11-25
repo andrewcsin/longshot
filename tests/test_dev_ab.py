@@ -136,7 +136,7 @@ class Scenes(unittest.TestCase):
         self.assertIn(ab.SKIP_TITLE[0], rows)
         self.assertEqual(rows[ab.SKIP_TITLE[0]][0], "Skip title screen")
         self.assertEqual(rows[ab.SKIP_TITLE[0]][1]["type"], "toggle")
-        legacy = str(rows[ab.SKIP_TITLE[0]][1]["native"]["legacyId"])
+        legacy = str(rows[ab.SKIP_TITLE[0]][1]["legacyId"])
         self.assertEqual(legacy, skip_title_id)
         self.assertEqual(ab.SKIP_TITLE[1], 1)
         for (key, value), label, field in ((ab.FRAMEGEN_OFF, "Frame generation", ".value = &opts.framegen"),

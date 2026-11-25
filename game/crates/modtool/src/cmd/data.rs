@@ -103,8 +103,9 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     Ok(())
 }
 
-/// The game's files: the version folder's romfs index, else its `romfs/`, else the game input's dump folder.
-fn open_romfs(cx: &BuilderCx<'_>) -> Result<Box<dyn Romfs>> {
+/// The game's files: the version folder's romfs index, else its `romfs/`, else the game input's dump folder (`mod
+/// types --game` and `mod skeleton` read them too).
+pub(crate) fn open_romfs(cx: &BuilderCx<'_>) -> Result<Box<dyn Romfs>> {
     let failed = |e: build_core::Error| Error::Failed(format!("the game's files: {e}"));
     if let Some(v) = &cx.version_dir {
         let idx = v.join(game_files::romfs::INDEX_FILE);
@@ -123,6 +124,15 @@ fn open_romfs(cx: &BuilderCx<'_>) -> Result<Box<dyn Romfs>> {
         "no game's files to read: build the game first (Longshot.exe builds it from your game), or give --profile"
             .into(),
     ))
+}
+
+/// A decoder of the romfs's `.zs` files: with the game's zstd dictionaries when it has them.
+pub(crate) fn decoder(romfs: &dyn Romfs) -> Result<Decoder> {
+    if !romfs.has(DICTIONARY_PACK) {
+        return Ok(Decoder::plain());
+    }
+    let pack = romfs.read(DICTIONARY_PACK).map_err(|e| Error::Failed(e.to_string()))?;
+    Ok(Dictionaries::from_pack(&pack).map_err(|e| Error::Failed(e.to_string()))?.decoder())
 }
 
 /// A romfs read through the builder's index of the player's `.nup`.
@@ -262,12 +272,7 @@ struct Reader<'r> {
 impl<'r> Reader<'r> {
     fn new(romfs: &'r dyn Romfs) -> Result<Self> {
         let files = romfs.files().map_err(|e| Error::Failed(format!("the game's files: {e}")))?;
-        let decoder = if romfs.has(DICTIONARY_PACK) {
-            let pack = romfs.read(DICTIONARY_PACK).map_err(|e| Error::Failed(e.to_string()))?;
-            Dictionaries::from_pack(&pack).map_err(|e| Error::Failed(e.to_string()))?.decoder()
-        } else {
-            Decoder::plain()
-        };
+        let decoder = decoder(romfs)?;
         let rsdb = newest(&files, "RSDB", "rstbl.byml.zs");
         Ok(Self { romfs, files, decoder, rsdb, tables: BTreeMap::new(), texts: BTreeMap::new() })
     }

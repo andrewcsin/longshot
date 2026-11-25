@@ -80,7 +80,7 @@ ESNext with `moduleResolution` Bundler, so an import names a `.js` file the game
 ### types
 
 ```text
-Longshot.exe mod types [folder]
+Longshot.exe mod types [folder] [--game] [--lib]
 ```
 
 Writes the API's TypeScript types into the mod's `types/`, for your editor and tsgo (the game never reads them: it
@@ -96,9 +96,22 @@ strips types as it compiles):
 A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
 them out. Result: `{"api": "<API version>", "files": [{"file", "written"}]}`.
 
-Not in the builder's tools yet: the old `types --game` (component and behaviour-tree types made from your own game),
-and a library's `mod.d.ts` (write it by hand, or with tsc's declaration output, and commit it: [mods
-together](mods-together.md)).
+`--game` also writes the types made from **your own copy of the game**, read where the builder has your game's files
+(the game it built, as [`data`](#data) reads them), beside mod.json:
+
+- `longshot-components.d.ts`: a type for each actor component type with its paths (through the files it names:
+  `LifeParameters/MaxLife`) and their types, and `ContentComponents` augmented with each component reference, so an
+  actor's `components` ([content](content.md#component-types)) is typed;
+- `longshot-components.json`: the same as data (`{"written", "refs", "types"}`);
+- `longshot-ainb-schema.txt`: the node classes a behaviour tree's [new nodes](behaviour.md#new-nodes) may be, the
+  schema the game makes of your game's trees.
+
+They are made of the game's files: **never commit or ship them** (the mod's `.gitignore` lists them, and
+[`pack`](#pack) leaves them out); write them again after a game update. With `--game` the result also has `"game":
+{"actors", "types", "trees"}`.
+
+Not in the builder's tools yet: a library's `mod.d.ts` (write it by hand, or with tsc's declaration output, and commit
+it: [mods together](mods-together.md)).
 
 ### check
 
@@ -438,4 +451,4 @@ declares, granted on Accept too. A coding agent cannot answer the window. Exit 1
 ## What the builder's tools do not do yet
 
 The game binary's old `longshot mod` (and Node's `longshot-mod` before it) had commands the builder has not taken over:
-`lint` (part of `check`), `types --game`, `skeleton` and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.
+`lint` (part of `check`), `skeleton` and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.

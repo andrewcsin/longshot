@@ -204,16 +204,15 @@ actor({
 - **`scripts`**: the mod's [scripted components](behaviour.md) every one of these actors runs (at most 16).
 
 Which components an actor has, and which paths each has, are the player's game's: read them with
-[`read.component`](#reading-the-games-data), or, once the builder's tools have it again, typed by `types --game` ([below](#component-types)).
+[`read.component`](#reading-the-games-data), or typed by `Longshot.exe mod types --game` ([below](#component-types)).
 
 ### Component types
 
-Not in the builder's tools yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)): the old
-tools' `types --game` read the actor components of **your own copy of the game** and wrote `longshot-components.d.ts`
-and `longshot-components.json` beside mod.json (a type for each component type with its paths and their types), and
-`longshot-ainb-schema.txt` (the node classes of your game's behaviour trees). Files like these are made of the game's
-files: **never commit or ship them** (the examples' `.gitignore` lists them, and `Longshot.exe mod pack` leaves them
-out).
+`Longshot.exe mod types --game` ([tools](tools.md#types)) reads the actor components of **your own copy of the game**
+and writes `longshot-components.d.ts` and `longshot-components.json` beside mod.json (a type for each component type
+with its paths and their types, and `ContentComponents`, which `components` takes, with each reference), and
+`longshot-ainb-schema.txt` (the node classes of your game's behaviour trees). These files are made of the game's files:
+**never commit or ship them** (the examples' `.gitignore` lists them, and `Longshot.exe mod pack` leaves them out).
 
 ## Items
 

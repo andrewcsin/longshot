@@ -69,14 +69,14 @@ After 14 days with no push the label is removed.
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | Pull request, push to `main` | The pull request's title; `rust`: rustfmt, clippy and `cargo test` (with clang, lld and llvm-mc); `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). `tests/run_all.py` and the SPIR-V fixtures run on CircleCI only |
+| `ci.yml` | Pull request, push to `main` | The pull request's title; `rust`: rustfmt, clippy and `cargo test` (with clang, lld and llvm-mc); `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). `tests/run_all.py` and the SPIR-V fixtures run on CircleCI only. On a pull request, `changes` skips `rust`, `e2e` and `host-windows` when [only docs change](#what-a-pull-request-runs) |
 | `pr-description.yml` | Pull request | The description against the template (`scripts/check_pr_description.py`) |
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
 | `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: checks every tools.lock line's archive is in the store (it uploads none), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
 | `tools.yml` | By hand (any branch; uploads on `main` only) | Make tools: the build tools named made twice from their pins (`builder/tools/make.sh --check`), uploaded to the store and given as `tools.lock` lines ([bumping a tool](releases.md#bumping-a-tool)) |
 | `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py build`; then the runner's longshot-builder's `dev release`: `sources`, `dry-run`, `files`) |
-| `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev; a pull request gets a preview |
+| `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev (hourly too, for the progress data the build collects); a pull request that changes the site's sources gets a preview. Its build and checks are `ci.yml`'s `website` job |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |
 
@@ -88,7 +88,7 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 | Label | For |
 |---|---|
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
-| `quick` | jobs of a few minutes (title, description, third-party, actionlint, guide screenshots), on a runner kept for them so they never wait behind a build |
+| `quick` | jobs of a few minutes (title, `changes`, description, third-party, actionlint, guide screenshots), on a runner kept for them so they never wait behind a build |
 | `release` | the release's `longshot-builder` builds, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`), on a runner that carries no other label, so CI never takes it. It needs about 50 GB of disk |
 | `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
@@ -108,11 +108,28 @@ website's deploy, read no cache at all ([below](#secrets-only-our-runners-can-op
 | Cache (key) | What it holds | Who reads it |
 |---|---|---|
 | `git-base` | main's tree, a bare repository at depth 1 ([scripts/ci_git_base.sh](../../../scripts/ci_git_base.sh)) | `rust`, `e2e`, `host-windows`, `website`: before `actions/checkout`, the workspace borrows its objects, so the fetch takes only what the commit adds (a lent runner fetched the whole tree, 26 MB, through Cloudflare in 2 to 4.5 minutes: now seconds). After the checkout every object is copied in and checked against its name (`git fsck`) |
-| `rust-deps-<Cargo.lock and mise.toml>`, `rust-e2e-deps-...` | the registry crates, downloaded and built (dev, release), without the workspace's own: a checkout's new file times make cargo build those again whatever a cache holds ([scripts/ci_cargo_prune.py](../../../scripts/ci_cargo_prune.py)). One entry per lock, written when missing | `rust`, `e2e`; `host-windows` reads `rust-deps` |
+| `rust-deps-<Rust>-<Cargo.lock>`, `rust-e2e-deps-...` | the registry crates, downloaded and built (dev, release), without the workspace's own: a checkout's new file times make cargo build those again whatever a cache holds ([scripts/ci_cargo_prune.py](../../../scripts/ci_cargo_prune.py)). One entry per lock, written when missing. When the lock has changed, the newest entry for the same Rust is restored instead, and cargo builds only the crates that changed | `rust`, `e2e`; `host-windows` reads `rust-deps` |
+| `rustup-<Rust>-<job>` | `~/.rustup` and `~/.cargo/bin`: mise.toml's toolchain with the job's components, as [scripts/ci_rust.sh](../../../scripts/ci_rust.sh) installs it (its rustup checked by SHA-256, the toolchain by rustup against the release's manifest). With it, `ci_rust.sh` finds the toolchain installed and downloads nothing | `rust`, `e2e`, `host-windows` |
+| `apt-<job>-<month>` | apt's package lists and the packages it downloaded ([scripts/ci_apt.sh](../../../scripts/ci_apt.sh)): the job installs clang, lld and llvm from them without `apt-get update`, and updates only when that fails. apt checks each package against the lists' hashes as it installs it; a new month starts from the last month's entry | `rust`, `e2e` |
 | `<llvm-mingw>-archive`, `windows-tools-downloads-<tools.lock>` | the downloads, each checked by its size and SHA-256 when taken, written when missing | `host-windows` |
 
 `ci.yml`'s jobs run with `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: incremental state is only ever
 written in CI, and the dev builds link faster without debug info (a failing test still names its file and line).
+
+### What a pull request runs
+
+`ci.yml`'s `changes` job reads the pull request's changed files from the API ([scripts/ci_changes.py](../../../scripts/ci_changes.py))
+and skips `rust`, `e2e` and `host-windows` when every one of them is in a place those jobs never read: `website/`,
+`docs/` (but `docs/dev/reference/build-events.md`, which the builder's tests compare with its codes), `.circleci/`, the
+other workflows' files and the top-level documents. The Rust workspace's tests and build scripts read `host/`, `gpu/`,
+`game/`, `assets/`, `third_party/`, `scripts/`, `tests/` and `tools.lock`, so any other change runs them all. Anything
+unsure runs them too: a push to `main`, a run by hand, an API that doesn't answer. The title, actionlint and the
+website's checks run on every pull request (the site reads files from all over the repository).
+
+A skipped job is not a failed one: `main` requires no status checks, and Tooling's `forge.py pr status` counts
+`skipped` as passed. A pull request's newer push cancels its older runs of `ci.yml`, `third-party.yml`,
+`guide-screenshots.yml` and `pr-description.yml` (one run per pull request at a time, the newest); `release.yml` is never
+cancelled, and runs of `main` aren't either.
 
 ### Secrets only our runners can open
 

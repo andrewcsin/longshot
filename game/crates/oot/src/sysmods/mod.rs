@@ -19,7 +19,6 @@
 //! | Field of view (`host/oot_fov.c`) | [`fov`] |
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
-//! | Heart containers (`host/oot_heart_containers.c`) | [`hearts`] |
 //! | Area names (`host/oot_area_names.c`) | [`area_names`] |
 
 use crate::layout::sysmods::shared as layout;
@@ -28,7 +27,6 @@ use crate::mem;
 pub mod area_names;
 pub mod damage;
 pub mod fov;
-pub mod hearts;
 pub mod widescreen;
 
 /// Whether an event (a conversation, a cutscene) is running: the event manager has an active event, the field the

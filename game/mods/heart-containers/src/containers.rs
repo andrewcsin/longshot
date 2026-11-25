@@ -1,5 +1,6 @@
 //! The boss heart containers Link has taken, and the pieces of heart he found (host/oot_heart_containers.c): what
-//! Discord's status and `player.state()`'s `heartPieces` show.
+//! Discord's status and `player.state()`'s `heartPieces` show. The mod's own game access (it was
+//! `oot::sysmods::hearts`): no hook site, the game data's flags and the player's RomFS.
 //!
 //! The game keeps the pieces Link holds, 0 to 3 (four make a heart), and nothing that counts the ones he found. The
 //! total comes from his hearts instead: he starts with 3, each boss heart container he takes gives one, and every other
@@ -20,7 +21,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::flags::{Bool64Cursor, GameData};
+use oot::flags::{Bool64Cursor, GameData};
 
 /// The boss heart containers: one in each of the eight dungeons with a boss.
 pub const CONTAINERS: usize = 8;

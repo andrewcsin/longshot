@@ -5634,6 +5634,7 @@ name = "sysmod-heart-containers"
 version = "0.1.0"
 dependencies = [
  "api",
+ "host-sys",
  "oot",
 ]
 

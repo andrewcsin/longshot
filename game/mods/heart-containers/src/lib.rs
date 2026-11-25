@@ -3,7 +3,7 @@
 //! `hos_oot_heart_containers_want`).
 //!
 //! The game keeps the pieces Link holds (0 to 3) and nothing that counts the ones he found; the total comes from his
-//! hearts and the containers he took (`oot::sysmods::hearts`, which reads the containers' placement ids from the
+//! hearts and the containers he took ([`containers`], which reads the containers' placement ids from the
 //! player's RomFS once, and their flags). The total is what `player.state()`'s `heartPieces` and the Discord status's
 //! `{heart_pieces}` show: the game side (`oot::travel`'s map refresh, on the game's thread every 2 s) asks this mod's
 //! count ([`taken`]) through `oot::travel::set_heart_containers_source`.
@@ -12,14 +12,16 @@
 //! game as shipped has no such count). The ids are read on a thread of their own at the first ask, which is the game
 //! side's first refresh in a map (the C read them at the first `player.state()`).
 
+pub mod containers;
+
 use api::manifest::native;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use crate::containers::Taken;
 use api::journal::Live;
 use api::mods::{Manifest, Mod, ModCx, ModError};
 use oot::flags::GameData;
-use oot::sysmods::hearts::{self, Taken};
 
 /// The mod's id.
 pub const ID: &str = "system/heart-containers";
@@ -35,18 +37,18 @@ pub fn taken() -> Option<i32> {
     if !ON.load(Ordering::Acquire) {
         return None;
     }
-    if !hearts::ready() {
-        hearts::want();
+    if !containers::ready() {
+        containers::want();
         return None;
     }
     TAKEN.lock().unwrap_or_else(PoisonError::into_inner).taken(GameData::current())
 }
 
 /// The pieces of heart Link found in all, from his most life (quarter hearts), the containers he took and the pieces
-/// he holds: `None` when they do not add up (the game side's sum, `oot::sysmods::hearts::pieces_total`).
+/// he holds: `None` when they do not add up (the game side's sum, [`containers::pieces_total`]).
 #[must_use]
 pub fn pieces(max_life: i32, containers: i32, held: i32) -> Option<i32> {
-    hearts::pieces_total(max_life, containers, held)
+    containers::pieces_total(max_life, containers, held)
 }
 
 /// The mod's manifest: its `mod.json`, read once.

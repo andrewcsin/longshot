@@ -13,6 +13,8 @@ name = "sysmod_heart_containers"
 [dependencies]
 api.workspace = true
 oot.workspace = true
+# (the RomFS and the log: no API reaches them for a native mod yet)
+host-sys.workspace = true
 
 [dev-dependencies]
 # (game-free tests: the stand-in host)

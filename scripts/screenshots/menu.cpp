@@ -23,7 +23,14 @@ namespace mkwvk {
 // No host: no callback is set, so no row has a tag, a mod, a monitor or a microphone to list. The NFC Scan row asks the host
 // whether a scan is under way until its text says no more, so the host's scan is idle.
 static int idle_scan(int) { return 0; }
-static MkwVkHost empty_host = [] { MkwVkHost h{}; h.nfc_scan = idle_scan; return h; }();
+static MkwVkHost empty_host = [] {
+    MkwVkHost h{};
+    h.nfc_scan = idle_scan;
+#ifdef LONGSHOT_CAPTURE_GAME_ROWS
+    h.game_menu_rows = game_menu_rows;
+#endif
+    return h;
+}();
 const MkwVkHost* host = &empty_host;
 Device dev{}; // No physical device: hide hardware-specific Debug actions in this UI-only fixture.
 std::atomic<bool> present_native_pq{false}; // Synthetic SDR presentation, never a live HDR surface.

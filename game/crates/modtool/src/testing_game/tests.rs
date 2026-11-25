@@ -267,6 +267,42 @@ for (const bad of ["nope", ["a", "nope"], [], 3]) {
 }
 
 #[test]
+fn a_content_flag_by_its_id_in_the_mod_and_its_test() {
+    let s = a_mod(
+        "flag-ids",
+        r#"import game, { flagChanged, flags, update } from "longshot/game";
+import log from "longshot/log";
+flagChanged.on((e) => log.info(`changed ${e.flag} ${e.previous} -> ${e.value}`), { flag: ":Seen" });
+let said = false;
+update.on(() => {
+  if (said || game.state().mode !== "play" || !flags.has(":Seen")) return;
+  said = true;
+  log.info(`read ${flags.get(":Seen")}, set ${flags.set(":Seen", 1)}, has bad ${flags.has(":9Seen")}`);
+});"#,
+        r#"export default {
+  "the mod's own flag by \":Seen\"": async (game, assert) => {
+    game.enterMap("test-field").setFlag(":Seen", false);
+    await game.frames(3);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    assert.deepEqual(said("read "), ["read 0, set true, has bad false"]);
+    assert.equal(said("changed ").length, 1, JSON.stringify(game.logs));
+    assert.match(said("changed ")[0], /^changed M[0-9a-f]{8}\.Seen 0 -> 1$/);
+    assert.equal(game.flag(":Seen"), 1);
+    assert.equal(game.flag(said("changed ")[0].split(" ")[1]), 1, "the same flag by its game name");
+    assert.throws(() => game.flag(":9Seen"), /no flag of a mod's by that id/);
+  },
+};"#,
+    );
+    // (it writes its flag: state.write, and so says who in a session runs it)
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.json", &manifest);
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the mod's own flag by \":Seen\"").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

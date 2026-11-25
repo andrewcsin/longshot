@@ -6,9 +6,7 @@
 //! (`HOS_OPT_HUD_HEALTH`, `_BUTTONS`, `_MINIMAP`, 72 to 74, [`crate::hud::pack_placement`]), which the menu made from
 //! them and no movie recorded.
 
-use std::borrow::Cow;
-
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::SettingValue;
 
 use crate::hud::pack_placement;
 
@@ -41,147 +39,10 @@ pub const HUD_LAYOUT_MIDDLE: i64 = 1;
 /// HUD layout's value for Custom.
 pub const HUD_LAYOUT_CUSTOM: i64 = 2;
 
-/// Ultrawide menus' choices.
-pub const WIDE_MENUS_CHOICES: [&str; 4] = ["Full width", "Centred, blurred sides", "Centred, black bars", "Extended"];
-/// ... and their hints.
-pub const WIDE_MENUS_HINTS: [&str; 4] = [
-    "The menus stretched over the whole screen, as before.",
-    "The menus in the middle 16:9; beside them, what the game draws there, out of focus.",
-    "The menus in the middle 16:9; black beside them.",
-    "The menus at their 16:9 size, what sits at their sides moved out to the screen's edges.",
-];
-/// HUD layout's choices.
-pub const HUD_LAYOUT_CHOICES: [&str; 3] = ["Screen's edges", "Middle 16:9", "Custom"];
-/// ... and their hints.
-pub const HUD_LAYOUT_HINTS: [&str; 3] = [
-    "The hearts, the buttons and the minimap at the screen's own edges and corners.",
-    "The HUD where it is at 16:9, in the middle (fitted to the width on a narrower screen).",
-    "Move and resize the hearts, buttons and minimap from their usual places.",
-];
-
 /// A placement row's move range, percent.
 pub const MOVE_RANGE: (i64, i64) = (-15, 15);
 /// A placement row's size range, percent.
 pub const SIZE_RANGE: (i64, i64) = (75, 125);
-
-/// Where the rows go: the Graphics tab's Screen section, after Fullscreen monitor, by their order.
-fn graphics(order: i32) -> Section {
-    Section {
-        tab: Cow::Borrowed("graphics"),
-        heading: Cow::Borrowed("screen"),
-        order,
-        after: Some(Cow::Borrowed("fullscreen_monitor")),
-        before: None,
-    }
-}
-
-fn row(
-    key: &'static str,
-    kind: SettingKind,
-    default: SettingValue,
-    label: &'static str,
-    help: &'static str,
-    order: i32,
-) -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(key),
-        kind,
-        default,
-        label: Cow::Borrowed(label),
-        help: Cow::Borrowed(help),
-        section: graphics(order),
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: None,
-        shown_if: None,
-        format: Format::PLAIN,
-    }
-}
-
-/// One of the Custom placement's rows: shown while the HUD layout is not Screen's edges (the menu showed them at
-/// Custom only: a `shown_if` takes no value yet).
-fn placement(key: &'static str, label: &'static str, help: &'static str, size: bool, order: i32) -> SettingDecl {
-    let (lo, hi) = if size { SIZE_RANGE } else { MOVE_RANGE };
-    SettingDecl {
-        shown_if: Some(Cow::Borrowed(HUD_LAYOUT)),
-        format: Format::PERCENT,
-        ..row(
-            key,
-            SettingKind::Slider { lo, hi, step: 1 },
-            SettingValue::Int(if size { 100 } else { 0 }),
-            label,
-            help,
-            order,
-        )
-    }
-}
-
-const ACROSS: &str = "Move left or right as a share of the picture's width.";
-const UP: &str = "Move down or up as a share of the picture's height.";
-
-/// The mod's settings, in the tab's order.
-#[must_use]
-pub fn settings() -> Vec<SettingDecl> {
-    vec![
-        SettingDecl {
-            legacy_id: Some(legacy::WIDE_MENUS),
-            ..row(
-                ULTRAWIDE_MENUS,
-                SettingKind::Choice {
-                    choices: Cow::Borrowed(&WIDE_MENUS_CHOICES),
-                    hints: Cow::Borrowed(&WIDE_MENUS_HINTS),
-                },
-                SettingValue::Int(1),
-                "Ultrawide menus",
-                "With the Aspect ratio at the monitor's shape: the pause, item and map menus, and what shows beside them. \
-                 Loading screens and pre-rendered movies, which draw no world either, get the same sides. Changes at once.",
-                50,
-            )
-        },
-        SettingDecl {
-            legacy_id: Some(legacy::HUD_LAYOUT),
-            ..row(
-                HUD_LAYOUT,
-                SettingKind::Choice {
-                    choices: Cow::Borrowed(&HUD_LAYOUT_CHOICES),
-                    hints: Cow::Borrowed(&HUD_LAYOUT_HINTS),
-                },
-                SettingValue::Int(0),
-                "HUD layout",
-                "Where the gameplay HUD sits. Custom starts at the screen's edges and lets you place and resize its \
-                 groups. Changes at once.",
-                60,
-            )
-        },
-        placement(HEALTH[0], "Hearts and magic horizontal", ACROSS, false, 61),
-        placement(HEALTH[1], "Hearts and magic vertical", UP, false, 62),
-        placement(HEALTH[2], "Hearts and magic size", "Resize the hearts and magic together.", true, 63),
-        placement(BUTTONS[0], "Action and item buttons horizontal", ACROSS, false, 64),
-        placement(BUTTONS[1], "Action and item buttons vertical", UP, false, 65),
-        placement(
-            BUTTONS[2],
-            "Action and item buttons size",
-            "Resize the action prompts and equipped item buttons.",
-            true,
-            66,
-        ),
-        placement(MINIMAP[0], "Minimap horizontal", ACROSS, false, 67),
-        placement(MINIMAP[1], "Minimap vertical", UP, false, 68),
-        placement(MINIMAP[2], "Minimap size", "Resize the minimap during gameplay.", true, 69),
-        SettingDecl {
-            shown_if: Some(Cow::Borrowed(HUD_LAYOUT)),
-            ..row(
-                RESET_HUD_PLACEMENT,
-                SettingKind::Button,
-                SettingValue::None,
-                "Reset HUD placement",
-                "Restore the three HUD groups to their default positions and sizes.",
-                70,
-            )
-        },
-    ]
-}
 
 /// The placement rows' values to set for Reset HUD placement: no move, 100%.
 #[must_use]
@@ -203,6 +64,29 @@ pub fn packed(x: i64, y: i64, scale: i64) -> i32 {
 mod tests {
     use super::*;
     use crate::hud::DEFAULT_PLACEMENT;
+    use api::settings::{Format, SettingDecl, SettingKind, Store};
+
+    fn settings() -> Vec<SettingDecl> {
+        crate::system_mod::manifest().settings.into_owned()
+    }
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_and_ranges_are_the_codes() {
+        let n = api::manifest::native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, crate::system_mod::ID);
+        assert_eq!(n.manifest.sites.as_ref(), crate::sites::SITES, "the sites its handlers use");
+        let mut keys = vec![ULTRAWIDE_MENUS, HUD_LAYOUT];
+        keys.extend([HEALTH, BUTTONS, MINIMAP].concat());
+        keys.push(RESET_HUD_PLACEMENT);
+        assert_eq!(api::manifest::native::keys(&n.manifest), keys);
+        for d in &n.manifest.settings[2..11] {
+            let (lo, hi) = if d.key.ends_with("_scale") { SIZE_RANGE } else { MOVE_RANGE };
+            assert_eq!(d.kind, SettingKind::Slider { lo, hi, step: 1 }, "{}", d.key);
+        }
+        let ids: Vec<Option<u16>> = n.manifest.settings[..2].iter().map(|d| d.legacy_id).collect();
+        assert_eq!(ids, [Some(legacy::WIDE_MENUS), Some(legacy::HUD_LAYOUT)]);
+    }
 
     #[test]
     fn the_rows_keep_their_keys() {

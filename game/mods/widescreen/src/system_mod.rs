@@ -1,18 +1,19 @@
 //! The system mod `system/widescreen`: its manifest, its start and stop, and its rows' values published to the
 //! threads that read them.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::sync::atomic::Ordering;
 
 use api::journal::Live;
-use api::mods::Enabled;
 use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
 use api::{Manifest, Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::settings::{self, BUTTONS, HEALTH, HUD_LAYOUT, MINIMAP, RESET_HUD_PLACEMENT, ULTRAWIDE_MENUS, packed};
-use crate::sites::{HANDLERS, SITES};
+use crate::sites::HANDLERS;
 use crate::state::{self, HUD_LAYOUT as HUD_LAYOUT_NOW, PLACEMENTS, RUNNING, WIDE_MENUS};
 use crate::{log, screen};
 
@@ -45,6 +46,19 @@ impl WideError {
     }
 }
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/widescreen/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
+/// The mod's manifest.
+#[must_use]
+pub fn manifest() -> Manifest {
+    MANIFEST.clone()
+}
+
 /// Widescreen UI, as a native system mod.
 pub struct Widescreen {
     manifest: Manifest,
@@ -60,19 +74,7 @@ impl Widescreen {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Widescreen {
-            manifest: Manifest {
-                id: Cow::Borrowed(ID),
-                name: Cow::Borrowed("Widescreen UI"),
-                version: Cow::Borrowed("1.0.0"),
-                permissions: Cow::Borrowed(&["hooks.unsafe"]),
-                sites: Cow::Borrowed(&SITES),
-                settings: Cow::Owned(settings::settings()),
-                enabled: Enabled::Always,
-                required: false,
-                legacy_switch: None,
-            },
-        }
+        Widescreen { manifest: manifest() }
     }
 }
 
@@ -183,7 +185,7 @@ mod tests {
         assert_eq!(m.sites.len(), 23);
         assert!(m.sites.iter().all(|s| s.starts_with("wide.") || s.starts_with("ui.")));
         assert_eq!(m.settings.len(), 12);
-        assert_eq!(m.enabled, Enabled::Always);
+        assert_eq!(m.enabled, api::mods::Enabled::Always);
     }
 
     #[test]

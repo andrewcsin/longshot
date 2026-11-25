@@ -1,4 +1,4 @@
-//! The glyph atlas: glyphs rasterised by swash into pages the renderer keeps as textures (`docs/dev/reference/ui2-draw-list.md`,
+//! The glyph atlas: glyphs rasterised by zeno from skrifa's outlines (parley's own font reader) into pages the renderer keeps as textures (`docs/dev/reference/ui2-draw-list.md`,
 //! "Pages").
 //!
 //! - **Pages** are 1024 x 1024: R8 for coverage masks, RGBA8 (straight alpha, sRGB-encoded) for colour glyphs. A glyph
@@ -6,7 +6,11 @@
 //!   round it so sampling never bleeds.
 //! - **Keys.** A glyph is rasterised once for its font (the font's blob and index), glyph id, size (in quarters of a
 //!   pixel), sub-pixel x position (in quarters of a pixel: 4 buckets), faux bold, and the font's variation coordinates.
-//!   Hinting is off: the glyphs keep their shapes at any size, as the layout measured them.
+//!   Hinting is off: the glyphs keep their shapes at any size, as the layout measured them. Faux bold moves each
+//!   contour's points out along their corners' bisectors (FreeType's `FT_Outline_EmboldenXY`, as swash did).
+//! - **One font reader.** The outlines are skrifa's, the same version parley shapes with, so the binary carries one
+//!   font reader. A colour glyph (COLR layers, a bitmap strike) is drawn as its outline glyph, a coverage mask in the
+//!   text's colour: no font the game reads has colour glyphs, and the RGBA8 pages wait for one that does.
 //! - **Eviction.** Each page remembers the frame it was last drawn from ([`Atlas::begin_frame`]). With every page of a
 //!   format full and the cap of pages reached, the page drawn from longest ago, and not this frame, is cleared and taken
 //!   again under a new id (the old id listed as dropped, so the renderer lets its texture go); its glyphs are forgotten
@@ -17,9 +21,10 @@
 
 use std::collections::HashMap;
 
-use swash::scale::image::Content;
-use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-use swash::zeno::{Format, Vector};
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::{GlyphId, MetadataProvider};
+use zeno::{Format, Mask, Origin, Point, Scratch, Vector, Verb};
 
 use crate::draw::{PageInfo, format};
 
@@ -194,7 +199,8 @@ fn bytes_per_texel(format: u32) -> u32 {
 
 /// The glyph atlas.
 pub struct Atlas {
-    scale: ScaleContext,
+    scratch: Scratch,
+    outline: Outline,
     pages: Vec<Page>,
     glyphs: HashMap<Key, Entry>,
     dropped: Vec<u32>,
@@ -229,7 +235,8 @@ impl Atlas {
     #[must_use]
     pub fn with_pages(r8: usize, rgba: usize) -> Self {
         Self {
-            scale: ScaleContext::new(),
+            scratch: Scratch::new(),
+            outline: Outline::default(),
             pages: Vec::new(),
             glyphs: HashMap::new(),
             dropped: Vec::new(),
@@ -315,60 +322,54 @@ impl Atlas {
         })
     }
 
-    /// The glyph drawn by swash and put on a page: its entry (`page` 0 when it has no pixels), `None` when it could
-    /// not be (the font unreadable, the glyph too large, or no room).
+    /// The glyph rasterised and put on a page: its entry (`page` 0 when it has no pixels), `None` when it could not be
+    /// (the font unreadable, the glyph too large, or no room).
     fn rasterise(&mut self, key: &Key, font: &parley::FontData, coords: &[i16]) -> Option<Entry> {
-        let glyph = u16::try_from(key.glyph).ok()?;
-        let data = font.data.data();
-        let fref = swash::FontRef::from_index(data, usize::try_from(font.index).ok()?)?;
+        let fref = skrifa::FontRef::from_index(font.data.data(), font.index).ok()?;
+        let glyph = fref.outline_glyphs().get(GlyphId::new(key.glyph))?;
         #[allow(clippy::cast_precision_loss)]
         let size = key.size as f32 / 4.0;
-        let mut scaler = self
-            .scale
-            .builder_with_id(fref, [key.blob, u64::from(key.index)])
-            .size(size)
-            .hint(false)
-            .normalized_coords(coords.iter())
-            .build();
-        let sources = [Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline];
-        let mut render = Render::new(&sources);
-        render.format(Format::Alpha).offset(Vector::new(f32::from(key.x) / f32::from(X_BUCKETS), 0.0));
+        let coords: Vec<NormalizedCoord> = coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+        self.outline.clear();
+        glyph.draw(DrawSettings::unhinted(Size::new(size), LocationRef::new(&coords)), &mut self.outline).ok()?;
         if key.bold {
-            render.embolden(size * 0.03);
+            self.outline.embolden(size * 0.03);
         }
-        let image = render.render(&mut scaler, glyph)?;
-        let (w, h) = (image.placement.width, image.placement.height);
-        let colour = image.content == Content::Color;
+        let offset = Vector::new(f32::from(key.x) / f32::from(X_BUCKETS), 0.0);
+        let (mask, placement) =
+            Mask::with_scratch((&self.outline.points[..], &self.outline.verbs[..]), &mut self.scratch)
+                .format(Format::Alpha)
+                .origin(Origin::BottomLeft)
+                .offset(offset)
+                .render_offset(offset)
+                // (zeno measures the mask here: without it a bottom-left origin's placement.top leaves the height
+                //  out, which swash's own call of it knew)
+                .inspect(|_, _, _| {})
+                .render();
+        let (w, h) = (placement.width, placement.height);
         if w == 0 || h == 0 {
-            return Some(Entry { page: 0, x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colour });
+            return Some(Entry { page: 0, x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colour: false });
         }
         if w > GLYPH_MAX || h > GLYPH_MAX {
             self.skipped += 1;
             return None;
         }
-        let fmt = if colour { format::RGBA8 } else { format::R8 };
-        let Some((pi, x, y)) = self.room(fmt, w, h) else {
+        let Some((pi, x, y)) = self.room(format::R8, w, h) else {
             self.skipped += 1;
             return None;
         };
         let page = &mut self.pages[pi];
-        let bpp = bytes_per_texel(fmt) as usize;
-        let src_bpp = if colour { 4 } else { 1 };
-        let row = (w as usize) * src_bpp;
-        if image.data.len() < row * h as usize {
+        let row = w as usize;
+        if mask.len() < row * h as usize {
             return None;
         }
         for r in 0..h as usize {
-            let src = &image.data[r * row..(r + 1) * row];
-            let at = ((y as usize + r) * PAGE_SIZE as usize + x as usize) * bpp;
-            let dst = &mut page.pixels[at..at + w as usize * bpp];
-            // (colour glyphs straight RGBA, as swash gives them and the contract keeps them: the renderer premultiplies
-            //  after sampling)
-            dst.copy_from_slice(src);
+            let at = (y as usize + r) * PAGE_SIZE as usize + x as usize;
+            page.pixels[at..at + row].copy_from_slice(&mask[r * row..(r + 1) * row]);
         }
         page.mark_dirty(x, y, x + w, y + h);
         page.glyphs += 1;
-        Some(Entry { page: page.id, x, y, w, h, left: image.placement.left, top: image.placement.top, colour })
+        Some(Entry { page: page.id, x, y, w, h, left: placement.left, top: placement.top, colour: false })
     }
 
     /// A page of `fmt` with room for a `w` x `h` glyph: its index and the glyph's top-left. A new page while under
@@ -461,6 +462,143 @@ impl Atlas {
             skipped: self.skipped,
             evictions: self.evictions,
         }
+    }
+}
+
+/// A glyph's outline as skrifa draws it (pixels, y up), in zeno's path form.
+#[derive(Debug, Default)]
+struct Outline {
+    points: Vec<Point>,
+    verbs: Vec<Verb>,
+}
+
+impl Outline {
+    fn clear(&mut self) {
+        self.points.clear();
+        self.verbs.clear();
+    }
+
+    /// Every contour's points moved out by `strength` px (FreeType's `FT_Outline_EmboldenXY`, swash's port of it): the
+    /// stems thicken by about twice that, the glyph's box grows by it.
+    fn embolden(&mut self, strength: f32) {
+        let winding_out = signed_area(&self.points) > 0.0;
+        let (mut start, mut at) = (0, 0);
+        for verb in &self.verbs {
+            let n = match verb {
+                Verb::MoveTo => {
+                    if at > start {
+                        embolden_contour(&mut self.points[start..at], winding_out, strength);
+                    }
+                    start = at;
+                    1
+                }
+                Verb::LineTo => 1,
+                Verb::QuadTo => 2,
+                Verb::CurveTo => 3,
+                Verb::Close => 0,
+            };
+            at += n;
+        }
+        if at > start && at <= self.points.len() {
+            embolden_contour(&mut self.points[start..at], winding_out, strength);
+        }
+    }
+}
+
+impl OutlinePen for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::MoveTo);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::LineTo);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.points.extend([Point::new(cx0, cy0), Point::new(x, y)]);
+        self.verbs.push(Verb::QuadTo);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.points.extend([Point::new(cx0, cy0), Point::new(cx1, cy1), Point::new(x, y)]);
+        self.verbs.push(Verb::CurveTo);
+    }
+
+    fn close(&mut self) {
+        self.verbs.push(Verb::Close);
+    }
+}
+
+/// Twice the outline's signed area (its points as one polygon): its sign is the contours' winding.
+fn signed_area(points: &[Point]) -> f32 {
+    let Some(&last) = points.last() else { return 0.0 };
+    let mut prev = last;
+    let mut area = 0.0;
+    for &p in points {
+        area += (p.y - prev.y) * (p.x + prev.x);
+        prev = p;
+    }
+    area
+}
+
+/// One closed contour emboldened (FreeType's algorithm): each run of points between two corners shifted along the
+/// corner's bisector, held so a short edge is not crossed.
+fn embolden_contour(points: &mut [Point], winding_out: bool, strength: f32) {
+    let Some(last) = points.len().checked_sub(1) else { return };
+    let next = |i: usize| if i < last { i + 1 } else { 0 };
+    let (mut i, mut j, mut k) = (last, 0, usize::MAX);
+    let (mut in_dir, mut in_len) = (Point::new(0.0, 0.0), 0.0f32);
+    let (mut anchor, mut anchor_len) = (Point::new(0.0, 0.0), 0.0f32);
+    while j != i && i != k {
+        let (out, out_len) = if j == k {
+            (anchor, anchor_len)
+        } else {
+            let d = Point::new(points[j].x - points[i].x, points[j].y - points[i].y);
+            let len = d.x.hypot(d.y);
+            if len == 0.0 {
+                j = next(j);
+                continue;
+            }
+            (Point::new(d.x / len, d.y / len), len)
+        };
+        if in_len == 0.0 {
+            i = j;
+        } else {
+            if k == usize::MAX {
+                k = i;
+                anchor = in_dir;
+                anchor_len = in_len;
+            }
+            let mut d = in_dir.x * out.x + in_dir.y * out.y;
+            let shift = if d > -0.9396 {
+                d += 1.0;
+                let (mut sx, mut sy) = (in_dir.y + out.y, in_dir.x + out.x);
+                if winding_out {
+                    sy = -sy;
+                } else {
+                    sx = -sx;
+                }
+                let mut q = out.x * in_dir.y - out.y * in_dir.x;
+                if !winding_out {
+                    q = -q;
+                }
+                let l = in_len.min(out_len);
+                let s = if strength * q <= l * d { strength / d } else { l / q };
+                Point::new(sx * s, sy * s)
+            } else {
+                Point::new(0.0, 0.0)
+            };
+            while i != j {
+                points[i].x += strength + shift.x;
+                points[i].y += strength + shift.y;
+                i = next(i);
+            }
+        }
+        in_dir = out;
+        in_len = out_len;
+        j = next(j);
     }
 }
 

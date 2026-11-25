@@ -67,7 +67,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods (its `build.rs` makes their registry from `game/mods/*`). | yes: exports |
-| `game-ui` | `game/crates/ui` | UI2, behind `LONGSHOT_UI2` ("The mods' UI in Rust" below): the next channel's ops checked, its trees, styles resolved into taffy's and parley's, taffy layout, parley text, the swash glyph atlas, the behaviour widgets and the focus model, the draw list (the renderer's contract) and the UI thread; its reference renderer for the tests. | no |
+| `game-ui` | `game/crates/ui` | UI2, behind `LONGSHOT_UI2` ("The mods' UI in Rust" below): the next channel's ops checked, its trees, styles resolved into taffy's and parley's, taffy layout, parley text, the glyph atlas (skrifa's outlines rasterised by zeno), the behaviour widgets and the focus model, the draw list (the renderer's contract) and the UI thread; its reference renderer for the tests. | no |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -102,9 +102,9 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 - `lewton` (`longshot-game`): the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time, in place of
   the C's stb_vorbis: pure, safe Rust, no C to vendor ("Still to port", 6).
 
-- `taffy` =0.16.0, `parley` =0.13.0 (its `complex-scripts` a `game-ui` feature), `swash` =0.2.10, `lyon_tessellation`
-  =1.0.20 (`game-ui`): UI2's layout, text, glyph rasteriser and Canvas tessellator (MIT or Apache-2.0, their data
-  crates Unicode-3.0); `png` for the reference renderer's pictures only (`game-ui`'s `reference` feature, not the game's).
+- `taffy` =0.16.0, `parley` =0.13.0 (its `complex-scripts` a `game-ui` feature), `skrifa` =0.49.0 (parley's own),
+  `zeno` =0.3.3, `lyon_tessellation` =1.0.20 (`game-ui`): UI2's layout, text, glyph outlines and rasteriser and Canvas
+  tessellator (MIT or Apache-2.0, their data crates Unicode-3.0); `png` for the reference renderer's pictures only (`game-ui`'s `reference` feature, not the game's).
 
 Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
 `third_party/oxc/vendor`: players no longer compile Rust (they link the `liblongshot_rs.a` their builder carries), so the offline
@@ -1324,7 +1324,7 @@ runs: `longshot/ui/next`'s commits throw `NotAvailableError`, and no thread is m
 `shadow` (the main thread's view of a mod's tree: ids, kinds, links, mounts and caps, so a batch is refused whole before
 anything moves), `style` (typed style definitions, tokens, the theme, and the resolver: a node's style ids, its state
 bits and the theme's generation to one cached resolved style), `doc` (the UI thread's trees, a mod each), `layout`
-(taffy 0.16, a tree per root), `text` (parley 0.13: fonts, layout, the editor), `atlas` (swash's rasteriser into pages),
+(taffy 0.16, a tree per root), `text` (parley 0.13: fonts, layout, the editor), `atlas` (skrifa's outlines, parley's own font reader, rasterised by zeno into pages),
 `canvas` (a Canvas's commands, lyon's tessellator), `paint` (a laid-out root to its [draw list](../docs/dev/reference/ui2-draw-list.md)),
 `widgets` and `nav` (the behaviour primitives and the one focus model), `core` (all of it, synchronous: what the tests
 and `mod test` drive) and `thread` (the UI thread around `core`). `api::services::ui2` is the main thread's part;
@@ -1422,7 +1422,8 @@ takes the newest frame it finished, so a present never waits for a layout and th
 input. A root is laid out and painted again only when it changed: its taffy tree is kept between layouts and given only
 what changed (a node's style, its measure, its children: bevy_ui's way), so taffy's caches keep every clean subtree; its
 draw list is kept until then, and a present with no change finishes no frame (the renderer draws the last one again,
-`same`, uploading nothing). Glyphs are rasterised by swash into 1024 x 1024 pages (R8 masks, RGBA colour glyphs), four
+`same`, uploading nothing). Glyphs are rasterised by zeno from skrifa's outlines into 1024 x 1024 pages (R8 masks; a colour glyph is drawn as its
+outline, the RGBA pages kept for a font that has them), four
 sub-pixel bins across and sizes in quarter pixels (as bevy_text's), and a full atlas lets go of its least recently drawn
 page under a new id; only a page's dirty rect is sent. Events go back through the old channel's queue (`game_ui_post`'s
 sink), their mod's serial with the top bit set.
@@ -1464,8 +1465,6 @@ Not in the spike; in this order, each a step of the same track:
 
 ### Open questions of the spike
 
-- swash 0.2.10 reads fonts with skrifa 0.44 while parley 0.13 uses 0.49: two font readers in the binary. Rasterising
-  from parley's skrifa outlines (with zeno, or `ab_glyph_rasterizer`, already in the lock) would drop swash.
 - The draw list's quad has one border width; taffy's border is per side. bevy_ui's inset rounded box draws per-side
   borders: the contract's version 2 could carry four.
 - Styles are interned for the run (4,096 a mod): a style made anew for each value of a number fills the table. A

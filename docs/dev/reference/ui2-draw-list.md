@@ -168,7 +168,7 @@ never asks for more than that today.
 
 ### Pages and images
 
-The glyph atlas is pages of texels the game side rasterises into (swash); images are a mod's pictures, decoded by the
+The glyph atlas is pages of texels the game side rasterises into (zeno, from skrifa's outlines); images are a mod's pictures, decoded by the
 game side.
 
 `MkwUi2Page { id, format, width, height, dirty[4], pixels, fresh, pad }` (48 bytes): every page live, each frame.

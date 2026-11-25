@@ -175,11 +175,12 @@ cc = "=1.2.41"
 # game/DESIGN.md "Libraries")
 lewton = "=0.10.2"
 # (game-ui, the mods' UI spike behind LONGSHOT_UI2, game/crates/ui/DESIGN.md: taffy's flexbox and grid; parley's text
-# layout with its complex scripts (HarfRust's shaping, ICU's segmenting); swash's glyph rasteriser; lyon's tessellator
-# for Canvas paths)
+# layout with its complex scripts (HarfRust's shaping, ICU's segmenting); the glyphs' outlines read by skrifa, parley's
+# own version, so the game has one font reader, and rasterised by zeno; lyon's tessellator for Canvas paths)
 taffy = { version = "=0.16.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 parley = { version = "=0.13.0", default-features = false, features = ["std"] }
-swash = { version = "=0.2.10", default-features = false, features = ["std", "scale", "render"] }
+skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
+zeno = { version = "=0.3.3", default-features = false, features = ["std", "eval"] }
 lyon_tessellation = "=1.0.20"
 
 [workspace.lints.rust]

@@ -12,7 +12,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 taffy.workspace = true
 parley.workspace = true
-swash.workspace = true
+skrifa.workspace = true
+zeno.workspace = true
 lyon_tessellation.workspace = true
 
 # (the reference renderer, `reference`: the draw list drawn on the CPU with the shaders' own formulas, for the

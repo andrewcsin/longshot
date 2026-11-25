@@ -182,6 +182,11 @@ def cmd_build(a):
         sysroot = a.sysroot or os.environ.get("LONGSHOT_SYSROOT", "")
         if sysroot and not os.path.isdir(os.path.join(sysroot, "usr", "lib")):
             fail("--sysroot %s has no usr/lib: tools.lock's sysroot (`longshot-builder dev tools install`)" % sysroot)
+    # (modtool's `mod shaders` has glslang inside, built from source by shaderc-sys with CMake: Ninja too where the
+    # host is Windows, else CMake picks Visual Studio's compiler)
+    for tool in ("cmake",) + (("ninja",) if os.name == "nt" else ()):
+        if not shutil.which(tool):
+            fail("no %s: shaderc (glslang, for `mod shaders`) is built with CMake; install cmake and ninja" % tool)
     cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "longshot-builder-rust"))
     bin_dir = renhdrum.toolchain(cache, STD[target])
     out = os.path.abspath(a.out or os.path.join(ROOT, "build-windows" if target == "windows" else "build-linux",
@@ -214,7 +219,29 @@ def cmd_build(a):
             if "clang" in os.path.basename(linker):
                 flags += " -C link-arg=-fuse-ld=lld"
     under = triple.replace("-", "_")
+    # (glslang's C++ runtime linked in, never a DLL or .so a player's system may lack: cc's own -lstdc++ or -lc++ (for
+    # link-cplusplus, shaderc-sys's) turned off, the static library named instead. Linux with the sysroot: its C and C++
+    # compiled by the linker's clang against the sysroot too, so they agree with its GCC 13 libstdc++.a and glibc 2.35)
+    cxx = {}
+    if target == "windows":
+        mingw_bin = os.path.dirname(linker)
+        cxx = {"CC_" + under: linker, "CXX_" + under: os.path.join(mingw_bin, "x86_64-w64-mingw32-clang++" + exe),
+               "AR_" + under: os.path.join(mingw_bin, "llvm-ar" + exe)}
+        flags += " -C link-arg=-l:libc++.a -C link-arg=-l:libc++abi.a"
+    else:
+        flags += " -C link-arg=-l:libstdc++.a"
+        if sysroot and "clang" in os.path.basename(linker):
+            # (the bundle's llvm has clang alone: clang++ is clang under that name, which links C++ as C++)
+            clangxx = os.path.join(work, "bin", "clang++")
+            os.makedirs(os.path.dirname(clangxx), exist_ok=True)
+            if os.path.lexists(clangxx):
+                os.remove(clangxx)
+            os.symlink(linker, clangxx)
+            cxx = {"CC_" + under: linker, "CXX_" + under: clangxx,
+                   "CFLAGS_" + under: "--sysroot=" + sysroot, "CXXFLAGS_" + under: "--sysroot=" + sysroot}
+    cxx["CXXSTDLIB_" + under] = ""
     env = dict(os.environ)
+    env.update(cxx)
     env.update({
         "PATH": os.pathsep.join([bin_dir] + ([os.path.dirname(linker)] if target == "windows" else [])
                                 + [env.get("PATH", "")]),

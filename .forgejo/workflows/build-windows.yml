@@ -102,6 +102,9 @@ jobs:
 
       - name: Version
         run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+      # (CMake and Ninja: shaderc-sys builds glslang, for modtool's `mod shaders`, from source with them)
+      - name: CMake and Ninja
+        run: scripts/ci_cmake.sh
 
       # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and Cargo.lock's
       # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)

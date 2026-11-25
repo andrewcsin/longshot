@@ -56,6 +56,9 @@ jobs:
             ${{ runner.temp }}/longshot-builder-rust/*.tar.xz
             ${{ runner.temp }}/longshot-builder-rust/crates
           key: longshot-builder-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'Cargo.lock') }}
+      # (CMake and Ninja: shaderc-sys builds glslang, for modtool's `mod shaders`, from source with them)
+      - name: CMake and Ninja
+        run: scripts/ci_cmake.sh
       - name: longshot-builder for this runner
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release

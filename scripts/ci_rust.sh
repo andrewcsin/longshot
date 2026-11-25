@@ -34,3 +34,5 @@ elif [ -n "${BASH_ENV:-}" ]; then
     echo "export PATH=\"\$HOME/.cargo/bin:\$PATH\"" >> "$BASH_ENV"
 fi
 rustc --version
+# (CMake and Ninja: shaderc-sys builds glslang, for modtool, from source with them)
+scripts/ci_cmake.sh

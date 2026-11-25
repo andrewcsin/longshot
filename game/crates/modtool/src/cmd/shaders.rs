@@ -166,6 +166,20 @@ mod tests {
     }
 
     #[test]
+    fn the_examples_spv_files_are_up_to_date() {
+        // (what `mod shaders --check` asks of a mod: the examples ship their .spv as this compiles them)
+        for e in std::fs::read_dir(examples()).expect("examples") {
+            let dir = e.expect("entry").path();
+            if !dir.is_dir() || shader_files(&dir).expect("walk").is_empty() {
+                continue;
+            }
+            let d = dir.to_string_lossy().into_owned();
+            let (r, text) = FakeBuilder::new("shaders-examples").run(&["shaders", &d, "--check"]);
+            assert!(r.is_ok(), "{text}(Longshot.exe mod shaders {d})");
+        }
+    }
+
+    #[test]
     fn sepia_photo_s_params_are_named() {
         let source = std::fs::read_to_string(examples().join("sepia-photo/effects/sepia.glsl")).expect("read");
         let info = api::spirv::check(&compile(&source, "sepia.glsl").expect("compiles")).expect("checks");

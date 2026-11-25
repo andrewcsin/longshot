@@ -577,6 +577,10 @@ branch weighted unlikely) the exact semantics run instead, in a helper written o
 ## Building and checking the builder
 
 Rust 1.99.1, as `mise.toml` pins it (`scripts/renhdrum.py`'s `RUST_VERSION` pins the same for the release's builds).
+CMake (and Ninja, which a Windows host needs) and a C++ compiler too: modtool's `mod shaders` has glslang inside,
+which `shaderc-sys` builds from source (`shaderc`'s `build-from-source`). The release's programs link its C++ runtime
+in, `libstdc++.a` or llvm-mingw's `libc++.a` (`scripts/longshot_builder.py`); CI installs CMake and Ninja with
+`scripts/ci_cmake.sh`.
 
 ```
 cargo build --release -p longshot-builder                                   # target/release/longshot-builder

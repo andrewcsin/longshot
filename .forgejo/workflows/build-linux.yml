@@ -56,7 +56,7 @@ jobs:
         run: |
           for try in 1 2 3; do
             apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 \
-              build-essential && break
+              build-essential cmake ninja-build && break
             [ "$try" = 3 ] && exit 1
             sleep 20
           done

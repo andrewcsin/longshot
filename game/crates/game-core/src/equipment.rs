@@ -216,6 +216,44 @@ fn independent_pane(name: &[u8]) -> bool {
     name.starts_with(b"Pa_M") && name.get(12) == Some(&b'_') && name[4..12].iter().all(u8::is_ascii_hexdigit)
 }
 
+// The game has finished sorting and still holds the shortcut list lock. Move
+// display pointers only: each entry keeps its pouch row and upgrade index.
+fn order_shortcut_tiles(model: u64, table: u64) -> Option<()> {
+    let count = mem::read::<u32>(model, 0x498)?;
+    if count < 2 || count > mem::read::<u32>(model, 0x49c)? {
+        return None;
+    }
+    let tiles = mem::read_ptr(model, 0x4a0)?;
+    let rows = mem::read_ptr(table, 0x10)?;
+    let row_count = mem::read::<u32>(table, 8)?;
+    mem::at(tiles, 0, u64::from(count) * 8)?;
+    let mut entries = Vec::new();
+    let mut saw_native = false;
+    let mut needs_move = false;
+    for i in 0..u64::from(count) {
+        let entry = mem::read_ptr(tiles, i * 8)?;
+        let index = mem::read::<u32>(entry, 0)?;
+        let custom = index < row_count && mem::read_ptr(rows, u64::from(index) * 8)
+            .and_then(|row| mem::read_ptr(row, 0x60))
+            .and_then(|key| name_at(key, &mut [0; CAP]).map(independent_pane)) == Some(true);
+        needs_move |= saw_native && custom;
+        saw_native |= !custom;
+        entries.push((custom, entry));
+    }
+    if needs_move {
+        entries.sort_by_key(|(custom, _)| !custom);
+        let ordered: Vec<u8> = entries.into_iter().flat_map(|(_, entry)| entry.to_le_bytes()).collect();
+        mem::write_bytes(tiles, 0, &ordered).then_some(())?;
+    }
+    Some(())
+}
+
+pub(crate) fn shortcut_order(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    order_shortcut_tiles(c.x(19), c.x(21));
+    0
+}
+
 pub(crate) fn inventory_bind(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();
     let page = c.x(19);
@@ -230,13 +268,26 @@ pub(crate) fn inventory_bind(site: &mut SiteCx<'_, '_>) -> i32 {
     if matches!(c.call(crate::layout::menus::LAYOUT_PANE, &[layout, key]), Ok(pane) if pane != 0) {
         return 0;
     }
-    i32::from(mem::write(widgets, offset, 0u64))
+    if !mem::write(widgets, offset, 0u64) {
+        return 0;
+    }
+    // Binding runs in row order. Once the last row is initialized, publish
+    // only through the last real button to all native widget iterators.
+    let mut end = c.x(22);
+    if mem::read::<u32>(page, 0x70).map(u64::from) == Some(end + 1) {
+        while end > 0 && mem::read::<u64>(widgets, (end - 1) * 8) == Some(0) {
+            end -= 1;
+        }
+        let _ = mem::write(page, 0x70, end as u32);
+    }
+    1
 }
 
 pub(crate) fn inventory_refresh_row(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();
     let widget = widget_slot(c.x(19), c.x(23)).and_then(|(table, off)| mem::read::<u64>(table, off));
-    i32::from(widget == Some(0))
+    // This pass walks the full pouch table, including rows beyond the final widget.
+    i32::from(widget.unwrap_or(0) == 0)
 }
 pub(crate) fn inventory_missing_update(site: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(site.guest().x(21) == 0)
@@ -247,6 +298,9 @@ pub(crate) fn inventory_missing_focus(site: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn inventory_missing_widget(site: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(site.guest().x(8) == 0)
 }
+pub(crate) fn inventory_missing_cursor(site: &mut SiteCx<'_, '_>) -> i32 {
+    i32::from(site.guest().x(22) == 0)
+}
 pub(crate) fn inventory_missing_equip(site: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(site.guest().x(24) == 0)
 }
@@ -256,7 +310,8 @@ pub fn independent_slots_available() -> bool {
     [
         "items.inventoryBind", "items.inventoryRefreshRow", "items.inventoryUpdateWidget",
         "items.inventoryFocusWidget", "items.inventoryButtonWidget", "items.inventoryEquipWidget",
-        "items.inventoryIconWidget", "items.inventoryEquipRefresh",
+        "items.inventoryIconWidget", "items.inventoryEquipRefresh", "items.inventoryOpenWidget",
+        "items.inventoryCloseWidget", "items.inventoryFrameWidget", "items.inventoryCursorWidget", "items.shortcutOrder",
     ].iter().all(|name| game_sites::placed(name))
 }
 pub(crate) fn inventory_selected(site: &mut SiteCx<'_, '_>) -> i32 {

@@ -2456,6 +2456,70 @@ signature = "f94002b8 f9407708 eb13011f"
 guards = [{ offset = 0x154, signature = "910022b5 eb1b02bf" }]
 builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x114, to = 0x154 }
 
+[[site]]
+name = "items.shortcutOrder"
+doc = "Order independent tiles in the completed L-menu list before it is unlocked"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:shortcut", "x21:ptr:table"]
+signature_offset = 0x16c
+signature = "910006d6 aa1503e0 94000000/fc000000 eb20c2df 5400000b/ff00001f 8b180260 94000000/fc000000"
+guards = [{ offset = 0xcf0, signature = "52877218 14000000/fc000000" }]
+builds.e0f3ccfa = { fn = "f_80a8e0d0", offset = 0x180 }
+
+[[site]]
+name = "items.inventoryOpenWidget"
+engine = "game_equipment_inventoryOpenWidget"
+doc = "Skip an unbound button in the Items page opening animation"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x78
+signature = "f9418409 b9807128 34000008/ff00001f f9403d34 d37df115 f8408688 f9403d13 f9401260"
+guards = [{ offset = 0xac, signature = "f10022b5 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_802edc90", offset = 0x90, to = 0xac }
+
+[[site]]
+name = "items.inventoryCloseWidget"
+engine = "game_equipment_inventoryCloseWidget"
+doc = "Skip an unbound button in the reverse Items page transition"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x818
+signature = "f9418689 b9807128 34000008/ff00001f f9403d36 d37df117 f84086c8 f9404115 f94012a0"
+guards = [{ offset = 0x84c, signature = "f10022f7 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_83417190", offset = 0x830, to = 0x84c }
+
+[[site]]
+name = "items.inventoryFrameWidget"
+engine = "game_equipment_inventoryFrameWidget"
+doc = "Skip an unbound button when reading the active Items page animation frame"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x18
+signature = "f9403c13 d37df114 f9400268 f9403108 f9401100"
+guards = [{ offset = 0x90, signature = "91002273 f1002294" }]
+builds.e0f3ccfa = { fn = "f_802f3350", offset = 0x24, to = 0x90 }
+
+[[site]]
+name = "items.inventoryCursorWidget"
+engine = "game_equipment_inventoryCursorWidget"
+doc = "Skip an unbound button when updating the Items page cursor"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x22:ptr:widget"]
+signature_offset = 0x1e4
+signature = "f9403e97 d37df138 2a1f03f3 f94002f6 f94076c8 eb15011f"
+guards = [{ offset = 0x208, signature = "910022f7 f1002318" }]
+builds.e0f3ccfa = { fn = "f_802ebd20", offset = 0x1f4, to = 0x208 }
+
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").

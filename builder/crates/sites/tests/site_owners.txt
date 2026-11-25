@@ -211,3 +211,8 @@ items.inventoryButtonWidget	core
 items.inventoryIconWidget	core
 items.inventoryEquipWidget	core
 items.inventoryEquipRefresh	core
+items.shortcutOrder	core
+items.inventoryOpenWidget	core
+items.inventoryCloseWidget	core
+items.inventoryFrameWidget	core
+items.inventoryCursorWidget	core

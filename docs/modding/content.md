@@ -256,7 +256,8 @@ use it) under your item's name. A `with` no slot holds stops your content with t
 grid button requires a corresponding pane in the layout.
 
 Use `slot: { id: "Beacon" }` for an independent item. The ID belongs to the mod and follows the same naming rules as
-an item ID. The content stage appends a shortcut row for both ages using the donor's pouch model. The + Items page
+an item ID. The content stage appends a pouch row for both ages using the donor's pouch model. The L menu displays
+independent items first and keeps the game's relative order within each group. The + Items page
 looks for `Pa_<mod word>_Beacon`. Until the layout supplies that button, the item stays available in the L menu and
 the donor keeps its own button. Require `content.item.independentSlot` in the manifest. When migrating a hand-written
 selector patch, remove its extra row for the item.

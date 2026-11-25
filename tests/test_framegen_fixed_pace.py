@@ -725,6 +725,16 @@ int main() {
     /* a place over 100 ms after the one before: no times */
     p = fixed_clock(c, 815 * ms, 0, 820 * ms, false, false);
     CHECK(!p.timed && p.at - p.before > 100 * ms && c.frame == frame_was);
+    /* a hitch with the place within 100 ms of the one before (the hand-over over 100 ms after the one before, the present
+       before it known): the lag taken again, no times either (the frame time not smoothed through the hitch) */
+    {
+        const int64_t before_at = c.at;
+        p = fixed_clock(c, 830 * ms, 0, 840 * ms, true, false);
+        CHECK(p.at - before_at > 0 && p.at - before_at <= 100 * ms && p.at == 840 * ms && p.lag == 10 * ms);
+        CHECK(!p.timed && c.lag == 10 * ms && c.frame == frame_was);
+        p = fixed_clock(c, 850 * ms, 0, 860 * ms, false, false);                  /* the set after it: timed again */
+        CHECK(p.timed && p.before == 840 * ms && c.frame != frame_was);
+    }
     /* how long the game's thread was held in its present (wait), each taken to 2 ms at most and smoothed over 16 presents:
        over 1 ms (the game below its cap, held by the replay) its sets are at their hand-over, until it is under 0.5 ms
        again; the first set on the presents then is at its hand-over too (the lag taken again). Held 8 ms each from

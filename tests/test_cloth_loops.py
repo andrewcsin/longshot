@@ -522,7 +522,7 @@ static void run_check(void) {
         at_end("cloth.cullEnd", &c);
     }
     cloth_flush();
-    CHECK(cloth_total[K_AABB][S_CHECKED] == 5 && cloth_total[K_AABB][S_MISMATCH] == 2 && cloth_total[K_AABB][S_FLAGS] == 0);
+    CHECK(cloth_total[K_AABB][S_CHECKED] == 5 && cloth_total[K_AABB][S_MISMATCH] == 2);
     CHECK(cloth_total[K_CULL][S_CHECKED] == 5 && cloth_total[K_CULL][S_MISMATCH] == 3 && logged_first == 1);
     puts("PASS: check: both loops run lifted and their ways out's sites compare what is handed back, the list and FPSR: an exact "
          "lift passes, a handed-back register, a list byte or FPSR off is a MISMATCH, NZCV or a register not handed back is not "

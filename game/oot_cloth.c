@@ -1,32 +1,33 @@
-/* (longshot) HOS_NATIVE_CLOTH: thirteen pieces of the game's Havok cloth on host code, bit for bit. On by default; HOS_NATIVE_CLOTH=0 runs all of it lifted.
+/* (longshot) HOS_NATIVE_CLOTH: thirteen pieces of the game's Havok cloth on host code, bit for bit. On by default;
+   HOS_NATIVE_CLOTH=0 runs all of it lifted.
 
-   The passes (each a loop over records that move the cloth's particles; the kernels are game/cloth_*.cpp):
-     bend       f_81c7f880  the bending pass (four particles a record), a leaf: a hook first in the function
+   The pieces (the kernels are game/cloth_*.cpp, each written from a behavioural spec: docs/dev/reference/native-cloth/).
+   Three whole functions, hooked at their entry:
+     bend       f_81c7f880  the bending pass (four particles a record)
+     anchor     f_81c7bd00  the skinned-anchor distance pass (a particle back towards a skinned vertex)
+     pm         f_81cdff40  "Prepare Matrices" of the object-space skinning: three 4x4 products an entry
+   Ten loops inside larger routines, each hooked where its loop is entered, the rest of the routine lifted:
      link       f_81c86720  the standard link constraints' loop (two particles a link)
      bend link  f_81c7d2e0  the bend link constraints' loop (a min / max distance a link)
-     anchor     f_81c7bd00  the skinned-anchor distance pass (a particle back towards a skinned vertex), a leaf
      tether     f_81c88940  the tethers' loop (one particle pulled towards another)
-   and two loops over the particles that move nothing:
      aabb       f_81b38800  hclSimClothInstance::updateAabbs: the instance's three boxes over its particles
      cull       f_81b5a3c0  the capsule collidable's cull: the list of the particles inside its box
-   and two more (step 8):
-     pm         f_81cdff40  "Prepare Matrices" of the object-space skinning: three 4x4 products an entry, a leaf (a hook
-                            first in it: the routine whole)
-     verlet     f_81c66a60  _integrateTask's Verlet loop: the particles' new positions (a loop pass, as aabb)
-   and (step 9)
+     verlet     f_81c66a60  _integrateTask's Verlet loop: the particles' new positions
      capsule    f_81b8c000  the capsule collidable's batch kernel, mode 0: its batches of 16 particles, every one of a
-     capsule tail           call, and the up to 15 particles left over, one at a time (two loop passes)
-     sphere     f_81c1a240  the sphere collidable's batch kernel, mode 0: its batches of 16 particles, every one of a call
-                            (a loop pass; its particles left over run lifted)
-   and (step 12) the skinning after the solve
-     skin       f_81db9a40  hclObjectSpaceSkinPOperator's Object Space Deform: its block loop, 16 vertices a block by 4, 3,
-                            2 or 1 bones (a loop pass at the block's head: blocks of the other kinds run lifted)
-     bones      f_81ce6500  Mesh Bone Deform: its bone loop, a bone's frame from a triangle of particles (a loop pass)
-   (both take every particle whatever its values: what IEEE cannot be shown to give the Arm's bits they do lane by lane
-   with the Arm's own operations; their hooks sit at the loop's entry and the loop's way out, as the loop passes' do, and
-   decline only whole calls: the float-mode gate, memory, the cull's list over what it reads)
-   link, bend link and tether are Havok timer scopes around their loop: their hook sits at the end of the loop's set-up in
-   the lifted function, so the scope (its calls, its thread-local stream) stays lifted.
+     capsule tail           call, and the up to 15 particles left over, one at a time (two hooks)
+     sphere     f_81c1a240  the sphere collidable's batch kernel, mode 0: its batches of 16 particles, every one of a
+                            call (its particles left over run lifted)
+     skin       f_81db9a40  hclObjectSpaceSkinPOperator's Object Space Deform: its block loop, 16 vertices a block by 4,
+                            3, 2 or 1 bones (a hook at the block's head: blocks of the other kinds run lifted)
+     bones      f_81ce6500  Mesh Bone Deform: its bone loop, a bone's frame from a triangle of particles
+   link, bend link and tether are Havok timer scopes around their loop: their hook sits at the end of the loop's set-up,
+   so the scope (its calls, its thread-local stream) stays lifted.
+
+   What a hook hands back: what the code after it reads, and nothing else. A whole function: the memory it writes (pm
+   also seven vector values some of its callers read). A loop done whole: the few registers the rest of its routine
+   reads (the boxes' six corners, the cull's count, a collision's list position; most hand back none), and the site
+   jumps to the loop's way out. A loop a kernel stops part way (link, bend link, tether, the collisions, skin): the
+   loop's own state for the first record not done, and the lifted loop goes on from there.
 
    Each hook is a hook site (docs/dev/reference/hooks.md): the tables game/sites/sites.toml (what each is), the build's
    game/sites/<build id>/locations.toml (where) and game/sites.def (its slot) place them; this file answers them. The
@@ -34,27 +35,27 @@
    check mode, by hos_oot_cloth_init (game_init).
 
      HOS_NATIVE_CLOTH=0          every call runs as lifted, as on main (each site's callback asks the switch and answers 0)
-     HOS_NATIVE_CLOTH unset / 1  each record on the host while the kernel can prove the game's bits; the first record it
-                                 cannot prove, and every one after it, runs lifted (the lifted loop resumes there with the
-                                 state the game would have)
-     HOS_NATIVE_CLOTH=check      the kernel into a copy of the particles and a copy of the registers, then the lifted code
-                                 for real, then both compared: every byte the call could write, every x and v register,
-                                 FPSR and NZCV; for the three whole functions (bend, anchor, pm) and the link, bend link
-                                 and tether loops what a caller can see: the memory, FPSR, the callee-saved registers
-                                 (and pm's seven vectors it hands back). The
-                                 lifted result is the one kept. A call the kernel did only in part, or whose copy would
-                                 not see what the game sees (its records or particle data among the particles written),
-                                 is not compared (counted). Slow: for a look in the game
+     HOS_NATIVE_CLOTH unset / 1  a call, or its records up to the first one a kernel cannot give the game's bits for, on
+                                 the host; the rest runs lifted
+     HOS_NATIVE_CLOTH=check      the kernel into copies of the memory it writes, then the lifted code for real, then
+                                 both compared at the loop's way out (a whole function: at its return): every byte the
+                                 call could write, what the hook hands back, and FPSR; for the whole functions and the
+                                 link, bend link and tether loops also the callee-saved registers. The lifted result is
+                                 the one kept. A call the kernel did only in part, or whose copy would not see what the
+                                 game sees (its records or particle data among the particles written), is not compared
+                                 (counted). Slow: for a look in the game
 
-   What a kernel takes (game/cloth_*.cpp): the float-mode gate (CLOTH_GATE_OPEN below: FPCR at its default but FZ),
-   and records whose every float operation provably gives the same bits on IEEE as on Arm (operands zero or within a
-   range where nothing can be tiny, infinite or NaN). FPSR is left as it is: the lifted code raises none of its
-   cumulative flags, so the hooks put none in (the gate's comment below). Every page a kernel wrote is marked for the GPU mirror (HOS_WRITTEN), as the lifted stores mark
-   theirs. Memory: the u16 particle indices reach 1 MB from each base, so that whole reach must be guest memory.
+   What a kernel takes (game/cloth_*.cpp): the float-mode gate (CLOTH_GATE_OPEN below: FPCR at its default but FZ), and
+   records whose every float operation provably gives the same bits on IEEE as on Arm (operands zero or within a range
+   where nothing can be tiny, infinite or NaN); what IEEE cannot be shown to give, a kernel does lane by lane with the
+   Arm's own operations or leaves to the lifted code. FPSR is left as it is: the lifted code raises none of its
+   cumulative flags, so the hooks put none in (the gate's comment below). Every page a kernel wrote is marked for the
+   GPU mirror (HOS_WRITTEN), as the lifted stores mark theirs. Memory: the u16 particle indices reach 1 MB from each
+   base, so that whole reach must be guest memory.
 
    The log: an "oot: cloth" line at most every 10 s while calls come (per pass: calls all native, partly native, lifted
-   and why, records native and lifted; in check mode also calls compared, not compared, lift-only flag differences and
-   MISMATCHES), and the first mismatch's detail.
+   and why, records native and lifted; in check mode also calls compared, not compared and MISMATCHES), and the first
+   mismatch's detail.
 
    HOS_CLOTH_DECLINES=1 and HOS_CLOTH_CAPTURE=<folder> say why records run lifted (diagnostics: what runs natively is the
    same with them as without): see "HOS_CLOTH_DECLINES" below. */
@@ -160,8 +161,8 @@ static const char *const cloth_name[K_COUNT] = {"bend f_81c7f880", "link f_81c86
                                                 "cull f_81b5a3c0", "pm f_81cdff40", "verlet f_81c66a60",
                                                 "capsule f_81b8c000", "capsule tail f_81b8c000",
                                                 "sphere f_81c1a240", "skin f_81db9a40", "bones f_81ce6500"};
-enum { S_CALLS, S_ALL, S_PART, S_DECLINED, S_GATE, S_REC_NATIVE, S_REC_LIFTED, S_CHECKED, S_UNCHECKED, S_FLAGS, S_MISMATCH,
-       S_SLOW, S_COUNT };   /* (S_SLOW: records the step 8 kernels did lane by lane with the Arm's operations, native too) */
+enum { S_CALLS, S_ALL, S_PART, S_DECLINED, S_GATE, S_REC_NATIVE, S_REC_LIFTED, S_CHECKED, S_UNCHECKED, S_MISMATCH,
+       S_COUNT };
 static long cloth_total[K_COUNT][S_COUNT];
 static _Thread_local long cloth_local[K_COUNT][S_COUNT];
 static _Thread_local unsigned cloth_local_calls;
@@ -185,11 +186,9 @@ static void cloth_log_line(void) {
                          "%s %s: calls %ld (native %ld, partly %ld, lifted %ld of which FPCR %ld), records %ld native %ld lifted",
                          at > head ? ";" : "", cloth_name[k], s[S_CALLS], s[S_ALL], s[S_PART], s[S_DECLINED], s[S_GATE],
                          s[S_REC_NATIVE], s[S_REC_LIFTED]);
-        if (s[S_SLOW] && m < (int)sizeof part)
-            m += snprintf(part + m, sizeof part - (size_t)m, " (%ld of them lane by lane)", s[S_SLOW]);
         if (check && m < (int)sizeof part)
-            m += snprintf(part + m, sizeof part - (size_t)m, ", compared %ld, not compared %ld, lift's flags %ld, MISMATCHES %ld",
-                          s[S_CHECKED], s[S_UNCHECKED], s[S_FLAGS], s[S_MISMATCH]);
+            m += snprintf(part + m, sizeof part - (size_t)m, ", compared %ld, not compared %ld, MISMATCHES %ld", s[S_CHECKED],
+                          s[S_UNCHECKED], s[S_MISMATCH]);
         if (m >= (int)sizeof part) m = (int)sizeof part - 1;
         if (at > head && at + m > 990) {   /* (this pass on a line of its own) */
             hos_log("%s", line);
@@ -232,10 +231,9 @@ static inline void cloth_call_done(void) {
    Diagnostics for HOS_NATIVE_CLOTH=1 (or check): what runs natively and every value the game sees are the same with
    them as without.
      HOS_CLOTH_DECLINES=1      every call a kernel does not finish is put down to one reason, counted per pass with the
-                               records it leaves to the lifted code: the first value of its first declined record that
-                               fails the kernel's rule (game/cloth_why.h: which operand or intermediate, its lane, how it
-                               fails), or the whole call's (the float-mode gate, memory, an overlap, the count, an entry
-                               value). A line per pass every 10 s (after the "oot: cloth" line) and at the end of the run
+                               records it leaves to the lifted code: the kernel's own reason for stopping (its result's
+                               `why`, named as the log lists them), or the whole call's (the float-mode gate, memory, an
+                               overlap, the count, an entry value). A line per pass every 10 s (after the "oot: cloth" line) and at the end of the run
                                (hos_oot_cloth_end, from game_close_log at the close):
        oot: cloth declines link f_81c86720: calls C (declined D), records R, lifted L (P %); <what> [lane] <how>: calls c,
             records r (p % of the pass's records), |v| lo..hi; ...       (by records, as many as the line holds)
@@ -305,13 +303,6 @@ static _Thread_local struct { int has; ClothWhy why; } cloth_dn;
 static inline int decline(const char *what) {
     if (__builtin_expect(__atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0, 0))
         cloth_dn.has = 1, cloth_dn.why.what = what, cloth_dn.why.lane = -1, cloth_dn.why.cls = CW_CALL, cloth_dn.why.bits = 0;
-    return 0;
-}
-/* a whole call declined for a value the hook checks itself (rule: cloth_why.h's CR_*) */
-static int decline_value(const char *what, int lane, uint32_t bits, int rule) {
-    if (__atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
-        cloth_dn.has = 1, cloth_dn.why.what = what, cloth_dn.why.lane = lane, cloth_dn.why.cls = cloth_why_class(bits, rule),
-        cloth_dn.why.bits = bits;
     return 0;
 }
 
@@ -644,30 +635,6 @@ static uint32_t top_u16(const uint8_t *rec, uint64_t n, size_t size, const int *
     return top;
 }
 
-/* the registers wanted against the lifted code's: 0 equal, 1 equal but NZCV, 2 different (what: the first) */
-static int cloth_ctx_diff(const Ctx *want, const Ctx *got, char *what, size_t what_n) {
-    for (int r = 0; r < 32; r++)
-        if (want->x[r] != got->x[r]) {
-            snprintf(what, what_n, "x%d host %#" PRIx64 " lifted %#" PRIx64, r, want->x[r], got->x[r]);
-            return 2;
-        }
-    for (int r = 0; r < 32; r++)
-        if (want->vreg[r][0] != got->vreg[r][0] || want->vreg[r][1] != got->vreg[r][1]) {
-            snprintf(what, what_n, "v%d host %016" PRIx64 "%016" PRIx64 " lifted %016" PRIx64 "%016" PRIx64, r, want->vreg[r][1],
-                     want->vreg[r][0], got->vreg[r][1], got->vreg[r][0]);
-            return 2;
-        }
-    if (want->fpsr != got->fpsr) {
-        snprintf(what, what_n, "FPSR host %#" PRIx64 " lifted %#" PRIx64, want->fpsr, got->fpsr);
-        return 2;
-    }
-    if (want->n != got->n || want->z != got->z || want->c != got->c || want->v != got->v) {
-        snprintf(what, what_n, "NZCV host %d%d%d%d lifted %d%d%d%d", want->n, want->z, want->c, want->v, got->n, got->z, got->c, got->v);
-        return 1;
-    }
-    return 0;
-}
-
 /* the whole-function pieces (bend, anchor, pm): what a caller can see of the registers against the lifted code's: x19-x29,
    the stack pointer, the low halves of v8-v15 (the callee-saved registers), every bit of the v registers in `keep` (a
    mask: the values a piece hands back), FPSR. 0 equal, 2 different (what: the first). The scratch registers and the
@@ -695,25 +662,17 @@ static int cloth_seen_diff(const Ctx *want, const Ctx *got, uint32_t keep, char 
 
 static int cloth_reported;   /* (the first mismatch's detail is logged; the count says the rest) */
 
-static void cloth_compare_tail(int k, int d, const char *what, const ClothCopy *cp, int flags_dead, uint64_t records);
-
-/* check mode: the host's registers and copy against the lifted code's. flags_dead: the lift keeps only the NZCV bits a later
-   instruction reads in this routine, so an NZCV difference alone is the lift's, not the kernel's (counted apart) */
-static void cloth_compare(int k, const Ctx *want, const Ctx *got, const ClothCopy *cp, int flags_dead, uint64_t records) {
-    char what[160] = "";
-    const int d = cloth_ctx_diff(want, got, what, sizeof what);
-    cloth_compare_tail(k, d, what, cp, flags_dead, records);
-}
+static void cloth_compare_tail(int k, int d, const char *what, const ClothCopy *cp, uint64_t records);
 
 /* check mode, the whole-function pieces: what a caller can see (cloth_seen_diff) and the copy against the lifted code's */
 static void cloth_compare_seen(int k, const Ctx *want, const Ctx *got, const ClothCopy *cp, uint32_t keep, uint64_t records) {
     char what[160] = "";
     const int d = cloth_seen_diff(want, got, keep, what, sizeof what);
-    cloth_compare_tail(k, d, what, cp, 0, records);
+    cloth_compare_tail(k, d, what, cp, records);
 }
 
 /* (the copy compared when the registers were equal, then counted; d: the registers' answer, what: its words) */
-static void cloth_compare_tail(int k, int d, const char *what_in, const ClothCopy *cp, int flags_dead, uint64_t records) {
+static void cloth_compare_tail(int k, int d, const char *what_in, const ClothCopy *cp, uint64_t records) {
     char what[160];
     snprintf(what, sizeof what, "%s", what_in);
     if (d < 2 && cp && cp->sparse) {
@@ -741,10 +700,6 @@ static void cloth_compare_tail(int k, int d, const char *what_in, const ClothCop
         d = 2;
     }
     cloth_count(k, S_CHECKED, 1);
-    if (d == 1 && flags_dead) {
-        cloth_count(k, S_FLAGS, 1);
-        return;
-    }
     if (d) {
         __atomic_fetch_add(&cloth_total[k][S_MISMATCH], 1, __ATOMIC_RELAXED);
         int no = 0;
@@ -764,19 +719,10 @@ static void cloth_check_other(int k, int h) {
 /* check mode, the loop passes: the host's answer waits at the loop's way out (its cloth.*End site) for the lifted loop */
 static _Thread_local struct {
     int k;   /* the pass, -1: none */
-    int flags_dead;   /* (cloth_compare's: the lifted loop's exit keeps only some NZCV bits) */
     uint64_t records;
     ClothCopy cp;
     Ctx want;
 } cloth_pending = {.k = -1};
-
-/* (a cloth.*End site's callback, set only in check mode: the pending answer of pass k against the lifted loop's state) */
-static void cloth_exit(Ctx *c, int k) {
-    if (cloth_pending.k != k) return;
-    cloth_pending.k = -1;
-    cloth_compare(k, &cloth_pending.want, c, &cloth_pending.cp, cloth_pending.flags_dead, cloth_pending.records);
-    cloth_call_done();
-}
 
 static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 static inline uint64_t lo64(uint32_t a, uint32_t b) { return (uint64_t)a | (uint64_t)b << 32; }
@@ -1168,7 +1114,6 @@ static A64Fn anchor_fn;                    /* (the lifted routine, cloth_lifted'
 static inline uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static inline uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline void setq4(Ctx *c, int r, const uint32_t *v) { setq(c, r, v[0], v[1], v[2], v[3]); }
-static inline void set_nzcv(Ctx *c, uint32_t f) { c->n = (f >> 3) & 1, c->z = (f >> 2) & 1, c->c = (f >> 1) & 1, c->v = f & 1; }
 
 static void *cloth_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
 
@@ -1281,12 +1226,11 @@ int hos_site_cloth_anchor(Ctx *A64_NOESC c) {
     return h;
 }
 
-/* ---- the two loops whose count is in memory: f_81b38800's (updateAabbs) and f_81b5a3c0's cull ------------------------ */
+/* ---- the loops answered whole or declined whole (the particle boxes, the cull, the Verlet step, bone deform) ----------- */
 /* The hook at the loop's entry (a jump site to the loop's way out): the answer (on: 1, the loop done, the lifted code goes
    on at the way out), or in check mode the answer into a copy of the registers (and of what the loop writes), the lifted
-   loop for real, and the two compared at the way out (its cloth.*End site). A call is answered whole or declined whole. Both loops' lifted exits keep only the NZCV
-   bits a later instruction reads (the lift's), so an NZCV-only difference is counted as "lift's flags". `count`: the
-   particles (records) of the call. */
+   loop for real, and the two compared at the way out (its cloth.*End site). `count`: the particles (records) of the
+   call. */
 static int count_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint64_t *)) {
     const int mode = cloth_mode();
     if (!mode) return 0;
@@ -1301,7 +1245,7 @@ static int count_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint64_t 
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(k, n, h == 1 ? n : 0, h != 1);
         if (h == 1) {
             cloth_count(k, S_ALL, 1), cloth_count(k, S_REC_NATIVE, (long)n);
-            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 1;
+            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n;
             return 0;   /* (the lifted loop runs; its exit compares) */
         }
         if (h == 0) cloth_count(k, S_REC_LIFTED, (long)n);
@@ -1317,14 +1261,9 @@ static int count_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint64_t 
     return h == 1;
 }
 
-static inline uint32_t cmp32_nzcv(uint32_t a, uint32_t b) {   /* the flags of comparing two 32-bit integers, as N<<3 | Z<<2 | C<<1 | V */
-    const uint32_t r = a - b;
-    return (r >> 31) << 3 | (uint32_t)(r == 0) << 2 | (uint32_t)(a >= b) << 1 | (((a ^ b) & (a ^ r)) >> 31);
-}
-
-/* check mode, the loop passes from specs: what the hook hands back against the lifted loop's (the x registers in xs, every
-   bit of the v registers in vs) and FPSR. 0 equal, 2 different (what: the first). The rest of the registers and the flags
-   a loop leaves are not read after it, so they are not compared */
+/* check mode, the loop passes: what the hook hands back against the lifted loop's (the x registers in xs, every bit of the
+   v registers in vs; none for a pass that hands nothing back) and FPSR. 0 equal, 2 different (what: the first). The rest
+   of the registers and the flags a loop leaves are not read after it, so they are not compared */
 static int cloth_kept_diff(const Ctx *want, const Ctx *got, uint32_t xs, uint32_t vs, char *what, size_t what_n) {
     for (int r = 0; r < 32; r++)
         if ((xs >> r & 1) && want->x[r] != got->x[r]) {
@@ -1351,7 +1290,7 @@ static void cloth_exit_kept(Ctx *c, int k, uint32_t xs, uint32_t vs) {
     cloth_pending.k = -1;
     char what[160] = "";
     const int d = cloth_kept_diff(&cloth_pending.want, c, xs, vs, what, sizeof what);
-    cloth_compare_tail(k, d, what, &cloth_pending.cp, 0, cloth_pending.records);
+    cloth_compare_tail(k, d, what, &cloth_pending.cp, cloth_pending.records);
     cloth_call_done();
 }
 
@@ -1673,21 +1612,7 @@ static int cap_consts(const Ctx *c, ClothCapsule *k) {
 }
 static inline int cap_gate(const Ctx *c) { return CLOTH_GATE_OPEN(c); }
 
-/* check mode's compare of a collision piece at a way out (its pending answer against the lifted code): the list position
-   when `list` (the one value handed back after the batches), FPSR, then the slots written */
-static void coll_end(const Ctx *c, int k, int list) {
-    if (cloth_pending.k != k) return;
-    cloth_pending.k = -1;
-    const Ctx *w = &cloth_pending.want;
-    char what[160] = "";
-    int d = 0;
-    if (list && w->x[8] != c->x[8])
-        snprintf(what, sizeof what, "the list position host %#" PRIx64 " lifted %#" PRIx64, w->x[8], c->x[8]), d = 2;
-    else if (w->fpsr != c->fpsr)
-        snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, w->fpsr, c->fpsr), d = 2;
-    cloth_compare_tail(k, d, what, &cloth_pending.cp, 0, cloth_pending.records);
-    cloth_call_done();
-}
+#define COLL_KEPT_X (1u << 8)   /* (check mode: the one register a collision piece hands back, the list position after its batches) */
 
 /* the batches natively (check mode: into copies): 1 every batch done (x8 the list position after them), 2 the first
    `done` done (x8 / x9 at batch `done`), 0 declined (no register written), 4 nothing to do, -1 (check mode: the copy
@@ -1767,7 +1692,7 @@ int hos_site_cloth_capsule(Ctx *A64_NOESC c) {
         if (__builtin_expect(dx, 0) && h >= 0 && h != 4) cloth_dx_call(K_CAPREC, n, native, h != 1);
         if (h == 1) {   /* (compared at the loop's way out, cloth.capsuleRecordsEnd, after the lifted loop) */
             cloth_count(K_CAPREC, S_ALL, 1), cloth_count(K_CAPREC, S_REC_NATIVE, (long)n);
-            cloth_pending.k = K_CAPREC, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            cloth_pending.k = K_CAPREC, cloth_pending.cp = cp, cloth_pending.records = n;
             return 0;
         }
         if (h == 0) cloth_count(K_CAPREC, S_REC_LIFTED, (long)n);
@@ -1785,7 +1710,7 @@ int hos_site_cloth_capsule(Ctx *A64_NOESC c) {
 }
 
 /* cloth.capsuleRecordsEnd (check mode only), the batch loop's way out: the list position, FPSR and the slots */
-static int cloth_capsule_records_end(Ctx *A64_NOESC c) { coll_end(c, K_CAPREC, 1); return 0; }
+static int cloth_capsule_records_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_CAPREC, COLL_KEPT_X, 0); return 0; }
 
 /* the particles left over natively (check mode: into copies): 1 every one done (nothing handed back), 2 the first `done`
    done (x8 / w9 for the next), 0 declined (no register written), -1 (check mode: the copy refused). cnt is never 0:
@@ -1853,7 +1778,7 @@ int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) {
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(K_CAPTAIL, n, native, h != 1);
         if (h == 1) {   /* (the lifted loop runs; the way out compares, cloth.capsuleEnd) */
             cloth_count(K_CAPTAIL, S_ALL, 1), cloth_count(K_CAPTAIL, S_REC_NATIVE, (long)n);
-            cloth_pending.k = K_CAPTAIL, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            cloth_pending.k = K_CAPTAIL, cloth_pending.cp = cp, cloth_pending.records = n;
             return 0;
         }
         if (h == 0) cloth_count(K_CAPTAIL, S_REC_LIFTED, (long)n);
@@ -1869,7 +1794,7 @@ int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) {
     return h == 1;
 }
 /* cloth.capsuleEnd (check mode only), the routine's way out: FPSR and the slots (nothing is handed back) */
-static int cloth_capsule_end(Ctx *A64_NOESC c) { coll_end(c, K_CAPTAIL, 0); return 0; }
+static int cloth_capsule_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_CAPTAIL, 0, 0); return 0; }
 
 /* ---- f_81c1a240 mode 0: the sphere collidable's batch kernel ------------------------------------------------------------
    The capsule's routine for a sphere (its centre and radius put into the frame at the routine's start): the same loop of
@@ -1970,7 +1895,7 @@ int hos_site_cloth_sphere(Ctx *A64_NOESC c) {
         if (__builtin_expect(dx, 0) && h >= 0 && h != 4) cloth_dx_call(K_SPHREC, n, native, h != 1);
         if (h == 1) {   /* (compared at the loop's way out, cloth.sphereRecordsEnd, after the lifted loop) */
             cloth_count(K_SPHREC, S_ALL, 1), cloth_count(K_SPHREC, S_REC_NATIVE, (long)n);
-            cloth_pending.k = K_SPHREC, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
+            cloth_pending.k = K_SPHREC, cloth_pending.cp = cp, cloth_pending.records = n;
             return 0;
         }
         if (h == 0) cloth_count(K_SPHREC, S_REC_LIFTED, (long)n);
@@ -1988,7 +1913,7 @@ int hos_site_cloth_sphere(Ctx *A64_NOESC c) {
 }
 
 /* cloth.sphereRecordsEnd (check mode only), the batch loop's way out: the list position, FPSR and the slots */
-static int cloth_sphere_records_end(Ctx *A64_NOESC c) { coll_end(c, K_SPHREC, 1); return 0; }
+static int cloth_sphere_records_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_SPHREC, COLL_KEPT_X, 0); return 0; }
 
 /* ---- f_81db9a40's block loop: Object Space Deform (step 12) ------------------------------------------------------------ */
 /* At cloth.skin, the loop's head, reached at each block (x1 the block's format byte, w10 the block, w9 the blocks, x27 its
@@ -2025,21 +1950,6 @@ static inline uint32_t skin_ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2
 static inline void skin_read(SkinRun *r, int i, uint64_t a, uint64_t n) {
     if (a < r->rlo[i]) r->rlo[i] = a;
     if (a + n > r->rhi[i]) r->rhi[i] = a + n;
-}
-
-/* check mode, the two step 12 pieces: nothing is handed back at their loops' ways out, so what is compared there is the
-   memory the call wrote (the copy) and FPSR */
-static void step12_exit(Ctx *c, int k) {
-    if (cloth_pending.k != k) return;
-    cloth_pending.k = -1;
-    char what[160] = "";
-    int d = 0;
-    if (cloth_pending.want.fpsr != c->fpsr) {
-        snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, cloth_pending.want.fpsr, c->fpsr);
-        d = 2;
-    }
-    cloth_compare_tail(k, d, what, &cloth_pending.cp, 0, cloth_pending.records);
-    cloth_call_done();
 }
 
 /* the blocks from the walk's state on. mode 0: on (the kernel, stores marked); 1: check's first walk (no kernel: what
@@ -2159,7 +2069,7 @@ int hos_site_cloth_skin(Ctx *A64_NOESC c) {
         skin_walk(c, r, 2, buf, lo, &why);
         cloth_pending.want = *c;   /* (nothing handed back: the copy and FPSR are compared) */
         cloth_count(K_SKIN, S_ALL, 1), cloth_count(K_SKIN, S_REC_NATIVE, r->native);
-        cloth_pending.k = K_SKIN, cloth_pending.records = (uint64_t)r->blocks, cloth_pending.flags_dead = 1;
+        cloth_pending.k = K_SKIN, cloth_pending.records = (uint64_t)r->blocks;
         return 0;
     }
     cloth_count(K_SKIN, S_CALLS, 1);
@@ -2180,7 +2090,7 @@ int hos_site_cloth_skin(Ctx *A64_NOESC c) {
 /* cloth.skinEnd (check mode only), the loop's way out: the compare, and the next call asked again */
 static int cloth_skin_end(Ctx *A64_NOESC c) {
     skin_quiet = 0;
-    step12_exit(c, K_SKIN);
+    cloth_exit_kept(c, K_SKIN, 0, 0);
     return 0;
 }
 
@@ -2259,7 +2169,7 @@ static int bones_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
 
 /* cloth.bones (jump to the loop's way out: non-zero, the loop done), cloth.bonesEnd (check mode only: the compare) */
 int hos_site_cloth_bones(Ctx *A64_NOESC c) { return count_hook(c, K_BONES, bones_answer); }
-static int cloth_bones_end(Ctx *A64_NOESC c) { step12_exit(c, K_BONES); return 0; }
+static int cloth_bones_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_BONES, 0, 0); return 0; }
 
 
 /* ---- the start (game_init, before the game's threads run) --------------------------------------------------------------- */

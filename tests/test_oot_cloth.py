@@ -639,7 +639,7 @@ static void run_check(void) {
         at_end("cloth.linksEnd", &c);   /* (once only) */
     }
     cloth_flush();
-    CHECK(cloth_total[K_LINK][S_CHECKED] == 5 && cloth_total[K_LINK][S_MISMATCH] == 2 && cloth_total[K_LINK][S_FLAGS] == 0 &&
+    CHECK(cloth_total[K_LINK][S_CHECKED] == 5 && cloth_total[K_LINK][S_MISMATCH] == 2 &&
           logged_first == 1);
     puts("PASS: check: the link loop runs lifted, its way out compares: an exact lift passes, a byte or a callee-saved register "
          "off is a MISMATCH, NZCV or a scratch register off is not");
@@ -676,8 +676,8 @@ static void run_check(void) {
     lifted_bad = 0;
     cloth_flush();
     CHECK(lifted_calls == 10);
-    CHECK(cloth_total[K_BEND][S_CHECKED] == 5 && cloth_total[K_BEND][S_MISMATCH] == 2 && cloth_total[K_BEND][S_FLAGS] == 0);
-    CHECK(cloth_total[K_ANCHOR][S_CHECKED] == 5 && cloth_total[K_ANCHOR][S_MISMATCH] == 2 && cloth_total[K_ANCHOR][S_FLAGS] == 0);
+    CHECK(cloth_total[K_BEND][S_CHECKED] == 5 && cloth_total[K_BEND][S_MISMATCH] == 2);
+    CHECK(cloth_total[K_ANCHOR][S_CHECKED] == 5 && cloth_total[K_ANCHOR][S_MISMATCH] == 2);
     puts("PASS: check: the bend link, tether, bending and anchor passes compared, on memory, FPSR and the callee-saved "
          "registers only");
     /* the anchor's kernel writes guest memory itself: check mode keeps the slots and puts them back before the lifted

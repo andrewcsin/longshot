@@ -11,10 +11,12 @@
 //! its stop sets the knob back to its default (off, the game as shipped) through the undo journal. Turning the mod off
 //! is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the switch is gone.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 
 use api::journal::Live;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use oot::sysmods::knobs::VOICE_FOLLOW as FOLLOW;
 
 /// The mod's id.
@@ -40,22 +42,17 @@ impl Default for VoiceLanguage {
     }
 }
 
-/// The mod's manifest: no permission, no site of its own (its site is an outcome site, answered by the core), no
-/// setting; on unless the player turns it off, with or without mods of their own.
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/voice-language/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Voice language"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&[]),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Borrowed(&[]),
-        enabled: Enabled::Always,
-        required: false,
-        // (its switch was an environment switch, HOS_VOICE_OPTION_FOLLOW, not a line of the options file)
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 impl Mod for VoiceLanguage {
@@ -117,7 +114,21 @@ mod tests {
         let m = manifest();
         assert_eq!(m.id, ID);
         assert!(m.permissions.is_empty() && m.sites.is_empty() && m.settings.is_empty());
-        assert_eq!(m.enabled, Enabled::Always);
+        assert_eq!(m.enabled, api::mods::Enabled::Always);
         assert_eq!(FOLLOW.site(), "options.voiceWritten");
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 0] = [];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

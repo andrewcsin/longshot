@@ -199,6 +199,24 @@ Adding a built-in Rust mod: its folder `game/mods/<name>/` (`mod.json` with `"id
 a build script cannot write: the workspace's `members`, its `[workspace.dependencies]` and `longshot-game`'s
 `[dependencies]` (`tests/registry.rs` holds the three to the folders).
 
+**TypeScript unless native code is needed.** A built-in mod is TypeScript, a script system mod over the public API
+(the CRT filter, Colour vision, Area names, the Discord status, the menu and its Mods tab, the mod inspector), unless
+it truly needs native code: speed on a game thread, or native work on the same hit, that the public API cannot give a
+script yet. Its settings are no reason: `"store": "options"` and a `"place"` are any mod's. Those that stay Rust, and
+why:
+
+| Mod | Why it is Rust | What moves it |
+|---|---|---|
+| `shadows` | Its fit runs in place on the game's worker threads at `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox`, about 7 to 9 hits a frame, each reading and writing floats over 4 to 6 args: a script listener there is told a frame later and changes nothing | The site runtime (hooks step e), once it measures close enough to native there: shadows' fit is its first measured case |
+| `sprint-walk` | A synchronous filter of the controller's input on the input thread (the walk stick, the sprint button) and in-place handlers on `sprint.link` and `sprint.stance`, worker sites, on the same hit as the game reads them | Mod-declared input actions with a synchronous pad filter, and in-place handlers on worker sites (hooks steps c and g) |
+| `widescreen` | The per-pane UI: it calls game functions and wraps them (the HUD's panes moved and scaled each), ticks at each present, and sizes the picture at start; none of it is in the public API | Calling and wrapping game functions, a per-present tick and the start-time picture size, as public API |
+| `voice-language` | It answers an outcome site (`options.voiceWritten`), an engine callback installed at start on a worker thread that changes the game's outcome; outcome sites take no handler at run time, so no script can answer one | Outcome answers on serial outcome sites (hooks step c), if the site can be made serial; else it stays |
+| `cheats` | Its Atmosphere cheat VM writes the game's memory at once and in the VM's order (`memory_write_now`, a read seeing the run's own writes), reads the bases and the raw controller (`pad_hid`) and other mods' `cheats/*.txt`: none of it a script may do, and the VM runs every cheat's program each frame | Immediate memory writes, the bases and raw HID as public permissions; the VM's cost per frame measured in a script first |
+
+The others still Rust (Damage taken, Field of view, Skip title screen, Text speed and size, heart containers) wait for
+the hooks work: a damage rule, the camera API's FOV scale, an event with a string capture, rules on `text.letterStep`,
+a stat provider. Each moves to TypeScript when its hook lands, with a parity test, and its crate goes.
+
 **No back doors.** A system mod reaches the game only through `api` and the permissions it declares. When one needs
 something the API lacks, the API grows: a service method with its schema entry, so a script mod can do the same.
 
@@ -351,7 +369,7 @@ and no fixed pass kind of a system mod's.
   mod's `colour_vision` setting (`menu_colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
 - **Bypassing an SDR effect on Native HDR**: an output effect without `hdr` is not run on the game's own PQ codes
   (`unsupported`, saying so); the CRT mod reads `gfx.renderer().nativeHdr` to put its "Bypassed: Native HDR" hint on
-  its row (`ModSettings::set_hints`).
+  its row (`settings.setHints`, any mod's).
 - **A picture the game presents in an sRGB format** reaches the scale pass and the output effects decoded (as it reached
   the renderer's CRT filter); the game presents UNORM pictures, which they see as the display shows them.
 

@@ -8,7 +8,11 @@ the same way, in the fake game.
 The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and profiler of the mods that run. The second is
 [`system/discord`](#the-discord-status), the player's Discord status. The Insert menu (`system/menu`) and its Mods tab
 (`system/mods-tab`) are system mods too, over `longshot/settings-host` and `longshot/mods-host`
-(docs/dev/reference/settings-declarations.md).
+(docs/dev/reference/settings-declarations.md). So are the CRT filter (`system/crt`) and Colour vision
+(`system/colour-vision`), each an output effect of `longshot/gfx` with its shaders in `effects/`, and Area names
+(`system/area-names`), a HUD banner over `longshot/game`'s state: their settings keep the Insert menu's keys and rows
+(`"store": "options"` and a `"place"`, as any mod's may: [settings](settings.md#the-options-file)). A built-in mod is
+TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rust-mods) says which do, and why).
 
 **Contents:** [What is different](#what-is-different) · [Trust](#trust-the-builds-hash-not-the-manifest) ·
 [System-only permissions](#system-only-permissions) · [On, off and required](#on-off-and-required) ·
@@ -370,9 +374,10 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 ## Built-in Rust mods
 
-Most of Longshot's built-in mods are Rust: area names, cheats, colour vision, the CRT filter, Damage taken, Field of
-view, heart containers, Settings, shadows, Skip title screen, Sprint and walk, Text speed and size, Voice language and
-Widescreen UI. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
+Some of Longshot's built-in mods are Rust: cheats, Damage taken, Field of view, heart containers, Settings, shadows,
+Skip title screen, Sprint and walk, Text speed and size, Voice language and Widescreen UI. Each is Rust because it
+needs what the public API does not give a script yet, or native code on the same hit (each one's reason:
+[game/DESIGN.md](../../game/DESIGN.md#the-mod-trait)); the rest are TypeScript. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
 game's registry of native mods lists), so nothing of theirs is in `system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
 
 | File | What it is |
@@ -381,7 +386,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 | `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
-| `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`): the CRT filter's output effect ([Output effects](gfx.md#output-effects)) |
+| `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`; [Output effects](gfx.md#output-effects)) |
 | `Cargo.toml` | Its crate, `sysmod-<name>` |
 
 The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something

@@ -19,11 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # (the keys of 2026-11-18, main c507b98c, as players' files hold them: odd ones included, "autosave:" and "amd_anti-lag_2")
-FROZEN = {
-    "dlss5_scale": "&opts.dlss5_scale",
-    "dlss5_stage": "&opts.dlss5_stage",
-    "dlss5": "&opts.dlss5",
-    "dlss5_intensity": "&opts.dlss5_intensity",   # (a key: the value its row saves, as players' files hold them)
+FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "amd_anti-lag_2": "&opts.antilag",
     "anisotropic_filtering": "&opts.anisotropy",
     "astc_as_rgba8": "&opts.astc_rgba8",
@@ -47,6 +43,19 @@ FROZEN = {
     "discord_status": "&opts.discord",
     "dispatches_line": "&opts.fps_dev_show[3]",
     "dlss": "&opts.dlss",
+    "dlss5": "&opts.dlss5",
+    "dlss5_preset": "&preset_ui",
+    "dlss5_resolution": "&opts.dlss5_resolution",
+    "dlss5_detail": "&opts.dlss5_detail",
+    "dlss5_colour": "&opts.dlss5_colour",
+    "dlss5_style": "&opts.dlss5_style",
+    "dlss5_strengths": "&opts.dlss5_strengths",
+    "dlss5_intensity": "&opts.dlss5_intensity",
+    "dlss5_local_structure": "&opts.dlss5_local_structure",
+    "dlss5_local_tone": "&opts.dlss5_local_tone",
+    "dlss5_skin": "&opts.dlss5_skin",
+    "dlss5_auto_mask": "&opts.dlss5_auto_mask",
+    "dlss5_highlight": "&opts.dlss5_highlight",
     "dlss_model": "&opts.dlss_model",
     "dlss_pre_bloom": "&opts.dlss_pre_bloom",
     "draws_line": "&opts.fps_dev_show[2]",
@@ -202,8 +211,6 @@ def main():
     # (ini_key's table of labels, while the table had saved rows: none now, every saved row a module's with its own key)
     entries = re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")]) if "};" in fn else []
     by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
-    entries.extend((label, by_value[value]) for label, value in dict(saved).items()
-                   if value in by_value and label not in dict(entries))
     if (saved or entries) and not (saved and entries) or not module_keys():
         fail("vk_menu.cpp: the rows table or ini_key's table was not found")
     labels = {label for label, _ in saved}
@@ -237,8 +244,6 @@ def main():
             fail("%s: ini_key gives %s by its value, its module %s" % (value, by_value[value], key))
     table_of = dict(entries)
     for label, value in saved:
-        if FROZEN.get(table_of[label]) != value:
-            fail("%s: saved row changed the setting it stores" % label)
         if value in by_value and label in table_of and table_of[label] != by_value[value]:
             fail("%s: ini_key gives %s by its value and %s by its table" % (label, by_value[value], table_of[label]))
     print("PASS: %d saved rows, each with its key; %d keys as players' files hold them" % (len(saved) + len(module_keys()), len(FROZEN)))

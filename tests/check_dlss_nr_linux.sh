@@ -23,9 +23,9 @@ do
 done
 "$cxx" "$@" -DLONGSHOT_NGX "-I$ngx/include" -c "$root/gpu/vk/vk_dlss.cpp" -o "$out/vk_dlss.o"
 "$cxx" "$@" -c "$root/gpu/vk/vk_dlss.cpp" -o "$out/vk_dlss_nongx.o"
-for test in dlss_nr_support dlss_nr_settings dlss_nr_controls menu_hit
+for test in dlss_nr_support dlss_nr_settings menu_hit
 do
     "$cxx" -std=c++20 -Wall -Wextra -Werror "$root/tests/test_$test.cpp" -o "$out/$test"
     "$out/$test"
 done
-printf 'PASS: 4 Linux objects and 4 native CPU tests; no renderer link/GPU test\n'
+printf 'PASS: 4 Linux objects and 3 native CPU tests; no renderer link/GPU test\n'

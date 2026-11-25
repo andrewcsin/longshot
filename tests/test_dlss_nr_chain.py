@@ -1,4 +1,6 @@
-"""Exercise the real independent NR adapter with fake Vulkan/NGX calls, without a game or GPU."""
+"""DLSS 5 after the upscaler (vk_dlss.cpp dlss_nr_chain) with fake Vulkan and NGX calls, without a game or GPU: the model
+works over the upscaler's picture, at the working size the model resolution row gives, through the HDR or smaller proxy
+when needed, always out through the composite; Off, a missing DLL and failures do nothing and stay quiet."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -17,7 +19,7 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     source = (ROOT / "gpu/vk/vk_dlss.cpp").read_text(encoding="utf-8")
-    adapter = block(source,"bool dlss_nr_chain(",unique=False)
+    adapter = block(source,"bool dlss_nr_chain(VkCommandBuffer cmd,",unique=False)
     fixture = r'''
 #include <algorithm>
 #include <atomic>
@@ -26,6 +28,7 @@ def main():
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include "gpu/vk/dlss_nr_settings.h"
 #include "gpu/vk/dlss_nr_support.h"
 using namespace mkwvk;
 using VkCommandBuffer=int;
@@ -37,33 +40,31 @@ enum { VK_NULL_HANDLE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_
 struct TemporalImage { int image=1,view=1,format=1; uint32_t width=1280,height=720; };
 struct TemporalFrame {
     TemporalImage color,depth,motion,output{2,2,1,1920,1080};
+    int nr_scale=100;
     uint32_t render_w=1280,render_h=720;
-    int nr_stage=0,nr_scale=100;
-    bool reset=false,depth_reversed=false;
     float jitter[2]{.25f,-.25f};
+    bool reset=false,depth_reversed=false;
 };
-struct Controls { int stage=0,debug=0,color=100; bool requested=true,native_hdr=false; } nr_controls;
+struct Controls { int debug=0; bool requested=true; } nr_controls;
 struct State {
     std::mutex mu;
     Controls nr_controls;
     bool nr_scaled=false; uint32_t nr_original_w=0,nr_original_h=0;
-    bool nr_stage_after=false,nr_failed=false,nr_running=true,nr_hdr_active=false;
+    bool nr_failed=false,nr_running=true,nr_hdr_active=false;
     int nr_proxy_pipe=0,nr_proxy_set=0,nr_proxy_layout=0;
     TemporalImage nr_hdr_original,nr_hdr_proxy{5,5,1,1920,1080};
     int nr_feature=1,nr_inputs=0,nr_inputs_set=0,nr_inputs_layout=0,point=0,nr_last_debug=0;
     TemporalImage color,depth,motion,nr_depth,nr_motion,nr_output{3,3,1,1920,1080},nr_composed{4,4,1,1920,1080};
-    float nr_jitter[2]{};
     std::chrono::steady_clock::time_point nr_last_check{};
 } state;
 State& st() { return state; }
 std::mutex nr_controls_mutex;
-std::atomic<int> g_nr_compare{-1};
 std::atomic<bool> nr_resources{false};
 dlss_nr::Issue issue=dlss_nr::Issue::none;
 auto dlss_nr_issue() { return issue; }
 void nr_issue_set(dlss_nr::Issue v) { issue=v; }
 int checks=0,drops=0,allocations=0,dispatches=0,evaluations=0,composites=0,barriers=0;
-bool image_ok=true,pipeline_ok=true,evaluate_ok=true;
+bool image_ok=true,pipeline_ok=true,evaluate_ok=true,eval_reset=false;
 uint32_t eval_w=0,eval_h=0;
 int pushed[5]{};
 bool nr_preflight() {
@@ -89,86 +90,79 @@ void vkCmdPushDescriptorSetKHR(int,int,int,int,int,VkWriteDescriptorSet*) {}
 void vkCmdPushConstants(int,int,int,int,size_t n,const void* p) { assert(n<=sizeof pushed); std::memcpy(pushed,p,n); }
 void vkCmdDispatch(int,uint32_t,uint32_t,int) { ++dispatches; }
 bool neural_render(int,uint32_t w,uint32_t h,bool& reset) {
-    ++evaluations; eval_w=w;eval_h=h;
+    ++evaluations; eval_w=w;eval_h=h; eval_reset=reset;
     reset=true;
     if (!evaluate_ok) { state.nr_failed=true; nr_issue_set(dlss_nr::Issue::render_failed); drop_nr(); return false; }
-    return g_nr_compare>=0 ? g_nr_compare!=0 : state.nr_controls.requested;
+    return state.nr_controls.requested;
 }
-bool nr_composite(int,uint32_t,uint32_t,bool,const TemporalImage&) { ++composites; return true; }
+bool nr_composite(int,uint32_t,uint32_t,bool) { ++composites; return true; }
 ''' + adapter + r'''
-int frame_stage=0;
-void fresh(int stage=0) {
-    frame_stage=stage;
-    nr_controls={}; nr_controls.stage=stage;
+void fresh() {
+    nr_controls={};
     state.nr_scaled=false;state.nr_hdr_active=false;state.nr_proxy_pipe=state.nr_proxy_set=state.nr_proxy_layout=0;
-    state.nr_stage_after=stage!=0; state.nr_failed=false; state.nr_feature=1;state.nr_inputs=state.point=0;
+    state.nr_failed=false; state.nr_feature=1;state.nr_inputs=state.point=0;
     state.nr_last_check={}; state.nr_last_debug=0; state.nr_running=true;
-    issue=dlss_nr::Issue::none; g_nr_compare=-1; nr_resources=true;
+    issue=dlss_nr::Issue::none; nr_resources=true;
     checks=drops=allocations=dispatches=evaluations=composites=barriers=0;
     image_ok=pipeline_ok=evaluate_ok=true;
 }
-bool run(TemporalFrame& f,bool after,TemporalImage& out,bool& debug) { f.nr_stage=frame_stage; return dlss_nr_chain(1,f,after,false,out,debug); }
 int main() {
-    TemporalFrame f;TemporalImage out; bool debug=false;
-    fresh(); assert(!run(f,true,out,debug)); assert(!allocations&&!evaluations);
-    assert(run(f,false,out,debug)); assert(eval_w==1280&&eval_h==720&&f.reset);
-    assert(state.color.view==f.color.view&&state.nr_jitter[0]==.25f);
-    assert(pushed[0]==1280&&pushed[2]==1280&&pushed[4]==0);
-    assert(barriers>=2&&dispatches==1&&out.view==state.nr_output.view);
-    nr_controls.stage=1; // A UI change between Before and After cannot add a second evaluation.
-    assert(!run(f,true,out,debug)); assert(evaluations==1);
-    fresh(1);f.reset=false;f.depth_reversed=true;
-    assert(run(f,true,out,debug)); assert(!f.reset&&eval_w==1920&&eval_h==1080);
-    assert(state.color.view==f.output.view&&state.nr_jitter[0]==0);
-    assert(pushed[0]==1920&&pushed[1]==1080&&pushed[2]==1280&&pushed[3]==720&&pushed[4]==1);
+    TemporalFrame f;TemporalImage out;
+    // (On: the model over the upscaler's picture at its size, depth and motion brought to it, out through the composite)
+    fresh(); assert(dlss_nr_chain(1,f,false,out));
+    assert(eval_w==1920&&eval_h==1080&&!eval_reset&&!f.reset);   // (the upscaler's history left alone)
+    assert(state.color.view==f.output.view&&!state.nr_scaled);
+    assert(pushed[0]==1920&&pushed[1]==1080&&pushed[2]==1280&&pushed[3]==720&&pushed[4]==0);
+    assert(barriers>=2&&dispatches==1&&composites==1&&out.view==state.nr_composed.view);
+    f.reset=true; assert(dlss_nr_chain(1,f,false,out)); assert(eval_reset);   // (a cut the chain saw: the model's too)
+    f.reset=false;
+    f.depth_reversed=true; fresh(); assert(dlss_nr_chain(1,f,false,out)); assert(pushed[4]==1); f.depth_reversed=false;
+    // (Off: nothing prepared or dispatched; what was made is still let go, through neural_render's timer)
     fresh();nr_controls.requested=false;
-    assert(!run(f,false,out,debug));assert(!allocations&&!dispatches&&evaluations==1);
-    fresh();g_nr_compare=0;assert(!run(f,false,out,debug));assert(!allocations&&!dispatches);
-    fresh();nr_controls.requested=false;g_nr_compare=1;assert(run(f,false,out,debug));
+    assert(!dlss_nr_chain(1,f,false,out));assert(!allocations&&!dispatches&&evaluations==1);
+    fresh();nr_controls.requested=false;nr_resources=false;
+    assert(!dlss_nr_chain(1,f,false,out));assert(!allocations&&!dispatches&&!evaluations);
+    // (no DLL: checked once a second, nothing made, nothing said in the picture)
     fresh();issue=dlss_nr::Issue::missing_runtime;
-    for (int n=0;n<100;++n) assert(!run(f,false,out,debug));
+    for (int n=0;n<100;++n) assert(!dlss_nr_chain(1,f,false,out));
     assert(checks==1&&!allocations&&!dispatches&&!evaluations);
-    fresh();nr_controls.native_hdr=true; // Stale UI HDR flag must not block an SDR frame.
-    assert(run(f,false,out,debug));
-    fresh();f.reset=false; // HDR ignores Before and runs only once, after SR.
-    assert(!dlss_nr_chain(1,f,false,true,out,debug));assert(!allocations&&!evaluations);
-    assert(dlss_nr_chain(1,f,true,true,out,debug));
+    // (HDR colour, DLAA before the bloom or Native HDR: the model over a proxy, its edit laid over the linear picture)
+    fresh();
+    assert(dlss_nr_chain(1,f,true,out));
     assert(state.nr_hdr_active && state.nr_hdr_original.view==f.output.view);
     assert(state.color.view==state.nr_hdr_proxy.view);
     assert(out.view==state.nr_composed.view && composites==1 && evaluations==1 && dispatches==2);
     fresh();nr_controls.requested=false;
-    assert(!dlss_nr_chain(1,f,true,true,out,debug));assert(!allocations&&!dispatches);
-    fresh();issue=dlss_nr::Issue::missing_runtime;
-    assert(!dlss_nr_chain(1,f,true,true,out,debug));assert(!allocations&&!dispatches&&!evaluations);
-    fresh(1);f.nr_scale=50;f.reset=false;
-    assert(run(f,true,out,debug));assert(eval_w==960 && eval_h==544);
+    assert(!dlss_nr_chain(1,f,true,out));assert(!allocations&&!dispatches);
+    // (the model resolution row: the working size, the proxy, the edit carried back up)
+    fresh();f.nr_scale=50;
+    assert(dlss_nr_chain(1,f,false,out));assert(eval_w==960 && eval_h==544);
+    assert(eval_w==dlss_nr::extent(1920,50) && eval_h==dlss_nr::extent(1080,50));
     assert(state.nr_scaled && state.nr_original_w==1920 && state.nr_original_h==1080);
     assert(out.view==state.nr_composed.view && composites==1 && dispatches==2);
-    fresh(0);f.nr_scale=50;
-    assert(run(f,false,out,debug));assert(eval_w==640 && eval_h==360 && state.nr_scaled);
-    fresh(0);f.nr_scale=25;
-    assert(dlss_nr_chain(1,f,true,true,out,debug));assert(eval_w==480 && eval_h==272);
+    fresh();f.nr_scale=25;
+    assert(dlss_nr_chain(1,f,true,out));assert(eval_w==480 && eval_h==272);
     f.nr_scale=100;
-    f.depth_reversed=false;
-    fresh();frame_stage=0;f.depth.view=0;assert(!run(f,false,out,debug));assert(drops==1&&!allocations); f.depth.view=1;
-    fresh();pipeline_ok=false;assert(!run(f,false,out,debug));assert(drops==1&&!dispatches);
-    for (int n=0;n<100;++n) assert(!run(f,false,out,debug));assert(allocations==1);
-    fresh();image_ok=false;assert(!run(f,false,out,debug));assert(drops==1&&!dispatches);
+    // (failures: let go once, the upscaler's picture shown, no retry each frame)
+    fresh();f.depth.view=0;assert(!dlss_nr_chain(1,f,false,out));assert(drops==1&&!allocations); f.depth.view=1;
+    fresh();pipeline_ok=false;assert(!dlss_nr_chain(1,f,false,out));assert(drops==1&&!dispatches);
+    for (int n=0;n<100;++n) assert(!dlss_nr_chain(1,f,false,out));
+    assert(allocations==1);
+    fresh();image_ok=false;assert(!dlss_nr_chain(1,f,false,out));assert(drops==1&&!dispatches);
     fresh();evaluate_ok=false;nr_controls.debug=3;
-    assert(!run(f,false,out,debug));assert(drops==1&&!composites);
-    fresh(1);nr_controls.debug=4;assert(run(f,true,out,debug));
-    assert(debug&&!evaluations&&composites==1&&out.view==state.nr_composed.view);
-    fresh();nr_controls.debug=5;assert(run(f,false,out,debug));
-    assert(debug&&!evaluations&&out.view==f.output.view);
-    fresh(1);nr_controls.color=50;assert(run(f,true,out,debug));assert(out.view==state.nr_composed.view);
+    assert(!dlss_nr_chain(1,f,false,out));assert(drops==1&&!composites);
+    // (RX_VK_DLSS_NR_DEBUG's buffer views: no model, the composite draws them)
+    fresh();nr_controls.debug=4;assert(dlss_nr_chain(1,f,false,out));
+    assert(!evaluations&&composites==1&&out.view==state.nr_composed.view);
 }
 '''
-    with tempfile.TemporaryDirectory(prefix="nr-stage-") as tmp:
-        cpp = Path(tmp) / "stage.cpp"
-        exe = Path(tmp) / "stage.exe"
+    with tempfile.TemporaryDirectory(prefix="nr-chain-") as tmp:
+        cpp = Path(tmp) / "chain.cpp"
+        exe = Path(tmp) / "chain.exe"
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-I", str(ROOT), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+    print("PASS: DLSS 5 after the upscaler: its size, proxies, composite, Off, a missing DLL and failures")
 
 
 if __name__ == "__main__":

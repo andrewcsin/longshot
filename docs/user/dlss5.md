@@ -1,0 +1,75 @@
+# DLSS 5
+
+DLSS 5 is NVIDIA's neural rendering model. It adds detail to faces, skin and surfaces after the upscaler, before the HUD.
+It costs a lot of GPU time: about 8.9 ms a frame at 3416x1440 on an RTX 5090.
+
+## Put NVIDIA's file in place
+
+Longshot does not include or download the model. Put NVIDIA's `nvngx_dlssnr.dll` in one of these folders:
+
+- the game's `ngx` folder, beside `nvngx_dlss.dll`;
+- `%LOCALAPPDATA%\Longshot\ngx`, which a Launcher update does not touch;
+- the folder `RX_VK_DLSS_DIR` names.
+
+Start the game. Longshot looks for the file once at each start. NVIDIA's runtime loads only a file that NVIDIA signed: a
+changed or converted file does not start. NVIDIA's FP8 model runs on RTX 50 GPUs.
+
+## The rows
+
+The **DLSS 5** rows of the Graphics tab, under the Upscaler's rows (after Sharpness), show only when all of these are true:
+
+- the file is in one of the folders above;
+- the GPU is an NVIDIA GPU;
+- the build has NVIDIA DLSS;
+- the Upscaler is NVIDIA DLSS, NVIDIA DLAA or AMD FSR.
+
+Without them there is no DLSS 5 row and no message. Turn **DLSS 5** On: the other rows show. The DLSS 5 row's line says what
+the model does now, or why it does not run.
+
+The rows are the DLSS 5 rows of the Bloodborne PC port. **DLSS 5 preset** is **Longshot**: that port's settings. Change
+a row and the preset says **Custom**; choose **Longshot** to put all of them back.
+
+| Row | What it does | Longshot |
+|---|---|---|
+| DLSS 5 model resolution | The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy and only its edit is scaled back up | 100% |
+| DLSS 5 detail strength | How far the picture moves toward the model's: 0 the upscaler's alone, 1 the model's, above 1 further still | 1.54 |
+| DLSS 5 colour strength | 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated | 1.13 |
+| DLSS 5 style | Standard (the strongest), Natural (gentler skin tones), Cinematic (less shine, a film-like look) | Cinematic |
+| DLSS 5 model strengths | Whether the next four rows reach the model. As in OptiScaler and Model defaults: the model's own values. Applied: the rows' values | Model defaults |
+| DLSS 5 intensity | The model's own strength (NVIDIA's default 1) | 1.58 |
+| DLSS 5 local structure | The fine structure the model adds | 1.00 |
+| DLSS 5 local tone | The local contrast and shading the model adds | 0.90 |
+| DLSS 5 skin structure | The structure on skin: Follows local structure, or a value of its own | 0.24 |
+| DLSS 5 automatic skin mask | The model finds skin by itself to treat it apart | On |
+| DLSS 5 highlight guard | The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up | 2.0x |
+
+Detail strength, colour strength and the highlight guard change at once. The other rows make the model again, which
+takes a moment; the sliders among them change when you let go.
+
+With the FPS counter at its Dev level, **NR time** under GPU time is the model's own GPU time a frame (not the
+composition after it), and **NR VRAM** under the VRAM line is the memory of the images Longshot makes for it (NVIDIA's
+runtime allocates more of its own).
+
+## Switches
+
+`RX_VK_DLSS_NR=0/1` turns DLSS 5 off or on for one run. `RX_VK_DLSS_NR_DEBUG=1..5` shows its input, the model's raw
+output, the difference x20, depth or motion vectors, for one run. On Linux the rows show only with
+`RX_VK_DLSS_NR_LINUX=1`, and the native NGX must offer neural rendering: the Windows file cannot be used there.
+
+## How it works
+
+DLSS 5 is NGX feature 18, made and evaluated through NGX's own API (`gpu/vk/vk_dlss.cpp`, `dlss_nr_chain`), with the
+NVIDIA-signed file NGX finds in the folders above. Longshot loads nothing itself and changes nothing in NVIDIA's files.
+The model runs over the upscaler's picture, before the HUD, with the scene's depth and motion at its size. Its answer
+comes back through a composition (`gpu/vk/shaders/dlss_nr_composite.comp`): the detail and colour strengths and the
+highlight guard, as the Bloodborne port composes it. Below 100% model resolution, and with HDR colour (DLAA before the
+bloom, Native HDR), the model sees a proxy and only its edit is laid over the picture. After the upscaler the picture has
+no jitter, so the model keeps its history from frame to frame; it starts again only on a cut or a change of size.
+
+Feature 18 and the `DLSSNR.*` parameter names are not in NVIDIA's public NGX SDK. They come from HypeZ85's Hookshot
+[pull request 1590](https://github.com/NotRexed/Hookshot/pull/1590) (commit `a1f730de`), which TheDevil brought to Longshot
+(#173, #619, #620); the public [OptiScaler DLSS-NR fork](https://github.com/Dagherbou/OptiScaler_DLSSNR) (Dagherbou,
+GPL-3.0) drives the model the same way. The composition follows the Bloodborne PC port's, which follows that fork's; its
+blend between the picture's own colour and the model's follows RenoDX's DLSS 5 addon (clshortfuse). NVIDIA
+[says](https://forums.developer.nvidia.com/t/official-dlss-5-neural-rendering-plugin-access-for-unreal-engine-5-8-2/382731)
+the DLSS 5 SDK is not public yet.

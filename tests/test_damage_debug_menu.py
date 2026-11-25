@@ -87,8 +87,6 @@ def main():
     source += 'const char* const after_tools[] = {%s};\n' % ", ".join('"%s"' % label for label in after_tools)
     source += '''
 bool cheats_env = false;
-bool dlss_built() { return false; }
-bool is_nr_row(const Row&) { return false; }
 bool quick_debug = false;
 '''
     for name in ("bool cheats_on(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",

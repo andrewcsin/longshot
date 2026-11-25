@@ -61,7 +61,7 @@ dlss_nr::Metrics nr_metrics;
 std::vector<std::function<void()>> retired;
 void temporal_later(std::function<void()> fn) { retired.push_back(std::move(fn)); }
 enum { NR_WAITING, NR_ACTIVE, NR_PENDING };
-std::atomic<int> g_nr_status{NR_ACTIVE}, g_nr_compare{-1};
+std::atomic<int> g_nr_status{NR_ACTIVE};
 uint64_t current_frame=10;
 uint64_t texture_frame_no() { return current_frame; }
 int mode=1;
@@ -104,9 +104,7 @@ int main() {
     nr_metrics.requested=true; nr_metrics.evaluated_frame=current_frame;
     assert(dlss_nr_metrics().active);
     nr_metrics.requested=false; assert(!dlss_nr_metrics().active);
-    g_nr_compare=1; assert(dlss_nr_metrics().active);
-    g_nr_compare=0; assert(!dlss_nr_metrics().active);
-    g_nr_compare=-1; nr_metrics.requested=true;
+    nr_metrics.requested=true;
     nr_metrics.bypass=true; assert(!dlss_nr_metrics().active); nr_metrics.bypass=false;
     g_nr_status=NR_WAITING; assert(!dlss_nr_metrics().active); g_nr_status=NR_PENDING;
     assert(dlss_nr_metrics().active);

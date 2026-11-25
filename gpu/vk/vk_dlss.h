@@ -15,30 +15,39 @@ namespace mkwvk {
 struct TemporalEngine;
 struct TemporalFrame;
 struct TemporalImage;
-int dlss_nr_stage();
-int dlss_nr_scale();
-void dlss_nr_idle();
-bool dlss_nr_pending(); // An explicit UI retry awaits the recording thread (including NR Off).
-bool dlss_nr_chain(VkCommandBuffer, TemporalFrame&, bool after, bool native_hdr, TemporalImage&, bool& debug);
 
 /// Whether this build has DLSS in it (LONGSHOT_NGX)
 bool dlss_built();
+
+// ---- DLSS 5 (NVIDIA's neural rendering, NGX feature 18): after the temporal upscaler, before the HUD ----
+/// The model's working size this frame, a percent of the picture (the DLSS 5 model resolution row's)
+int dlss_nr_scale();
+void dlss_nr_idle();
+bool dlss_nr_pending();   // (a check asked for (dlss_nr_retry) waits for the recording thread)
+/// The model over the upscaler's picture (vk_temporal.cpp draw_engine): true with result the picture to show instead of
+/// f.output; false, nothing done (off, not available, or failed: the upscaler's picture is shown)
+bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, TemporalImage& result);
+/// The menu's DLSS 5 rows show (gpu/vk/menu/dlss5.cpp): NVIDIA's model, nvngx_dlssnr.dll, is in one of the folders NGX
+/// searches for DLSS's runtime (runtime_dirs: RX_VK_DLSS_DIR, the game's ngx folder, LOCALAPPDATA's Longshot/ngx), on an
+/// NVIDIA GPU, in a build with DLSS. Linux: only with RX_VK_DLSS_NR_LINUX=1 (native NGX finds its own runtime). Looked for
+/// once a run: a DLL put in while the game runs shows the rows at the next start
+bool dlss_nr_offered();
 enum DlssNrStatus { NR_WAITING, NR_ACTIVE, NR_PENDING, NR_FAILED };
-DlssNrStatus dlss_nr_status(); // Last NR evaluation, for the live menu (never inferred from the enable switch).
-dlss_nr::Issue dlss_nr_check(bool refresh = false); // Cached result. refresh queues a render-thread recheck; never starts NGX on the UI thread.
-dlss_nr::Issue dlss_nr_issue();                   // Persistent, non-modal diagnostic, independent of requested enable.
-void dlss_nr_retry();
-void dlss_nr_compare(int override_value);         // -1 saved choice, 0 bypass, 1 request NR (never saves).
+DlssNrStatus dlss_nr_status();   // (the last evaluation's, for the menu: never inferred from the On row)
+dlss_nr::Issue dlss_nr_check(bool refresh = false);   // (the last check's; refresh asks the recording thread to check again)
+dlss_nr::Issue dlss_nr_issue();   // (why DLSS 5 does not run now, whether or not it is On)
+void dlss_nr_retry();             // (checked again: the menu's DLSS 5 row turned On)
+/// What the menu's DLSS 5 rows hold, for the renderer (the recording thread takes a copy each frame)
 struct DlssNrControls {
     bool requested = false;
-    dlss_nr::Settings model;
-    int color = 100, history = 0, debug = 0;
-    bool native_hdr = false;
-    int stage = 0; // 0 before upscaler (legacy), 1 after.
-    int scale = 100;
+    dlss_nr::Settings model;   // (latched when the model's feature is made: a change makes it again, once it settles)
+    int detail = 100, color = 100;   // (the composite's, at once: hundredths of the way to the model's picture, of its colour)
+    int highlight = 20;              // (the most the model may brighten or darken a pixel, tenths of a ratio)
+    int debug = 0;                   // (RX_VK_DLSS_NR_DEBUG's view for this run, never saved)
+    int scale = 100;                 // (the model's working size, a percent of the picture)
 };
-void dlss_nr_publish(const DlssNrControls& controls); // Immutable per-frame snapshot, separate from persisted UI options.
-// Lock-free telemetry; owned_bytes excludes opaque allocations inside the NVIDIA runtime.
+void dlss_nr_publish(const DlssNrControls& controls);
+/// Lock-free telemetry for the FPS counter's Dev level; owned_bytes leaves out what NVIDIA's runtime allocates itself
 dlss_nr::MetricsView dlss_nr_metrics();
 /// Why DLSS cannot be chosen here (the Insert menu's Upscaler row says it), DLSS_OK when it can or is not known yet
 enum DlssWhy { DLSS_OK, DLSS_NOT_BUILT, DLSS_ENV_OFF, DLSS_NEEDS_RTX, DLSS_NEEDS_DRIVER, DLSS_NO_RUNTIME,

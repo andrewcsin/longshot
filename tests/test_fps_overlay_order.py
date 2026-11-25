@@ -32,7 +32,6 @@ def main():
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkCommandBuffer = int;
 struct { bool show_fps = false; } opts;
-struct { bool active = false; } nr_comparison;
 std::atomic<bool> open_now{false}, startup_on{false};
 std::string calls;
 bool can_draw = true;

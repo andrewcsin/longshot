@@ -326,8 +326,6 @@ struct { unsigned w; } output_preview_target{};
 int output_preview_countdown;
 void answer_native_preview(bool) { CHECK(false); }   // This fixture opens and closes the normal menu.
 static bool restart_ask() { return false; }
-static struct { bool active = false; } nr_comparison;
-static void nr_compare_leave(bool) {}
 static int detect_pad_layout() { return 0; }
 static void dlss_probe() {}
 static void dlss_fg_probe() {}
@@ -411,14 +409,13 @@ static void mic_tell_host() {}
 static int rumble_step(int v) { return v; }
 struct Row { int tab; const char* name; int* value; int lo, hi; // MODEL_MEMBER
 };
-int nr_persisted_value(const int* value) { return *value; }
-const char* nr_ini_key(const int*) { return nullptr; }
 // INI_KEY
 // BIND_NAMES
 // TOGGLE_HELPERS
 static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2}};
 struct Out { unsigned w, h; };
 static int output_pick;
+static int saved_value(int* v) { return *v; }
 static int custom_index() { return 1; }
 static bool env_holds(const int*) { return false; }
 static Out player_custom_output{};

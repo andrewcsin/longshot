@@ -1,4 +1,5 @@
-"""Exercise the live NR edit policy without loading NVIDIA's runtime."""
+"""DLSS 5's model settings: edits coalesced before the feature is made again, their bounds, and the model's working size
+(gpu/vk/dlss_nr_settings.h), without NVIDIA's runtime."""
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 import argparse

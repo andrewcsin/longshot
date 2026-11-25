@@ -55,8 +55,7 @@ def main():
     assert 'mic_testing' not in block(menu, 'void menu_init()')
     # Gain uses the ordinary persisted row path; the test itself is session-only.
     assert '&opts.microphone_gain, 0, 400, 10, tx_percent' in menu
-    assert 'nr_persisted_value(r.value)' in block(menu, 'void save()')
-    assert 'return saved_value(const_cast<int*>(value))' in block(menu, 'int nr_persisted_value(const int* value) {')
+    assert 'saved_value(r.value)' in block(menu, 'void save()')
 
     with tempfile.TemporaryDirectory(prefix='mic-test-gain-') as folder:
         work = Path(folder)

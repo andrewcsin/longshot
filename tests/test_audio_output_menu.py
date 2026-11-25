@@ -67,7 +67,6 @@ HOST
 struct Row { int tab; const char* name; int* value; MODEL_MEMBER};
 struct { int output_res, vsync, resolution, fps_cap, upscale, dlss, dlss_pre_bloom, handheld, ultrawide, audio_output, vibration, rumble; } opts;   // (ultrawide: the Aspect ratio row's key; vibration, rumble: the Vibration rows' keys)
 int monitor_pick; // Unexercised fullscreen selector referenced by the real ini_key().
-const char* nr_ini_key(const int*) { return nullptr; }
 MENU
 int main(int argc, char **argv) {
     assert(argc == 7);

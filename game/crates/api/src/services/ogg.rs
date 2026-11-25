@@ -6,8 +6,8 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use api::services::audio_mix::{Pcm, RATE_MAX, RATE_MIN, to16};
-use api::services::host::{AudioDecode, AudioStreams, StreamDecoder, StreamInfo};
+use crate::services::audio_mix::{Pcm, RATE_MAX, RATE_MIN, to16};
+use crate::services::host::{AudioDecode, AudioStreams, StreamDecoder, StreamInfo};
 use lewton::inside_ogg::OggStreamReader;
 use lewton::samples::InterleavedSamples;
 

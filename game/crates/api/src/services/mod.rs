@@ -59,6 +59,7 @@ pub mod memory;
 pub mod models;
 pub mod native;
 pub mod net;
+pub mod ogg;
 pub mod reload;
 pub mod rules;
 pub mod shared;

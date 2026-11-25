@@ -22,9 +22,7 @@ use host_sys::paths::{self, Dir};
 
 use crate::host::region;
 
-mod ogg;
-
-pub use ogg::{Ogg, OggStream, length as ogg_length};
+pub use api::services::ogg::{Ogg, OggStream, length as ogg_length};
 
 /// The rate of the host's audio output (`nn_audio.c`: 240-sample frames at 48 kHz).
 pub const AUDIO_RATE: u32 = 48_000;

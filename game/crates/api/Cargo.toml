@@ -17,6 +17,7 @@ content.workspace = true
 mods-stamp.workspace = true
 profile-mods.workspace = true
 serde.workspace = true
+lewton.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

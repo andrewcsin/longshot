@@ -12,6 +12,8 @@
 //!
 //! - [`chain`]: a site's chain of handlers, its owner and its subscribers, published whole and run by the hook;
 //! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
+//! - [`program`]: a mod's rules (`rules.toml`) checked against a site, and one native interpreter a site that runs
+//!   every mod's rules there as a link of its chain;
 //! - [`retire`]: what was replaced while a hook may still read it, let go once no hook can;
 //! - [`snapshot`]: each mod's published snapshot, the values its rules and handlers read at a hit;
 //! - [`capture`]: what hits send back to the mod's script, per site and per thread, bounded;
@@ -31,6 +33,7 @@ pub mod chain;
 mod ffi;
 pub mod modsite;
 pub mod phase;
+pub mod program;
 pub mod retire;
 pub mod rules;
 pub mod scratch;
@@ -112,6 +115,13 @@ impl SiteId {
     #[must_use]
     pub fn is_outcome(self) -> bool {
         table::SITES[self.0].outcome
+    }
+
+    /// Who defines it: `"core"` (`game/sites/sites.toml`), a built-in mod's id (`"system/text"`: its
+    /// `game/mods/<name>/sites.toml`), or `""` for a site no table of this checkout has.
+    #[must_use]
+    pub fn owner(self) -> &'static str {
+        table::SITES[self.0].owner
     }
 
     /// Every site, in `game/sites.def`'s order.

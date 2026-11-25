@@ -157,6 +157,8 @@ fn main() {
     let owned = tables.owned_definitions().unwrap_or_else(|e| panic!("{e}"));
     let forms: BTreeMap<String, Form> =
         owned.iter().filter_map(|(_, t)| Some((t.get("name")?.as_str()?.to_owned(), form_of(t)))).collect();
+    let owners: BTreeMap<String, String> =
+        owned.iter().filter_map(|(o, t)| Some((t.get("name")?.as_str()?.to_owned(), o.clone()))).collect();
     // (a built-in mod's own site that is not a data rule, with no line of its own: its slot made from its row)
     for (owner, t) in &owned {
         let Some(name) = t.get("name").and_then(toml::Value::as_str) else { continue };
@@ -214,9 +216,10 @@ fn main() {
         writeln!(
             entries,
             "    SiteDef {{ name: {name:?}, on: &hos_site_on_{ident}, slot: &hos_site_fn_{ident}, \
-             dispatch: dispatch_{ident}, plain: plain_{ident}, outcome: {}, engine: {:?}, form: {form} }},",
+             dispatch: dispatch_{ident}, plain: plain_{ident}, outcome: {}, engine: {:?}, owner: {:?}, form: {form} }},",
             outcome.contains(&name.as_str()),
-            engine.as_deref().unwrap_or("")
+            engine.as_deref().unwrap_or(""),
+            owners.get(name).map_or("", String::as_str)
         )
         .unwrap();
     }

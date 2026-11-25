@@ -65,6 +65,33 @@ params = [
 throws = ["ArgumentError"]
 
 [[function]]
+name = "setRules"
+since = "0.1"
+permission = "hooks.observe"
+contexts = ["mod"]
+doc = """Sets the mod's rules: the text of a `rules.toml` (`format = 1` and its `[[rule]]`s; empty for none), in place of \
+the ones before, its folder's `rules.toml`'s at the start included. Each rule is checked against its site's arguments \
+and the mod's snapshot, and needs the tier of what it reaches: `hooks.observe` to capture a core site's arguments, \
+`hooks.change` to change them or answer, `hooks.unsafe` for a field through a pointer, a string or a site of the mod's \
+own. A rule that fails a check refuses the whole text, and the rules before stay."""
+params = [{ name = "text", type = "string", doc = "The rules, as a `rules.toml` has them." }]
+throws = ["ArgumentError"]
+
+[[function]]
+name = "captures"
+since = "0.1"
+permission = "hooks.observe"
+contexts = ["mod"]
+doc = """What one of the mod's capture rules took since the last read: how many hits, how many records were not kept \
+(a ring full, or a thread past the 32nd), the newest record, and for a `kind = "ring"` capture the records in the \
+order they were made (at most 16 a game thread). Captured game data is game content: it never leaves the PC."""
+params = [{ name = "name", type = "string", doc = "The capture's name (`capture = { name = ... }` in a rule)." }]
+returns = { type = "value", doc = "What was taken since the last read: `count` and `dropped` since then, `last` (null until a record was made) and `records`, each record its `values` (a float's value, a whole number's; a pointer's low 53 bits) and its `text`." }
+ts = "captures(name: string): { count: number; dropped: number; last: { values: number[]; text: string } | null; records: { values: number[]; text: string }[] }"
+throws = ["UnknownNameError"]
+unknown_name = { list = "captures", param = "name" }
+
+[[function]]
 name = "setValue"
 since = "0.1"
 permission = "hooks.unsafe"

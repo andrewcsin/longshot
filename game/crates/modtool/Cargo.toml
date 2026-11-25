@@ -31,6 +31,8 @@ script.workspace = true
 #  and the main thread's token, the same stand-ins the game's crates test with)
 host-sys = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
+# (a mod's rules, read by the game's reader: `mod check`)
+site-table.workspace = true
 oot = { workspace = true, features = ["fake"] }
 serde.workspace = true
 # (raw_value: a profile.json's values kept as their text, so what the tools do not know is written back as it was)

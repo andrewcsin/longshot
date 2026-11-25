@@ -63,6 +63,9 @@ pub(crate) struct SiteDef {
     /// The C name of the engine's callback `sites.def` names (`""` for none): for the reader and the log only.
     #[allow(dead_code)]
     pub engine: &'static str,
+    /// Who defines it: `"core"`, a built-in mod's id (`"system/text"`), or `""` for a site no table of this checkout
+    /// has.
+    pub owner: &'static str,
     pub form: Option<SiteForm>,
 }
 

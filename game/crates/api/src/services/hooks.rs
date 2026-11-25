@@ -39,8 +39,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use game_sites::chain::{self, Handler, HandlerHandle, Retired};
 use game_sites::modsite::{self, Answer, Arg, ArgType, Visit};
 use game_sites::phase::{self, Phase};
-use game_sites::snapshot;
 use game_sites::{MainThread, SiteCx, SiteError, SiteId};
+use game_sites::{program, snapshot};
 
 use crate::bindings::{HooksApi, SiteInfo, SiteShape, SiteThread};
 use crate::call::{CallCx, ModId};
@@ -392,6 +392,41 @@ pub(crate) struct HooksService {
     told_lost: i64,
     /// Each running mod's published snapshot, for a mod whose `mod.json` declares one.
     snaps: BTreeMap<ModId, Snap>,
+    /// Each running mod's rules (its `rules.toml`, or what its script set), checked.
+    rules: BTreeMap<ModId, ModRules>,
+    /// Each site's program of rules in its chain (by the site's index), every mod's in load order.
+    programs: BTreeMap<usize, (HandlerHandle, Arc<program::Program>)>,
+}
+
+/// A running mod's rules, checked against their sites, and their captures by name.
+#[derive(Default)]
+struct ModRules {
+    compiled: Vec<Arc<program::Compiled>>,
+    captures: Vec<program::CaptureInfo>,
+}
+
+/// The priority of a site's rules in its chain: inside every mod's listener (events see the arguments as the game
+/// passed them), outside the core.
+const RULES_PRIORITY: i32 = chain::order::MOD as i32 + 0x1_0000;
+
+/// A captured value as a script's number: a float's value, a whole number's (a pointer's low 53 bits).
+fn capture_number(ty: site_table::ArgType, bits: u64) -> f64 {
+    use site_table::ArgType as T;
+    match ty {
+        T::F32 => f64::from(f32::from_bits(bits as u32)),
+        T::F64 => f64::from_bits(bits),
+        T::I8 => f64::from(bits as u8 as i8),
+        T::I16 => f64::from(bits as u16 as i16),
+        T::I32 => f64::from(bits as u32 as i32),
+        T::I64 => bits as i64 as f64,
+        T::Ptr => (bits & ((1 << 53) - 1)) as f64,
+        T::U8 | T::U16 | T::U32 | T::U64 | T::Bool => bits as f64,
+    }
+}
+
+fn capture_record(info: &program::CaptureInfo, r: &game_sites::capture::Record) -> serde_json::Value {
+    let values: Vec<f64> = info.types.iter().zip(r.values()).map(|(t, b)| capture_number(*t, *b)).collect();
+    serde_json::json!({ "values": values, "text": String::from_utf8_lossy(r.text()) })
 }
 
 /// A running mod's snapshot: its cell, its layout and the words it published last (the next publish starts from
@@ -1056,9 +1091,108 @@ impl Services {
         }
     }
 
+    /// A starting mod's rules: its `rules.toml` read (when its folder has one), checked against their sites and its
+    /// snapshot, and put in their sites' chains. `Err` with what is wrong (the mod does not start).
+    pub fn rules_start(&self, id: &ModId) -> Result<(), String> {
+        let text = match self.mod_file(id, site_table::rules::FILE, site_table::rules::TEXT_BYTES) {
+            Ok(b) => String::from_utf8(b).map_err(|_| format!("{}: not UTF-8 text", site_table::rules::FILE))?,
+            Err(_) => return Ok(()),
+        };
+        self.rules_set(id, &text).map_err(|e| format!("{}: {e}", site_table::rules::FILE))
+    }
+
+    /// A mod's rules made `text`'s (empty: none), each checked against its site, its snapshot and the mod's grants,
+    /// and every site's program made again. On a fault nothing changes.
+    fn rules_set(&self, id: &ModId, text: &str) -> Result<(), String> {
+        let defs = if text.trim().is_empty() { Vec::new() } else { site_table::rules::parse(text)? };
+        let (layout, snap) = {
+            let h = self.hooks.borrow();
+            match h.snaps.get(id) {
+                Some(s) => (s.layout.clone(), Some(s.id)),
+                None => (snapshot::Layout::default(), None),
+            }
+        };
+        let mut mine = ModRules::default();
+        for (i, d) in defs.iter().enumerate() {
+            let c = program::compile(id.as_str(), d, &layout, snap)
+                .map_err(|e| format!("rule {} (site {}): {e}", i + 1, d.site))?;
+            let need = c.tier().permission();
+            if !self.holds(id, need) {
+                return Err(format!("rule {} (site {}) needs {need}, which the mod does not hold", i + 1, d.site));
+            }
+            if let site_table::rules::Action::Capture { name, .. } = &d.action {
+                if mine.captures.iter().any(|x| &x.name == name) {
+                    return Err(format!("rule {}: the capture {name} is named twice", i + 1));
+                }
+                if let Some(info) = c.capture(name) {
+                    mine.captures.push(info);
+                }
+            }
+            mine.compiled.push(Arc::new(c));
+        }
+        {
+            let mut h = self.hooks.borrow_mut();
+            if mine.compiled.is_empty() {
+                h.rules.remove(id);
+            } else {
+                h.rules.insert(id.clone(), mine);
+            }
+        }
+        self.rules_publish()
+    }
+
+    /// Every site's program made again from the running mods' rules, in load order, and swapped into its chain (the
+    /// one before retired once no hit runs it). A kept field that no rule keeps any more gets the game's value back.
+    fn rules_publish(&self) -> Result<(), String> {
+        let order = self.load_order.borrow().clone();
+        let mut h = self.hooks.borrow_mut();
+        let mut by_site: BTreeMap<usize, (SiteId, Vec<Arc<program::Compiled>>)> = BTreeMap::new();
+        let ranked = h.rules.iter().map(|(m, r)| (order.iter().position(|o| o == m).unwrap_or(usize::MAX), m, r));
+        let mut ranked: Vec<_> = ranked.collect();
+        ranked.sort_by_key(|(at, m, _)| (*at, (*m).clone()));
+        for (_, _, r) in ranked {
+            for c in &r.compiled {
+                by_site.entry(c.site().index()).or_insert_with(|| (c.site(), Vec::new())).1.push(Arc::clone(c));
+            }
+        }
+        let mut programs = BTreeMap::new();
+        for (i, (site, rules)) in by_site {
+            programs.insert(i, Arc::new(program::Program::new(site, rules)?));
+        }
+        let before: Vec<Arc<program::KeepTable>> =
+            h.programs.values().flat_map(|(_, p)| p.keep_tables().cloned().collect::<Vec<_>>()).collect();
+        for (_, (handle, _)) in std::mem::take(&mut h.programs) {
+            chain::remove(handle);
+        }
+        for (i, p) in programs {
+            let run = Arc::clone(&p);
+            let handler = Handler::Shared(Arc::new(move |cx: &mut SiteCx<'_, '_>| run.run(cx)));
+            match chain::add(p.site(), RULES_PRIORITY, handler) {
+                Ok(handle) => {
+                    h.programs.insert(i, (handle, p));
+                }
+                Err(e) => {
+                    host_sys::log::warn(&format!("mods: the rules at the site {} are not run: {e}", p.site().name()))
+                }
+            }
+        }
+        let now: Vec<&Arc<program::KeepTable>> = h.programs.values().flat_map(|(_, p)| p.keep_tables()).collect();
+        for t in before {
+            if !now.iter().any(|n| Arc::ptr_eq(n, &t)) {
+                t.restore();
+            }
+        }
+        Ok(())
+    }
+
     /// A stopped mod's listeners let go (its rows' slots off, their handlers taken off the game's sites), its data
-    /// rules set back to off, and its snapshot cell let go.
+    /// rules set back to off, its rules taken out of their sites (a field they kept given the game's value back), and
+    /// its snapshot cell let go.
     pub(crate) fn hooks_gone(&self, id: &ModId) {
+        let had_rules = self.hooks.borrow_mut().rules.remove(id).is_some();
+        if had_rules && let Err(e) = self.rules_publish() {
+            host_sys::log::warn(&format!("mods: the rules left at their sites are not run: {e}"));
+        }
         let mut h = self.hooks.borrow_mut();
         if let Some(s) = h.snaps.remove(id) {
             snapshot::release(s.id);
@@ -1195,6 +1329,28 @@ impl HooksApi for Services {
         Ok(())
     }
 
+    fn set_rules(&self, cx: &mut CallCx<'_>, text: &str) -> ApiResult<()> {
+        self.rules_set(cx.mod_id, text).map_err(ApiError::argument)
+    }
+
+    fn captures(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<Json> {
+        let h = self.hooks.borrow();
+        let info = h.rules.get(cx.mod_id).and_then(|r| r.captures.iter().find(|c| c.name == name));
+        let Some(info) = info else {
+            return Err(ApiError::new(
+                ErrorClass::UnknownName,
+                format!("the mod's rules have no capture {:?}", name.chars().take(40).collect::<String>()),
+            ));
+        };
+        let taken = info.buffer.take();
+        Json::from_value(&serde_json::json!({
+            "count": taken.count,
+            "dropped": taken.dropped,
+            "last": taken.last.as_ref().map(|r| capture_record(info, r)),
+            "records": taken.records.iter().map(|r| capture_record(info, r)).collect::<Vec<_>>(),
+        }))
+    }
+
     fn set_value(&self, cx: &mut CallCx<'_>, site: &str, value: f64) -> ApiResult<()> {
         let h = self.hooks.borrow();
         let r = h.rows.iter().find(|r| r.owner == cx.mod_id.as_str() && r.name == site);
@@ -1328,6 +1484,86 @@ mod tests {
         assert_eq!(h.rows[0].retired.len(), 1);
         game_sites::retire::reclaim();
         assert!(h.rows[0].retired[0].passed(), "no hook was in the chain");
+    }
+
+    struct Host(Arc<crate::call::Settlements>);
+
+    impl crate::call::CallHost for Host {
+        fn promise(&mut self) -> crate::call::Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<crate::call::HeapCharge> {
+            crate::call::HeapCharge::take(&crate::call::HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// Services with mod `a/x` started from its folder `mods/a` (its `mod.json`'s snapshot and `permissions`).
+    fn started(main: &MainThread, perms: &str, rules: &str) -> (Services, ModId) {
+        host_sys::fake::reset();
+        let disk = Arc::new(crate::disk::MemDisk::new());
+        disk.put("mods/a/rules.toml", rules.as_bytes().to_vec());
+        let mut s = Services::for_tests(disk);
+        let id = ModId::new("a/x");
+        let m = crate::manifest::parse(
+            format!(
+                r#"{{"id":"a/x","name":"X","version":"1.0.0","snapshot":{{"fov":"f32"}},"permissions":[{perms}]}}"#
+            )
+            .as_bytes(),
+            crate::manifest::Reader::Player,
+        )
+        .unwrap();
+        let grants = crate::perms::Grants::from_names(m.permissions.iter().map(String::as_str));
+        s.mod_starting(main, &id, &Arc::new(m), &grants, false);
+        s.set_mod_root(&id, Some("mods/a".into()));
+        (s, id)
+    }
+
+    const LENS: &str = "format = 1\n[[rule]]\nsite = \"camera.lens\"\nscale = \"angle\"\nby = \"snapshot.fov\"\n";
+
+    #[test]
+    fn a_mods_rules_run_at_their_site_with_its_snapshot_until_it_stops() {
+        let main = MainThread::for_tests();
+        let (mut s, id) = started(&main, "\"hooks.change\"", LENS);
+        s.rules_start(&id).unwrap();
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        HooksApi::publish(&s, &mut cx, &Json::parse("{\"fov\": 2}").unwrap()).unwrap();
+        let lens = SiteId::by_name("camera.lens").unwrap();
+        let hit = |angle: f32| {
+            let mut raw = host_sys::Ctx::zeroed();
+            raw.vreg[0] = [u64::from(angle.to_bits()), 0];
+            chain::fake_hit(lens, &mut raw);
+            f32::from_bits(raw.vreg[0][0] as u32)
+        };
+        assert_eq!(hit(30.0), 60.0);
+        HooksApi::set_rules(&s, &mut cx, "").unwrap();
+        assert_eq!(hit(30.0), 30.0, "no rules: the game's");
+        HooksApi::set_rules(&s, &mut cx, LENS).unwrap();
+        assert_eq!(hit(30.0), 60.0);
+        let e = HooksApi::set_rules(
+            &s,
+            &mut cx,
+            "format = 1\n[[rule]]\nsite = \"camera.lens\"\nset = \"camera\"\nby = 0\n",
+        );
+        assert!(e.unwrap_err().to_string().contains("hooks.unsafe"), "a pointer changed needs the unsafe tier");
+        assert_eq!(hit(30.0), 60.0, "a refused text changes nothing");
+        drop(cx);
+        s.mod_stopped(&main, &id);
+        assert_eq!(hit(30.0), 30.0, "stopped: its rules gone");
+    }
+
+    #[test]
+    fn a_rule_past_the_mods_tier_stops_its_start() {
+        let main = MainThread::for_tests();
+        let (s, id) = started(&main, "\"hooks.observe\"", LENS);
+        let e = s.rules_start(&id).unwrap_err();
+        assert!(e.contains("rules.toml") && e.contains("hooks.change"), "{e}");
     }
 
     #[test]

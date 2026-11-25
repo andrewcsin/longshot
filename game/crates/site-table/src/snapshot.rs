@@ -1,5 +1,5 @@
 //! A mod's snapshot's layout: the values and small tables its `mod.json` declares (`"snapshot"`), by name and type,
-//! each element one 64-bit word. Read by the manifest's reader, the rules' reader and the game's
+//! each element one 64-bit word. Read by the manifest's reader, the rules' reader ([`crate::rules`]) and the game's
 //! cells (`game_sites::snapshot`), which hold the words.
 
 /// Words one snapshot holds at most (its values and its tables' elements together).

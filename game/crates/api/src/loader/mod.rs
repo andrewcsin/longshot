@@ -2636,7 +2636,8 @@ impl Loader {
             let root = self.rows[i].root.clone().unwrap_or_else(|| self.found[c].path.clone());
             services.set_mod_root(&id, Some(root.clone()));
             let sm = ScriptMod { id: id.clone(), root, entry: m.entry.clone().unwrap_or_default(), system };
-            let started = scripts.start(main, services, &sm).map_err(|e| e.0);
+            // (its rules first, so its script's first frame has them in place)
+            let started = services.rules_start(&id).and_then(|()| scripts.start(main, services, &sm).map_err(|e| e.0));
             // (a folder reloads when it changes, even after its entry failed: not a package's or a system mod's)
             if !self.found[c].package && !system && !self.pinned(&self.found[c].path) {
                 self.watch.script(id.as_str(), Some(sm.root.as_path()), m.entry.as_deref());

@@ -263,6 +263,38 @@ In the fake game, `game.requestEvent(name)` answers `"skipped"` or `"played"` by
 and `game.skips` lists them. Where the sites are and what a run has to confirm:
 [docs/dev/reference/hooks.md](../dev/reference/hooks.md) (the opening sites).
 
+## Rules at hook sites: `rules.toml`
+
+Beside the named rules above, a mod can put rules on the game's hook sites itself: a fixed list of templates
+(`set`, `scale`, `add`, `min`, `max`, `or`, `and`, `when`, `keep`, `capture`, `answer`) over a site's arguments and
+fields, run natively at every hit, reading values the mod's script publishes. Declare the values in `mod.json`, put the
+rules in `rules.toml` beside it (or set them from the script with `hooks.setRules(text)`), and publish the values from
+the script:
+
+```json
+"snapshot": { "fov": "f32" },
+"permissions": ["hooks.change"]
+```
+
+```toml
+format = 1
+
+[[rule]]
+site  = "camera.lens"
+scale = "angle"
+by    = "snapshot.fov"
+```
+
+```ts
+import { publish } from "longshot/hooks";
+publish({ fov: 1.2 });          // every hit from now on, on any thread
+```
+
+A rule needs the tier of what it reaches: `hooks.observe` to capture a site's arguments (read with
+`hooks.captures(name)` at the next frame), `hooks.change` to change them, `hooks.unsafe` for a field through a pointer, a
+string, or a site of your own. `Longshot.exe mod check` checks each rule against its site and your snapshot. The format
+in full: [hooks.md](../dev/reference/hooks.md#rules).
+
 ## Not yet
 
 - The time of day's speed, Link's speed and the magic a use costs: their places are not found yet.

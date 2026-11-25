@@ -490,6 +490,58 @@ script.
 - **Per-thread scratch** (`game_sites::scratch`): 16 values a mod's handler keeps between hits on the same thread,
   for state carried from one site to the next in one chain of game work; zeros for a new claim of the mod's cell.
 
+## Rules
+
+A mod's rules are a fixed, minimal list of templates run natively at each hit: no arithmetic between arguments, no
+variables, no jumps, so a rule's cost is bounded when it is read. They live in a `rules.toml` beside the mod's
+`mod.json` (put in place before its entry runs; a fault there stops its start), or are set from its script with
+`longshot/hooks`' `setRules(text)`, in the same format. site-table's `rules` reads the text; `game_sites::program`
+checks each rule against its site's arguments (its row's `args`) and the mod's snapshot, and runs them:
+
+```toml
+format = 1
+
+[[rule]]                                    # Text speed: the step's time times the published speed
+site  = "text.letterStep"
+when  = { arg = "letters", ne = 0 }
+scale = "time"
+by    = "snapshot.speed"
+
+[[rule]]                                    # Text size: the pane's scale from the game's own value
+site = "text.letterStep"
+when = [{ arg = "letters", ne = 0 }, { field = "[anim+0x28]+0x08:u64", ne = 0 }]
+keep = { fields = ["[anim+0x28]+0x28:f32", "[anim+0x28]+0x38:f32"], by = "snapshot.size" }
+
+[[rule]]                                    # a string the script reads at its next frame
+site    = "text.set"
+capture = { name = "line", text = { at = "text", max = 64, utf16 = true } }
+```
+
+| Template | Does |
+|---|---|
+| `set`, `scale`, `add`, `min`, `max`, `or`, `and` | on a place, by an operand: floats in the place's precision (`scale` floats only), whole numbers wrapping at its width (`or`, `and` whole numbers only), written back only when it changed |
+| `when` | an AND of up to four comparisons (`eq`, `ne`, `lt`, `le`, `gt`, `ge`) of places with operands; a place that cannot be read (a null pointer on the way) is false |
+| `keep` | f32 fields scaled from the game's own value, given back when no rule keeps them; one engine table a field of a site (`program::KeepTable`), so several mods' factors multiply |
+| `capture` | up to four places and a bounded string (UTF-8, or UTF-16 converted; at most 64 bytes, never a cut character) into the capture's buffer: `kind` `last` (the default), `count` or `ring`; the script reads it with `captures(name)` |
+| `answer` | the site's answer, over the rest of the chain's: a serial site whose form reads one only |
+
+A **place** is an argument, by its name or its register (`"time"`, `"s0"`), or a field: a pointer argument plus an
+offset, read at a type (`"anim+0x08:u32"`), through one pointer more in brackets at most (`"[anim+0x28]+0x38:f32"`):
+two pointers deep; a tagged pointer read in brackets may have its tag cleared (`"[node+0xe8]&~3:ptr"`). An **operand** is a number, `true`/`false`, or a snapshot value (`"snapshot.speed"`,
+`"snapshot.heights[2]"`), a float for a float place and a whole number for the rest.
+
+Each rule needs the tier of what it reaches (`program::Tier`): a capture of a core site's arguments `hooks.observe`;
+a change of one or an answer `hooks.change`; a field, a pointer argument changed, a string, or a site of the mod's
+own (a built-in mod's sites are its own; a mod uses the game's sites and its own, never another mod's)
+`hooks.unsafe`. An outcome site takes no rule. `Longshot.exe mod check` runs the same checks (`rules`,
+`rules.permission`).
+
+One program a site holds every running mod's rules there in load order (`program::Program`, at most 64 rules and 16
+kept fields), one link of the site's chain inside the mods' listeners (events see the arguments as the game passed
+them) and outside the core. A mod's start, stop or `setRules` makes every site's program again and swaps it in; the
+one before is retired once no hit runs it. The inline value templates (`scale_f32`, the damage rules: a load and a
+branch built into the slot) are unchanged: still the fastest form for the hottest sites.
+
 ## A mod's own sites (the unsafe tier)
 
 A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the

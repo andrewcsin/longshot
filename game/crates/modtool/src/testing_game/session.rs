@@ -486,6 +486,11 @@ impl Session {
             oot::actors::watch(&self.main, true);
         }
         let sm = ScriptMod { id: id.clone(), root, entry, system: false };
+        // (its rules first, as the loader puts them in place before the entry runs)
+        if let Err(e) = self.services.rules_start(&id) {
+            self.services.mod_stopped(&self.main, &id);
+            return Err(e);
+        }
         match self.scripts.start(&self.main, &mut self.services, &sm) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -520,6 +525,11 @@ impl Session {
             self.services.mod_starting(&self.main, &id, &m, &grants, true);
             for (key, json) in settings {
                 self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
+            }
+            if let Err(e) = self.services.rules_start(&id) {
+                self.services.mod_stopped(&self.main, &id);
+                host_sys::log::warn(&format!("mods: {id}: it did not start: {e}"));
+                continue;
             }
             let Some(entry) = m.entry.clone() else { continue };
             let sm = ScriptMod { id: id.clone(), root, entry, system: true };

@@ -8,11 +8,13 @@
 //! - [`tables`]: the repository's files ([`Tables`]: the core's and each built-in mod's), and a build's sites read
 //!   whole ([`load`]);
 //! - [`signature`]: [`Signature`], a few instruction words with masked nibbles or bits;
-//! - [`host`]: [`HostList`], the host's list.
+//! - [`host`]: [`HostList`], the host's list;
+//! - [`snapshot`]: a mod's snapshot's layout; [`rules`]: a mod's rules (`rules.toml`), as written.
 //!
 //! Nothing here reads the game: it reads the tables' text only.
 
 pub mod host;
+pub mod rules;
 pub mod signature;
 pub mod snapshot;
 pub mod table;

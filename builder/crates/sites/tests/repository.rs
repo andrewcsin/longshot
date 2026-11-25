@@ -208,7 +208,11 @@ fn the_text_mod_alone_names_its_site() {
             }
         }
     }
-    let named: Vec<PathBuf> = named.into_iter().filter(|f| !f.ends_with("tests/repository.rs")).collect();
+    // (and the rules' tests, which run the text mod's rules on written hits of its site)
+    let named: Vec<PathBuf> = named
+        .into_iter()
+        .filter(|f| !f.ends_with("tests/repository.rs") && !f.ends_with("game-sites/src/program/tests.rs"))
+        .collect();
     assert!(named.is_empty(), "{site} is named outside game/mods/text: {named:?}");
 }
 

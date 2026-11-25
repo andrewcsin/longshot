@@ -97,6 +97,7 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
     }
     assets(m, &shipped, report);
     sites(m, report);
+    rules(m, report);
     declarations(m, report);
     Ok(())
 }
@@ -335,6 +336,48 @@ fn assets(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
         if let Err(e) = content::assets::gltf::read(&bytes, &mut external, &limits) {
             report.error("asset.gltf", Some(&f.rel), format!("{e} (a model as the world layer reads it)"));
         }
+    }
+}
+
+/// The mod's rules (`rules.toml`), by the game's own reader and checks: each against its site's arguments, the
+/// mod's snapshot and the permissions its `mod.json` asks for.
+fn rules(m: &ModDir, report: &mut Report) {
+    let file = site_table::rules::FILE;
+    let path = m.dir.join(file);
+    if !path.is_file() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        report.error("rules", Some(file), "not UTF-8 text");
+        return;
+    };
+    let defs = match site_table::rules::parse(&text) {
+        Ok(d) => d,
+        Err(e) => {
+            report.error("rules", Some(file), e);
+            return;
+        }
+    };
+    let Ok(man) = &m.manifest else { return };
+    // (a cell for the snapshot's checks, let go after)
+    let snap = if man.snapshot.is_empty() { None } else { game_sites::snapshot::claim(man.snapshot.words()) };
+    for (i, d) in defs.iter().enumerate() {
+        match game_sites::program::compile(&man.id, d, &man.snapshot, snap) {
+            Ok(c) => {
+                let need = c.tier().permission();
+                if !api::manifest::permission::held_by(need).iter().any(|p| man.asks(p)) {
+                    report.error(
+                        "rules.permission",
+                        Some(file),
+                        format!("rule {} (site {}) needs {need}, and mod.json does not ask for it", i + 1, d.site),
+                    );
+                }
+            }
+            Err(e) => report.error("rules", Some(file), format!("rule {} (site {}): {e}", i + 1, d.site)),
+        }
+    }
+    if let Some(s) = snap {
+        game_sites::snapshot::release(s);
     }
 }
 
@@ -594,6 +637,24 @@ mod tests {
         let s = test_mod("check-sites-named-ok", json!({"permissions": ["hooks.change"]}), &[("sites.toml", named)]);
         let e = check_of(s.path());
         assert!(!has(&e, &["sites.permission"]), "{e:#?}");
+    }
+
+    #[test]
+    fn rules_are_checked_against_their_sites_snapshot_and_permissions() {
+        let rules = "format = 1\n[[rule]]\nsite = \"camera.lens\"\nscale = \"angle\"\nby = \"snapshot.fov\"\n";
+        let s = test_mod("check-rules", json!({"snapshot": {"fov": "f32"}}), &[("rules.toml", rules)]);
+        let e = check_of(s.path());
+        assert!(has(&e, &["rules.permission", "hooks.change"]), "{e:#?}");
+        let s = test_mod(
+            "check-rules-ok",
+            json!({"snapshot": {"fov": "f32"}, "permissions": ["hooks.change"]}),
+            &[("rules.toml", rules)],
+        );
+        let e = check_of(s.path());
+        assert!(!has(&e, &["rules"]), "{e:#?}");
+        let s = test_mod("check-rules-bad", json!({"permissions": ["hooks.change"]}), &[("rules.toml", rules)]);
+        let e = check_of(s.path());
+        assert!(has(&e, &["rules rules.toml", "snapshot"]), "no snapshot declared: {e:#?}");
     }
 
     #[test]

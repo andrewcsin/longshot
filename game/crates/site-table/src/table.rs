@@ -273,7 +273,7 @@ pub enum ArgType {
 }
 
 impl ArgType {
-    const ALL: [ArgType; 12] = [
+    pub(crate) const ALL: [ArgType; 12] = [
         ArgType::Ptr,
         ArgType::U64,
         ArgType::I64,

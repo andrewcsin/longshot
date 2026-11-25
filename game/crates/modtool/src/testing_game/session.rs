@@ -490,6 +490,7 @@ impl Session {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.services.mod_stopped(&self.main, &id);
+                super::ui::gone(id.as_str());
                 Err(e.0)
             }
         }
@@ -524,6 +525,7 @@ impl Session {
             let sm = ScriptMod { id: id.clone(), root, entry, system: true };
             if let Err(e) = self.scripts.start(&self.main, &mut self.services, &sm) {
                 self.services.mod_stopped(&self.main, &id);
+                super::ui::gone(id.as_str());
                 host_sys::log::warn(&format!("mods: {id}: it did not start: {}", e.0));
             }
         }
@@ -579,6 +581,7 @@ impl Session {
         self.scripts.stop(&self.main, &id, why);
         for (gone, why) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
+            super::ui::gone(gone.as_str());
             if gone == id {
                 self.game.borrow_mut().stopped = Some(why);
             }
@@ -609,6 +612,7 @@ impl Session {
         let id = self.game.borrow().id.clone();
         for (gone, why) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
+            super::ui::gone(gone.as_str());
             if gone.as_str() == id {
                 self.game.borrow_mut().stopped = Some(why);
             }
@@ -663,6 +667,7 @@ impl Drop for Session {
         self.scripts.stop(&self.main, &id, "the test ended");
         for (gone, _) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
+            super::ui::gone(gone.as_str());
         }
         self.game.borrow_mut().world.frame(0.0);
         self.services.frame(&self.main, Phase::Acquire, u64::MAX / 2, 0.0, &mut self.scripts);

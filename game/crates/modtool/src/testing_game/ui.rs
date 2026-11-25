@@ -24,6 +24,15 @@ pub fn take_batches() -> Vec<(String, String)> {
     BATCHES.with(|b| std::mem::take(&mut *b.borrow_mut()))
 }
 
+/// The op the fake game's view takes for a mod that stopped: its trees taken down, as the game's host drops a stopped
+/// mod's UI (`Services::ui_gone`). Not one of the mod's commits.
+pub const GONE: &str = "[[\"gone\"]]";
+
+/// A mod stopped: its trees go from the test's view at its next look.
+pub fn gone(id: &str) {
+    BATCHES.with(|b| b.borrow_mut().push((id.to_owned(), GONE.to_owned())));
+}
+
 /// Every batch left behind by a game before this one, dropped.
 pub fn clear_batches() {
     BATCHES.with(|b| b.borrow_mut().clear());

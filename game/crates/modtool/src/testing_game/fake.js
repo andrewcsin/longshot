@@ -244,6 +244,9 @@
           if (typeof fn === "function")
             fn.call(this, op);
         }
+        // (the host's own: the mod stopped, its trees gone; no commit of the mod's)
+        if (batch.length === 1 && batch[0][0] === "gone")
+          continue;
         this._commits++;
         this._lastBatch = batch;
       }
@@ -298,6 +301,10 @@
       for (const n of [...this._nodes.values()])
         if (n.parent === null && this._nodes.has(n.id))
           this._op_remove(["remove", n.id]);
+    }
+    _op_gone() {
+      this._op_reset();
+      this._mounts = [];
     }
     _op_unmount(a) {
       this._mounts = this._mounts.filter((m) => m.node !== a[1]);

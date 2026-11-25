@@ -49,6 +49,7 @@ game/modapi/                             the modding API's definition, apart fro
   schema/*.toml                          the one source of truth
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
   ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
+  ui/kit.tsx, ui/longshot-ui-next.d.ts   UI2's kit (TypeScript the game compiles), and UI2's types (ui-next.md)
   behaviour/runtime.js, *.d.ts           longshot/behaviour (scripted components), in JavaScript (behaviour.md)
   together/runtime.js, *.d.ts            longshot/mods, longshot/net, longshot/ipc and longshot/worker in JavaScript, and
                                          their types
@@ -233,7 +234,11 @@ called with `native`, the together members of `script::natives` (over `api::serv
 [mods together](mods-together.md#for-contributors)), and `api`, `{ longshot }`. A third,
 `game/modapi/behaviour/runtime.js`, makes `longshot/behaviour` ([behaviour.md](behaviour.md)), called with `native`,
 `{ attached }`, and `api`, `{ longshot, actors, game, log }`. `script::modules` picks the source by its path's folder
-(`ui`, `behaviour`, else the together source's). Such a module's `[[module]]` also names its `guide` (the page of
+(`ui`, `behaviour`, else the together source's), but for UI2's `longshot/ui/next` and its jsx-runtime: the UI's source
+again, as a group of its own (`ui-next`, its `native` the `UiNext` members with `next: true`; [the
+channel](ui-channel.md#the-next-channel-ui2)). A `[[module]]` whose `js` is TypeScript (`modapi/ui/kit.tsx`, UI2's
+kit, `longshot/ui/next/kit`) is no function expression but an ES module over the API's modules, compiled by the game's
+own compiler at its first import in a run and kept in memory. Such a module's `[[module]]` also names its `guide` (the page of
 `docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `ipc`,
 `ipc.connect`, `worker`, answered by `api::services::features`) and the `permissions` its members check (so the
 permission table lists them).

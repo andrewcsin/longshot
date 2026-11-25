@@ -1,0 +1,257 @@
+# UI2's draw list: the renderer contract
+
+UI2 is the mods' UI in Rust, a spike behind `LONGSHOT_UI2` (off by default; [game/DESIGN.md](../../../game/DESIGN.md),
+"The mods' UI in Rust"). The game side does everything a UI does: the trees, the styles, the layout, the text, the
+widgets, the focus. What it hands a renderer each present is one **frame**: a list of primitives in the target's own
+pixels, and what changed of the textures they sample. This page is that frame's contract, complete enough that a second
+renderer (another graphics API, a capture tool, a test) can draw it in about a day. The C types are `gpu/vk/ui2_draw.h`,
+their Rust twins `game/crates/ui/src/draw.rs` and `input.rs` (each side tests the same sizes and offsets). The
+**executable spec** is the reference CPU renderer, `game/crates/ui/src/reference.rs`, which draws every pixel with the
+formulas below (the crate's snapshot tests and `mod test`'s `game.ui2.snapshot()` draw with it): where this page and it
+disagree, say so, and fix one.
+
+**Today's drawer** (`gpu/vk/vk_ui2.cpp`) draws the frame through Dear ImGui's draw list, inside the overlays' ImGui frame,
+with no pipeline of its own: a shape is ImGui's rounded rect (one radius, the largest of its corners, on the corners that
+have one) and its border, a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image
+ImGui's rounded image, a mesh its triangles; a clip is its scissor (`rect`), never its rounded part. The colours are made
+ImGui's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own. It is an approximation of
+this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
+swap, against the same frames.
+
+`MKW_UI2_VERSION` is 1. It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+not its own.
+
+## Getting a frame
+
+```c
+const struct MkwUi2Frame *game_ui2_present(const struct MkwUi2Input *in, uint32_t width, uint32_t height,
+                                           struct MkwUi2Output *out);   /* game/game.h; MkwVkHost.ui2_present */
+```
+
+- **One caller, the thread that presents, once a present.** It hands this present's input (copied before it returns) and
+  the target's size to the game side's UI thread, and returns the newest frame that thread has finished: usually laid
+  out from the last present's input (the UI thread works beside the renderer, a present behind at most), or NULL when
+  there is nothing to draw (the switch off, no mod has mounted anything).
+- **The frame is the renderer's until its next call**, then goes back to the game side. Everything it points to lives as
+  long and never changes. Nothing is to be freed by the renderer.
+- `*out` says what the UI asks of the renderer, as of that frame (below, [Input](#input-and-what-the-ui-asks)).
+- `game_ui2_theme(int)` (the Menu theme: 0 Modern dark, 1 Classic) and `game_ui2_font(bytes, len)` (a font the renderer
+  can read, copied: the game's own menu font from the player's files) are any thread's. The game side has Libertinus of
+  its own; a renderer that has no other font calls neither.
+
+## The frame
+
+| `MkwUi2Frame` | |
+|---|---|
+| `version` | `MKW_UI2_VERSION` |
+| `width`, `height` | the target it was laid out for, pixels. A resize on its way: draw it at this size into the target's top-left, cut to the target (the next frame has the new size) |
+| `same` | 1: its lists (quads, vertices, indices, clips, batches) are those of the last frame taken. A renderer that uploaded them may draw what it uploaded again; the pointers still point to the whole lists, so one that keeps nothing draws them as given |
+| `serial` | changes with every new list (a renderer may key its uploads by it) |
+| `quads`, `nquads` | [quads](#quads) |
+| `vertices`, `nvertices`, `indices`, `nindices` | [meshes](#meshes) |
+| `clips`, `nclips` | [clips](#clips), clip 0 the whole target |
+| `batches`, `nbatches` | [batches](#batches): what to draw, in order |
+| `pages`, `npages`, `dropped_pages`, `ndropped_pages` | the atlas's [pages](#pages-and-images) live, and those let go |
+| `images`, `nimages`, `dropped_images`, `ndropped_images` | the [images](#pages-and-images) live, and those let go |
+
+**Coordinates** are the target's pixels, x right and y down from its top-left corner; a pixel's centre is at `+0.5`.
+Every rect is `left, top, right, bottom`. **Colours** are four floats: linear light with Rec. 709 primaries,
+**premultiplied** by alpha, 1.0 the paper white (an SDR display's white; an HDR display shows it at the player's paper
+white). Every colour of the frame is already multiplied by the opacity of the nodes it is inside.
+
+### Batches
+
+`MkwUi2Batch { kind, texture, first, count, clip }`. Draw the batches in their order, each over what was drawn before.
+
+- `MKW_UI2_BATCH_QUADS` (0): `count` quads from `quads[first]`, in their order. Each quad carries its own clip.
+- `MKW_UI2_BATCH_MESH` (1): `count` indices from `indices[first]`, three a triangle, into `vertices`; cut to `clip`.
+- `texture`: what the batch's quads sample. 0 none; `MKW_UI2_PAGE_BIT | id` an atlas page; any other value an image's
+  id. Quads that sample nothing (shapes, shadows) are in batches of any texture. A mesh samples nothing.
+- A batch never reaches past its list's end; a renderer that finds one may skip it.
+
+### Quads
+
+`MkwUi2Quad` (96 bytes): `rect`, `uv`, `color`, `border_color`, `radii` (top-left, top-right, bottom-right,
+bottom-left), `border_width`, `blur`, `kind`, `clip`.
+
+| `kind` | Draws |
+|---|---|
+| `SHAPE` (0) | the rounded rect `rect` with `radii`: `color` inside, and a border `border_width` wide inside its edge in `border_color` (0: none). Edges anti-aliased over a pixel |
+| `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `blur` under 0.25: drawn as a SHAPE with no border |
+| `MASK` (2) | a glyph: the texture's first channel (an R8 page's coverage) at `uv` over `rect`, times `color`. `rect` is the glyph's texels, placed on whole pixels: no edge to anti-alias |
+| `IMAGE` (3) | a picture (an image, a colour glyph): the texture's RGBA (straight alpha, sampled as linear, then premultiplied: `rgb * a`) at `uv` over `rect`, times `color` componentwise, cut to `radii` |
+
+`uv` maps `rect`'s corners to the texture (`u0, v0` at the top-left, normalised): sample at `mix(uv.xy, uv.zw, t)`
+where `t` is the pixel's place in `rect`, from 0 to 1, clamped.
+
+The reference functions (GLSL, for a GPU drawer; `reference.rs` has them in Rust):
+
+```glsl
+// The signed distance from p to the rounded rect r with radii (tl, tr, br, bl): negative inside
+float sd_round_rect(vec2 p, vec4 r, vec4 radii) {
+    const vec2 c = (r.xy + r.zw) * 0.5, h = max((r.zw - r.xy) * 0.5, vec2(0.0));
+    const vec2 d = p - c;
+    float k = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w) : (d.y < 0.0 ? radii.y : radii.z);
+    k = clamp(k, 0.0, min(h.x, h.y));
+    const vec2 q = abs(d) - h + k;
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - k;
+}
+float coverage(float sd) { return clamp(0.5 - sd, 0.0, 1.0); }
+
+// A shape: the border's band over the fill
+const float sd = sd_round_rect(p, rect, radii);
+const float outer = coverage(sd), inner = border_width > 0.0 ? coverage(sd + border_width) : outer;
+c = color * inner + border_color * max(outer - inner, 0.0);
+```
+
+The shadow is Evan Wallace's rounded box shadow ("Fast rounded rectangle shadows", 2015, public domain): exact across
+(the erf of a Gaussian), four samples along, the corner's radius the radius of the quadrant the pixel is in:
+
+```glsl
+vec2 erf2(vec2 x) {   // (an approximation good to 5e-4)
+    const vec2 s = sign(x), a = abs(x);
+    vec2 y = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    y *= y;
+    return s - s / (y * y);
+}
+float gaussian(float x, float sigma) { return exp(-(x * x) / (2.0 * sigma * sigma)) / (2.5066282746 * sigma); }
+float shadow_x(float x, float y, float sigma, float corner, vec2 half_size) {
+    const float delta = min(half_size.y - corner - abs(y), 0.0);
+    const float curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    const vec2 integral = 0.5 + 0.5 * erf2((x + vec2(-curved, curved)) * (0.7071067812 / sigma));
+    return integral.y - integral.x;
+}
+float shadow(vec4 r, vec2 p, float sigma, float corner) {
+    const vec2 center = (r.xy + r.zw) * 0.5, half_size = max((r.zw - r.xy) * 0.5, vec2(0.0));
+    p -= center;
+    corner = min(corner, min(half_size.x, half_size.y));
+    const float low = p.y - half_size.y, high = p.y + half_size.y;
+    const float start = clamp(-3.0 * sigma, low, high), end = clamp(3.0 * sigma, low, high);
+    const float step = (end - start) / 4.0;
+    float y = start + step * 0.5, value = 0.0;
+    for (int i = 0; i < 4; i++) {
+        value += shadow_x(p.x, p.y - y, sigma, corner, half_size) * gaussian(y, sigma) * step;
+        y += step;
+    }
+    return value;
+}
+```
+
+A renderer that has a box-shadow or blur primitive of its own may use it: what is drawn is "this rounded rect, blurred by
+this sigma". The reference renderer uses the four-sample formula above (`reference.rs` `shadow`).
+
+### Meshes
+
+`MkwUi2Vertex { pos[2], color[4] }` (24 bytes): a Canvas's paths, filled and stroked, made triangles by the game side
+(lyon). Their edges are anti-aliased already: each edge has a fringe a pixel wide whose outer vertices have a colour of
+0, so a renderer draws the triangles as they are, interpolating the colours, with no multisampling. Winding is either.
+
+### Clips
+
+`MkwUi2Clip { rect[4], round[4], radii[4] }` (48 bytes). A pixel at `p` of a quad or mesh with clip `i` shows
+`clip_cover(i, p)` of itself:
+
+```glsl
+float clip_cover(uint i, vec2 p) {
+    if (i == 0u || i >= nclips) return 1.0;   // (0: the whole target)
+    if (p.x < rect.x || p.y < rect.y || p.x >= rect.z || p.y >= rect.w) return 0.0;   // (a scissor)
+    if (radii == vec4(0.0)) return 1.0;
+    return coverage(sd_round_rect(p, round, radii));
+}
+```
+
+`rect` is the intersection of every clip the node is inside; `round` with `radii` is the **innermost rounded** clip
+alone (a square clip inside a rounded one keeps the rounded one's). So this is exact for any nest of square clips with at
+most one rounded clip that bites, and an approximation where two rounded clips' corners both cut the same pixels (the
+outer one's corners are then its scissor's square corners): a scrolled list in a rounded window in a rounded card. The UI
+never asks for more than that today.
+
+### Pages and images
+
+The glyph atlas is pages of texels the game side rasterises into (swash); images are a mod's pictures, decoded by the
+game side.
+
+`MkwUi2Page { id, format, width, height, dirty[4], pixels, fresh, pad }` (48 bytes): every page live, each frame.
+
+- `format`: `MKW_UI2_FORMAT_R8` (coverage, a byte a texel: glyph masks) or `MKW_UI2_FORMAT_RGBA8` (straight-alpha RGBA,
+  sRGB-encoded bytes: colour glyphs). Sample R8 as UNORM, RGBA8 as sRGB (so it reads linear).
+- `fresh` 1: new since the last frame taken; make its texture. Its dirty rect is then the whole page.
+- `dirty` (`x, y, width, height`; width 0 nothing): what changed since the **last frame taken**, whatever frames the
+  renderer did not take in between (their changes are in it). `pixels` is that rect's texels, tightly packed, rows top
+  first; upload it, nothing else. A page whose dirty rect is empty is uploaded no more.
+- `dropped_pages`: pages let go since the last frame taken. An id is never given again while a renderer may hold it: a
+  page let go is listed here first, and no batch of this frame samples it. Destroy its texture once no present in flight
+  samples it (`vk_ui2.cpp`: ImGui's own texture release, `ui::user_texture_release`).
+
+`MkwUi2Image { id, width, height, fresh, rgba }` (24 bytes): every image live. `fresh` 1: upload `rgba` (`width *
+height * 4` bytes, RGBA8, straight alpha, sRGB-encoded, rows top first); 0: known, `rgba` NULL. An image's id is never 0,
+never has the page bit, and is never used again in a run. `dropped_images` as pages'.
+
+A batch whose texture the renderer has not got (a page that came without its pixels: a renderer started late) may be
+drawn with a white texel or skipped; say so in the log once.
+
+## Drawing it
+
+- **Where**: over the game's picture, after frame generation (each presented image, a made one too), under the Insert
+  menu and the old mods' UI (`gpu/vk/vk_menu.cpp` `menu_record`: UI2 drawn first in the overlays' frame). Load the
+  target, store it.
+- **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
+  window image's alpha means nothing there. (Today's drawer: ImGui's own blending, its colours made straight.)
+- **Encoding**, after the clip, from the premultiplied linear colour `c` (straight `s = c.rgb / c.a`, encoded, multiplied
+  by `c.a` again):
+
+  | Target | Write |
+  |---|---|
+  | an sRGB format (its view encodes) | `c` as it is |
+  | a UNORM SDR image | `s` sRGB-encoded (the transfer function, `1.055 * s^(1/2.4) - 0.055` above 0.0031308) |
+  | HDR10 (PQ, Rec. 2020) | `s` to Rec. 2020 (the matrix of `vk_imgui.cpp` `hdr10_of`), times the paper white's nits / 10000, PQ-encoded (ST 2084) |
+  | scRGB (FP16, 1.0 = 80 nits) | `c` times the paper white's nits / 80 (no renderer of ours has one yet) |
+
+  The paper white is the Insert menu's HDR white (`opts.hdr_white`, 80 to 400 nits). Blending happens in the target's
+  encoding (gamma, or PQ), as the old overlays' did; an sRGB view blends in linear light.
+- **Not in the spike**: the headless shots (`menu_record_image`: no UI2).
+
+## Input, and what the UI asks
+
+`MkwUi2Input` (88 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
+the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, an old-UI mod window
+focused), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI2_BUTTON_*`), `nav` (the menu's
+actions this present, `MKW_UI2_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
+the shoulders and PageUp/PageDown, Delete; a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
+controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
+`compose_caret` (an IME's composition; the Vulkan renderer's host gives none yet).
+
+- While the **Insert menu is open** the renderer sets `MKW_UI2_IN_MENU_OPEN` and gives nothing else.
+- While an **old-UI window has the focus** it sets `MKW_UI2_IN_OLD_FOCUS` and gives no keys; the UI gives up its focus.
+- The keys, the controller and typed text are given **only while the last `out` said `MKW_UI2_OUT_FOCUS`** (and not
+  `PASS_INPUT`), taken from the window's queue so neither the game nor the menu sees them (F1 and Insert stay the
+  menu's). While `MKW_UI2_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
+  `keys`; Ctrl+V pastes) and its text input is on.
+- The pointer is given whenever it is over the window; `MKW_UI2_OUT_POINTER_OVER` says a click there is the UI's.
+
+`MkwUi2Output { flags, pad, ime_rect }` (24 bytes): `MKW_UI2_OUT_FOCUS` (the game gets no input:
+`modui_captures_input` counts it), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT` (the focused
+window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no input).
+
+## Idle frames
+
+A tree that does not change costs about nothing on both sides: the UI thread does no work, and the frame it returns is
+the last one with `same` 1, no dirty rect, no fresh image and nothing dropped. The Vulkan renderer then uploads nothing
+and records the batches again from the buffers it filled last (a ring of `kPresentSlotsMax + 2` places, the one written
+next never one a present in flight reads).
+
+## A renderer's checklist
+
+1. Call `game_ui2_present` once a present on the thread that presents; draw nothing when it returns NULL or a frame of
+   another `version`.
+2. Drop the frame's `dropped_pages` and `dropped_images` (destroy them once no present in flight samples them).
+3. For each page: `fresh`, make its texture (R8 UNORM or RGBA8 sRGB); a non-empty `dirty` rect, copy `pixels` into it.
+   For each fresh image, make its texture (RGBA8 sRGB) and copy `rgba`. Nothing else is uploaded.
+4. `same` 0: copy the quads, clips, vertices and indices where the GPU reads them (never over what a present in flight
+   reads); `same` 1: draw what you copied last.
+5. One pass over the target, loading it; for each batch in order: quads instanced (a box of two triangles each, grown by
+   a pixel for SHAPE and IMAGE and by `3 * blur + 1` for SHADOW, not at all for MASK) with the batch's texture, or the
+   mesh's triangles; in the fragment: the kind's colour ([Quads](#quads)), times `clip_cover`, encoded for the target,
+   blended premultiplied over.
+6. Hand the input over as [Input](#input-and-what-the-ui-asks) says, and follow `out`'s flags.
+7. Check it against the reference renderer's pictures (`game/crates/ui` snapshot tests, `reference.rs`) side by side: a box with a border and radii, a shadow, a line of Latin, CJK and Arabic text, a clipped scroll, a Canvas.

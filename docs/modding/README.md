@@ -39,6 +39,8 @@ mod, check and type-check it, run its tests over the fake game, play the game wi
 How to do one thing, each starting with an example:
 
 - [Mods' UI](ui.md): components in TSX, the HUD, windows, the settings page, labels over the world, slots, style.
+- [Mods' UI, next: UI2](ui-next.md): the spike behind `LONGSHOT_UI2`: primitives laid out and drawn in Rust, interned
+  styles with states and theme tokens, the kit, virtualised lists.
 - [Settings](settings.md): declared in `mod.json`, drawn by the game in the Mods tab, read with `longshot/settings`.
 - [Translations](i18n.md): a mod's texts in the player's language, `strings/<lang>.json` and `longshot/i18n`.
 - [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot).
@@ -101,7 +103,8 @@ How to do one thing, each starting with an example:
 ## For people working on Longshot
 
 [The API schema](api-schema.md) explains how the API is defined, what is generated from it, and where the next
-namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the renderer.
+namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the renderer; UI2's next channel
+is [game/DESIGN.md](../../game/DESIGN.md)'s "The mods' UI in Rust".
 [The hook sites](../dev/reference/hooks.md) are how the engine (and an unsafe mod) hooks a place in the game's code. The
 design is the wiki's [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), and the
 order of work its [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan).

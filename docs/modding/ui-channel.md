@@ -410,6 +410,28 @@ frame's start (`Services::capture_frame`); an ask unanswered for 4 s fails.
 
 A native system mod draws through the same batches: `ModApi::ui_commit(ops)`.
 
+## The next channel: UI2
+
+UI2 (`longshot/ui/next`, a spike behind `LONGSHOT_UI2`; for authors [ui-next.md](ui-next.md)) is a second channel beside
+this one, which it is to replace. Its design, its wire format (the ops, with `style` beside these, the primitives and
+their props, the style properties and tokens, the events, with `range`) and the plan to retire this page's renderer
+are [game/DESIGN.md](../../game/DESIGN.md)'s "The mods' UI in Rust"; the draw list its renderer implements is
+[docs/dev/reference/ui2-draw-list.md](../../docs/dev/reference/ui2-draw-list.md).
+
+On the script's side it is the same `game/modapi/ui/runtime.js`, evaluated a second time in each mod that imports
+`longshot/ui/next`: `script::modules` makes `longshot/ui/next` and its jsx-runtime a group of their own, `"ui-next"`,
+whose `native` is `script::natives`' `UiNext` members (`commit`, `onEvents`, `requestFlush` as this channel's, over
+`api::services::ui2`; `measure(text, style, def)`, a text's size as UI2 lays it out; `project`, `hideGameHud`,
+`showGameHud`, `settings` and `actorRef` as the UI group's) and `next: true`. With it the source makes UI2's elements,
+interns styles (`styles()`, a node's `style` prop: each sent as `["style", sid, def]` before the first op of a batch
+that names it, again after a `reset`, and dropped with a torn-down root's ops), sends a HUD root's surface and region in
+its `mount` op, and wraps the host `List` in the virtualised one (its `first`, `count` and `itemSize`; the rows of the
+host's last `range`). One element marker, `Symbol.for("longshot/ui element")`, serves both instances, so TSX, which the
+game compiles to `longshot/ui/jsx-runtime` whatever the mod's `tsconfig.json` says, makes elements UI2 takes; the
+other instance's `Fragment` is known by its own marker. The kit, `longshot/ui/next/kit`, is `game/modapi/ui/kit.tsx`: a
+module the schema names with a TypeScript source, which `script::modules` compiles as an ES module with the game's
+compiler at its first import in a run (a trusted compile, kept in memory) instead of evaluating it as a group.
+
 ## Not yet
 
 - A Canvas draws in its own box only.

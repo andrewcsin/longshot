@@ -11,6 +11,8 @@ the screen (the ops, the host's rules and caps, the renderer) is [the channel, f
 > ([the channel](ui-channel.md)): pictures of the mod's own (`Image`), the built-in icons and the game's item icons
 > (`Icon`), thumbnails of the picture (`longshot/capture`) and free drawing (`Canvas`) included. `World` labels are drawn over the picture and tested against the scene's depth at their point
 > ([World](#world-labels-over-the-world)); shapes drawn inside the scene are the world layer's ([World drawing](world.md)).
+> Its successor, UI2 (`longshot/ui/next`: primitives laid out and drawn by the game in Rust, interned styles, a kit), is
+> a spike behind `LONGSHOT_UI2`: [Mods' UI, next](ui-next.md).
 
 It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
 no DOM, no CSS, no class components, no context, no portals, no suspense, and no third-party React library works.

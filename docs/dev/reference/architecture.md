@@ -622,6 +622,16 @@ untouched when no mod has a UI.
    gives it back when no snapshot names the image, and draws a canvas's commands into the draw list of the frame, cut to
    its box (`gpu/vk/vk_modui.cpp` `draw_canvas`). With no mod image there is no decoding thread.
 
+**UI2** (a spike behind `LONGSHOT_UI2`, off by default; [game/DESIGN.md](../../../game/DESIGN.md), "The mods' UI in Rust")
+moves all of this to the game side: its UI thread lays out and paints `longshot/ui/next`'s trees into a draw list each
+present, and the renderer (`gpu/vk/vk_ui2.cpp`) only uploads the atlas pages and images that changed and draws the list,
+through ImGui's draw list in the overlays' frame (no pipeline of its own until the renderer's swap), over the game and under
+the old mods' UI. The list is a contract a second
+renderer can implement: [UI2's draw list](ui2-draw-list.md). The rules above hold for it too: the frame the renderer
+draws never changes (rule 1), nothing runs while the switch is off or nothing shows (rule 2), a focused UI2 window holds
+the game's input back as an old one does (rule 3: `modui_captures_input` counts it), and the renderer changes no value
+(rule 4: it hands the input over, the game side's widgets decide).
+
 ## Texture packs replace at upload
 
 How a texture pack's image takes a game texture's place (the Modding API spec's 6.3, spike S5; a pack's author reads

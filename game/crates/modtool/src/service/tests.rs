@@ -505,6 +505,7 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
     let file = src.write("own.lsmod", lsmod(&borrowed(&pkg)));
     let r = w.cli(Op::AddFile(PathArgs { path: file.to_string_lossy().into_owned(), ..PathArgs::default() }));
     assert_eq!(r["sha256"], hash(&pkg));
+    assert_eq!((r["code"].as_bool(), r["restart"].as_bool()), (Some(false), Some(false)));
     assert_eq!(w.pin("me/own"), Some(Pin::Manual { path: "mods/me~own.lsmod".into() }));
     src.write("emu/Grass/romfs/a.bin", "a");
     src.write("emu/Speed/exefs/b.ips", "PATCH");
@@ -514,6 +515,10 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
     }));
     let ids: Vec<&str> = r.as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
     assert_eq!(ids, ["local/grass", "local/speed"]);
+    assert_eq!(
+        (r[0]["code"].as_bool(), r[1]["code"].as_bool(), r[1]["restart"].as_bool()),
+        (Some(false), Some(true), Some(true))
+    );
     assert_eq!(w.pin("local/speed"), Some(Pin::Manual { path: "mods/local~speed".into() }));
     let made = w.b.profile_dir.as_ref().unwrap().join("mods/local~speed/mod.json");
     let m = api::manifest::parse(&std::fs::read(made).unwrap(), api::manifest::Reader::Player).unwrap();

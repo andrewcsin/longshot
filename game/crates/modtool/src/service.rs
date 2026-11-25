@@ -1184,7 +1184,9 @@ fn import_found(
         let sha256 = crate::hash::of_dir(&to).map_err(|e| OpError::new("failed", e.to_string()))?;
         add_manual(&dir, &made.id, &format!("mods/{}", made.folder))?;
         code |= made.exefs;
-        out.push(json!({"id": made.id, "sha256": sha256, "left_out": made.left_out}));
+        // (code: ExeFS patches, which the next start builds in; restart: the game running must restart for it)
+        out.push(json!({"id": made.id, "sha256": sha256, "left_out": made.left_out, "code": made.exefs,
+                        "restart": made.exefs}));
     }
     (env.events)(Event::ProfileChanged { code_changed: code });
     Ok(Value::Array(out))

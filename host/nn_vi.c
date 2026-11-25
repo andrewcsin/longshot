@@ -106,7 +106,8 @@ HLE(_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE) {
             if (!vsync_thread) {
                 /* (longshot) No ticker means the event would be signaled by nothing: its waiter blocks forever. Take the
                    registration back and answer the failure, as a full table does, so a caller that checks its Result never
-                   waits on it. A later call tries the ticker again. */
+                   waits on it. The object-table entry hos_system_event_init made above stays, unsignalled, but fresh()
+                   reuses that key, so repeated failures add nothing. A later call tries the ticker again. */
                 vsync_events[slot] = 0;
                 InterlockedDecrement(&nvsync);
                 ReleaseSRWLockExclusive(&vsync_lock);

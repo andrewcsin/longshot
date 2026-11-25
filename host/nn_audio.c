@@ -1649,7 +1649,10 @@ HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEv
         renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
         if (!renderer_thread) {
             /* (longshot) No renderer thread means the auto-cleared renderer event is signaled by nothing and its waiter
-               blocks forever. Answer the failure and leave no event or handle registered; a later call tries again. */
+               blocks forever. Answer the failure and clear the handle, renderer_event and renderer_running, so the host
+               holds no renderer event that could be waited on. The object-table entry hos_system_event_init made above
+               stays, unsignalled, but fresh() reuses that key, so repeated failures add nothing. A later call tries
+               again. */
             renderer_event = 0;
             renderer_running = 0;
             G64(ARG(0)) = 0;

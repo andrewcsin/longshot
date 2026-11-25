@@ -1,0 +1,473 @@
+//! `mod installed`, `mod resolve`, `mod build-state` and `mod settings`: a profile's mods as the game's next start
+//! makes them, read by the game's own loader ([`crate::mods_state`]), for a launcher that shows them and keeps no copy
+//! of the game's rules. Each result is a versioned document (`"format": 1`); within a format, keys are only ever
+//! added. The shapes are `docs/modding/tools.md`'s ("What the game will do").
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use api::disk::{Disk, OsDisk};
+use api::loader::resolve::{self, NeedState};
+use api::loader::{ModuleBuilt, Row, RowKind, State, TabRow};
+use api::manifest::{ModManifest, normal};
+use api::settings::{OptionsFile, Settings};
+use api::storage::{Storage, StorageConfig};
+use serde_json::{Value, json};
+
+use crate::args::Args;
+use crate::cx::BuilderCx;
+use crate::error::{Error, Result};
+use crate::mods_state::{self, IniFile, ModsState, ReadOnly};
+use crate::ops::{self, OpError};
+use crate::out::Out;
+use crate::profile::Trust;
+
+/// The documents' format.
+pub(crate) const FORMAT: u32 = 1;
+
+/// A row's state, as the documents name it.
+fn state_name(s: State) -> &'static str {
+    match s {
+        State::Off => "off",
+        State::Broken => "broken",
+        State::NotLoaded => "not-loaded",
+        State::Content => "loads",
+        State::Waits => "waits",
+        State::Cannot => "cannot",
+        State::Pending => "starts",
+        State::Running => "running",
+        State::Failed => "failed",
+        State::Stopped => "stopped",
+        State::Held => "held",
+    }
+}
+
+/// What a row is: `system`, `dev`, `files` (a mod of the emulators' layout), `source` (from the mod store) or
+/// `manual` (a folder or package of the profile's `mods/`).
+fn kind_name(st: &ModsState, r: &Row) -> &'static str {
+    if r.system {
+        "system"
+    } else if r.dev {
+        "dev"
+    } else if matches!(r.kind, RowKind::Files { .. }) {
+        "files"
+    } else if api::store_disk::is_pin(&st.places.store, &r.path) {
+        "source"
+    } else {
+        "manual"
+    }
+}
+
+/// A row's manifest whole: a built-in Rust mod's `mod.json` read again with its settings (the loader keeps its id,
+/// name, version and permissions alone), else the copy the loader chose or found first.
+fn manifest_of(st: &ModsState, r: &Row) -> Option<ModManifest> {
+    if matches!(r.kind, RowKind::NativeSystem(_)) {
+        return crate::native::full_manifest(&r.id);
+    }
+    st.loader.manifest(&r.id).map(|m| (*m).clone())
+}
+
+/// A row's code and ExeFS against the game folder's last build: `{code, held, needs_build, exefs, modules}`.
+///
+/// `code` (its own hook sites and, with `exefs`, its ExeFS patches): `none`, `system` (Longshot's own),
+/// `asks` (waits for the player to accept its warning), `waits` (accepted, not in the build as it is now), `left`
+/// (the build left it out: `held` says why), `built`. `exefs`: its patch files' counts (`files`, `built`, `waiting`,
+/// `other`, `bad`) and the build's `note`, `null` without an `exefs/` folder. `modules`: its code modules (`file`,
+/// `state` `built`, `waits` or `left`, `note`). `needs_build`: a build would change what it has in the game.
+fn build_json(r: &Row) -> Value {
+    let code = if r.system {
+        "system"
+    } else if r.code_hash.is_none() {
+        "none"
+    } else if r.asks {
+        "asks"
+    } else if r.waits_build {
+        "waits"
+    } else if r.held.is_some() {
+        "left"
+    } else {
+        "built"
+    };
+    let exefs = r.exefs.as_ref().map(|e| {
+        json!({"files": e.files, "built": e.built, "waiting": e.waiting, "other": e.other, "bad": e.bad,
+               "note": e.note})
+    });
+    let modules: Vec<Value> = r
+        .modules
+        .iter()
+        .map(|m| {
+            let state = match m.state {
+                ModuleBuilt::Built => "built",
+                ModuleBuilt::Waits => "waits",
+                ModuleBuilt::Left => "left",
+            };
+            json!({"file": m.file, "state": state, "note": m.note})
+        })
+        .collect();
+    let waiting = r.enabled
+        && (r.exefs.as_ref().is_some_and(|e| e.waiting > 0) || r.modules.iter().any(|m| m.state == ModuleBuilt::Waits));
+    json!({
+        "code": code, "held": r.held, "needs_build": r.waits_build || waiting, "exefs": exefs, "modules": modules,
+    })
+}
+
+/// A row's trust: `{accepted, asks, unsafe: {required, granted, missing}}`. `accepted`: its code (when it has any) is
+/// what the player accepted, or it has none; `asks`: the game holds it until the player accepts its warning. A system
+/// mod is Longshot's own: accepted, granted what it lists.
+fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value {
+    let required: Vec<String> = m
+        .map(|m| m.permissions.iter().filter(|p| api::loader::trust::is_unsafe(p)).cloned().collect())
+        .unwrap_or_default();
+    let granted = if r.system { required.clone() } else { trust.map(|t| t.granted(&r.id)).unwrap_or_default() };
+    let missing: Vec<&String> = required.iter().filter(|p| !granted.contains(p)).collect();
+    json!({
+        "accepted": r.system || !r.asks,
+        "asks": r.asks,
+        "unsafe": {"required": required, "granted": granted, "missing": missing},
+    })
+}
+
+/// One mod's entry of `installed`.
+fn row_json(st: &ModsState, r: &Row, tab: Option<&TabRow>, trust: Option<&Trust>, order: &[String]) -> Value {
+    let m = manifest_of(st, r);
+    let problem = st
+        .loader
+        .copies()
+        .into_iter()
+        .find(|c| c.id == r.id && c.manifest.is_none())
+        .filter(|_| r.state == State::Broken)
+        .and_then(|c| c.problem.map(normal::problem));
+    let warning = tab.map(|t| t.warning.clone()).filter(|w| !w.is_empty());
+    json!({
+        "id": r.id,
+        "name": m.as_ref().map_or_else(|| r.id.clone(), |m| m.name.clone()),
+        "version": m.as_ref().map(|m| m.version.to_string()),
+        "kind": kind_name(st, r),
+        "system": r.system,
+        "native": matches!(r.kind, RowKind::NativeSystem(_)),
+        "required": r.required,
+        "on": r.enabled,
+        "live": r.live,
+        "folder": (!r.path.as_os_str().is_empty()).then(|| r.path.to_string_lossy().into_owned()),
+        "state": state_name(r.state),
+        "why": r.why,
+        "load_order": order.iter().position(|id| *id == r.id),
+        "manifest": m.as_ref().map(normal::to_json),
+        "manifest_problem": problem,
+        "code_hash": r.code_hash,
+        "trust": trust_json(r, m.as_ref(), trust),
+        "warning": warning,
+        "build": build_json(r),
+    })
+}
+
+/// The ids the resolver put in load order.
+fn order_ids(st: &ModsState) -> Vec<String> {
+    let res = st.loader.resolved();
+    res.result.order.iter().filter_map(|&i| res.installed.get(i)).map(|m| m.id.clone()).collect()
+}
+
+/// The profile's trust file, when it has one that reads.
+fn trust_of(st: &ModsState) -> Option<Trust> {
+    st.places.profile.as_deref().and_then(|p| Trust::read(p).ok())
+}
+
+/// `mod installed`: `{format, game, mods}`, every mod the next start would see (the profile's, the built-in ones), in
+/// its list's order, each with what the profile's entry says of it (its source, pin and update) when it has one, then
+/// the profile's entries whose files are not there (`state` `missing`).
+pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let entries: Vec<Value> = if cx.profile_dir.is_some() {
+        match crate::cmd::install::perform(cx, ops::Op::Installed(ops::InstalledArgs::default())) {
+            Ok(Value::Array(a)) => a,
+            Ok(_) => Vec::new(),
+            // (the game reads what it can of a profile.json that is not a list: its mods are still shown)
+            Err(e) => {
+                out.line(format!("the profile's entries are not read: {e}"));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let st = mods_state::read(cx);
+    let snapshot = st.loader.tab().snapshot(false);
+    let trust = trust_of(&st);
+    let order = order_ids(&st);
+    let mut mods = Vec::new();
+    for r in st.loader.rows() {
+        let tab = snapshot.rows.iter().find(|t| t.id == r.id);
+        let mut v = row_json(&st, r, tab, trust.as_ref(), &order);
+        let entry = entries.iter().find(|e| e["id"] == r.id.as_str());
+        for k in ["sha256", "source", "pinned", "update", "path"] {
+            v[k] = entry.map_or(Value::Null, |e| e[k].clone());
+        }
+        mods.push(v);
+    }
+    for e in entries.iter().filter(|e| !st.loader.rows().iter().any(|r| e["id"] == r.id.as_str())) {
+        let mut v = json!({
+            "id": e["id"], "name": e["name"], "version": e["version"], "kind": if e["path"].is_string() { "manual" } else { "source" },
+            "system": false, "native": false, "required": false, "on": e["on"], "live": false, "folder": null,
+            "state": "missing", "why": "its files are not there: the builder fetches a source mod again at Play",
+            "load_order": null, "manifest": null, "manifest_problem": null, "code_hash": null, "trust": null,
+            "warning": null, "build": null,
+        });
+        for k in ["sha256", "source", "pinned", "update", "path"] {
+            v[k] = e[k].clone();
+        }
+        mods.push(v);
+    }
+    for m in &mods {
+        let on = if m["on"] == true { "" } else { " [off]" };
+        let state = m["state"].as_str().unwrap_or_default();
+        let ver = m["version"].as_str().unwrap_or("-");
+        out.line(format!("{} {ver}{on}: {state}{}", m["id"].as_str().unwrap_or_default(), why_of(m)));
+    }
+    out.result(json!({"format": FORMAT, "game": st.places.json(), "mods": mods}));
+    Ok(())
+}
+
+fn why_of(m: &Value) -> String {
+    match m["why"].as_str() {
+        Some(w) if !w.is_empty() => format!(" ({w})"),
+        _ => String::new(),
+    }
+}
+
+/// `mod resolve`: `{format, game, order, off, needs}`, the resolver's answer at the next start. `order`: the ids that
+/// load, in load order. `off`: each mod that is on and does not load, `{id, reason, other, text}`: the resolver's
+/// reason code (`not-installed`, `dependency-missing`, `claim`, ...), or the loader's own, `broken` (its `mod.json`
+/// is refused, or two copies claim its id) or `held` (its code waits for its warning or a build); `other` the mod,
+/// feature, build or claim the reason names; `text` the Mods tab's words. `needs`: for each manifest mod that is on,
+/// its dependencies on other mods, `[{dep: {kind, id, range}, state, have}]`, `state` `loads`, `wrong-version`,
+/// `missing`, `off` or `wont-load`, `have` the version that loads, else the newest there.
+pub(crate) fn resolve_cmd(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let st = mods_state::read(cx);
+    let res = st.loader.resolved();
+    let order = order_ids(&st);
+    let mut off = Vec::new();
+    for r in st.loader.rows().iter().filter(|r| r.enabled && r.is_manifest()) {
+        match r.state {
+            State::Broken | State::Held => off.push(json!({
+                "id": r.id, "reason": if r.state == State::Broken { "broken" } else { "held" }, "other": null,
+                "text": r.why,
+            })),
+            _ => {
+                if let Some(o) = res.result.off_of(&r.id) {
+                    off.push(json!({"id": o.id, "reason": o.reason.code(), "other": o.other, "text": o.reason.text()}));
+                }
+            }
+        }
+    }
+    let installed: Vec<&ModManifest> = res.installed.iter().map(Arc::as_ref).collect();
+    let on = |id: &str| st.loader.rows().iter().any(|r| r.id == id && r.enabled);
+    let mut needs = serde_json::Map::new();
+    for r in st.loader.rows().iter().filter(|r| r.enabled && r.is_manifest()) {
+        let Some(m) = manifest_of(&st, r) else { continue };
+        let list: Vec<Value> = resolve::needs(&installed, &res.result, &m, on)
+            .into_iter()
+            .map(
+                |n| json!({"dep": normal::dep(&n.dep), "state": n.state.code(), "have": n.have.map(|v| v.to_string())}),
+            )
+            .collect();
+        if !list.is_empty() {
+            needs.insert(r.id.clone(), Value::Array(list));
+        }
+    }
+    out.line(format!("loads, in order: {}", if order.is_empty() { "nothing".into() } else { order.join(", ") }));
+    for o in &off {
+        out.line(format!("{}: not loaded: {}", o["id"].as_str().unwrap_or_default(), o["text"].as_str().unwrap_or("")));
+    }
+    for (id, list) in &needs {
+        for n in list.as_array().into_iter().flatten() {
+            if n["state"] != NeedState::Loads.code() {
+                out.line(format!(
+                    "{id} needs {} {}: {}",
+                    n["dep"]["id"].as_str().unwrap_or_default(),
+                    n["dep"]["range"].as_str().unwrap_or_default(),
+                    n["state"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    out.result(json!({"format": FORMAT, "game": st.places.json(), "order": order, "off": off, "needs": needs}));
+    Ok(())
+}
+
+/// `mod build-state`: `{format, game, rebuild, mods}`, what the game folder's last build put in against what the
+/// profile's mods have now. `rebuild`: the mods that are on whose code waits for a build (the Mods tab's Restart to
+/// apply). `mods`: each mod with code or ExeFS patches of its own, `{id, on, ...}` with `installed`'s `build` fields.
+pub(crate) fn build_state(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let st = mods_state::read(cx);
+    let rebuild = st.loader.rebuild_needed();
+    let mut mods = Vec::new();
+    for r in st.loader.rows() {
+        if r.code_hash.is_none() && r.exefs.is_none() && r.modules.is_empty() {
+            continue;
+        }
+        let mut v = build_json(r);
+        v["id"] = r.id.clone().into();
+        v["on"] = r.enabled.into();
+        out.line(format!(
+            "{}: {}{}",
+            r.id,
+            v["code"].as_str().unwrap_or_default(),
+            match &r.exefs {
+                Some(e) => format!(", ExeFS {} of {} built, {} waiting", e.built, e.files, e.waiting),
+                None => String::new(),
+            }
+        ));
+        mods.push(v);
+    }
+    if !st.places.built && st.places.stamp.is_some() {
+        out.line("the profile's code mods have no build yet: the next Play builds them in");
+    }
+    out.result(json!({"format": FORMAT, "game": st.places.json(), "rebuild": rebuild, "mods": mods}));
+    Ok(())
+}
+
+/// The user folder the game keeps its mods' stores in (`host/hos_main.c`'s `saves_dir`): `%APPDATA%\Longshot` on
+/// Windows, `$XDG_DATA_HOME/longshot` or `~/.local/share/longshot` elsewhere; `None` when the environment names none.
+fn user_dir(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return get("APPDATA").filter(|a| !a.is_empty()).map(|a| Path::new(&a).join("Longshot"));
+    }
+    let data = get("XDG_DATA_HOME").filter(|x| x.starts_with('/')).map(PathBuf::from);
+    let home = || get("HOME").filter(|h| h.starts_with('/')).map(|h| Path::new(&h).join(".local/share"));
+    data.or_else(home).map(|d| d.join("longshot"))
+}
+
+/// The mods' stores as the game opens them for the profile (`longshot_game::runtime::services_config`):
+/// `<user>/modstore`, the profile's scope named by its `profile.json`'s path, the save stores under its `saves/`.
+fn storage(user: &Path, profile: Option<&Path>, disk: Arc<dyn Disk>) -> Storage {
+    Storage::new(StorageConfig {
+        disk,
+        root: user.join("modstore"),
+        save_root: profile.map(|p| p.join(profile_mods::SAVES).join("modstore")),
+        save_profile: None,
+        mods_list: profile.map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
+        save_user: Box::new(|| None),
+    })
+}
+
+/// One `--set` value: JSON text (`true`, `3`, `"#ff0000"`, `{"key": "F1", "pad": null}`), else the text itself as a
+/// string.
+fn set_value(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+}
+
+/// `mod settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]`: the mod's declared settings with their
+/// values now, `{format, id, version, settings: [setting + {value, is_default, editable}]}`, each setting in the
+/// one-setting format ([`normal::setting`]).
+///
+/// `--set` and `--reset` (every key, or those named) change them the way the game's Mods tab does
+/// ([`Settings::player_set`]): the options file under its key for `"store": "options"`, else the mod's own settings
+/// store in its scope; a setting of scope `save` is the game's alone (it follows the save slot), one of `"store":
+/// "run"` lives for a run only. While the game runs for the profile (its play holds the profile) nothing is changed:
+/// the game keeps its settings in memory and would write over them (`game_running`). `--user`: the game's user folder,
+/// where the mods' stores are (default the one the game chooses).
+pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("settings", rest, &["--reset"], &["--set", "--user"])?;
+    let Some((id, keys)) = a.plain.split_first() else {
+        return Err(Error::Usage("mod settings <id> [--set KEY=VALUE]... [--reset [KEY]...]".into()));
+    };
+    if !keys.is_empty() && !a.has("--reset") {
+        return Err(Error::Usage(format!("mod settings: unexpected argument {}", keys[0])));
+    }
+    let sets: Vec<(String, Value)> = a
+        .values("--set")
+        .map(|s| {
+            s.split_once('=')
+                .map(|(k, v)| (k.trim().to_owned(), set_value(v)))
+                .ok_or_else(|| Error::Usage(format!("mod settings: --set {s}: KEY=VALUE")))
+        })
+        .collect::<Result<_>>()?;
+    let writes = !sets.is_empty() || a.has("--reset");
+    let st = mods_state::read(cx);
+    let row = st.loader.rows().iter().find(|r| r.id == *id && r.is_manifest());
+    let Some(m) = row.and_then(|r| manifest_of(&st, r)) else {
+        return Err(OpError::new("not_found", format!("{id}: no mod of that id the game would read")).into());
+    };
+    let user = match a.value("--user") {
+        Some(u) => PathBuf::from(u),
+        None => user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| st.places.game_dir.join("user")),
+    };
+    let profile = st.places.profile.clone();
+    if writes
+        && let Some(p) = &profile
+        && build_core::lock::ProfileLock::held(p)
+    {
+        return Err(OpError::new(
+            "game_running",
+            format!("{id}: the game is running for this profile: change its settings in the game's Mods tab"),
+        )
+        .into());
+    }
+    let os: Arc<dyn Disk> = Arc::new(OsDisk);
+    let disk: Arc<dyn Disk> = if writes { os } else { Arc::new(ReadOnly(os)) };
+    let mut storage = storage(&user, profile.as_deref(), disk);
+    let options = Arc::new(IniFile::open(&st.places.options));
+    let mut service = Settings::new(Arc::clone(&options) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+    let mut changes: Vec<(String, Option<Value>)> = sets.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    if a.has("--reset") {
+        let named: Vec<String> =
+            if keys.is_empty() { m.settings.iter().map(|s| s.id.clone()).collect() } else { keys.to_vec() };
+        changes.extend(named.into_iter().map(|k| (k, None)));
+    }
+    let mut changed = Vec::new();
+    for (key, value) in &changes {
+        let Some((_, spec)) = m.setting(key) else {
+            return Err(OpError::new("not_found", format!("{id}: no setting {key}")).into());
+        };
+        let refuse = |why: &str| -> Result<()> { Err(OpError::refused(format!("{id}: {key}: {why}")).into()) };
+        match spec.store {
+            api::settings::Store::Save => refuse("a setting of scope save follows the save slot: the game changes it")?,
+            api::settings::Store::Run => refuse("kept for a run alone: there is nothing to change")?,
+            _ => {}
+        }
+        if let Some(v) = value
+            && let Err(why) = api::manifest::setting::value_ok(spec, v)
+        {
+            return Err(OpError::new("bad_args", format!("{id}: {key} (a {}): {why}", spec.kind.name())).into());
+        }
+        let text = value.as_ref().map(Value::to_string);
+        if !service.player_set(&mut storage, id, &m, key, text.as_deref(), true) {
+            return Err(OpError::new(
+                "failed",
+                format!("{id}: {key}: not changed (its store was written by a newer version, or is full)"),
+            )
+            .into());
+        }
+        changed.push(key.clone());
+    }
+    if writes {
+        if !storage.wait_written(5_000_000_000) {
+            return Err(Error::Failed(format!("{id}: its settings store could not be written in time")));
+        }
+        options.save().map_err(|e| Error::io(&st.places.options, e))?;
+    }
+    let rows = service.rows(id, &m, false, false, &storage);
+    let list: Vec<Value> = rows
+        .iter()
+        .filter(|r| m.setting(&r.spec.id).is_some())
+        .map(|r| {
+            let mut v = normal::setting(&r.spec);
+            v["value"] = serde_json::from_str(&r.value).unwrap_or(Value::Null);
+            v["is_default"] = r.is_default.into();
+            v["editable"] = (r.editable && !matches!(r.spec.store, api::settings::Store::Run)).into();
+            v
+        })
+        .collect();
+    for r in &list {
+        let shown = if r["secret"] == true { "(secret)".to_owned() } else { r["value"].to_string() };
+        let default = if r["is_default"] == true { " (default)" } else { "" };
+        out.line(format!("{} = {shown}{default}", r["id"].as_str().unwrap_or_default()));
+    }
+    out.result(json!({
+        "format": FORMAT, "id": id, "version": m.version.to_string(), "settings": list, "changed": changed,
+    }));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

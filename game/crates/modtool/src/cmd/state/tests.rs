@@ -1,0 +1,245 @@
+//! `mod installed`, `resolve`, `build-state` and `settings` over a fixture: a profile whose mods show each case (a mod
+//! that loads with its settings, one whose dependency is at a version it does not take, one whose `mod.json` is
+//! refused, one whose code waits for its warning, an emulator mod with ExeFS patches), and a version folder whose
+//! last build applied one patch of two.
+
+use serde_json::{Value, json};
+
+use crate::OutputMode;
+use crate::testing::{FakeBuilder, Scratch};
+
+/// The fixture: the profile and the version folder, in one scratch folder.
+fn fixture(name: &str) -> (Scratch, FakeBuilder) {
+    let s = Scratch::new(name);
+    s.write(
+        "profile/mods/good/mod.json",
+        r#"{"id": "me/good", "name": "Good", "version": "1.2.0", "author": "Me", "license": "MIT",
+            "dependencies": ["me/lib >= 2.0.0", "? me/opt"],
+            "settings": [
+              {"id": "speed", "type": "slider", "label": "Speed", "min": 1, "max": 9, "default": 3,
+               "defaultText": "3 (normal)", "place": {"tab": "gameplay", "order": 5}, "presetExempt": true},
+              {"id": "zoom", "type": "toggle", "label": "Zoom", "store": "options"},
+              {"id": "lap", "type": "toggle", "label": "Lap", "scope": "save"}]}"#,
+    );
+    s.write("profile/mods/lib/mod.json", r#"{"id": "me/lib", "name": "Lib", "version": "1.0.0"}"#);
+    s.write("profile/mods/bad/mod.json", r#"{"id": "me/bad", "name": "Bad", "version": "one"}"#);
+    s.write(
+        "profile/mods/code/mod.json",
+        r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"]}"#,
+    );
+    s.write("profile/mods/code/sites.toml", "[site]\n");
+    s.write("profile/mods/old/exefs/a.ips", b"PATCHaEOF");
+    s.write("profile/mods/old/exefs/b.ips", b"PATCHbEOF");
+    s.write(
+        "profile/profile.json",
+        r#"{"v": 1, "mods": [
+             {"id": "me/good", "path": "mods/good", "on": true},
+             {"id": "me/lib", "path": "mods/lib", "on": true},
+             {"id": "local/bad", "path": "mods/bad", "on": true},
+             {"id": "me/code", "path": "mods/code", "on": false},
+             {"id": "local/old", "path": "mods/old", "on": true}]}"#,
+    );
+    let a = format!("{:08x}", api::loader::fnv32(b"PATCHaEOF"));
+    s.write(
+        "version/builds/default/exefs_patches.txt",
+        format!("# mod\tfile\tfnv\tkind\tnote\nold\ta.ips\t{a}\tcode\t\n"),
+    );
+    let mut b = FakeBuilder::new(name);
+    b.profile_dir = Some(s.path().join("profile"));
+    b.version_dir = Some(s.path().join("version"));
+    b.output = OutputMode::Json;
+    (s, b)
+}
+
+/// A command's JSON document's result, the command having succeeded.
+fn result(b: &FakeBuilder, args: &[&str]) -> Value {
+    let (r, text) = b.run(args);
+    assert!(r.is_ok(), "{args:?}: {text}");
+    let doc: Value = serde_json::from_str(text.trim()).expect("one JSON document");
+    assert_eq!(doc["ok"], true);
+    doc["result"].clone()
+}
+
+fn by_id<'a>(mods: &'a Value, id: &str) -> &'a Value {
+    mods["mods"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap_or_else(|| panic!("{id} in {mods}"))
+}
+
+#[test]
+fn installed_shows_every_mod_as_the_game_reads_it() {
+    let (_s, b) = fixture("state-installed");
+    let r = result(&b, &["installed"]);
+    assert_eq!(r["format"], 1);
+    assert_eq!(r["game"]["built"], false, "no code mod is taken: builds/default, the default build");
+    let good = by_id(&r, "me/good");
+    assert_eq!(good["kind"], "manual");
+    assert_eq!(good["on"], true);
+    assert_eq!(good["path"], "mods/good");
+    let m = &good["manifest"];
+    assert_eq!(
+        (m["name"].as_str(), m["author"].as_str(), m["licence"].as_str()),
+        (Some("Good"), Some("Me"), Some("MIT"))
+    );
+    assert_eq!(m["dependencies"][0], json!({"kind": "required", "id": "me/lib", "range": ">= 2.0.0"}));
+    assert_eq!(m["switch"]["enabled"], "player");
+    assert_eq!(good["state"], "not-loaded", "its dependency loads at a version it does not take");
+    assert_eq!(good["manifest_problem"], Value::Null);
+
+    let bad = by_id(&r, "local/bad");
+    assert_eq!(bad["state"], "broken");
+    assert_eq!(bad["manifest"], Value::Null);
+    assert_eq!(bad["manifest_problem"]["field"], "version");
+
+    let code = by_id(&r, "me/code");
+    assert!(code["code_hash"].as_str().is_some_and(|h| !h.is_empty()));
+    assert_eq!(code["trust"]["accepted"], false);
+    assert_eq!(code["trust"]["asks"], true);
+    assert_eq!(code["trust"]["unsafe"]["missing"], json!(["memory.read"]));
+    assert!(code["warning"].as_str().is_some_and(|w| w.contains("brings code of its own")), "{code}");
+    assert_eq!(code["build"]["code"], "asks");
+
+    let old = by_id(&r, "local/old");
+    assert_eq!(old["kind"], "files");
+    assert_eq!(old["build"]["exefs"]["files"], 2);
+    assert_eq!(old["build"]["exefs"]["built"], 1);
+    assert_eq!(old["build"]["exefs"]["waiting"], 1);
+    assert_eq!(old["build"]["needs_build"], true);
+
+    // (the built-in mods are there too, Longshot's own, with the full manifest of their mod.json)
+    let natives: Vec<&Value> = r["mods"].as_array().unwrap().iter().filter(|m| m["native"] == true).collect();
+    assert!(!natives.is_empty());
+    for n in natives {
+        assert_eq!(n["kind"], "system");
+        assert_eq!(n["manifest"]["switch"]["system"], true, "{n}");
+        assert_eq!(n["trust"]["accepted"], true);
+    }
+}
+
+#[test]
+fn installed_writes_nothing() {
+    let (s, b) = fixture("state-ro");
+    let before = std::fs::read(s.path().join("profile/profile.json")).unwrap();
+    let _ = result(&b, &["installed"]);
+    let _ = result(&b, &["resolve"]);
+    let _ = result(&b, &["build-state"]);
+    assert_eq!(std::fs::read(s.path().join("profile/profile.json")).unwrap(), before);
+    assert!(!s.path().join("profile/settings.ini").exists());
+    assert!(!s.path().join("version/builds/default/modcache").exists());
+}
+
+#[test]
+fn resolve_says_what_loads_and_why_not() {
+    let (_s, b) = fixture("state-resolve");
+    let r = result(&b, &["resolve"]);
+    assert_eq!(r["format"], 1);
+    let order: Vec<&str> = r["order"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(order.contains(&"me/lib") && !order.contains(&"me/good"), "{order:?}");
+    let off = r["off"].as_array().unwrap();
+    let good = off.iter().find(|o| o["id"] == "me/good").expect("me/good is off");
+    assert_eq!(good["reason"], "dependency-version");
+    assert_eq!(good["other"], "me/lib");
+    assert!(good["text"].as_str().is_some_and(|t| !t.is_empty()));
+    let bad = off.iter().find(|o| o["id"] == "local/bad").expect("local/bad is off");
+    assert_eq!(bad["reason"], "broken");
+    assert!(!off.iter().any(|o| o["id"] == "me/code"), "a mod that is off is not among them");
+    assert_eq!(
+        r["needs"]["me/good"],
+        json!([
+            {"dep": {"kind": "required", "id": "me/lib", "range": ">= 2.0.0"}, "state": "wrong-version", "have": "1.0.0"},
+            {"dep": {"kind": "optional", "id": "me/opt", "range": "*"}, "state": "missing", "have": null},
+        ])
+    );
+}
+
+#[test]
+fn build_state_lists_the_patches_built_and_waiting() {
+    let (_s, b) = fixture("state-build");
+    let r = result(&b, &["build-state"]);
+    assert_eq!(r["format"], 1);
+    let old = by_id(&r, "local/old");
+    assert_eq!((old["exefs"]["built"].as_u64(), old["exefs"]["waiting"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(old["on"], true);
+    let code = by_id(&r, "me/code");
+    assert_eq!(code["code"], "asks");
+    assert!(r["rebuild"].is_array());
+}
+
+#[test]
+fn settings_are_shown_and_changed_as_the_mods_tab_does() {
+    let (s, b) = fixture("state-settings");
+    let user = s.path().join("user").to_string_lossy().into_owned();
+    let r = result(&b, &["settings", "me/good", "--user", &user]);
+    assert_eq!(r["format"], 1);
+    assert_eq!(r["version"], "1.2.0");
+    let speed = &r["settings"][0];
+    assert_eq!((speed["id"].as_str(), speed["store"].as_str()), (Some("speed"), Some("profile")));
+    assert_eq!(speed["value"], 3);
+    assert_eq!(speed["is_default"], true);
+    assert_eq!(speed["defaultText"], "3 (normal)");
+    assert_eq!(speed["place"]["tab"], "gameplay");
+    assert_eq!(r["settings"][2]["editable"], false, "a save's setting is the game's");
+
+    let r = result(&b, &["settings", "me/good", "--user", &user, "--set", "speed=7", "--set", "zoom=true"]);
+    assert_eq!(r["changed"], json!(["speed", "zoom"]));
+    assert_eq!(r["settings"][0]["value"], 7);
+    assert_eq!(r["settings"][1]["value"], true);
+    let ini = std::fs::read_to_string(s.path().join("profile/settings.ini")).unwrap();
+    assert_eq!(ini, "zoom=1\n", "an options setting is its line of the profile's settings.ini");
+    let store = std::fs::read_dir(s.path().join("user/modstore/profile")).unwrap().next().unwrap().unwrap().path();
+    let text = std::fs::read_to_string(store.join("me~good+settings.json")).unwrap();
+    assert!(text.contains("\"speed\":7"), "{text}");
+
+    let r = result(&b, &["settings", "me/good", "--user", &user, "--reset", "speed"]);
+    assert_eq!(r["settings"][0]["value"], 3);
+    assert_eq!(r["settings"][0]["is_default"], true);
+    assert_eq!(r["settings"][1]["value"], true, "only the key named");
+}
+
+#[test]
+fn settings_refuse_what_the_game_would_not_take() {
+    let (s, b) = fixture("state-settings-refused");
+    let user = s.path().join("user").to_string_lossy().into_owned();
+    let code = |args: &[&str]| {
+        let mut all = vec!["settings", "me/good", "--user", user.as_str()];
+        all.extend_from_slice(args);
+        let (r, text) = b.run(&all);
+        let doc: Value = serde_json::from_str(text.trim()).unwrap();
+        assert!(r.is_err(), "{text}");
+        doc["error"]["code"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(code(&["--set", "speed=99"]), "bad_args");
+    assert_eq!(code(&["--set", "nope=1"]), "not_found");
+    assert_eq!(code(&["--set", "lap=true"]), "refused");
+    let (r, _) = b.run(&["settings", "me/nope"]);
+    assert!(r.is_err());
+    assert!(!s.path().join("profile/settings.ini").exists(), "a refusal writes nothing");
+}
+
+#[test]
+fn settings_refuse_while_the_game_runs_for_the_profile() {
+    let (s, b) = fixture("state-settings-running");
+    let user = s.path().join("user").to_string_lossy().into_owned();
+    let profile = s.path().join("profile");
+    let _held = build_core::lock::ProfileLock::take(&profile).unwrap().expect("held");
+    // (a lock this process holds reads as held to a second open of it on Linux and Windows alike: flock is per file
+    // description)
+    if build_core::lock::ProfileLock::held(&profile) {
+        let (r, text) = b.run(&["settings", "me/good", "--user", &user, "--set", "speed=5"]);
+        assert!(r.is_err(), "{text}");
+        assert!(text.contains("game_running"), "{text}");
+    }
+    let _ = result(&b, &["settings", "me/good", "--user", &user]);
+}
+
+#[test]
+fn the_user_folder_is_the_games() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    };
+    if cfg!(windows) {
+        assert_eq!(super::user_dir(env(&[("APPDATA", r"C:\A")])), Some(std::path::PathBuf::from(r"C:\A\Longshot")));
+    } else {
+        assert_eq!(super::user_dir(env(&[("XDG_DATA_HOME", "/x"), ("HOME", "/h")])), Some("/x/longshot".into()));
+        assert_eq!(super::user_dir(env(&[("HOME", "/h")])), Some("/h/.local/share/longshot".into()));
+        assert_eq!(super::user_dir(env(&[])), None);
+    }
+}

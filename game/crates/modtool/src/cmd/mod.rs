@@ -20,6 +20,7 @@ pub(crate) mod show;
 pub(crate) mod sites;
 pub(crate) mod skeleton;
 pub(crate) mod source;
+pub(crate) mod state;
 pub(crate) mod test;
 pub(crate) mod types;
 pub(crate) mod vendor;

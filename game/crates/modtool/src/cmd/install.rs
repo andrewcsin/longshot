@@ -216,14 +216,8 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
         Op::Installed => {
             let a = Args::parse("installed", args, &[], &[])?;
             a.at_most("installed", 0)?;
-            let r = perform(cx, ops::Op::Installed(ops::InstalledArgs::default()))?;
-            for m in r.as_array().into_iter().flatten() {
-                let up = m["update"]["version"].as_str().map(|v| format!(" (update: {v})")).unwrap_or_default();
-                let on = if m["on"] == true { "" } else { " [off]" };
-                let on = if m["pinned"].is_string() { format!("{on} [pinned]") } else { on.to_owned() };
-                out.line(format!("{} {}{on}{up}", s(m, "id"), m["version"].as_str().unwrap_or("(own)")));
-            }
-            out.result(r);
+            // (the profile's entries, with what the game's next start makes of every mod: cmd::state)
+            return crate::cmd::state::installed(cx, out);
         }
         Op::Add | Op::Import => {
             let cmd = if op == Op::Add { "add" } else { "import" };

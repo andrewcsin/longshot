@@ -44,6 +44,7 @@ are in).
 | [`publish`](#publish) | A release and its repo entry, signed |
 | [`data`](#data) | Your own game's names, on your PC alone |
 | [`source`, `search`, `tags`, `details`, `install`, `update`, `pin`, `enable`, `remove`, `installed`, `show`, `add`, `import`, `emulators`, `gc`](#sources-and-the-store) | Mod sources, the store and the profile's mods |
+| [`installed`, `resolve`, `build-state`, `settings`](#what-the-game-will-do) | What the game's next start makes of the profile's mods, and a mod's settings |
 | [`serve`](#serve) | The mod operations as JSON lines, for a launcher |
 | [`where`, `doctor`](#where-and-doctor) | Where everything is, and what is missing |
 | [`status`, `log`, `reload`, `restart`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `stop`](#the-running-game) | The running game, over its control bridge |
@@ -430,7 +431,7 @@ operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs
 | `enable <id>`, `disable <id>` | A mod of the profile switched on or off (`profile.json`, in place, under its lock), by the Mods tab's rules |
 | `order <id> --up\|--down\|--to N` | A mod moved in the profile's load order (system mods stay first) |
 | `remove <id \| mods/folder> [--all-profiles] [--keep-files]` | A mod out of the profile (or of every profile); a mod of your own has its files in `mods/` deleted unless `--keep-files`. A folder of `mods/` that no entry names is deleted the same way |
-| `installed` | The profile's mods, with their updates and pins |
+| `installed` | Every mod the next start sees, as the game reads it, with its updates and pins ([below](#what-the-game-will-do)) |
 | `show <id>[@version]` | A version in the store: its files, source, hash and dates, and its other versions |
 | `add <file.lsmod \| file.zip \| folder> [--plan] [--replace]` | A mod of your own copied into the profile's `mods/`. Over a mod of the same id it is refused without `--replace`, and a replace with other files drops the old mod's grants. `--plan`: only what it would add |
 | `import <folder \| file.zip> [--name NAME]` | Emulator mods (bare `romfs/`, `exefs/`, up to four folders deep) converted once into mods in the profile's `mods/`. `--name`: the one mod's name |
@@ -462,8 +463,7 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - `install --plan`: `{"plan": [{"id", "version", "sha256", "source", "needed_by"}], "missing": [{"id", "needs", "range",
   "why"}]}`, what is needed first; `needed_by` is `null` for the mod asked for. `install`: `{"id", "version", "sha256",
   "code", "dependencies": [plan entries]}`; a missing dependency stops it before anything is fetched (`not_found`).
-- `installed`: `[{"id", "name", "version", "sha256", "on", "source", "pinned", "update", ...}]`, `pinned` the version
-  it is pinned at or `null` (a pinned mod's `update` is `null`). `pin`: `{"id", "pinned", "moved"}` (`moved`: the update
+- `installed`: [what the game will do](#what-the-game-will-do), below. `pin`: `{"id", "pinned", "moved"}` (`moved`: the update
   it made, or `null`); `unpin`: `{"id", "was_pinned"}`.
 - `enable`, `disable`: `{"id", "on", "changed", "code", "restart"}`. Refused, with these codes (`set_mods` too):
   `system_required` (a required system mod switched off), `system_not_loaded` (a system mod this build lacks),
@@ -485,6 +485,78 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 
 A repo's `longshot-repo.json` may give a release `dependencies` (as `mod.json` writes them), `licence`, `withdrawn`,
 `api_minor` and `replaces_game_files`, and a mod `categories`.
+
+### What the game will do
+
+`installed`, `resolve`, `build-state` and `settings` say what the profile's next start makes of its mods, read by the
+game's own loader (its manifest reader, resolver, trust and the build's lists) without the game, and they write nothing
+but what `settings --set` and `--reset` change. A launcher shows them and keeps no copy of the game's rules.
+
+| Command | What it does |
+|---|---|
+| `installed` | Every mod the next start sees: the profile's (its `mods/` and the store's), Longshot's built-in ones, then the profile's entries whose files are not there |
+| `resolve` | The load order at the next start, why each mod that is on does not load, and where each one's dependencies stand |
+| `build-state` | The code and ExeFS patches the last build put into the game, against what the mods have now |
+| `settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]` | A mod's declared settings with their values; `--set` and `--reset` (every key, or those named) change them as the Mods tab does |
+
+They read the game folder the profile's next play uses: `builds/<stamp>` of the version folder for the profile's code
+mods, else `builds/default` (`game.built` is `false` when the code mods have no build yet: everything with code waits
+for one). What the game knows only while it runs is not decided: the API features its build has (`requires`), its game
+build (`game.builds`), and its release when the version folder has no `longshot_version.txt`.
+
+Each result is a document with `"format": 1`; within a format, keys are only ever added. `game` is `{"profile",
+"version_dir", "folder", "stamp", "built"}`.
+
+- `installed`: `{"format", "game", "mods": [...]}`, in the list's order (the system mods first). Each mod: `{"id",
+  "name", "version", "kind", "system", "native", "required", "on", "live", "folder", "state", "why", "load_order",
+  "manifest", "manifest_problem", "code_hash", "trust", "warning", "build", "sha256", "source", "pinned", "update",
+  "path"}`.
+  - `kind`: `system`, `dev`, `files` (the emulators' layout), `source` (from the store) or `manual` (the profile's
+    `mods/`). `state`: `off`, `broken`, `not-loaded`, `held`, `loads` (its files alone), `starts` (its script), or
+    `missing` (an entry whose files are not there). `why`: the Mods tab's reason. `load_order`: its place among the
+    mods that load (from 0), else `null`.
+  - `manifest`: the game's reading of its `mod.json`, every default filled in: `{"id", "name", "version", "author",
+    "licence", "runtime", "entry", "content", "api", "builds", "permissions": {"required", "optional"}, "net", "ipc",
+    "exports", "dependencies": [{"kind", "id", "range"}], "requires", "claims", "replaces", "multiplayer", "saves",
+    "saveFlags": [{"id", "kind", "default", "min", "max"}], "defaultLanguage", "sites", "settings", "switch"}`. A
+    dependency's `kind` is `required`, `optional`, `hidden`, `incompatible` or `unordered`, its `range` `>= 1.2.0` or
+    `*`. `switch` is how the player switches it: `{"system", "enabled", "required", "legacySwitch"}`, `enabled`
+    `always` or `with-mods` (a system mod) or `player`. `settings` are as `settings` gives them, without values. It is
+    `null` when its `mod.json` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key
+    at fault (`""` the file itself).
+  - `code_hash`: the hash of its own code (its `sites.toml`, and with `exefs` its ExeFS patches), `null` without.
+    `trust`: `{"accepted", "asks", "unsafe": {"required", "granted", "missing"}}`: `accepted` its code is what the
+    player accepted (or it has none); `asks` the game holds it until the player accepts `warning`, the text the Mods
+    tab shows (`null` when it asks nothing). A system mod is accepted and granted what it lists.
+  - `build`: as `build-state` gives it.
+  - `sha256`, `source`, `pinned`, `update`, `path`: the profile's entry, as the mod operations' `installed` has them
+    (`null` for a mod the profile has no entry of). `pinned` is the version it is pinned at, and a pinned mod's
+    `update` is `null`.
+- `resolve`: `{"format", "game", "order", "off", "needs"}`. `order`: the ids that load, in load order. `off`: each mod
+  that is on and does not load, `{"id", "reason", "other", "text"}`: the resolver's reason (`not-installed`,
+  `version-not-installed`, `api`, `longshot`, `dependency-missing`, `dependency-disabled`, `dependency-failed`,
+  `dependency-version`, `incompatible`, `claim`, `cycle`) or the loader's own (`broken`: its `mod.json` is refused or
+  two copies claim its id; `held`: its code waits for its warning or a build); `other` the mod, feature or claim it
+  names; `text` the Mods tab's words. `needs`: by id, for each mod that is on, its dependencies on other mods,
+  `[{"dep": {"kind", "id", "range"}, "state", "have"}]`, `state` `loads`, `wrong-version`, `missing`, `off` or
+  `wont-load` (on, and does not load itself), `have` the version that loads, else the newest there.
+- `build-state`: `{"format", "game", "rebuild", "mods"}`. `rebuild`: the mods that are on whose code waits for a build
+  (the Mods tab's Restart to apply). `mods`: each mod with code, ExeFS patches or code modules, `{"id", "on", "code",
+  "held", "needs_build", "exefs", "modules"}`: `code` `none`, `system`, `asks`, `waits` (accepted, not in the build as
+  it is now), `left` (the build left it out: `held` says why) or `built`; `exefs` `{"files", "built", "waiting",
+  "other", "bad", "note"}` or `null`; `modules` `[{"file", "state", "note"}]`, `state` `built`, `waits` or `left`;
+  `needs_build` a build would change what it has in the game.
+- `settings`: `{"format", "id", "version", "settings", "changed"}`, `changed` the keys `--set` and `--reset` gave. Each
+  setting: `{"id", "type", "label", "help", "default", "store", "scope", "restart", "place", "presetExempt",
+  "shownIf", "hints", "defaultText", "secret", "value", "is_default", "editable"}` and its type's own (`options`;
+  `min`, `max`, `step`, `unit`; `maxLength`). `store` is `options` (a line of the options file: the profile's
+  `settings.ini`), `run`, or its scope's (`global`, `profile`, `save`: the mod's settings store in the game's user
+  folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A `--set` value is JSON (`true`, `3`,
+  `"#ff0000"`, `{"key": "F1", "pad": null}`), else text. Refused: `bad_args` (not one of its values), `not_found`,
+  `refused` (a setting of scope `save` follows the save slot; one of `store` `run` lives for a run alone), and
+  `game_running` while the game plays the profile (it keeps its settings in memory and would write over them: change
+  them in its Mods tab). `--user DIR`: the game's user folder (default the one the game chooses: `%APPDATA%\Longshot`,
+  `$XDG_DATA_HOME/longshot` or `~/.local/share/longshot`).
 
 ## serve
 

@@ -28,6 +28,8 @@ mod-format.workspace = true
 shaderc.workspace = true
 mod-store.workspace = true
 mods-stamp.workspace = true
+# (mod installed, resolve, build-state: the profile's code mods' stamp, the game folder its next play builds)
+profile-mods.workspace = true
 script.workspace = true
 # (`mod test`'s fake game: the game under the API's services as the stand-in host, guest memory laid out as the game's
 #  and the main thread's token, the same stand-ins the game's crates test with)

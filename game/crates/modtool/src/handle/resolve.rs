@@ -124,14 +124,14 @@ fn range_of(m: &ModManifest, id: &str) -> Option<String> {
 }
 
 /// This Longshot's API version, `(major, minor)`.
-fn api_version() -> (u32, u32) {
+pub(crate) fn api_version() -> (u32, u32) {
     let mut p = api::bindings::API_VERSION.split('.').map(|n| n.trim().parse::<u32>().unwrap_or(0));
     (p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
 /// The Longshot release of a version folder: its game folder's `longshot_version.txt` (`builds/default/`, else the
 /// folder itself), its `version=` line (`v4.0.0`, `4.0.0 (...)`).
-fn longshot_release(version_dir: &Path) -> Option<Version> {
+pub(crate) fn longshot_release(version_dir: &Path) -> Option<Version> {
     [version_dir.join("builds").join("default"), version_dir.to_path_buf()].iter().find_map(|d| {
         let text = std::fs::read_to_string(d.join("longshot_version.txt")).ok()?;
         let v = text.lines().find_map(|l| l.trim().strip_prefix("version="))?;

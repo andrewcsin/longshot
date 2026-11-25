@@ -31,6 +31,8 @@ mod lint;
 pub mod media;
 mod moddir;
 pub mod modhook;
+mod mods_state;
+mod native;
 pub mod net;
 pub mod ops;
 pub mod out;
@@ -114,7 +116,12 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     search [words] [--tag T] [--sort relevance|name|updated] [--page N] [--per-page N] [--source URL]
            [--unsafe] [--fits]          --unsafe: unsafe-tier mods too; --fits: only what fits this game
     details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
-    installed                           the profile's mods, with their updates and pins
+    installed                           every mod the next start sees (the profile's, the built-in ones): its
+                                        manifest, state, trust, warning and build, with its updates and pins
+    resolve                             the load order at the next start, what keeps a mod off, what each needs
+    build-state                         the code and ExeFS patches the last build put in, and what waits for one
+    settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]
+                                        a mod's declared settings and their values; changed as the Mods tab does
     order <id> --up|--down|--to N       a mod moved in the profile's load order (system mods stay first)
     enable <id> | disable <id>          a mod of the profile switched on or off (profile.json, in place)
     pin <id> <version> | unpin <id>     keep a mod at a version (updates leave it), or let it move again
@@ -187,6 +194,15 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "search" => cmd::install::run(Op::Search, rest, cx, out),
         "details" => cmd::install::run(Op::Details, rest, cx, out),
         "installed" => cmd::install::run(Op::Installed, rest, cx, out),
+        "resolve" => {
+            crate::args::Args::parse("resolve", rest, &[], &[])?.at_most("resolve", 0)?;
+            cmd::state::resolve_cmd(cx, out)
+        }
+        "build-state" => {
+            crate::args::Args::parse("build-state", rest, &[], &[])?.at_most("build-state", 0)?;
+            cmd::state::build_state(cx, out)
+        }
+        "settings" => cmd::state::settings(rest, cx, out),
         "pin" => cmd::install::run(Op::Pin, rest, cx, out),
         "tags" => cmd::install::run(Op::Tags, rest, cx, out),
         "enable" => cmd::install::run(Op::Enable, rest, cx, out),

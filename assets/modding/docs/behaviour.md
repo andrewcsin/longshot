@@ -158,9 +158,11 @@ const brave = tree({
   `add[1] (Hop)` or `patch[0]` and the valid alternatives: the classes near a misspelt name, a class's parameters): a
   class the category's trees do not use or of a refused kind, an unknown or mistyped parameter or input, a node nothing
   reaches, a cycle, a tree with a child-replacement table.
-- **In the fake game**: the shape only. `Longshot.exe mod types --game` ([tools](tools.md#types)) writes your game's
-  node classes (`longshot-ainb-schema.txt`, the schema above) to read while you write `add`; the fake game does not
-  check against it.
+- **In the fake game**: the shape, and with `longshot-ainb-schema.txt` in the mod's folder (your game's node classes,
+  which `Longshot.exe mod types --game` writes: [tools](tools.md#types)) the new nodes against it, as the game checks
+  them: the tree one of your game's, each class one its category uses and may be added, each parameter and input the
+  class's and of its type, each input with no default given, each child slot the class's, each new node reached.
+  What it finds is in `game.content`'s `problems`.
 
 ### Calling your script from a tree
 

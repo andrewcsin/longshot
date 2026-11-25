@@ -213,6 +213,9 @@ and writes `longshot-components.d.ts` and `longshot-components.json` beside mod.
 with its paths and their types, and `ContentComponents`, which `components` takes, with each reference), and
 `longshot-ainb-schema.txt` (the node classes of your game's behaviour trees). These files are made of the game's files:
 **never commit or ship them** (the examples' `.gitignore` lists them, and `Longshot.exe mod pack` leaves them out).
+With `longshot-components.json` in the mod's folder, `mod test`'s fake game checks each item's and actor's
+`components` and `params` against it (a component your game's actors have, a path its type has, a value of the path's
+type), and lists what does not fit in `game.content`'s `problems`.
 
 ## Items
 

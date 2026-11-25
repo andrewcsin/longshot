@@ -16,6 +16,7 @@
 mod camera;
 mod content;
 mod disk;
+mod game_types;
 mod gfx;
 mod hooks;
 mod input;

@@ -66,10 +66,10 @@ pub fn stage(
         return failed(&why);
     }
     let Some(c) = services.content_end() else { return failed("the content stage ended with nothing") };
-    report(&c, id, actors)
+    report(&c, id, root, actors)
 }
 
-fn report(c: &Content, id: &ModId, actors: Option<&[String]>) -> J {
+fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J {
     let mut names = Map::new();
     let mut results = Vec::new();
     for e in c.entries() {
@@ -117,5 +117,10 @@ fn report(c: &Content, id: &ModId, actors: Option<&[String]>) -> J {
         };
         out.insert(o.path, v);
     }
+    // (against the player's own game's types, when mod types --game wrote them in the mod's folder)
+    let defs = plan.get("decls").and_then(J::as_array).map(Vec::as_slice).unwrap_or_default();
+    let decls: Vec<(&str, &str, &str, &J)> =
+        c.entries().zip(defs).map(|(e, d)| (e.kind.name(), e.id, e.name, d.get("def").unwrap_or(&J::Null))).collect();
+    problems.extend(super::game_types::problems(root, &decls).into_iter().map(J::String));
     json!({ "names": names, "results": results, "plan": plan, "outputs": out, "problems": problems, "error": error })
 }

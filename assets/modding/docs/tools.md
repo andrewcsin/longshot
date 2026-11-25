@@ -107,7 +107,8 @@ them out. Result: `{"api": "<API version>", "files": [{"file", "written"}]}`.
   schema the game makes of your game's trees.
 
 They are made of the game's files: **never commit or ship them** (the mod's `.gitignore` lists them, and
-[`pack`](#pack) leaves them out); write them again after a game update. With `--game` the result also has `"game":
+[`pack`](#pack) leaves them out); write them again after a game update. With them in the folder, [`test`](#test)'s fake
+game checks your content's components and a tree's new nodes against them (`game.content`'s `problems`). With `--game` the result also has `"game":
 {"actors", "types", "trees"}`.
 
 `--lib` also writes a library's published declarations, `mod.d.ts` beside mod.json ([mods
@@ -117,7 +118,8 @@ imports of other packages its types need. The types come from oxc's isolated dec
 can say of a module from its text alone, without TypeScript: write each export's parameter types, and its return type
 unless it returns a literal. An export whose types cannot be said, a name the entry does not export or one that is not
 a function is listed (`not ok - ...`), nothing is written and the command fails; the result has `"problems"`. Commit
-`mod.d.ts`: it ships.
+`mod.d.ts`: it ships. [`check`](#check) says when it is stale (not what `--lib` makes now; its first comment lines
+aside).
 
 ### check
 

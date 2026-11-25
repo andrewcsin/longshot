@@ -39,6 +39,9 @@ function english(): boolean {
 export function tr(text: string): string {
   if (!text || english())
     return text;
+  // (a text of paragraphs the renderer joined, a hint and its After restart tag: each looked up alone)
+  if (text.includes("\n\n") && t(text) === text)
+    return text.split("\n\n").map(tr).join("\n\n");
   const own = t(text);
   if (own !== text)
     return own;

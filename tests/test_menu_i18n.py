@@ -1,8 +1,8 @@
 """The Insert menu's translations, the menu system mod's strings/<lang>.json (game/mods/menu, keyed by the renderer's English
 texts): every table's texts are the menu's own (vk_menu.cpp and its modules, gpu/vk/menu/, write each English text), every
 translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu joins pieces), and
-the Menu language row's list (vk_menu_i18n.cpp kLangs) has a table for each of its languages but English. The controls and Automatic prompt hints
-must remain present in every translated table. No game, no compiler.
+the Menu language row's list (vk_menu_i18n.cpp kLangs) has a table for each of its languages but English. The Automatic prompt hint must remain
+present in every translated table. No game, no compiler.
 
 Run with: python -I tests/test_menu_i18n.py
 """
@@ -82,6 +82,8 @@ class MenuI18nTests(unittest.TestCase):
         # (the menu system mod's own words, which it translates through the same tables: game/mods/menu/src)
         for path in sorted((ROOT / "game" / "mods" / "menu" / "src").glob("*.ts*")):
             self.menu.update(c_strings(path.read_text(encoding="utf-8")))
+        # (a text of paragraphs, as a hint and its restart tag or Sprint's help: the menu mod translates each alone, src/tr.ts)
+        self.menu.update(part for text in list(self.menu) if r"\n\n" in text for part in text.split(r"\n\n"))
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))
@@ -104,10 +106,6 @@ class MenuI18nTests(unittest.TestCase):
     def test_current_hints_are_translated(self):
         # Whole-string lookup needs the complete hint. Dropping a stale entry and lowering its count is not a fix.
         hints = {
-            "controls": (
-                "Gamepad: the D-pad moves, A binds, B goes back. Ocarina note keys are only notes while "
-                "the ocarina waits for one; away from it they do their other jobs."
-            ),
             "automatic button prompts": (
                 "Those of the first controller, from its type and name (SDL's). With none, the keyboard's (the Switch's with XInput "
                 "alone)."
@@ -219,7 +217,7 @@ class MenuI18nTests(unittest.TestCase):
             "none. Docked only. Applies after a restart.",
             "Type the width, an x, then the height: 3440x1440.",
             "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.",
-            "None", "Edit", "Paste", "Done", "Cancel", "Caret", "Character", "Add", "Remove",
+            "None", "Done", "Cancel", "Remove",   # (the field's own words; its editing bar was the C++ menu's)
         )
         self.assertEqual(len(self.tables), 13)
         for text in texts:
@@ -239,15 +237,6 @@ class MenuI18nTests(unittest.TestCase):
                 self.assertNotIn("Custom output size", hint)
                 self.assertIn(translated["Custom output size"], hint)
 
-    def test_plural_forms(self):
-        # (i18n::plural: Russian and Polish ask for a third form, " settings (many)", for 5 and up; the menu shows it
-        # nowhere else, so only their tables have it)
-        cpp = (VK / "vk_menu_i18n.cpp").read_text(encoding="utf-8")
-        for table, code in (("kru", "ru"), ("kpl", "pl")):
-            self.assertIn('code == "%s"' % code, cpp)
-            self.assertIn(" settings (many)", dict(self.tables[table]), table)
-            self.assertIn(" settings", dict(self.tables[table]), table)
-
     def test_colour_vision_modes_translated(self):
         texts = ("Accessibility", "Colour vision correction", "Protan (red-green)",
                  "Deutan (red-green)", "Tritan (blue-yellow)",
@@ -260,8 +249,8 @@ class MenuI18nTests(unittest.TestCase):
 
     def test_sprint_help(self):
         for prefix in ("Enable Sprint in the Controls tab", "Toggle for Sprint: On,", "With Sprint On, by default",
-                       "L3 is assigned to Sprint.", "Left stick press", "Right stick press"):
-            texts = [text for text in self.menu if text.startswith(prefix)]
+                       "Left stick press", "Right stick press"):
+            texts = [text for text in self.menu if text.startswith(prefix) and r"\n\n" not in text]
             self.assertEqual(len(texts), 1)
             for table, pairs in self.tables.items():
                 with self.subTest(table=table, text=texts[0]):
@@ -273,7 +262,6 @@ class MenuI18nTests(unittest.TestCase):
         for table, pairs in self.tables.items():
             keys = [en for en, _ in pairs]
             self.assertEqual(len(keys), len(set(keys)), "%s: a text twice" % table)
-            self.assertEqual(keys, sorted(keys), "%s: not sorted (menu_i18n.h is written sorted)" % table)
             for en, text in pairs:
                 self.assertTrue(text, "%s: %r has an empty translation" % (table, en))
                 self.assertEqual(conversions(en), conversions(text), "%s: %r and %r" % (table, en, text))

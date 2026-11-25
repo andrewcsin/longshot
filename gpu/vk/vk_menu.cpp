@@ -3511,6 +3511,17 @@ std::string binding_question(int i, int slot, int code) {
     snprintf(text, sizeof text, i18n::tr("%s is used by %s."), input, names.c_str());
     return text;
 }
+/// A control's help, its binding row's (the old Controls page's): Sprint's says how it starts and what ends a toggled sprint,
+/// a paragraph each (the menu mod translates each alone); "" for the others
+const char* binding_help(int button) {
+    if (button != HOS_KEY_SPRINT) return "";
+    return "Enable Sprint in the Controls tab to sprint without rolling. With Toggle off, hold the assigned input while moving. "
+           "With Toggle on, press it to start or stop. Enabling Sprint moves L3 to Sprint if Sprint has no gamepad input and L3 is "
+           "still the primary Switch left-stick-press binding.\n\n"
+           "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you "
+           "hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll "
+           "keeps it, and opening Insert, pausing or losing focus does not end it. On by default.";
+}
 /// Reset to defaults (the grid's last row, answered yes)
 void bindings_reset_all() {
     host->bind(HOS_BIND_PAD, -1, 0, 0);
@@ -3600,7 +3611,7 @@ void decl_build(DeclList& l) {
             for (int i = 0; i < kControls; i++) {
                 MkwVkSettingDecl d{};
                 d.key = l.keep(std::string("bind_") + bind_names[controls[i].button]), d.page = kTabIds[t], d.section = grid;
-                d.kind = MKWVK_SETTING_BINDING, d.label = l.keep(i18n::tr(controls[i].name)), d.help = "";
+                d.kind = MKWVK_SETTING_BINDING, d.label = l.keep(i18n::tr(controls[i].name)), d.help = binding_help(controls[i].button);
                 d.lo = -1, d.hi = HOS_PAD_N - 1, d.step = 1, d.default_value = 1;
                 char ask[512];
                 snprintf(ask, sizeof ask, i18n::tr("Restore the default bindings and toggle for %s?"), i18n::tr(controls[i].name));
@@ -3764,7 +3775,13 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     out->fixed = row_fixed(r.value);
     if (const FieldRow* f = field_row(r)) copy_text(out->text, sizeof out->text, f->field->text);
     else if (r.value) copy_text(out->text, sizeof out->text, r.text ? i18n::tr(r.text(out->value)) : std::to_string(out->value).c_str());
-    if (r.hint && r.value) copy_text(out->hint, sizeof out->hint, i18n::tr(r.hint(out->value, -1)));
+    else if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)   // (a module's button's own text: Apply, Stop test)
+        copy_text(out->text, sizeof out->text, r.setting->text(0).c_str());
+    std::string hint = r.hint && r.value ? r.hint(out->value, -1) : "";
+    // (a row that takes a restart, changed from what the game started with: the old menu's After restart tag, its own
+    // paragraph, which the menu mod translates alone)
+    if (restart_changed(r)) hint += std::string(hint.empty() ? "" : "\n\n") + "Takes effect after a restart";
+    copy_text(out->hint, sizeof out->hint, hint.c_str());
     if (r.setting && r.setting->locked)
         if (const char* why = r.setting->locked()) copy_text(out->locked, sizeof out->locked, i18n::tr(why));
     return 1;

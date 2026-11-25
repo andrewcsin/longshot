@@ -200,27 +200,31 @@ jobs:
           RELEASE_TOKEN: ${{ forgejo.token }}
         run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" longshot-builder-linux longshot-builder-windows
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
-      - id: download_1
+      - name: Download longshot-builder-linux (when Forgejo's own address gave nothing)
+        id: download_1
         if: steps.artifacts.outcome == 'failure'
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
           name: longshot-builder-linux
           path: files
-      - if: steps.artifacts.outcome == 'failure' && steps.download_1.outcome == 'failure'
+      - name: Download longshot-builder-linux (again, the first try having failed)
+        if: steps.artifacts.outcome == 'failure' && steps.download_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
           name: longshot-builder-linux
           path: files
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
-      - id: download_2
+      - name: Download longshot-builder-windows (when Forgejo's own address gave nothing)
+        id: download_2
         if: steps.artifacts.outcome == 'failure'
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
           name: longshot-builder-windows
           path: files
-      - if: steps.artifacts.outcome == 'failure' && steps.download_2.outcome == 'failure'
+      - name: Download longshot-builder-windows (again, the first try having failed)
+        if: steps.artifacts.outcome == 'failure' && steps.download_2.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
           name: longshot-builder-windows

@@ -292,14 +292,43 @@ jobs:
             ${{ runner.temp }}/tools-cache
             ${{ runner.temp }}/llvm/.cache
           key: release-downloads-windows-${{ hashFiles('Cargo.lock', 'scripts/renhdrum.py', 'tools.lock') }}
-      - id: upload_1
+      # (the uploads through the server's own address, RELEASE_UPLOAD_API's host on this runner's network, not git.magicbean.dev
+      # behind Cloudflare, which cut a 306 MB upload with "tls alert bad record mac" (release run 54507): upload-artifact
+      # talks to ACTIONS_RESULTS_URL, given here per step. When that fails, or the variable is unset, the upload goes the
+      # usual way, then once more)
+      - name: The server's own address, for the uploads
+        id: direct
+        env:
+          UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
+        run: |
+          if [[ $UPLOAD_API == http*://*/api/v1* ]]; then
+            echo "url=${UPLOAD_API%%/api/v1*}/" >> "$GITHUB_OUTPUT"
+            echo "uploads through ${UPLOAD_API%%/api/v1*}"
+          else
+            echo "::notice::no RELEASE_UPLOAD_API: the uploads go through the public address"
+          fi
+      - name: Upload longshot-builder-windows, through the server's own address
+        id: upload_1_direct
+        if: steps.direct.outputs.url != ''
+        continue-on-error: true
+        env:
+          ACTIONS_RESULTS_URL: ${{ steps.direct.outputs.url }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
+        with:
+          name: longshot-builder-windows
+          path: dist/
+          if-no-files-found: error
+      - name: Upload longshot-builder-windows
+        id: upload_1
+        if: steps.direct.outputs.url == '' || steps.upload_1_direct.outcome == 'failure'
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
           name: longshot-builder-windows
           path: dist/
           if-no-files-found: error
-      - if: steps.upload_1.outcome == 'failure'
+      - name: Upload longshot-builder-windows (again, the first try having failed)
+        if: steps.upload_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
           name: longshot-builder-windows

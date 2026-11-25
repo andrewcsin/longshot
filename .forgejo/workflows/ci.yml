@@ -557,7 +557,8 @@ jobs:
         run: scripts/linux/ci_setup.sh --github-env --image lite
       - name: Build and check
         run: scripts/website_check.sh
-      - if: github.event_name == 'pull_request' && hashFiles('website/dist/index.html') != ''
+      - name: Upload website-dist-${{ github.event.pull_request.head.sha }}
+        if: github.event_name == 'pull_request' && hashFiles('website/dist/index.html') != ''
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
           name: website-dist-${{ github.event.pull_request.head.sha }}

@@ -3198,8 +3198,9 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
     }
     rec::Settled settled;
     // (a batched submit holds its recordings' signal until the batch goes out: the readback wait in invalidate came here
-    // without a flush, and the job that waited held up the main thread, so nothing flushed it: the load hang on RADV)
-    queue_flush_for(FR_WAIT);
+    // without a flush, and the job that waited held up the main thread, so nothing flushed it: the load hang on RADV. A poll
+    // (no timeout) flushes what it can at once and does not wait for dev.present_mu behind a present)
+    queue_flush_for(FR_WAIT, timeout_ns ? UINT64_MAX : 0);
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
     wi.pSemaphores = &rec_timeline;
@@ -3267,7 +3268,14 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
     if (!async_on() && sync_waits_on() && !per_queue_fences_off()) {
         bool mine = false;
         {
-            std::lock_guard lk(sync_order_mu);
+            // (longshot) a poll (no timeout) asks without waiting: the order lock is held for a submission's whole replay and
+            // for a present, and the game's thread polled behind it with its core held (nvnSyncWait polls before it gives the
+            // core up). Taken, it is answered as before; busy, the work is still being replayed, so not done yet
+            std::unique_lock lk(sync_order_mu, std::defer_lock);
+            if (timeout_ns)
+                lk.lock();
+            else if (!lk.try_lock())
+                return 0;
             auto it = value_queue.find(f);
             if (it != value_queue.end()) {
                 auto q = qruns.find(it->second);

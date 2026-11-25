@@ -401,4 +401,3 @@ pub(crate) mod tests {
         assert!(matches!(check_key(&file, &pk), Err(RepoError::KeyChanged { .. })));
     }
 }
-

@@ -78,6 +78,16 @@ export default {
     assert.deepEqual(game.modsTab.edits(), ["reloadMap", "restartToApply"]);
   },
 
+  "the tab speaks the menu's language: its words, and the parts filled in": async (game: Game, assert: Assert) => {
+    game.menu.setLang("fr");
+    await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
+    assert.equal(game.ui.text(key(game, "@restart").id), "Construire, puis lancer");
+    assert.equal(game.ui.text(key(game, "@reload").id), "Recharger");
+    assert.match(key(game, "@reload").props.help, /^2 fichiers modifiés ont été chargés/, "a part filled in");
+    assert.match(key(game, "local/heart-log").props.help, /^A script\. Par mooki\.\n\n/, "the loader's own text as it is");
+    game.menu.setLang("en");
+  },
+
   "a safe start is read-only and says so": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS, safeStart: 2, changed: 1 });
     assert.ok(all(game, "Started without mods (safe start)").length === 1);

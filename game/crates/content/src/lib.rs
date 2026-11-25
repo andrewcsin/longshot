@@ -34,6 +34,7 @@
 pub mod ainb;
 pub mod archive;
 pub mod assets;
+pub mod bars;
 mod bin;
 pub mod byml;
 pub mod json;

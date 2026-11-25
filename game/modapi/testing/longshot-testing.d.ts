@@ -497,10 +497,11 @@ declare module "longshot/testing" {
     readonly reason: string | null;
     readonly gpuMs: number | null;
     /** An output effect's (`at: "output"`, gfx.outputEffect): its passes in order (`shader` and `params` above are
-     *  its first pass's), whether it takes nits in HDR, and its order. */
+     *  its first pass's), whether it takes nits in HDR, its order, and when it is drawn by the frame's world. */
     readonly passes?: readonly FakeOutputPass[];
     readonly hdr?: boolean;
     readonly order?: number;
+    readonly when?: "always" | "world" | "noWorld";
   }
 
   /** One pass of an output effect as the renderer would draw it. */

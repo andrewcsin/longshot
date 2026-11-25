@@ -35,10 +35,13 @@ bool fx_output_on();
 /// What an output effect's pass is told of the frame at present: its stage (MKWVK_FX_STAGE_SDR, the SDR picture as the
 /// display takes it, sRGB-encoded; MKWVK_FX_STAGE_NITS, linear light in nits, Rec. 2020), how the game presents
 /// (MKWVK_FX_PRESENT_*), and the Insert menu's HDR paper white and peak (nits)
+/// and whether the frame drew the game's 3D world (in the last 3 presents: a pause, the map, a loading screen or a movie
+/// draws none)
 struct FxOutputFrame {
     int stage = MKWVK_FX_STAGE_SDR;
     int present = MKWVK_FX_PRESENT_SDR;
     float paper_white = 80.0f, peak = 80.0f;
+    bool world = true;
 };
 /// The image the output effects made (the stage's own, in GENERAL; valid until the next fx_output_run of that stage)
 struct FxOutputImage {

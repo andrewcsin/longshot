@@ -44,6 +44,7 @@ struct Taken {
     const char* why = nullptr;
     std::vector<TakenStep> steps;
     int hdr = 0;
+    int when = GAME_OUT_ALWAYS;   // (an output effect drawn every frame, or by the frame's world)
 };
 
 /// Why pass k of an output effect cannot be drawn (null: it can)
@@ -65,7 +66,7 @@ inline const char* step_why(const GamePass& q, uint32_t k, size_t words_cap) {
     for (uint32_t i = 0; i < o->nfills; i++) {
         const GameOutFill& f = o->fills[i];
         const uint32_t n = f.what <= GAME_FILL_FINAL_VIEWPORT_SIZE ? 16u : 4u;
-        if (!f.what || f.what > GAME_FILL_PEAK_NITS || f.offset > q.block_len || q.block_len - f.offset < n)
+        if (!f.what || f.what > GAME_FILL_WORLD_DRAWN || f.offset > q.block_len || q.block_len - f.offset < n)
             return "a pass's renderer params are outside its block";
     }
     return nullptr;
@@ -84,6 +85,7 @@ inline std::vector<Taken> take(const GamePassList* l, size_t words_cap) {
             t.e.point = MKWVK_FX_OUTPUT;
             t.e.on = p.enabled != 0;
             t.hdr = p.hdr != 0;
+            t.when = p.when <= GAME_OUT_NO_WORLD ? (int)p.when : GAME_OUT_ALWAYS;
             if (p.owner) {
                 std::strncpy(t.e.mod, p.owner, MKWVK_FX_MOD - 1);
                 t.e.mod[MKWVK_FX_MOD - 1] = 0;

@@ -35,8 +35,8 @@ use crate::value::{Handle, Json};
 use super::Services;
 use super::gfx_output;
 use super::host::{
-    Fill, InputFrom, PostKind, PostPass, PostPoint, PostStep, ShaderInfo, StepFormat, StepInput, StepSize, WorldDraw,
-    WorldDrawShape, WorldImage, WorldMesh,
+    Fill, InputFrom, OutputWhen, PostKind, PostPass, PostPoint, PostStep, ShaderInfo, StepFormat, StepInput, StepSize,
+    WorldDraw, WorldDrawShape, WorldImage, WorldMesh,
 };
 use super::slots::Slots;
 
@@ -76,9 +76,10 @@ struct Effect {
     live: LiveKey,
     /// Its passes: one for `gfx.effect`'s, 1 to 8 for an output effect's.
     steps: Vec<Step>,
-    /// An output effect's place among them, and whether it takes nits in HDR.
+    /// An output effect's place among them, whether it takes nits in HDR, and when it is drawn.
     order: i32,
     hdr: bool,
+    when: OutputWhen,
 }
 
 /// One pass of an effect: its shader, its params, and (an output effect's) its image and inputs.
@@ -534,6 +535,7 @@ impl Services {
                 v["passes"] = json!(passes);
                 v["hdr"] = json!(e.hdr);
                 v["order"] = json!(e.order);
+                v["when"] = json!(e.when.name());
             }
             v
         });
@@ -727,6 +729,7 @@ impl Services {
                         owner: owner.to_string(),
                         steps,
                         hdr: e.hdr,
+                        when: e.when,
                     },
                 ));
             }
@@ -749,6 +752,7 @@ impl Services {
                         owner: p.owner.to_string(),
                         steps: Vec::new(),
                         hdr: false,
+                        when: OutputWhen::Always,
                     },
                 ));
             }
@@ -885,7 +889,7 @@ impl GfxApi for Services {
             inputs: vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }],
             fills: Vec::new(),
         };
-        let h = self.effect_insert(main, &id, point, vec![step], 0, false)?;
+        let h = self.effect_insert(main, &id, point, vec![step], (0, false, OutputWhen::Always))?;
         host_sys::log::info(&format!(
             "mod runtime: {id}: effect {}: {rel} at {} ({nparams} params, {words} bytes of SPIR-V)",
             h.id,
@@ -979,15 +983,15 @@ impl Services {
         id: &ModId,
         point: EffectPoint,
         steps: Vec<Step>,
-        order: i32,
-        hdr: bool,
+        (order, hdr, when): (i32, bool, OutputWhen),
     ) -> ApiResult<Handle> {
         let what = format!("a screen effect ({})", steps.first().map_or("", |s| s.path.as_str()));
         let h = {
             let mut g = self.gfx.borrow_mut();
             g.made += 1;
             let made = g.made;
-            let e = Effect { point, enabled: true, made, revision: 0, live: LiveKey::default(), steps, order, hdr };
+            let e =
+                Effect { point, enabled: true, made, revision: 0, live: LiveKey::default(), steps, order, hdr, when };
             let h = g.effects.insert(id, e).ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h
@@ -1044,12 +1048,13 @@ impl Services {
         }
         let n = steps.len();
         let first = steps[0].path.clone();
-        let h = self.effect_insert(main, id, EffectPoint::Output, steps, spec.order, spec.hdr)?;
+        let h = self.effect_insert(main, id, EffectPoint::Output, steps, (spec.order, spec.hdr, spec.when))?;
         host_sys::log::info(&format!(
-            "mod runtime: {id}: output effect {}: {n} passes from {first:.200} (order {}, {})",
+            "mod runtime: {id}: output effect {}: {n} passes from {first:.200} (order {}, {}, drawn {})",
             h.id,
             spec.order,
-            if spec.hdr { "nits in HDR" } else { "the SDR picture" }
+            if spec.hdr { "nits in HDR" } else { "the SDR picture" },
+            spec.when.name()
         ));
         Ok(h)
     }

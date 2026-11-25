@@ -47,6 +47,9 @@ export interface OutputEffectOptions {
   readonly hdr?: boolean;
   /** Its place among the output effects: lower first, then the mods' load order (-100 to 100, 0 when left out). */
   readonly order?: number;
+  /** When it is drawn, by the frame's world: `"always"` (the default), `"world"` (only in frames that drew the game's
+   *  3D world) or `"noWorld"` (only in those that did not: a pause, the map, a loading screen, a movie). */
+  readonly when?: "always" | "world" | "noWorld";
 }
 """
 
@@ -80,12 +83,13 @@ sRGB-encoded 0 to 1; with `hdr: true`, while the game presents HDR, as linear li
 format of the image it draws (`size`, `format`; the last pass draws the output), what it samples at each binding \
 (`inputs`: the pass before's image, the picture or an earlier pass's, nearest or linear, its edge clamped or black) and \
 its first params (`params`). The renderer fills the params named `SourceSize`, `OutputSize`, `FinalViewportSize` \
-(vec4: width, height, 1/width, 1/height of the first input, the pass's image and the output), `hdr`, `paperWhite` and \
-`peakNits` (float) itself each frame. `options.order` (-100 to 100) places it among the output effects, then the \
-mods' load order. A pass's shader is refused with ArgumentError as `effect`'s is, or when it samples a binding \
+(vec4: width, height, 1/width, 1/height of the first input, the pass's image and the output), `hdr`, `paperWhite`, \
+`peakNits` and `worldDrawn` (float: 1 when the frame drew the game's 3D world, in the last 3 presents) itself each \
+frame. `options.order` (-100 to 100) places it among the output effects, then the mods' load order; `options.when` \
+(`always`, `world`, `noWorld`) draws it only in frames with or without the world (it is `waiting` in the others). A pass's shader is refused with ArgumentError as `effect`'s is, or when it samples a binding \
 `inputs` does not give; the effect counts as one of the mod's 8."""
 ts = "outputEffect(options: OutputEffectOptions): Effect"
-params = [{ name = "options", type = "value", doc = "`{ passes, hdr?, order? }`." }]
+params = [{ name = "options", type = "value", doc = "`{ passes, hdr?, order?, when? }`." }]
 returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
 throws = ["LimitError"]
 

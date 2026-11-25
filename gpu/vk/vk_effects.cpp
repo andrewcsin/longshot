@@ -13,7 +13,8 @@
 // full-screen triangle into its own image (a size and format of the mod's) or, the last, into the stage's (RGBA8 for the
 // SDR picture, RGBA16F for nits), sampling up to four inputs (the pass before's, the picture, an earlier pass's), nearest
 // or linear, clamped or black outside; the params named SourceSize, OutputSize, FinalViewportSize, hdr, paperWhite and
-// peakNits are written by the renderer each frame. An effect without `hdr` runs on the SDR picture, before the HDR
+// peakNits are written by the renderer each frame, and worldDrawn: whether the frame drew the game's 3D world (vk_draw.cpp
+// world_drawn_at, in the last 3 presents), by which an effect may also be drawn only with it or only without it. An effect without `hdr` runs on the SDR picture, before the HDR
 // expansion, and not at all while the game presents its own HDR (unsupported, saying so).
 #include "vk_effects.h"
 
@@ -70,6 +71,7 @@ struct Effect {
     VkPipeline pipe = VK_NULL_HANDLE;
     std::vector<OutStep> steps;       // (an output effect's passes: e.point MKWVK_FX_OUTPUT; pipe unused)
     int hdr = 0;                      // (an output effect takes nits while the game presents HDR)
+    int when = GAME_OUT_ALWAYS;       // (and whether it is drawn by the frame's world)
     bool failed = false;              // (stopped for the session: refused here, or over the budget)
     bool unsupported = false;         // (its point was not reached in a form it can be drawn on, the last time)
     std::string why;
@@ -398,6 +400,7 @@ void refresh(State& s, const GamePassList* l) {
         Effect ef;
         ef.e = t.e;
         ef.hdr = t.hdr;
+        ef.when = t.when;
         for (int k = 0; k < MKWVK_FX_MAX && ef.slot < 0; k++)
             if (!s.slots[k]) s.slots[k] = true, ef.slot = k;
         if (t.why) ef.failed = true, ef.why = t.why;
@@ -740,7 +743,9 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
     std::lock_guard lk(s.mu);
     std::vector<Effect*> run;
     for (Effect& ef : s.fx)
-        if (ef.e.point == MKWVK_FX_OUTPUT && runs(s, ef) && in_stage(ef, f.stage, f.present)) run.push_back(&ef);
+        if (ef.e.point == MKWVK_FX_OUTPUT && runs(s, ef) && in_stage(ef, f.stage, f.present) &&
+            (ef.when == GAME_OUT_ALWAYS || (ef.when == GAME_OUT_WORLD) == f.world))   // (by the frame's world: waiting otherwise)
+            run.push_back(&ef);
     if (run.empty() || !s.made) return false;
     const int c = f.stage == MKWVK_FX_STAGE_NITS ? 1 : 0;
     const VkFormat stage_format = c ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
@@ -838,6 +843,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
                 case GAME_FILL_HDR: v[0] = c ? 1.0f : 0.0f, n = 1; break;
                 case GAME_FILL_PAPER_WHITE: v[0] = c ? f.paper_white : 80.0f, n = 1; break;
                 case GAME_FILL_PEAK_NITS: v[0] = c ? f.peak : 80.0f, n = 1; break;
+                case GAME_FILL_WORLD_DRAWN: v[0] = f.world ? 1.0f : 0.0f, n = 1; break;
                 default: n = 0; break;
                 }
                 if (fl.offset + 4 * n <= sizeof block) std::memcpy(block + fl.offset, v.data(), 4 * n);

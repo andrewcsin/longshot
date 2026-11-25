@@ -98,6 +98,33 @@ pub struct PostPass {
     /// An output effect takes linear light in nits while the game presents HDR (else it runs on the SDR picture
     /// before the HDR expansion, and not at all while the game presents its own HDR).
     pub hdr: bool,
+    /// When an output effect is drawn: always, or only in frames that drew the game's 3D world, or only in those
+    /// that did not (a pause, the map, a loading screen, a movie).
+    pub when: OutputWhen,
+}
+
+/// When an output effect is drawn, by the frame's world (`gfx.outputEffect`'s `when`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputWhen {
+    /// Every frame.
+    #[default]
+    Always,
+    /// Frames that drew the game's 3D world (in the last 3 presents).
+    World,
+    /// Frames that did not.
+    NoWorld,
+}
+
+impl OutputWhen {
+    /// Its name in the options.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::World => "world",
+            Self::NoWorld => "noWorld",
+        }
+    }
 }
 
 /// One pass of an output effect (`gfx.outputEffect`'s `passes`), as the renderer draws it (`game.h`'s
@@ -183,17 +210,21 @@ pub enum Fill {
     PaperWhite,
     /// `peakNits` (float): the display's peak the HDR picture is fitted under (the HDR peak row; 80 in SDR).
     PeakNits,
+    /// `worldDrawn` (float): 1 when the frame drew the game's 3D world (in the last 3 presents), 0 in a pause, the
+    /// map, a loading screen or a movie.
+    WorldDrawn,
 }
 
 impl Fill {
     /// Every fill, with its name and its floats.
-    pub const ALL: [(Self, &'static str, usize); 6] = [
+    pub const ALL: [(Self, &'static str, usize); 7] = [
         (Self::SourceSize, "SourceSize", 4),
         (Self::OutputSize, "OutputSize", 4),
         (Self::FinalViewportSize, "FinalViewportSize", 4),
         (Self::Hdr, "hdr", 1),
         (Self::PaperWhite, "paperWhite", 1),
         (Self::PeakNits, "peakNits", 1),
+        (Self::WorldDrawn, "worldDrawn", 1),
     ];
 
     /// The fill a param of this name is, with the floats it must have.
@@ -212,6 +243,7 @@ impl Fill {
             Self::Hdr => 4,
             Self::PaperWhite => 5,
             Self::PeakNits => 6,
+            Self::WorldDrawn => 7,
         }
     }
 }

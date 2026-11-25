@@ -738,7 +738,10 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    game presents HDR the HDR pass (`framegen_hdr`) grades the picture into linear nits first (`hdr_encode.comp` built
    with `HDR_NITS`), the effects run over that, and `hdr_pq.comp` encodes their image; with none of those, the one
    `hdr_encode` pass as before. The template's check allows their passes' extra samplers (`FxShaderInfo.inputs`);
-   `gfx.effect`'s keep the picture alone. `fx_output_on()` (a relaxed load) is all present asks with none.
+   `gfx.effect`'s keep the picture alone. `fx_output_on()` (a relaxed load) is all present asks with none. Each
+   present tells them whether the frame drew the game's 3D world (`vk_draw.cpp` `world_drawn_at` in the last 3
+   presents, `wide_sides_tick`'s `world_now`, MkwVkHost version 59): the `worldDrawn` param, and an effect's `when`
+   (`GAME_OUT_WORLD`, `GAME_OUT_NO_WORLD`) leaves it out of the frames without or with it.
 
 ## The world layer
 

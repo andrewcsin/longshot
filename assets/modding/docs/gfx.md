@@ -116,6 +116,7 @@ using crt = gfx.outputEffect({
   ],
   hdr: false,      // the default: the SDR picture only (see below)
   order: 0,        // -100 to 100: lower first among the output effects, then the mods' load order
+  when: "always",  // or "world", "noWorld": only in frames that drew the game's 3D world, or did not
 });
 crt.set({ mask: 0.3 });    // by name, in every pass that has it
 crt.info();                // { at: "output", ... }
@@ -133,8 +134,13 @@ crt.info();                // { at: "output", ... }
 - **The renderer fills some params itself**, each frame, when the shader's block has them by these names:
   `SourceSize`, `OutputSize` and `FinalViewportSize` (`vec4`: width, height, 1/width, 1/height of the pass's first
   input, of its own image and of the output: the names libretro's shaders use), `hdr` (`float`: 1 while the pass sees
-  nits), `paperWhite` and `peakNits` (`float`: the Insert menu's HDR paper white and peak, 80 in SDR). A mod does not
-  set them (`set` refuses them); one of the wrong size is refused.
+  nits), `paperWhite` and `peakNits` (`float`: the Insert menu's HDR paper white and peak, 80 in SDR), and
+  `worldDrawn` (`float`: 1 when the frame drew the game's 3D world, 0 in a pause, the map, a loading screen or a movie;
+  the last 3 presents count, so a frame the world skips is not a menu). A mod does not set them (`set` refuses them);
+  one of the wrong size is refused.
+- **`when`** draws the effect only in some frames, by that same fact: `"always"` (the default), `"world"` or
+  `"noWorld"` (a frame around the pause menu, sides for the map). In the others it costs nothing and `info().state` is
+  `waiting`.
 - **What the picture is.** On the SDR picture each pass sees it **as the display shows it**: sRGB-encoded, 0 to 1 (the
   values a CRT or a libretro shader expects; decode to light yourself where you mix light). With `hdr: true`, **while
   the game presents HDR** (the Insert menu's HDR on), the passes see **linear light in nits, Rec. 2020 primaries**
@@ -180,7 +186,7 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
 them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
 (`game.gfx.info(effect.id)` reads it as the mod's handle would). An output effect's (`at: "output"`) also has `passes` (each `{ shader, size,
-format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr` and `order`.
+format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `order` and `when`.
 
 ## For contributors
 

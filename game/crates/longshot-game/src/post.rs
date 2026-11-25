@@ -15,7 +15,8 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use api::services::host::{
-    InputFrom, PassReport, PostKind, PostPass, PostPoint, PostSink, PostStep, ShaderInfo, StepFormat, StepSize,
+    InputFrom, OutputWhen, PassReport, PostKind, PostPass, PostPoint, PostSink, PostStep, ShaderInfo, StepFormat,
+    StepSize,
 };
 
 /// `GamePass` of `game.h`.
@@ -39,6 +40,7 @@ pub struct GamePass {
     step: u32,
     steps: u32,
     hdr: u32,
+    when: u32,
     out: *const GameOutStep,
 }
 
@@ -184,6 +186,11 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
             step: 0,
             steps: 0,
             hdr: u32::from(p.hdr),
+            when: match p.when {
+                OutputWhen::Always => 0,
+                OutputWhen::World => 1,
+                OutputWhen::NoWorld => 2,
+            },
             out: core::ptr::null(),
         };
         if p.kind == PostKind::Output {
@@ -324,6 +331,7 @@ mod tests {
             owner: "system/crt".into(),
             steps: Vec::new(),
             hdr: false,
+            when: OutputWhen::Always,
         }
     }
 
@@ -357,6 +365,7 @@ mod tests {
         let mut fx = pass(9, PostKind::Output, 0);
         fx.point = PostPoint::Present;
         fx.hdr = true;
+        fx.when = OutputWhen::NoWorld;
         fx.steps = vec![step(StepSize::Lines { lines: 240, max_scale: 0.5 }, 1), step(StepSize::Output, 2)];
         publish(&[fx, pass(3, PostKind::Shader, 0)]);
         // SAFETY: test: the list just published, valid until it is published twice more.
@@ -365,7 +374,7 @@ mod tests {
         // SAFETY: as above: count passes at passes.
         let ps = unsafe { core::slice::from_raw_parts(l.passes, 3) };
         assert_eq!(ps.iter().map(|p| (p.id, p.kind, p.point)).collect::<Vec<_>>(), [(3, 3, 2), (9, 4, 3), (9, 4, 3)]);
-        assert_eq!((ps[1].step, ps[1].steps, ps[2].step, ps[1].hdr), (0, 2, 1, 1));
+        assert_eq!((ps[1].step, ps[1].steps, ps[2].step, ps[1].hdr, ps[1].when), (0, 2, 1, 1, 2));
         // SAFETY: as above: an output pass's out points into the published list's own steps.
         let (a, b) = unsafe { (&*ps[1].out, &*ps[2].out) };
         assert_eq!((a.size, a.lines, a.max_scale, a.format, a.ninputs, a.nfills), (2, 240, 0.5, 1, 1, 1));

@@ -1130,6 +1130,10 @@ WideSides wide_sides() {
 std::atomic<WideSides> wide_now;   // (wide_sides_tick's, each present)
 bool wide_sides_possible() { return wide_possible.load(std::memory_order_relaxed); }
 
+// (whether the frame drew the game's 3D world, in the last 3 presents: wide_sides_tick's, each present, for the output
+// effects' worldDrawn; frame generation's display thread reads it)
+std::atomic<bool> world_now{true};
+
 /// How the game presents, for the output effects (mod_gfx.h MKWVK_FX_PRESENT_*)
 int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : dev.hdr ? MKWVK_FX_PRESENT_EXPANDED : MKWVK_FX_PRESENT_SDR; }
 
@@ -1137,6 +1141,7 @@ FxOutputFrame fx_frame(int stage, bool pq) {
     FxOutputFrame f;
     f.stage = stage, f.present = fx_present(pq);
     f.paper_white = (float)std::clamp(opts.hdr_white, 80, 500), f.peak = (float)std::clamp(opts.hdr_peak, 400, 10000);
+    f.world = world_now.load(std::memory_order_relaxed);
     return f;
 }
 
@@ -1842,7 +1847,12 @@ void framegen_queue(uint64_t value) {
 }
 
 /// Each present (vk_replay.cpp): ultrawide's menu setting to the game's side, and the sides to treat now
-void wide_sides_tick() { wide_now = wide_sides(); }
+void wide_sides_tick() {
+    wide_now = wide_sides();
+    extern std::atomic<int64_t> world_drawn_at;
+    extern int64_t presents_now;
+    world_now.store(presents_now - world_drawn_at.load(std::memory_order_relaxed) <= 3, std::memory_order_relaxed);
+}
 
 
 /// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed: the log's waits for its presents end first. Every time, also

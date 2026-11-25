@@ -8,7 +8,7 @@ use serde_json::Value as J;
 
 use crate::error::{ApiError, ApiResult};
 
-use super::host::{Fill, InputFrom, ShaderInfo, StepFormat, StepInput, StepSize};
+use super::host::{Fill, InputFrom, OutputWhen, ShaderInfo, StepFormat, StepInput, StepSize};
 
 /// Passes an output effect has, at most.
 pub const PASSES_MAX: usize = 8;
@@ -45,6 +45,8 @@ pub struct OutputSpec {
     pub hdr: bool,
     /// Its place among the output effects.
     pub order: i32,
+    /// When it is drawn, by the frame's world.
+    pub when: OutputWhen,
 }
 
 fn keys_only(o: &serde_json::Map<String, J>, what: &str, allowed: &[&str]) -> ApiResult<()> {
@@ -113,8 +115,8 @@ fn input_of(at: &str, pass: usize, v: &J) -> ApiResult<StepInput> {
 pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
     let o = options
         .as_object()
-        .ok_or_else(|| ApiError::argument("options is an object { passes, hdr?, order? }"))?;
-    keys_only(o, "options", &["passes", "hdr", "order"])?;
+        .ok_or_else(|| ApiError::argument("options is an object { passes, hdr?, order?, when? }"))?;
+    keys_only(o, "options", &["passes", "hdr", "order", "when"])?;
     let list = o
         .get("passes")
         .and_then(J::as_array)
@@ -132,6 +134,12 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
             .filter(|n| n.abs() <= ORDER_LIMIT)
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(|| ApiError::argument(format!("options.order is a whole number from -{ORDER_LIMIT} to {ORDER_LIMIT}")))?,
+    };
+    let when = match o.get("when").map(J::as_str) {
+        None | Some(Some("always")) => OutputWhen::Always,
+        Some(Some("world")) => OutputWhen::World,
+        Some(Some("noWorld")) => OutputWhen::NoWorld,
+        _ => return Err(ApiError::argument("options.when is \"always\", \"world\" or \"noWorld\"")),
     };
     let mut passes = Vec::with_capacity(list.len());
     for (i, p) in list.iter().enumerate() {
@@ -173,7 +181,7 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
         };
         passes.push(PassSpec { shader, size, format, inputs, params: po.get("params").cloned() });
     }
-    Ok(OutputSpec { passes, hdr, order })
+    Ok(OutputSpec { passes, hdr, order, when })
 }
 
 /// The params of a pass's shader the renderer fills, by their names, with their offsets; an ArgumentError for one of
@@ -257,7 +265,9 @@ mod tests {
             { "shader": "b.glsl", "inputs": [{ "filter": "nearest", "edge": "black" }, { "from": "picture" }, { "from": 0 }] },
         ], "order": -10 }))
         .unwrap();
-        assert_eq!((s.hdr, s.order, s.passes.len()), (false, -10, 2));
+        assert_eq!((s.hdr, s.order, s.when, s.passes.len()), (false, -10, OutputWhen::Always, 2));
+        let w = spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "when": "noWorld" })).unwrap();
+        assert_eq!(w.when, OutputWhen::NoWorld);
         assert_eq!(s.passes[0].size, StepSize::Lines { lines: 240, max_scale: 0.5 });
         assert_eq!(s.passes[0].format, StepFormat::Rgba8);
         assert_eq!(s.passes[0].inputs, [StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }]);
@@ -283,6 +293,7 @@ mod tests {
             .contains("scale"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "order": 101 })).contains("-100 to 100"));
         assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "at": "output" })).contains("no field"));
+        assert!(bad(json!({ "passes": [{ "shader": "a.glsl" }], "when": "menus" })).contains("noWorld"));
     }
 
     fn info(params: &[(&str, usize, usize)], inputs: u32) -> ShaderInfo {
@@ -296,8 +307,11 @@ mod tests {
 
     #[test]
     fn the_renderers_params_are_found_and_kept_from_the_mod() {
-        let i = info(&[("SourceSize", 0, 4), ("OutputSize", 16, 4), ("style", 32, 1)], 1);
-        assert_eq!(fills_of("p", &i, 1).unwrap(), [(Fill::SourceSize, 0), (Fill::OutputSize, 16)]);
+        let i = info(&[("SourceSize", 0, 4), ("OutputSize", 16, 4), ("style", 32, 1), ("worldDrawn", 36, 1)], 1);
+        assert_eq!(
+            fills_of("p", &i, 1).unwrap(),
+            [(Fill::SourceSize, 0), (Fill::OutputSize, 16), (Fill::WorldDrawn, 36)]
+        );
         assert!(fills_of("p", &info(&[("hdr", 0, 2)], 1), 1).unwrap_err().to_string().contains("a float"));
         assert!(fills_of("p", &info(&[], 0b101), 2).unwrap_err().to_string().contains("binding 2"));
         let mut b = vec![0; 64];

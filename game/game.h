@@ -331,9 +331,13 @@ typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_P
 enum { GAME_OUT_SIZE_OUTPUT = 0, GAME_OUT_SIZE_SCALE = 1, GAME_OUT_SIZE_LINES = 2 };
 enum { GAME_OUT_RGBA16F = 0, GAME_OUT_RGBA8 = 1 };
 enum { GAME_OUT_FROM_PREVIOUS = 0, GAME_OUT_FROM_PICTURE = 1, GAME_OUT_FROM_STEP = 2 };
-/* SourceSize, OutputSize, FinalViewportSize (vec4: width, height, 1/width, 1/height), hdr, paperWhite, peakNits (float) */
+/* SourceSize, OutputSize, FinalViewportSize (vec4: width, height, 1/width, 1/height), hdr, paperWhite, peakNits,
+   worldDrawn (float; version 59) */
 enum { GAME_FILL_SOURCE_SIZE = 1, GAME_FILL_OUTPUT_SIZE = 2, GAME_FILL_FINAL_VIEWPORT_SIZE = 3, GAME_FILL_HDR = 4,
-       GAME_FILL_PAPER_WHITE = 5, GAME_FILL_PEAK_NITS = 6 };
+       GAME_FILL_PAPER_WHITE = 5, GAME_FILL_PEAK_NITS = 6, GAME_FILL_WORLD_DRAWN = 7 };
+/* When an output effect is drawn (GamePass.when, version 59): every frame, only in frames that drew the game's 3D world (in
+   the last 3 presents), only in those that did not */
+enum { GAME_OUT_ALWAYS = 0, GAME_OUT_WORLD = 1, GAME_OUT_NO_WORLD = 2 };
 enum { GAME_OUT_INPUTS = 4, GAME_OUT_FILLS = 8 };
 typedef struct {
     uint32_t from;               /* GAME_OUT_FROM_* */
@@ -373,6 +377,7 @@ typedef struct {
     /* GAME_PASS_OUTPUT_FX (MkwVkHost version 58): one entry a pass, listed together in their order under the effect's id */
     uint32_t step, steps;        /* this pass's index in its effect, and how many it has */
     uint32_t hdr;                /* the effect takes linear nits while the game presents HDR (0: the SDR picture only) */
+    uint32_t when;               /* GAME_OUT_ALWAYS, _WORLD, _NO_WORLD (version 59) */
     const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's images; else NULL */
 } GamePass;
 typedef struct {

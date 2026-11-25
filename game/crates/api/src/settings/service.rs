@@ -1054,11 +1054,12 @@ impl Settings {
             let Some((i, n)) = self.native_spec(&id, &key) else { continue };
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
             match self.put(storage, &id, ver, &s, kept, Some(&to_json(&v)), true) {
-                Ok(true) => {
+                // (a button has no value to change: each press is told to its mod)
+                Ok(changed) if changed || matches!(s.kind, SettingType::Button) => {
                     self.queue(&id, &key, Source::Player);
                     self.menu_dirty = true;
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(e) => {
                     host_sys::log::warn(&format!("mods: {id}: the menu's value of {key} was not kept: {}", e.message))
                 }
@@ -1365,5 +1366,36 @@ mod tests {
         assert_eq!(s.take_native_changes(&crate::call::ModId::new("system/sprint")), ["sprint"]);
         assert_eq!(s.by_legacy_id(41), Some(("system/sprint", "sprint")));
         assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+    }
+
+    #[test]
+    fn each_press_of_a_button_is_told_to_its_mod() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::default());
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let section = Section { tab: "debug".into(), heading: "".into(), order: 0, after: None, before: None };
+        let mark = SettingDecl {
+            key: "mark_position".into(),
+            kind: SettingKind::Button,
+            default: SettingValue::None,
+            label: "Mark position".into(),
+            help: "".into(),
+            section,
+            restart: false,
+            preset_exempt: true,
+            store: Store::Run,
+            legacy_id: None,
+            shown_if: None,
+            format: Format::PLAIN,
+        };
+        s.declare_native("system/cheats", Version::new(1, 0, 0), &[mark]);
+        let id = crate::call::ModId::new("system/cheats");
+        for _ in 0..2 {
+            s.menu().set("system/cheats", "mark_position", SettingValue::None);
+            s.fire(&main, &mut st, &[]);
+            assert_eq!(s.take_native_changes(&id), ["mark_position"], "a press, though no value changed");
+        }
     }
 }

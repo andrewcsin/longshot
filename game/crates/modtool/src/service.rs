@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::cx::BuilderCx;
 use crate::net::{Net, Watch};
 use crate::ops::{
-    Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RefreshArgs,
-    RemoveArgs, SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
+    Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, OrderArgs, PathArgs, Pick, PinArgs,
+    RefreshArgs, RemoveArgs, SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
 };
 use crate::profile::{self, Pin, Profile};
 use crate::repo::{self, Release, RepoMod};
@@ -119,6 +119,10 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
         }
         Op::Enable(_) | Op::Disable(_) if caller == Caller::Game => {
             Err(OpError::refused("the game switches a mod on its Mods tab"))
+        }
+        Op::Order(a) => {
+            not_game("move a mod")?;
+            order(&a, env)
         }
         Op::Enable(a) => switch(&a, true, env),
         Op::Disable(a) => switch(&a, false, env),
@@ -608,6 +612,47 @@ fn pin(caller: Caller, a: &PinArgs, env: &Env<'_, '_>) -> Result<Value, OpError>
         Ok(())
     })?;
     Ok(json!({"id": a.id, "pinned": a.version, "moved": moved}))
+}
+
+/// Whether an id is a system mod's (they stay first, in their place, as the Mods tab keeps them).
+fn is_system(id: &str) -> bool {
+    id.starts_with("system/")
+}
+
+/// A mod moved in the load order, in place under the profile's edit lock: `{id, from, to, order}` (places from 1,
+/// `order` the ids as they now are). A system mod is not moved, and nothing goes before one.
+fn order(a: &OrderArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    if usize::from(a.up) + usize::from(a.down) + usize::from(a.to.is_some()) != 1 {
+        return Err(OpError::new("bad_args", "order takes one of up, down, to"));
+    }
+    if is_system(&a.id) {
+        return Err(OpError::new("system_mod", format!("{}: a system mod stays in its place", a.id)));
+    }
+    let dir = env.profile_dir()?;
+    let (from, to, ids) = profile::edit(&dir, |p| {
+        let mut list: Vec<(String, bool)> = p.mods().iter().map(|e| (e.id(), e.on())).collect();
+        let from = list
+            .iter()
+            .position(|(id, _)| *id == a.id)
+            .ok_or_else(|| profile::ProfileError::NotFound(format!("{}: not installed", a.id)))?;
+        let first = list.iter().take_while(|(id, _)| is_system(id)).count();
+        let last = list.len() - 1;
+        let to = match (a.up, a.down, a.to) {
+            (true, _, _) => from.saturating_sub(1),
+            (_, true, _) => (from + 1).min(last),
+            (_, _, Some(n)) => n.saturating_sub(1).min(last),
+            _ => from,
+        }
+        .max(first);
+        let m = list.remove(from);
+        list.insert(to, m);
+        p.reorder(&list)?;
+        Ok((from, to, list.into_iter().map(|(id, _)| id).collect::<Vec<_>>()))
+    })?;
+    if from != to {
+        (env.events)(Event::ProfileChanged { code_changed: true });
+    }
+    Ok(json!({"id": a.id, "from": from + 1, "to": to + 1, "order": ids}))
 }
 
 /// A mod's switch set in profile.json, in place under its edit lock. Whether it changes code: a code mod's

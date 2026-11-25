@@ -878,3 +878,31 @@ fn enable_and_disable_switch_a_mod_in_place() {
     let e = w.op(Caller::Cli, Op::Enable(crate::ops::IdArgs { id: "a/none".into() }));
     assert_eq!(e.unwrap_err().code, "not_found");
 }
+
+#[test]
+fn order_moves_a_mod_in_place() {
+    let w = World::new("order");
+    let src = Scratch::new("order-src");
+    for n in ["a", "b", "c"] {
+        src.write(&format!("{n}/romfs/x.bin"), n);
+        w.cli(Op::Import(PathArgs { path: src.path().join(n).to_string_lossy().into_owned(), ..PathArgs::default() }));
+    }
+    let mv = |up, down, to| w.op(Caller::Cli, Op::Order(crate::ops::OrderArgs { id: "local/c".into(), up, down, to }));
+    let r = mv(true, false, None).unwrap();
+    assert_eq!((r["from"].as_u64(), r["to"].as_u64()), (Some(3), Some(2)));
+    assert_eq!(r["order"], json!(["local/a", "local/c", "local/b"]));
+    assert_eq!(mv(false, false, Some(1)).unwrap()["order"], json!(["local/c", "local/a", "local/b"]));
+    assert_eq!(mv(false, true, None).unwrap()["order"], json!(["local/a", "local/c", "local/b"]));
+    assert_eq!(mv(true, true, None).unwrap_err().code, "bad_args");
+    let none =
+        w.op(Caller::Cli, Op::Order(crate::ops::OrderArgs { id: "a/none".into(), up: true, ..Default::default() }));
+    assert_eq!(none.unwrap_err().code, "not_found");
+    assert_eq!(
+        w.op(Caller::Game, Op::Order(crate::ops::OrderArgs { id: "local/c".into(), up: true, ..Default::default() }))
+            .unwrap_err()
+            .code,
+        "refused"
+    );
+    let p = Profile::read(w.b.profile_dir.as_ref().unwrap()).unwrap();
+    assert_eq!(p.mods().iter().map(crate::profile::Entry::id).collect::<Vec<_>>(), ["local/a", "local/c", "local/b"]);
+}

@@ -60,6 +60,8 @@ pub enum Op {
     Pin(PinArgs),
     /// A mod's pin taken off: updates move it again (not from the game).
     Unpin(IdArgs),
+    /// A mod moved in the profile's load order (not from the game: its Mods tab moves them).
+    Order(OrderArgs),
     /// A mod of the profile switched on (not from the game: its Mods tab has its own switch).
     Enable(IdArgs),
     /// A mod of the profile switched off (not from the game).
@@ -301,6 +303,23 @@ pub struct PinArgs {
     pub id: String,
     /// The version to keep it at (its source's release).
     pub version: String,
+}
+
+/// `order`'s arguments: one of `up`, `down`, `to`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderArgs {
+    /// The mod's id.
+    pub id: String,
+    /// One place earlier.
+    #[serde(default)]
+    pub up: bool,
+    /// One place later.
+    #[serde(default)]
+    pub down: bool,
+    /// To this place, from 1 (past the end: last).
+    #[serde(default)]
+    pub to: Option<usize>,
 }
 
 /// A mod named by its id.

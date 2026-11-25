@@ -27,6 +27,7 @@ pub(crate) enum Op {
     Tags,
     Enable,
     Disable,
+    Order,
     Add,
     Import,
     Gc,
@@ -178,6 +179,20 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             let [id, version] = a.at_most("pin", 2)? else { return Err(Error::Usage("mod pin <id> <version>".into())) };
             let r = perform(cx, ops::Op::Pin(ops::PinArgs { id: id.clone(), version: version.clone() }))?;
             out.line(format!("{id} pinned at {version}: updates leave it there"));
+            out.result(r);
+        }
+        Op::Order => {
+            let a = Args::parse("order", args, &["--up", "--down"], &["--to"])?;
+            let id = one(&a, "order", "id")?;
+            let to = match a.value("--to") {
+                Some(n) => Some(n.parse::<usize>().map_err(|_| Error::Usage(format!("--to {n}: a place, from 1")))?),
+                None => None,
+            };
+            let r = perform(
+                cx,
+                ops::Op::Order(ops::OrderArgs { id: id.clone(), up: a.has("--up"), down: a.has("--down"), to }),
+            )?;
+            out.line(format!("{id}: place {} of {}", r["to"], r["order"].as_array().map_or(0, Vec::len)));
             out.result(r);
         }
         Op::Enable | Op::Disable => {

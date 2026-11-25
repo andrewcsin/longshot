@@ -1,0 +1,20 @@
+# The hook sites the skip-title built-in mod (system/skip-title) owns: their definitions, in game/sites/sites.toml's format
+# (docs/dev/reference/hooks.md). The lifter gathers this file from the mod's folder beside the core's table
+# (builder/crates/sites Tables::definition_files); where each site is in a build is that build's
+# game/sites/<build id>/locations.toml, and its flag and slot a HOS_SITE line of game/sites.def.
+format = 2
+
+# Skip title screen (mods/skip-title over oot::sysmods::skip_title).
+[[site]]
+name = "menu.buttonWait"
+doc = "A sequence node starts waiting for a press of a screen's button (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:wait"]
+
+[[site]]
+name = "menu.buttonWaitNoDecideAnim"
+doc = "A sequence node starts waiting for a press of a screen's button, its decide animation left out (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:wait"]

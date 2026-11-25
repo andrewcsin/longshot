@@ -7,8 +7,8 @@ text.letterStep	system/text
 opening.request	core
 opening.timeline	core
 opening.skipQuery	core
-menu.buttonWait	core
-menu.buttonWaitNoDecideAnim	core
+menu.buttonWait	system/skip-title
+menu.buttonWaitNoDecideAnim	system/skip-title
 save.request	core
 camera.yawSpeed	core
 camera.pitchSpeed	core

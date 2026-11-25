@@ -20,7 +20,6 @@
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
 //! | Sprint and walk (`host/oot_sprint.c`) | [`sprint`] |
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
-//! | Skip title screen (`host/oot_autoload.c`) | [`skip_title`] |
 //! | Cheats (`host/cheats.c`) | [`cheats`] |
 //! | Heart containers (`host/oot_heart_containers.c`) | [`hearts`] |
 //! | Shadow resolution and steady sun shadows (`host/oot_shadow.c`, `oot_shadow_fit.c`) | [`shadows`] |
@@ -39,7 +38,6 @@ pub mod fov;
 pub mod hearts;
 pub mod knobs;
 pub mod shadows;
-pub mod skip_title;
 pub mod sprint;
 pub mod voice;
 pub mod widescreen;

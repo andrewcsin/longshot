@@ -31,21 +31,6 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:query"]
 
-# Skip title screen (mods/skip-title over oot::sysmods::skip_title).
-[[site]]
-name = "menu.buttonWait"
-doc = "A sequence node starts waiting for a press of a screen's button (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
-shape = "event"
-thread = "worker"
-args = ["x0:ptr:wait"]
-
-[[site]]
-name = "menu.buttonWaitNoDecideAnim"
-doc = "A sequence node starts waiting for a press of a screen's button, its decide animation left out (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
-shape = "event"
-thread = "worker"
-args = ["x0:ptr:wait"]
-
 # The save requests' trace and the Insert menu's Transition autosave (oot::session).
 [[site]]
 name = "save.request"

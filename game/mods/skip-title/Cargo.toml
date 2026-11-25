@@ -11,6 +11,7 @@ publish = false
 name = "sysmod_skip_title"
 
 [dependencies]
+guest.workspace = true
 api.workspace = true
 oot.workspace = true
 game-sites.workspace = true

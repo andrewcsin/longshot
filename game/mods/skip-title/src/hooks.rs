@@ -19,7 +19,7 @@ use std::time::UNIX_EPOCH;
 
 use guest::GuestCtx;
 
-use crate::layout::sysmods::skip_title as layout;
+use oot::layout::sysmods::skip_title as layout;
 
 /// The screens whose button waits the skip presses A on, in the order the game shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,12 +69,12 @@ pub fn button_wait_screen(g: &GuestCtx<'_>) -> String {
         .read(node)
         .map(|input| input & !layout::INPUT_TAG)
         .filter(|&input| input != 0)
-        .and_then(|input| crate::mem::read_ptr(input, 0));
+        .and_then(|input| oot::mem::read_ptr(input, 0));
     let Some(text) = text else { return String::new() };
     // (byte by byte up to its NUL, as the C copied it: a name that runs to the window's end is cut there)
     let mut out = Vec::with_capacity(layout::SCREEN_NAME_MAX);
     for i in 0..layout::SCREEN_NAME_MAX as u64 {
-        match crate::mem::read::<u8>(text, i) {
+        match oot::mem::read::<u8>(text, i) {
             Some(0) | None => break,
             Some(b) => out.push(b),
         }

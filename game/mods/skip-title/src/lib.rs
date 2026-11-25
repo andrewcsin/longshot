@@ -10,68 +10,37 @@
 //! The C ran the machine at each controller read, on the input thread; the mod runs it at each acquire phase (once a
 //! game frame), which the machine's timings (300 ms and more) do not notice.
 
+pub mod hooks;
 pub mod machine;
 pub mod slot;
 pub mod told;
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use crate::hooks as game;
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::services::native::SiteHandler;
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use game_sites::SiteCx;
-use oot::sysmods::skip_title as game;
 
 use crate::machine::{Env, Machine, Wait};
 use crate::told::Told;
 
+/// The mod's id.
+pub const ID: &str = "system/skip-title";
 /// The setting's key: the Gameplay tab's row, as `longshot_options.ini` holds it.
 pub const KEY: &str = "skip_title_screen";
-/// The row's old option number (`HOS_OPT_SKIP_TITLE`), for input movies recorded before.
-pub const LEGACY_ID: u16 = 44;
 /// Skip opening's key (the Insert menu's row; `HOS_OPT_SKIP_OPENING` was its number).
 pub const OPENING_KEY: &str = "skip_opening";
-/// Skip opening's old option number, for input movies.
-pub const OPENING_LEGACY_ID: u16 = 52;
 /// The sites whose waits the skip hears.
 pub const SITES: [&str; 2] = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"];
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
 const INSERT_MENU_OPTION: i32 = 1;
 /// How long a press holds A (the C's `"0:A/200"`).
 const PRESS_HOLD_NS: i64 = 200_000_000;
-
-const PERMISSIONS: &[&str] = &["state.read", "input.write", "hooks.unsafe"];
-
-/// The Gameplay tab's Skip opening row, as `game/menu/rows.c` had it: the knob `oot::session` reads at the opening's
-/// sites.
-#[must_use]
-pub fn opening_setting() -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(OPENING_KEY),
-        kind: SettingKind::Toggle,
-        default: SettingValue::Bool(false),
-        label: Cow::Borrowed("Skip opening"),
-        help: Cow::Borrowed(
-            "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree \
-             meeting, and the title screen alone.",
-        ),
-        section: Section {
-            tab: Cow::Borrowed("gameplay"),
-            heading: Cow::Borrowed(""),
-            order: 600,
-            after: None,
-            before: Some(Cow::Borrowed("bug_report")),
-        },
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: Some(OPENING_LEGACY_ID),
-        shown_if: None,
-        format: Format::PLAIN,
-    }
-}
 
 /// Skip opening's value this run: `HOS_SKIP_OPENING` when it is set (a test run's, read by the switches' one rule:
 /// empty, `0`, `false`, `off` or `no` in any case is off, anything else on), else the row's.
@@ -86,48 +55,17 @@ fn opening_of(switch: Option<&str>, row: impl FnOnce() -> bool) -> bool {
     switch.map_or_else(row, |v| !oot::sysmods::switch_value_off(v))
 }
 
-/// The Gameplay tab's Skip title screen row, as `gpu/vk/menu/gameplay.cpp` had it.
-#[must_use]
-pub fn setting() -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(KEY),
-        kind: SettingKind::Toggle,
-        default: SettingValue::Bool(false),
-        label: Cow::Borrowed("Skip title screen"),
-        help: Cow::Borrowed(
-            "Starts a launch with the most recent saved game: presses A on the title screen, its file list and its Yes as \
-             soon as the game waits on each. Does nothing until the game has a save. Applies after a restart.",
-        ),
-        section: Section {
-            tab: Cow::Borrowed("gameplay"),
-            heading: Cow::Borrowed(""),
-            order: 340,
-            after: None,
-            before: Some(Cow::Borrowed("bug_report")),
-        },
-        restart: true,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: Some(LEGACY_ID),
-        shown_if: None,
-        format: Format::PLAIN,
-    }
-}
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/skip-title/mod.json is a built-in mod's manifest")
+        .manifest
+});
 
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed("system/skip-title"),
-        name: Cow::Borrowed("Skip title screen"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(PERMISSIONS),
-        sites: Cow::Borrowed(&SITES),
-        settings: Cow::Owned(vec![setting(), opening_setting()]),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// What the sites' handlers share with the mod: the waits told, and whether the sites still read anything.
@@ -303,6 +241,7 @@ impl Mod for SkipTitle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::settings::Store;
 
     #[test]
     fn the_opening_switch_reads_as_every_switch() {
@@ -343,5 +282,19 @@ mod tests {
         assert_eq!(shared.told.tell("Other_00", 6), None);
         assert_eq!(shared.told.take(), [Wait { screen: Some(1), begun_ms: 5 }, Wait { screen: None, begun_ms: 6 }]);
         assert!(shared.told.take().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 2] = [KEY, OPENING_KEY];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

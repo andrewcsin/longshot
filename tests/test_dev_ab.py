@@ -6,9 +6,9 @@ Measurements section, the runtime's freshness against its base and pack, the pin
 
     python -I -B tests/test_dev_ab.py
 """
-import json
 import argparse
 import glob
+import json
 import os
 import re
 import shutil
@@ -123,33 +123,20 @@ class Scenes(unittest.TestCase):
                 with open(os.path.join(menu, name), encoding="utf-8") as f:
                     for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
                         rows[m.group(1)] = (m.group(2), m.group(3), name)
-        # (and the system mods' settings, game/mods/*/src/*.rs: each SettingDecl's key (a literal or a const of its file),
-        # its label, and the rest of it)
-        for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "src", "*.rs"))):
+        # (and the built-in Rust mods' settings, as each one's game/mods/<name>/mod.json declares them)
+        for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "mod.json"))):
             with open(path, encoding="utf-8") as f:
-                text = f.read()
-            consts = dict(re.findall(r'pub const (\w+): &str = "([^"]*)";', text))
-            for m in re.finditer(r"SettingDecl \{", text):
-                depth, end = 0, m.end() - 1
-                for end in range(m.end() - 1, len(text)):
-                    depth += {"{": 1, "}": -1}.get(text[end], 0)
-                    if not depth:
-                        break
-                decl = text[m.end():end]
-                key = re.match(r'\s*key: Cow::Borrowed\((\w+|"\w+")\),', decl)
-                label = re.search(r'\blabel: Cow::Borrowed\("([^"]+)"\)', decl)
-                if key and label:
-                    key = key.group(1).strip('"') if key.group(1).startswith('"') else consts.get(key.group(1))
-                    rows[key] = (label.group(1), decl, path)
+                manifest = json.load(f)
+            if "rust" in manifest:
+                for s in manifest.get("settings", []):
+                    rows[s["id"]] = (s["label"], s, path)
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:
             skip_title_id = re.search(r"\bHOS_OPT_SKIP_TITLE = (\d+)", f.read()).group(1)
         # (Skip title screen: the skip-title system mod's toggle, its old number HOS_OPT_SKIP_TITLE's)
         self.assertIn(ab.SKIP_TITLE[0], rows)
         self.assertEqual(rows[ab.SKIP_TITLE[0]][0], "Skip title screen")
-        self.assertRegex(rows[ab.SKIP_TITLE[0]][1], r"kind: SettingKind::Toggle,")
-        legacy = re.search(r"legacy_id: Some\((\w+)\)", rows[ab.SKIP_TITLE[0]][1]).group(1)
-        with open(rows[ab.SKIP_TITLE[0]][2], encoding="utf-8") as f:
-            legacy = re.search(r"pub const %s: u16 = (\d+);" % legacy, f.read()).group(1) if not legacy.isdigit() else legacy
+        self.assertEqual(rows[ab.SKIP_TITLE[0]][1]["type"], "toggle")
+        legacy = str(rows[ab.SKIP_TITLE[0]][1]["native"]["legacyId"])
         self.assertEqual(legacy, skip_title_id)
         self.assertEqual(ab.SKIP_TITLE[1], 1)
         for (key, value), label, field in ((ab.FRAMEGEN_OFF, "Frame generation", ".value = &opts.framegen"),
@@ -178,7 +165,7 @@ class Scenes(unittest.TestCase):
             mod = f.read()
         self.assertIn('pub const SITES: [&str; 2] = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"];', mod)
         self.assertIn('"skip_title_screen"', mod)
-        with open(os.path.join(ROOT, "game", "crates", "oot", "src", "sysmods", "skip_title.rs"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "game", "mods", "skip-title", "src", "hooks.rs"), encoding="utf-8") as f:
             screens = f.read()
         for name in ("Title_00", "SystemLoadList_00", "SystemSaveLoad_00"):
             self.assertIn('=> "%s",' % name, screens)

@@ -1,6 +1,7 @@
-"""HOS_NATIVE_CLOTH's step 12: Object Space Deform's block loop (f_81db9a40, host/cloth_skin.cpp) and Mesh Bone Deform's bone
-loop (f_81ce6500, host/cloth_bones.cpp), and their hooks in host/oot_cloth.c. Nothing here is taken from the game: the
-values are made up, the test needs no image.
+"""HOS_NATIVE_CLOTH's step 12: Object Space Deform's block loop (f_81db9a40, game/cloth_skin.cpp) and Mesh Bone Deform's bone
+loop (f_81ce6500, game/cloth_bones.cpp), and their sites' callbacks in game/oot_cloth.c (cloth.skin, cloth.bones and check
+mode's cloth.skinEnd, cloth.bonesEnd). Nothing here is taken from the game: the values are made up, the test needs no
+image.
 
 - The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations), on random calls (the
   four paths of Object Space Deform; lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd
@@ -8,25 +9,24 @@ values are made up, the test needs no image.
   the guest FPSR with and without IOC/OFC/UFC): the same bytes stored, registers and flags. Object Space Deform against a
   plain model written here (IEEE float operations in the routine's operand order) where every value is plain. Built four
   ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on): one digest.
-- The hooks (host/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: a call there declined for its
-  address fails the test):
+- The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: a call there declined
+  for its address fails the test):
   - off: both answer 0 and write nothing;
   - on: Object Space Deform's blocks (4, 3, 2 and 1 bones, a skipped type) answered with the kernel's stores, the registers
     past the loop (x1, x10, x27, the paths' stream pointers, x3, each path's registers in the order of their last blocks,
-    NZCV of the last cmp), the pages marked; a block of another path first: declined, untouched; one later: the blocks
-    before it done and the loop's state at it; a store over the positions, another float mode, bones past the window:
-    declined. Mesh Bone Deform answered with the kernel's stores and registers; no bones: x8 and NZCV alone; [x19+0x38]
-    zero, a store over a triangle: declined, untouched;
+    NZCV of the last cmp), FPSR as it was, the pages marked; a block of another path first: declined, untouched; one
+    later: the blocks before it done and the loop's state at it; a store over the positions, another float mode, bones
+    past the window: declined. Mesh Bone Deform answered with the kernel's stores and registers, FPSR as it was; no
+    bones: x8 and NZCV alone; [x19+0x38] zero, a store over a triangle: declined, untouched;
   - check: the lifted code (stood in for by the answer itself, or by a wrong one) runs and stays; the host's copy and
-    registers are compared with it: an exact one is compared, a byte off is a MISMATCH;
-  - HOS_CLOTH_COUNTS=1: a native block of Object Space Deform counted as the lifted lines count it (its end and its loop's
-    16 iterations), in the table.
+    registers are compared with it at the loop's way out (its site's callback, set by hos_oot_cloth_init): an exact one
+    is compared, a byte off is a MISMATCH.
+The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
-python -I -B tests/test_cloth_step12.py [--cc gcc] [--cxx c++]
+python -I -B tests/test_cloth_step12.py [--cc cc] [--cxx c++]
 """
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -35,13 +35,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-import cloth_tables  # noqa: E402  (oot_cloth.c includes what the build makes; without an image those pieces decline)
+from cloth_glue import KERNELS, SITE_SET, copy_glue, supports_x86_64_v2  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 KFIX = r'''
 #include <stdint.h>
@@ -218,7 +216,9 @@ HOS_H = r'''
 #include <stddef.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+#define A64_NOESC
 typedef void (*A64Fn)(Ctx *);
+A64Fn a64_lookup(uint64_t addr);
 #define WINDOW 0x400000ull   /* (4 MB of guest memory at WBASE: 64 GB, or just below 2^39) */
 #define WBASE @WBASE@
 extern uint8_t *window;
@@ -232,7 +232,6 @@ void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
-@GATE@
 '''
 
 HFIX = r'''
@@ -241,12 +240,13 @@ HFIX = r'''
 #include <stdlib.h>
 #include "hos.h"
 #include "oot_cloth.c"
+''' + SITE_SET + r'''
+A64Fn a64_lookup(uint64_t a) { (void)a; return NULL; }   /* (no whole routine's callback is called here) */
 uint8_t *window;
 uint8_t table_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
-static int logged_first, count_lines;
-static char count_text[16384];
+static int logged_first;
 int64_t hos_now_ns(void) { return now_ns; }
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -258,10 +258,6 @@ void hos_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
     if (strstr(line, "MISMATCH (the first)")) logged_first++;
-    if (strstr(line, "oot: cloth counts")) {
-        count_lines++;
-        if (strlen(count_text) + strlen(line) + 2 < sizeof count_text) strcat(count_text, line), strcat(count_text, "\n");
-    }
     printf("  log: %.300s\n", line);
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -281,7 +277,7 @@ static uint32_t rs = 7;
 static uint32_t rnd(void) { return rs = rs * 1664525u + 1013904223u; }
 
 /* Object Space Deform: six blocks (4, 3, 2, 1 bones, a skipped type, 4 bones again) */
-#undef OUT   /* (windows.h, which host/oot_cloth.c includes on Windows, defines a macro of this name) */
+#undef OUT   /* (windows.h, which game/oot_cloth.c includes on Windows, defines a macro of this name) */
 enum { TYPES = 0x1000, TABLE = 0x1100, X20 = 0x1200, X21 = 0x1300, POS = 0x10000, BONES = 0x20000, OUT = 0x40000,
        S4 = 0x80000, S3 = 0x90000, S2 = 0xa0000, S1 = 0xb0000, NBLK = 6, NBN = 12 };
 static const uint8_t TYPE[NBLK] = {0, 1, 2, 3, 0x9c, 0};
@@ -355,8 +351,8 @@ static void skin_want(const Ctx *c0, Ctx *w, uint8_t *mem) {
         for (int p = 0; p < 4; p++)
             if (last[p] == t)
                 for (int v = 0; v < CLOTH_SKIN_NV(4 - p); v++) setq4(w, cloth_skin_reg(v), keep[p].v[v]);
-    w->n = 0, w->z = 1, w->c = 1, w->v = 0;
-    w->fpsr |= fl;
+    w->n = 0, w->z = 1, w->c = 1, w->v = 0;   /* (FPSR as it was: the flags the kernel reports are not put in) */
+    (void)fl;
 }
 
 /* Mesh Bone Deform: five bones */
@@ -390,11 +386,12 @@ static void run_off(void) {
     skin_setup(), memcpy(before, window, WINDOW);
     Ctx c, k;
     skin_ctx(&c), k = c;
-    CHECK(hos_cloth_81db9a40(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     bones_setup(), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
-    CHECK(hos_cloth_81ce6500(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
-    puts("PASS: off: both hooks answer 0, nothing written");
+    CHECK(hos_site_cloth_bones(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    at_end("cloth.skinEnd", &c), at_end("cloth.bonesEnd", &c);
+    puts("PASS: off: both callbacks answer 0, nothing written");
 }
 
 static void run_on(void) {
@@ -403,42 +400,43 @@ static void run_on(void) {
     uint8_t *mem = (uint8_t *)malloc(WINDOW);
     memcpy(mem, window, WINDOW);
     skin_ctx(&c), skin_want(&c, &w, mem);
-    CHECK(hos_cloth_81db9a40(&c) == 1 && !memcmp(mem, window, WINDOW) && ctx_eq(&c, &w) && marks[OUT >> 12]);
+    CHECK(hos_site_cloth_skin(&c) == 1 && !memcmp(mem, window, WINDOW) && ctx_eq(&c, &w) && marks[OUT >> 12]);
     puts("PASS: on: Object Space Deform's six blocks (each path, a skipped type) with the lane-by-lane kernel's stores and the "
-         "registers past the loop, the pages marked");
+         "registers past the loop, FPSR as it was, the pages marked");
     skin_setup(), window[TYPES] = 5, memcpy(before, window, WINDOW);
     skin_ctx(&c), k = c;
-    CHECK(hos_cloth_81db9a40(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     skin_setup(), window[TYPES + 2] = 6;
     skin_ctx(&c);
-    CHECK(hos_cloth_81db9a40(&c) == 0 && c.x[1] == G(TYPES) + 2 && c.x[10] == 2 && c.x[27] == G(POS) + 0x100);
+    CHECK(hos_site_cloth_skin(&c) == 0 && c.x[1] == G(TYPES) + 2 && c.x[10] == 2 && c.x[27] == G(POS) + 0x100);
     CHECK(c.x[14] == G(S4) + 0xe0 && c.x[13] == G(S3) + 0xb0 && c.x[12] == G(S2) && c.x[3] == G(S3) + 0x170);
     skin_setup(), put64(X20 + 0x18, G(POS) + 0x40), memcpy(before, window, WINDOW);
     skin_ctx(&c), k = c;
-    CHECK(hos_cloth_81db9a40(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     skin_setup(), memcpy(before, window, WINDOW);
     skin_ctx(&c), c.fpcr |= 1u << 25, k = c;
-    CHECK(hos_cloth_81db9a40(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     skin_ctx(&c), c.x[25] = G(WINDOW - 64), k = c;
-    CHECK(hos_cloth_81db9a40(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     puts("PASS: on: Object Space Deform declines a first block of another path, the stores over the positions, another "
          "float mode and bones past the window (untouched), and stops at a later block of another path with the state at it");
     bones_setup(), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
-    CHECK(hos_cloth_81ce6500(&c) == 1 && memcmp(before, window, WINDOW) && marks[BOUT >> 12]);
+    CHECK(hos_site_cloth_bones(&c) == 1 && memcmp(before, window, WINDOW) && marks[BOUT >> 12] && c.fpsr == k.fpsr);
     CHECK(c.x[8] == 0 && c.x[10] == G(BREC) + 64 * BNN && c.x[13] == 0x7fffff && c.x[14] == G(BPAIR) + 2 + 4 * BNN && c.x[15] == c.x[14]);
     CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
     for (int i = 0; i < BNN; i++) CHECK(*(uint32_t *)(window + BOUT + 64 * i + 0xc) == 0 && *(uint32_t *)(window + BOUT + 64 * i + 0x2c) == 0);
     bones_setup(), put32(B21 + 0x58, 0);
     bones_ctx(&c), k = c;
-    CHECK(hos_cloth_81ce6500(&c) == 1 && c.x[8] == 0 && c.n == 1 && c.z == 0 && c.c == 0 && c.v == 0);
+    CHECK(hos_site_cloth_bones(&c) == 1 && c.x[8] == 0 && c.n == 1 && c.z == 0 && c.c == 0 && c.v == 0);
     bones_setup(), put32(B19 + 0x38, 0), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
-    CHECK(hos_cloth_81ce6500(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_bones(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     bones_setup(), put64(B20 + 0x18, G(BTRI) - 128), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
-    CHECK(hos_cloth_81ce6500(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
-    puts("PASS: on: Mesh Bone Deform answered (64 bytes a bone, the zeroed words, x8..x15, NZCV); no bones: x8 and NZCV; "
+    CHECK(hos_site_cloth_bones(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
+    puts("PASS: on: Mesh Bone Deform answered (64 bytes a bone, the zeroed words, x8..x15, NZCV, FPSR as it was); no bones: x8 "
+         "and NZCV; "
          "[x19+0x38] zero and a store over a triangle declined, untouched");
     free(mem);
 }
@@ -451,11 +449,11 @@ static void run_check(void) {
         uint8_t *mem = (uint8_t *)malloc(WINDOW);
         memcpy(mem, window, WINDOW);
         skin_want(&c, &w, mem);
-        CHECK(hos_cloth_81db9a40(&c) == 0);
-        CHECK(hos_cloth_81db9a40(&c) == 0);   /* (the lifted loop's next block: not asked again) */
+        CHECK(hos_site_cloth_skin(&c) == 0);
+        CHECK(hos_site_cloth_skin(&c) == 0);   /* (the lifted loop's next block: not asked again) */
         memcpy(window, mem, WINDOW);          /* (the lifted loop, exact: the lane-by-lane kernel's) */
         if (bad) window[OUT + 16 * 20 + 3] ^= 1;
-        hos_cloth_81db9a40_exit(&w);
+        at_end("cloth.skinEnd", &w);
         cloth_flush();
         CHECK(cloth_total[K_SKIN][S_CHECKED] == 1 + bad && cloth_total[K_SKIN][S_MISMATCH] == bad);
         free(mem);
@@ -464,64 +462,42 @@ static void run_check(void) {
         bones_setup();
         Ctx c, w;
         bones_ctx(&c), w = c;
-        CHECK(hos_cloth_81ce6500(&c) == 0);
+        CHECK(hos_site_cloth_bones(&c) == 0);
         uint64_t n;
         CHECK(bones_answer(&w, NULL, &n) == 1);   /* (the lifted loop, exact) */
         if (bad) window[BOUT + 64 * 2 + 5] ^= 1;
-        hos_cloth_81ce6500_exit(&w);
+        at_end("cloth.bonesEnd", &w);
         cloth_flush();
         CHECK(cloth_total[K_BONES][S_CHECKED] == 1 + bad && cloth_total[K_BONES][S_MISMATCH] == bad);
     }
     CHECK(logged_first == 1);
-    puts("PASS: check: both pieces' copies and registers compared with the lifted code: an exact one passes, a byte off is a "
-         "MISMATCH");
-}
-
-static void run_counts(void) {
-    Ctx c;
-    skin_setup(), skin_ctx(&c);
-    CHECK(hos_cloth_81db9a40(&c) == 1);
-    now_ns += CLOTH_LOG_NS * 2;
-    cloth_flush();
-    now_ns += CLOTH_LOG_NS * 2;
-    cloth_flush();
-    CHECK(count_lines > 0 && strstr(count_text, "skin f_81db9a40: calls 0, loop iterations 85; by loop head: 81dc0680 32 (37.6 %)"));
-    CHECK(strstr(count_text, "81dc0620 5 (5.9 %)") && strstr(count_text, "81dc0c40 16 (18.8 %)"));
-    puts("PASS: HOS_CLOTH_COUNTS=1: Object Space Deform's native blocks counted as the lifted lines count them");
+    puts("PASS: check: both pieces' copies and registers compared with the lifted code at the loops' ways out: an exact one "
+         "passes, a byte off is a MISMATCH");
 }
 
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
     window = (uint8_t *)calloc(1, WINDOW), before = (uint8_t *)calloc(1, WINDOW);
     CHECK(window && before);
+    hos_oot_cloth_init();   /* (check mode: the ways out's sites) */
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
-    else if (!strcmp(mode, "counts")) run_counts();
     else run_check();
     return 0;
 }
 '''
 
 
-def gate():
-    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
-    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
-    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
-             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
-    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
-    return "\n".join(lines)
-
-
 def kernels(cxx, tmp, trials):
     for k in ("cloth_skin", "cloth_bones"):   # (the guard against fusing, by text)
-        t = (ROOT / "host" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "host" / "cloth_common.hpp").read_text(encoding="utf-8")
+        t = (ROOT / "game" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "game" / "cloth_common.hpp").read_text(encoding="utf-8")
         assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, k + ": the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
     builds = [("this CPU", ["-march=native"]), ("x86-64-v2", ["-march=x86-64-v2"]), ("x86-64", ["-march=x86-64"]),
               ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
-        if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+        if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
             print("SKIP: x86-64-v2 (CPU support not established)")
             continue
         if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
@@ -529,9 +505,9 @@ def kernels(cxx, tmp, trials):
             print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
             continue
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
-        srcs = [str(ROOT / "host" / "cloth_skin.cpp"), str(ROOT / "host" / "cloth_bones.cpp"), str(tmp / "kfix.cpp")]
+        srcs = [str(ROOT / "game" / "cloth_skin.cpp"), str(ROOT / "game" / "cloth_bones.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "game"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -547,8 +523,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
-        (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+    copy_glue(tmp)
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                  capture_output=True, text=True).returncode == 0 else []
@@ -560,21 +535,22 @@ def hooks(cc, cxx, tmp):
         objs.append(str(o))
     # (the game's heap from 64 GB, its thread stacks near the top of the 39-bit window: rewrite-sessions.md)
     for base in (0x1000000000, (1 << 39) - 0x400000 - 0x1000):
-        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()).replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
+        (tmp / "hos.h").write_text(HOS_H.replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
         fo = tmp / "hfix.o"
-        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                        "-Wno-unused-parameter", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "hfix.c"), "-o", str(fo)], check=True)
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
-                            ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
+                            ("check", {"HOS_NATIVE_CLOTH": "check"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
             if r.returncode:
                 raise SystemExit("FAIL (guest window at %#x, %s %s):\n%s%s" % (base, mode, extra, r.stdout, r.stderr))
-        print("PASS: the hooks as above with the guest window at %#x" % base)
+        print("PASS: the callbacks as above with the guest window at %#x" % base)
 
 
 def main():
@@ -589,7 +565,6 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step12-") as tmp:
-        cloth_tables.make(tmp)   # (oot_cloth.c includes cloth/cloth_gen.h; made or not, these two pieces do not use it)
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

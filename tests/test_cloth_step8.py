@@ -1,5 +1,6 @@
-"""HOS_NATIVE_CLOTH's step 8: Prepare Matrices (f_81cdff40, host/cloth_matrices.cpp), _integrateTask's Verlet loop
-(f_81c66a60, host/cloth_verlet.cpp), their hooks in host/oot_cloth.c, and HOS_CLOTH_COUNTS.
+"""HOS_NATIVE_CLOTH's step 8: Prepare Matrices (f_81cdff40, game/cloth_matrices.cpp), _integrateTask's Verlet loop
+(f_81c66a60, game/cloth_verlet.cpp), and their sites' callbacks in game/oot_cloth.c (cloth.matrices; cloth.verlet and check
+mode's cloth.verletEnd).
 
 - The kernels on random calls (lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values
   anywhere: NaNs quiet and signalling with payloads, infinities, subnormals, the edges of the classes; values near 2^-126;
@@ -13,30 +14,28 @@
   operands a group has the other way round (M_3 + M_0 * T_3[0], a group's entries 0..14) gives the other NaN than an entry
   after the groups in the output. Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on):
   one digest.
-- The hooks (host/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: the game's heap and its
-  stacks; a call there declined for its address fails the test):
+- The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: the game's heap and
+  its stacks; a call there declined for its address fails the test), a64_lookup answering a stand-in for Prepare
+  Matrices' lifted routine:
   - off (0 or off): both answer 0 and write nothing; the lifted routine is not called;
-  - on (unset or 1): the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v registers, NZCV for each
-    rest, FPSR), its pages marked; an empty count: the registers alone; the arrays over each other or over what the loop
-    reads, another float mode, memory past the window: declined, untouched. Prepare Matrices answered whole: the output,
-    FPSR and the seven values it leaves for the caller in v3-v7, v16, v17 (all 128 bits), no other register and nothing
-    below sp; no entries: nothing; the output over an entry or the routine's stack, that stack over M, another float mode,
-    bones past the window: declined, untouched;
+  - on (unset or 1): the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v
+    registers, NZCV for each rest), FPSR as it was (whatever it holds: it does not gate), its pages marked; an empty
+    count: the registers alone; the arrays over each other or over what the loop reads, another float mode (FPCR),
+    memory past the window: declined, untouched. Prepare Matrices answered whole: the output and the seven values it
+    leaves for the caller in v3-v7, v16, v17 (all 128 bits), no other register (FPSR neither) and nothing below sp; no
+    entries: nothing; the output over an entry or the routine's stack, that stack over M, another float mode, bones past
+    the window: declined, untouched; no lifted routine at its address (a64_lookup NULL): answered 0, nothing written;
   - check: the lifted code runs (stood in for by the answer itself, or by a wrong one) and stays; the host's copies are
-    compared with it (Prepare Matrices: what a caller can see: the output, FPSR, the callee-saved registers and the seven
-    values): an exact one counts as compared, a byte, a value left or a callee-saved register off is a MISMATCH, a
-    scratch register or the stack below sp is not looked at; the "oot: cloth" lines name all the pieces, each line under
-    the logger's 1023 characters;
-  - HOS_CLOTH_COUNTS=1: hos_cloth_cnt's counts (calls by mode, records, records with a contact, contact sets, tail
-    particles; Object Space Deform's loops) in an "oot: cloth counts" table after the 10 s line and at the end; unset,
-    nothing is counted or logged.
-nx2/oot_patches.py's splices (and its A64_CLOTH_COUNTS counting lines) are tested in tests/test_oot_cloth.py.
+    compared with it (the Verlet loop at its way out's site; Prepare Matrices after the lifted routine, on what a caller
+    can see: the output, FPSR, the callee-saved registers and the seven values): an exact one counts as compared, a byte,
+    a value left or a callee-saved register off is a MISMATCH, a scratch register or the stack below sp is not looked
+    at; the "oot: cloth" lines name all the pieces, each line under the logger's 1023 characters.
+The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
-python -I -B tests/test_cloth_step8.py [--cc gcc] [--cxx c++]
+python -I -B tests/test_cloth_step8.py [--cc cc] [--cxx c++]
 """
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -45,13 +44,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
+from cloth_glue import KERNELS, SITE_SET, copy_glue, supports_x86_64_v2  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 KFIX = r'''
 #include <stdint.h>
@@ -325,7 +322,9 @@ HOS_H = r'''
 #include <stddef.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+#define A64_NOESC
 typedef void (*A64Fn)(Ctx *);
+A64Fn a64_lookup(uint64_t addr);
 #define WINDOW 0x400000ull   /* (4 MB of guest memory at WBASE: 64 GB, or just below 2^39) */
 #define WBASE @WBASE@
 extern uint8_t *window;
@@ -337,7 +336,6 @@ void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
-@GATE@
 '''
 
 HFIX = r'''
@@ -346,11 +344,18 @@ HFIX = r'''
 #include <stdlib.h>
 #include "hos.h"
 #include "oot_cloth.c"
+''' + SITE_SET + r'''
+/* a64_lookup: Prepare Matrices' lifted routine (the glue keeps the first it gets, so it routes to the stand-in the case
+   chose); none: a build with no lifted routine there */
+static int lookup_none;
+static void (*pm_now)(Ctx *);
+static void pm_route(Ctx *c) { pm_now(c); }
+A64Fn a64_lookup(uint64_t a) { return !lookup_none && a == OOT_CLOTH_PM_FN ? pm_route : NULL; }
 uint8_t *window;
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
-static int logged_first, logged_lines, long_line, count_lines;
-static char all_lines[16384], count_text[16384];
+static int logged_first, logged_lines, long_line;
+static char all_lines[16384];
 int64_t hos_now_ns(void) { return now_ns; }
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -366,10 +371,6 @@ void hos_log(const char *fmt, ...) {
     if (strstr(line, "oot: cloth (HOS_NATIVE_CLOTH=")) {
         logged_lines++;
         if (strlen(all_lines) + strlen(line) + 2 < sizeof all_lines) strcat(all_lines, line), strcat(all_lines, "\n");
-    }
-    if (strstr(line, "oot: cloth counts")) {
-        count_lines++;
-        if (strlen(count_text) + strlen(line) + 2 < sizeof count_text) strcat(count_text, line), strcat(count_text, "\n");
     }
     printf("  log: %.300s\n", line);
 }
@@ -438,7 +439,7 @@ static void verlet_want(const Ctx *c0, uint32_t n, Ctx *w) {
     memset(&a, 0, sizeof a);
     const uint32_t n4 = n >= 4 ? n >> 2 : 0, rest = n & 3;
     a.cur = copy + VCUR, a.prev = copy + VPREV, a.acc = copy + VACC, a.sab = copy + VSAB, a.g = copy + VG, a.n4 = n4, a.rest = rest;
-    a.dt2 = (uint32_t)c0->vreg[22][0], memcpy(a.damp, c0->vreg[23], 16), a.fz = 1, a.fpsr_in = (uint32_t)c0->fpsr;
+    a.dt2 = (uint32_t)c0->vreg[22][0], memcpy(a.damp, c0->vreg[23], 16), a.fz = 1, a.fpsr_in = CLOTH_FPSR_IN;
     cloth_verlet_81c66a60_scalar(&a);
     static const int vr[14] = CLOTH_VERLET_REGS;
     for (int k = 0; k < 14; k++)
@@ -446,30 +447,36 @@ static void verlet_want(const Ctx *c0, uint32_t n, Ctx *w) {
     w->x[8] = G(VCUR) + 64ull * n4, w->x[9] = G(VPREV) + 64ull * n4, w->x[10] = G(VSAB) + 64ull * n4, w->x[11] = G(VACC) + 64ull * n4;
     w->x[12] = rest;
     const uint32_t f = rest == 0 ? 4u : rest == 3 ? 2u : 6u;
-    w->n = f >> 3 & 1, w->z = f >> 2 & 1, w->c = f >> 1 & 1, w->v = f & 1;
-    w->fpsr |= a.fpsr;
+    w->n = f >> 3 & 1, w->z = f >> 2 & 1, w->c = f >> 1 & 1, w->v = f & 1;   /* (FPSR as it was) */
 }
 
 static void run_off(void) {
     setup(), memcpy(before, window, WINDOW);
     Ctx c, k;
     verlet_ctx(&c, VN), k = c;
-    CHECK(hos_cloth_81c66a60(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_verlet(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
+    at_end("cloth.verletEnd", &c);
     pm_ctx(&c, PN), k = c;
-    CHECK(hos_cloth_81cdff40(&c, lifted_none) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW) && !lifted_calls);
-    hos_cloth_cnt(0, 1000, 0), hos_cloth_cnt(2, 3, 0x81dc0f00u);
-    now_ns += CLOTH_LOG_NS * 2, cloth_flush(), now_ns += CLOTH_LOG_NS * 2, cloth_flush(), hos_cloth_end();
-    CHECK(count_lines == 0 && cloth_cnt_on == 0 && !cloth_cnt_local[0][1000] && !cloth_cnt_total[2][3]);
-    puts("PASS: off: the Verlet and Prepare Matrices hooks answer 0 and write nothing; HOS_CLOTH_COUNTS unset counts nothing");
+    CHECK(hos_site_cloth_matrices(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW) && !lifted_calls);
+    puts("PASS: off: the Verlet and Prepare Matrices callbacks answer 0 and write nothing");
 }
 
 static void run_on(void) {
+    {   /* no lifted routine at Prepare Matrices' address (a64_lookup NULL): answered 0, nothing written */
+        setup(), memcpy(before, window, WINDOW), lookup_none = 1;
+        Ctx c, k;
+        pm_ctx(&c, PN), k = c;
+        CHECK(hos_site_cloth_matrices(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW) && !lifted_calls);
+        CHECK(cloth_local[K_PM][S_CALLS] == 0);
+        lookup_none = 0;
+        puts("PASS: on: no lifted routine at Prepare Matrices' address: the callback answers 0, nothing written");
+    }
     for (uint32_t n = VN - 3; n <= VN; n++) {   /* rests 0..3 */
         setup();
         Ctx c, w;
         verlet_ctx(&c, n);
         verlet_want(&c, n, &w);
-        CHECK(hos_cloth_81c66a60(&c) == 1);
+        CHECK(hos_site_cloth_verlet(&c) == 1);
         CHECK(!memcmp(&c, &w, sizeof c) && !memcmp(copy, window, WINDOW) && marks[VCUR >> 12] && marks[VPREV >> 12]);
     }
     {   /* empty: the registers alone */
@@ -477,12 +484,19 @@ static void run_on(void) {
         Ctx c, w;
         verlet_ctx(&c, 0);
         verlet_want(&c, 0, &w);
-        CHECK(hos_cloth_81c66a60(&c) == 1 && !memcmp(&c, &w, sizeof c) && !memcmp(before, window, WINDOW));
+        CHECK(hos_site_cloth_verlet(&c) == 1 && !memcmp(&c, &w, sizeof c) && !memcmp(before, window, WINDOW));
     }
-    puts("PASS: on: the Verlet loop answered (positions, previous positions, x8-x12, v registers, NZCV for rests 0-3, FPSR),"
-         " its pages marked, at a 64 GB-or-higher guest address; an empty count: the registers alone");
+    {   /* FPSR does not gate (the lifted code raises no cumulative flag): IXC clear is answered, FPSR as it was */
+        setup();
+        Ctx c, w;
+        verlet_ctx(&c, VN), c.fpsr = 0x8f;
+        verlet_want(&c, VN, &w);
+        CHECK(hos_site_cloth_verlet(&c) == 1 && !memcmp(&c, &w, sizeof c) && c.fpsr == 0x8f && !memcmp(copy, window, WINDOW));
+    }
+    puts("PASS: on: the Verlet loop answered (positions, previous positions, x8-x12, v registers, NZCV for rests 0-3; FPSR as it "
+         "was, IXC clear too), its pages marked, at a 64 GB-or-higher guest address; an empty count: the registers alone");
     static const struct { const char *what; int k; } no[] = {{"previous = positions", 0}, {"forces in the positions", 1},
-        {"G in the previous positions", 2}, {"another float mode (DN)", 3}, {"positions past the window", 4}, {"FPSR.IXC clear", 5}};
+        {"G in the previous positions", 2}, {"another float mode (DN)", 3}, {"positions past the window", 4}};
     for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
         setup();
         Ctx c;
@@ -492,16 +506,15 @@ static void run_on(void) {
         if (no[i].k == 2) c.x[23] = G(VPREV + 48);
         if (no[i].k == 3) c.fpcr |= 1u << 25;
         if (no[i].k == 4) put64(VINST + 0x20, G(WINDOW - 0x100));
-        if (no[i].k == 5) c.fpsr = 0x8f;
         memcpy(before, window, WINDOW);
         const Ctx k = c;
-        if (hos_cloth_81c66a60(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
+        if (hos_site_cloth_verlet(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
             fprintf(stderr, "FAIL: the Verlet loop answered with %s\n", no[i].what);
             exit(1);
         }
     }
-    puts("PASS: on: the Verlet loop: arrays over each other or over what it reads, another float mode, FPSR.IXC clear, memory "
-         "past the window: declined, untouched");
+    puts("PASS: on: the Verlet loop: arrays over each other or over what it reads, another float mode, memory past the window: "
+         "declined, untouched");
     /* Prepare Matrices: 2 groups and 5 after them; 2 groups and none (the other case of the values left); no entries */
     for (int pass = 0; pass < 3; pass++) {
         setup();
@@ -510,18 +523,18 @@ static void run_on(void) {
         pm_ctx(&c, w4);
         w = c;
         memcpy(copy, window, WINDOW);
-        if (w4) {   /* the kernel on a copy: the output, FPSR, and its seven values in v3-v7, v16, v17 (all 128 bits) */
+        if (w4) {   /* the kernel on a copy: the output and its seven values in v3-v7, v16, v17 (all 128 bits); FPSR as it was */
             uint8_t left[16 * CLOTH_MX_LEFT];
             ClothMatricesArgs a;
             memset(&a, 0, sizeof a);
             a.model = copy + PM_M, a.bones = copy + PM_B, a.index = copy + PM_I, a.in = copy + PM_IN, a.out = copy + PM_OUT;
             a.count_word = (uint32_t)c.x[4], a.fz = 1, a.fpsr_in = 0x9f, a.left = left;
-            w.fpsr |= cloth_matrices_81cdff40(&a);
+            (void)cloth_matrices_81cdff40(&a);
             static const int at[CLOTH_MX_LEFT] = {3, 4, 5, 6, 7, 16, 17};
             for (int k = 0; k < CLOTH_MX_LEFT; k++) memcpy(w.vreg[at[k]], left + 16 * k, 16);
         }
-        CHECK(hos_cloth_81cdff40(&c, lifted_none) == 1 && !lifted_calls);
-        CHECK(!memcmp(&c, &w, sizeof c));
+        CHECK(hos_site_cloth_matrices(&c) == 1 && !lifted_calls);
+        CHECK(!memcmp(&c, &w, sizeof c) && c.fpsr == 0x9f);
         CHECK(!memcmp(copy, window, WINDOW));   /* (the output alone: nothing below sp) */
         if (w4) CHECK(marks[PM_OUT >> 12] && !marks[(PSP - 0x100) >> 12]);
         /* the values left, by meaning: the model's column 2 in v7 (entries after the groups); the last group's entry 1's
@@ -529,8 +542,8 @@ static void run_on(void) {
         if (pass == 0) CHECK(!memcmp(c.vreg[7], window + PM_M + 32, 16));
         if (pass == 1) CHECK(!memcmp(c.vreg[3], window + PM_OUT + 64 * (16 * (PBLK - 1) + 1) + 48, 16));
     }
-    puts("PASS: on: Prepare Matrices answered whole (the output, FPSR and the seven values it leaves in v3-v7, v16, v17, by "
-         "both cases of the count; no other register, nothing below sp), its pages marked; no entries: nothing at all");
+    puts("PASS: on: Prepare Matrices answered whole (the output and the seven values it leaves in v3-v7, v16, v17, by both "
+         "cases of the count; no other register, FPSR neither, nothing below sp), its pages marked; no entries: nothing at all");
     static const struct { const char *what; int k; } pno[] = {{"the output over an entry", 0}, {"the routine's stack over M", 1},
         {"another float mode (AH)", 2}, {"bones past the window", 3}, {"the output over the routine's stack", 4}};
     for (unsigned i = 0; i < sizeof pno / sizeof pno[0]; i++) {
@@ -544,7 +557,7 @@ static void run_on(void) {
         if (pno[i].k == 4) c.x[5] = G(PSP - 0x800);
         memcpy(before, window, WINDOW);
         const Ctx k = c;
-        if (hos_cloth_81cdff40(&c, lifted_none) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
+        if (hos_site_cloth_matrices(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
             fprintf(stderr, "FAIL: Prepare Matrices answered with %s\n", pno[i].what);
             exit(1);
         }
@@ -572,11 +585,11 @@ static void run_check(void) {
         setup(), memcpy(before, window, WINDOW);
         Ctx c;
         verlet_ctx(&c, VN);
-        CHECK(hos_cloth_81c66a60(&c) == 0 && !memcmp(before, window, WINDOW));
+        CHECK(hos_site_cloth_verlet(&c) == 0 && !memcmp(before, window, WINDOW));
         uint64_t n;
         CHECK(verlet_answer(&c, NULL, &n) == 1);   /* (the lifted loop, exact) */
         if (bad) window[VPREV + 16 * 7 + 2] ^= 1;
-        hos_cloth_81c66a60_exit(&c);
+        at_end("cloth.verletEnd", &c);
         CHECK(cloth_local[K_VERLET][S_CHECKED] == 1 && logged_first == bad);
         cloth_flush();
         CHECK(cloth_total[K_VERLET][S_CHECKED] == 1 + bad && cloth_total[K_VERLET][S_MISMATCH] == bad);
@@ -586,7 +599,8 @@ static void run_check(void) {
         Ctx c;
         pm_ctx(&c, bad == 2 ? 16 * PBLK : PN);   /* (both cases of the values left) */
         pm_bad = bad, lifted_calls = 0;
-        CHECK(hos_cloth_81cdff40(&c, pm_lifted) == 1 && lifted_calls == 1);
+        pm_now = pm_lifted;
+        CHECK(hos_site_cloth_matrices(&c) == 1 && lifted_calls == 1);
         cloth_flush();
         CHECK(cloth_total[K_PM][S_CHECKED] == 1 + bad && cloth_total[K_PM][S_MISMATCH] == (bad > 3 ? 3 : bad));
     }
@@ -602,67 +616,30 @@ static void run_check(void) {
     puts("PASS: check: the oot: cloth lines name every piece with its counts, each under 1023 characters");
 }
 
-static void run_counts(void) {
-    for (int i = 0; i < 3; i++) hos_cloth_cnt(0, 1000, 0);
-    hos_cloth_cnt(0, 1001 + 1, 0), hos_cloth_cnt(0, 1000 + 7, 0);
-    for (int r = 0; r < 10; r++) hos_cloth_cnt(0, 0, 0);
-    for (int r = 0; r < 4; r++) hos_cloth_cnt(0, 1, 0);
-    hos_cloth_cnt(0, 64 + 0, 0), hos_cloth_cnt(0, 64 + 0, 0), hos_cloth_cnt(0, 64 + 2, 0), hos_cloth_cnt(0, 64 + 14, 0);
-    hos_cloth_cnt(0, 64 + 16 * 3 + 7, 0), hos_cloth_cnt(0, 2, 0);
-    hos_cloth_cnt(1, 1000, 0), hos_cloth_cnt(1, 512 + 0, 0);
-    hos_cloth_cnt(2, 1000, 0);
-    for (int i = 0; i < 50; i++) hos_cloth_cnt(2, 51, 0x81dc0f00u);
-    for (int i = 0; i < 5; i++) hos_cloth_cnt(2, 3, 0x81dbabacu);
-    now_ns += CLOTH_LOG_NS * 2;
-    cloth_flush();   /* (the first flush starts the clock) */
-    now_ns += CLOTH_LOG_NS * 2;
-    cloth_flush();
-    CHECK(count_lines > 0 && !long_line);
-    CHECK(strstr(count_text, "capsule f_81b8c000: calls 5 (mode 0 3, mode 1 0, mode 2 1, other 1)"));
-    CHECK(strstr(count_text, "capsule f_81b8c000 mode 0: records 10, no contact 6 (60.0 %), a contact 4; tail particles 1; "
-                             "group 0: 4 with a contact, lanes 1:2 3:1 f:1; group 1: 0 with a contact, lanes"));
-    CHECK(strstr(count_text, "group 3: 1 with a contact, lanes 8:1"));
-    CHECK(strstr(count_text, "sphere f_81c1a240 mode 2: records 1, no contact 1 (100.0 %)"));
-    CHECK(strstr(count_text, "skin f_81db9a40: calls 1, loop iterations 55; by loop head: 81dc0f00 50 (90.9 %), 81dbabac 5 (9.1 %)"));
-    const int before_end = count_lines;
-    hos_cloth_end();
-    CHECK(count_lines > before_end);
-    puts("PASS: HOS_CLOTH_COUNTS=1: calls by mode, records, contacts, contact sets per group, tail particles, Object Space "
-         "Deform's loops by iterations, in the table after the 10 s line and at the end");
-}
-
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
     window = (uint8_t *)calloc(1, WINDOW), before = (uint8_t *)calloc(1, WINDOW), copy = (uint8_t *)calloc(1, WINDOW);
     CHECK(window && before && copy);
+    pm_now = lifted_none;
+    hos_oot_cloth_init();   /* (check mode: the ways out's sites) */
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
-    else if (!strcmp(mode, "counts")) run_counts();
     else run_check();
     return 0;
 }
 '''
 
 
-def gate():
-    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
-    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
-    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
-             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
-    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
-    return "\n".join(lines)
-
-
 def kernels(cxx, tmp, trials):
     for k in ("cloth_matrices", "cloth_verlet"):   # (the guard against fusing, by text)
-        t = (ROOT / "host" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "host" / "cloth_common.hpp").read_text(encoding="utf-8")
+        t = (ROOT / "game" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "game" / "cloth_common.hpp").read_text(encoding="utf-8")
         assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, k + ": the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
     builds = [("this CPU", ["-march=native"]), ("x86-64-v2", ["-march=x86-64-v2"]), ("x86-64", ["-march=x86-64"]),
               ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
-        if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+        if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
             print("SKIP: x86-64-v2 (CPU support not established)")
             continue
         if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
@@ -670,9 +647,9 @@ def kernels(cxx, tmp, trials):
             print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
             continue
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
-        srcs = [str(ROOT / "host" / "cloth_matrices.cpp"), str(ROOT / "host" / "cloth_verlet.cpp"), str(tmp / "kfix.cpp")]
+        srcs = [str(ROOT / "game" / "cloth_matrices.cpp"), str(ROOT / "game" / "cloth_verlet.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "game"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -690,8 +667,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
-        (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+    copy_glue(tmp)
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                  capture_output=True, text=True).returncode == 0 else []
@@ -703,21 +679,22 @@ def hooks(cc, cxx, tmp):
         objs.append(str(o))
     # (the game's heap from 64 GB, its thread stacks near the top of the 39-bit window: rewrite-sessions.md)
     for base in (0x1000000000, (1 << 39) - 0x400000 - 0x1000):
-        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()).replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
+        (tmp / "hos.h").write_text(HOS_H.replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
         fo = tmp / "hfix.o"
-        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                        "-Wno-unused-parameter", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "hfix.c"), "-o", str(fo)], check=True)
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
-                            ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
+                            ("check", {"HOS_NATIVE_CLOTH": "check"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
             if r.returncode:
                 raise SystemExit("FAIL (guest window at %#x, %s %s):\n%s%s" % (base, mode, extra, r.stdout, r.stderr))
-        print("PASS: the hooks as above with the guest window at %#x" % base)
+        print("PASS: the callbacks as above with the guest window at %#x" % base)
 
 
 def main():
@@ -732,7 +709,6 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step8-") as tmp:
-        cloth_tables.make(tmp)   # (oot_cloth.c includes cloth/cloth_gen.h; made or not, these two pieces do not use it)
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

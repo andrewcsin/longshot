@@ -3,11 +3,35 @@
 The Havok cloth of `HOS_NATIVE_CLOTH` runs on thirteen host kernels. The review of this pull request asked that the
 kernels not be written from the game's instructions and that the hooks stop rebuilding the routines' exit state. All
 thirteen kernels have now been rewritten from behavioural specs. Three are wired into the build at this head. The other
-ten are written and proven offline, but their hook code ("the glue", in `host/oot_cloth.c`) is not adapted yet: that is
+ten are written and proven offline, but their hook code ("the glue", in `game/oot_cloth.c`) is not adapted yet: that is
 the work left, and this page says how to do it.
 
 **Nothing at this head has been built or run in the game.** The tests named below pass. The timings quoted were mostly
 taken on a busy PC and should be repeated.
+
+## On the Rust builder (the rebase)
+
+This branch was written for the Python builder and moved to the Rust builder and `game/` afterwards. What that changed:
+
+- **The hooks are hook sites** ([hooks.md](../hooks.md)): 13 engine sites and 10 check-mode sites, `cloth.*` in
+  `game/sites/sites.toml`, the build's `locations.toml` and `game/sites.def`. The three whole functions are `entry`
+  sites that can return. Each loop is a `jump` site to the loop's way out. A jump has one target, so a site sits where
+  one is enough: the links', bend links' and tethers' at the last instruction of the loop's set-up, the capsule's two at
+  the branches into its loops. There "every record done" is a non-zero answer, and "part done" is an answer of 0 with
+  the registers set for the first record left. The sites at the ways out are check mode's compares: the start sets
+  their callbacks only with `HOS_NATIVE_CLOTH=check`, and otherwise each costs a flag's load.
+- **The float status follows the lift's model** (`builder/crates/sem/src/fp.rs`): the lifted code raises none of FPSR's
+  cumulative flags. So the gate is FPCR alone (its default but for FZ), the kernels are told every cumulative flag is
+  set already, and the hooks put nothing into FPSR. The kernels themselves are unchanged: they are the Arm's, and where
+  the lift's model and the Arm differ (under FZ, a result that is tiny before rounding and rounds up to the smallest
+  normal) a lane the kernels do by the Arm's rules gives the Arm's result.
+- **No build-time generator.** The Rust builder runs no Python, so the table evaluator (`cloth_lastrec`), its generator
+  and the composition proof are gone. Until the two collision kernels from specs are wired, the sphere collision's
+  records and the last record of a capsule call run translated.
+- **`HOS_CLOTH_COUNTS` is gone**: a diagnostics build's counting lines have no site form.
+- **Two of the whole functions have a twin.** The anchor pass and Prepare Matrices each exist a second time, word for
+  word, elsewhere in the game's code, so nothing inside them finds them once: their signatures end in the first word of
+  the function that follows. The anchor's twin is its caller's other branch and is not hooked.
 
 ## How each kernel was made
 
@@ -43,20 +67,19 @@ repository; `harness/` in each unwired piece's folder holds its files as referen
 | Capsule collision (`capsule`) | batches and singles in f_81b8c000 | no | 766 | 0.81 to 1.01 |
 | Sphere collision (`sphere`) | batches in f_81c1a240 | no | 561 | 0.18 to 0.45 against the table evaluator |
 
-For the three wired pieces this folder holds the spec, the interface and the brief; their kernels are in `host/`. For
+For the three wired pieces this folder holds the spec, the interface and the brief; their kernels are in `game/`. For
 the ten others it also holds the header and the kernel, with `.txt` added to every file that is not Markdown so that
-no build step or check picks them up: `cloth_tether.cpp.txt` is `host/cloth_tether.cpp` once it is wired.
+no build step or check picks them up: `cloth_tether.cpp.txt` is `game/cloth_tether.cpp` once it is wired.
 
 ## What changed for the three wired pieces (the model for the rest)
 
 Commit "perf(host): the three whole-function cloth pieces from specs, hooked on what a caller can see" is the pattern:
 
-- **Bending pass, anchor pass:** the hook writes no register at all. It fills the call struct, calls the kernel, ORs the
-  kernel's status bits into FPSR and marks the written slots. The anchor's hook is at the head of the routine only: the
+- **Bending pass, anchor pass:** the hook writes no register at all. It fills the call struct, calls the kernel and
+  marks the written slots. The anchor's hook is at the head of the routine only: the
   resume inside the game's loop and the exit splice are gone, and a call is done whole or left to the translated
   routine whole. One caller each; neither reads a caller-saved register or the flags after the call.
-- **Prepare Matrices:** the hook writes the output, FPSR, and seven vector values the routine leaves, and nothing
-  else. Those seven are kept because 20 of the routine's 60 call sites can read them: the caller's blend uses them when
+- **Prepare Matrices:** the hook writes the output and seven vector values the routine leaves, and nothing else. Those seven are kept because 20 of the routine's 60 call sites can read them: the caller's blend uses them when
   the next vertex has no bone influences. The build-time tables for this routine are gone.
 - **Check mode** for these three compares the memory written, FPSR and the callee-saved registers (plus the seven
   values), not the scratch registers or the flags.
@@ -65,24 +88,26 @@ Commit "perf(host): the three whole-function cloth pieces from specs, hooked on 
 
 Each of the ten replaces a loop inside a larger routine, so the translated code runs before and after it. Per piece:
 
-1. **Files.** Copy `<piece>/cloth_<x>.cpp.txt` and `<piece>/cloth_<x>.h.txt` over `host/cloth_<x>.cpp` and `.h`. Do not
+1. **Files.** Copy `<piece>/cloth_<x>.cpp.txt` and `<piece>/cloth_<x>.h.txt` over `game/cloth_<x>.cpp` and `.h`. Do not
    rework the kernel: it was written from the spec. A plain x86-64 build with warnings as errors may need `(void)` for a
    variable that only the SSE4.1 path uses (the link kernel has one, `gmx`); that is the only kind of edit made so far.
-2. **The hook in `host/oot_cloth.c`.** Fill the new call struct from the registers and memory the old hook already
-   reads (the fields are renamed by meaning; `INTERFACE.md` lists them), call the new entry point, OR its status bits
-   into FPSR, mark the memory it wrote. Then write back what the rest of the routine needs, see the next section.
+2. **The hook in `game/oot_cloth.c`** (the piece's site callback). Fill the new call struct from the registers and
+   memory the old hook already reads (the fields are renamed by meaning; `INTERFACE.md` lists them), call the new entry
+   point, mark the memory it wrote. Its status bits are not put into FPSR (above). Then write back what the rest of
+   the routine needs, see the next section.
    `harness/` shows the exact mapping the offline check used: the shim there is a stand-in for this hook and does the
    same job (for `aabb`, `cull`, `verlet` and `capsule` the shim is a C text inside `check.py.txt`).
 3. **Declines and diagnostics.** The old `..._why` and `..._scalar` entry points, `slow` / `wway` counters and
    `..._has_simd` helpers are gone. `HOS_CLOTH_DECLINES` uses the result's `why` field, or drops the per-value naming.
 4. **Check mode.** Keep it as a comparison at the loop's end, but compare what is handed back, the memory and FPSR.
 5. **Comments.** The reviewer listed instruction mnemonics in comments of `oot_cloth.c`. In the parts still to do they
-   are at about lines 979 (link), 1042 (bend link), 1097 (tether), 1363 (particle boxes), 1864 (capsule tail) and 2359
-   (bone deform) at this head. They go with each piece's rewrite; say what the code does instead.
+   are in the answers of the link, bend link, tether, particle boxes, capsule tail and bone deform pieces. They go with
+   each piece's rewrite; say what the code does instead.
 6. **Tests.** `tests/test_oot_cloth.py` and `tests/test_cloth_kernels.py` name the old interfaces for the link, bend
    link and tether pieces; `tests/test_cloth_loops.py` for particle boxes and the cull; `tests/test_cloth_step8.py` for
-   Verlet; `tests/test_cloth_step12.py` for skinning and bone deform; `tests/test_cloth_step9.py` and
-   `test_cloth_step10.py` for the two collision pieces.
+   Verlet; `tests/test_cloth_step12.py` for skinning and bone deform; `tests/test_cloth_step9.py` for
+   the capsule collision. The sphere's tests went with its table evaluator: it gets new ones with its hook.
+   `tests/cloth_glue.py` builds the glue for all of them.
 
 ### What each hook hands back
 
@@ -113,24 +138,23 @@ Notes for single pieces:
 - **Capsule and sphere collision.** These kernels do every batch of 16 of a call, the last one included. Of everything
   a call's last batch leaves behind (for the capsule 276 values in registers, vector lanes and words of the routine's
   stack frame), one is read afterwards: the list position, which is the list start plus 32 bytes a batch done. So on
-  "all done" the hook sets that one register and continues after the batches; on a partial stop it sets the loop state
-  for batch `done` as now. The sphere kernel takes its inputs from the routine's frame and from the collidable
+  "all done" the hook sets that one register and answers non-zero (the site jumps past the batches); on a partial stop
+  it sets the loop state for batch `done` as now and answers 0. The sphere has no site at this head: it gets one as
+  the capsule's records have, at the branch into its batches, with the loop's way out as the target. The sphere kernel takes its inputs from the routine's frame and from the collidable
   (`harness/shim_81c1a240.c.txt` shows which words), and its float-mode gate is inside the kernel.
 
-## Removing the build-time generator
+## What goes when both collision pieces are wired
 
-Once both collision pieces are wired, these are unused and go: `host/cloth_lastrec.cpp` and `.h` (the table
-evaluator), the last-record part of `nx2/cloth_gen.py`, `nx2/cloth_sym.py`, their step in `nx2/build.py`, the generated
-`cloth_lastrec_tables.h`, and the tests of the tables (`tests/cloth_tables.py` and the parts of
-`tests/test_cloth_step9.py` and `test_cloth_step10.py` that use them). With them goes the composition proof that added
-about 27 s to a first build (the review's Blocking 3) and the second reader of the game's instructions (the last
-bullet of Blocking 2).
+The table evaluator and its generator are gone already (above). Once both collision pieces are wired, the earlier
+capsule kernel (`game/cloth_capsule.cpp` and `.h` as they are at this head: the records but the last, and the tail)
+is replaced by the one from the spec, and the note that a call's last record runs translated goes from
+`game/oot_cloth.c` and from `HOS_NATIVE_CLOTH`'s row in `gpu/vk/switches.def`.
 
 ## Testing
 
-1. The suites: `tests/test_oot_cloth*.py`, `tests/test_cloth_*.py`, `test_switch_table`, `test_patch_hooks_defined`.
-   At this head they pass; `test_dev_packs`, `test_high_fps_fixes`, `test_lift_cache`, `test_song_note_cue` and
-   `test_host_guest_writes` fail the same way without this branch's commits.
+1. The suites: `tests/test_oot_cloth*.py`, `tests/test_cloth_*.py`, `test_switch_table`, `test_game_boundary`
+   (`python tests/run_all.py cloth test_switch_table test_game_boundary`). At this head they pass on Windows; Linux
+   was not run. Where a site is placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_CLOTH=check` in a place with cloth (the child Market, Kakariko Village):
    every `MISMATCHES` count in the `oot: cloth` log lines must be 0.
 3. Speed: the same build with `HOS_NATIVE_CLOTH=0` against `=1`, interleaved runs, at least ten pairs, the frame rate

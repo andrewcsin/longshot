@@ -1,5 +1,6 @@
-"""HOS_NATIVE_CLOTH's step 9: the capsule collidable's batch kernel f_81b8c000, mode 0 (host/cloth_capsule.cpp), and its two
-hooks in host/oot_cloth.c.
+"""HOS_NATIVE_CLOTH's step 9: the capsule collidable's batch kernel f_81b8c000, mode 0 (game/cloth_capsule.cpp), and its sites'
+callbacks in game/oot_cloth.c (cloth.capsule at the branch into the record loop, cloth.capsuleTail at the branch into the
+loop of the particles left over, and check mode's cloth.capsuleRecordsEnd and cloth.capsuleEnd at their ways out).
 
 - The kernel, vector (SSE4.1 where the compiler targets it) and lane by lane, on random records and tails (the game's
   cloth around a capsule; lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values
@@ -10,21 +11,22 @@ hooks in host/oot_cloth.c.
   default NaN in lane 3 stored as the default NaN, a NaN with a payload or a tiny value under FZ stopping the record (or
   particle) before anything of it is stored, repeated indices stopping a record. Built four ways (this CPU, x86-64-v2,
   x86-64 = lane by lane only, -ffp-contract=on): one digest.
-- The hooks (host/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39):
-  - off: nothing written, the tail's hook answers 0;
-  - on: the records hook does every record but the last (the kernel's bytes, its pages marked) and leaves x8 / x9 at the
-    last; one record: nothing; the tail's hook answers 1 with the kernel's bytes and the registers the tail leaves (x8-x14,
-    v0-v7, v16, v17, NZCV), a tail of none answers 1 with x9 = 0 and the ands' NZCV; another float state, the slots over
-    each other or over what the routine reads, memory past the window: declined, untouched;
-  - check: both hooks write nothing; the records are compared at the tail's head with what stands in for the lifted
-    loop (exact: compared; a byte off: a MISMATCH), the tail at the way out (a register off: a MISMATCH);
-  - HOS_CLOTH_COUNTS=1: the records and tail particles done natively counted as the lifted lines count them.
+- The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39):
+  - off: both answer 0 and write nothing;
+  - on: the records' callback does every record but the last (the kernel's bytes, its pages marked), leaves x8 / x9 at
+    the last and answers 0 (the last runs lifted); one record: nothing; the tail's callback answers 1 with the kernel's
+    bytes and the registers the tail leaves (x8-x14, v0-v7, v16, v17, NZCV), FPSR as it was; another float mode (FPCR),
+    the slots over each other, over the frame or past the window: declined, untouched; FPSR does not gate;
+  - check: both callbacks write nothing and answer 0; the records are compared at the record loop's way out (its site's
+    callback, set by hos_oot_cloth_init) with what stands in for the lifted loop (exact: compared; a byte off: a
+    MISMATCH), the tail at the routine's way out (a register off: a MISMATCH).
+  A call with no particles left over does not reach the tail's site: its guard in the tables is the ands / b.eq that
+  skips the tail loop. The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
-python -I -B tests/test_cloth_step9.py [--cc gcc] [--cxx c++]
+python -I -B tests/test_cloth_step9.py [--cc cc] [--cxx c++]
 """
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -33,13 +35,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
+from cloth_glue import KERNELS, SITE_SET, copy_glue, supports_x86_64_v2  # noqa: E402
+from sitecheck import site  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 KFIX = r'''
 #include <math.h>
@@ -364,7 +365,9 @@ HOS_H = r'''
 #include <stddef.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+#define A64_NOESC
 typedef void (*A64Fn)(Ctx *);
+A64Fn a64_lookup(uint64_t addr);
 #define WINDOW 0x400000ull
 #define WBASE @WBASE@
 extern uint8_t *window;
@@ -376,7 +379,6 @@ void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
-@GATE@
 '''
 
 HFIX = r'''
@@ -385,6 +387,8 @@ HFIX = r'''
 #include <stdlib.h>
 #include "hos.h"
 #include "oot_cloth.c"
+''' + SITE_SET + r'''
+A64Fn a64_lookup(uint64_t a) { (void)a; return NULL; }   /* (no whole routine's callback is called here) */
 uint8_t *window;
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
@@ -491,34 +495,34 @@ static void run_off(void) {
     setup(), memcpy(before, window, WINDOW);
     Ctx c, c0;
     rec_ctx(&c, NREC), c0 = c;
-    hos_cloth_81b8c000(&c);
+    CHECK(hos_site_cloth_capsule(&c) == 0 && !memcmp(&c, &c0, sizeof c));
     tail_ctx(&c, 7), c0 = c;
-    CHECK(hos_cloth_81b8c000_tail(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(before, window, WINDOW));
-    hos_cloth_81b8c000_exit(&c);
-    puts("PASS: off: nothing written, the tail's hook answers 0");
+    CHECK(hos_site_cloth_capsule_tail(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(before, window, WINDOW));
+    at_end("cloth.capsuleRecordsEnd", &c), at_end("cloth.capsuleEnd", &c);
+    puts("PASS: off: nothing written, both callbacks answer 0");
 }
 
 static void run_on(void) {
     Ctx c, c0;
     setup(), memcpy(before, window, WINDOW), want_records(before, NREC - 1);
     rec_ctx(&c, NREC), c0 = c;
-    hos_cloth_81b8c000(&c);
+    CHECK(hos_site_cloth_capsule(&c) == 0);
     CHECK(!memcmp(window, before, WINDOW));
     CHECK(c.x[8] == G(REC) + 32ull * (NREC - 1) && c.x[9] == 64ull * (NREC - 1));
     c.x[8] = c0.x[8], c.x[9] = c0.x[9];
     CHECK(!memcmp(&c, &c0, sizeof c));
     CHECK(marks[POS >> 12] && marks[PREV >> 12]);
-    puts("PASS: on: the records but the last natively, x8 / x9 left at the last, nothing else changed, pages marked");
+    puts("PASS: on: the records but the last natively, x8 / x9 left at the last, the callback answers 0, nothing else changed, "
+         "pages marked");
     setup(), memcpy(before, window, WINDOW);
     rec_ctx(&c, 1), c0 = c;
-    hos_cloth_81b8c000(&c);
-    CHECK(!memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
+    CHECK(hos_site_cloth_capsule(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
     puts("PASS: on: one record: left to the lifted loop whole");
     for (int n = 1; n <= 15; n++) {
         setup(), memcpy(before, window, WINDOW);
         const ClothCapTail t = want_tail(before, n);
         tail_ctx(&c, n), c0 = c;
-        CHECK(hos_cloth_81b8c000_tail(&c) == 1);
+        CHECK(hos_site_cloth_capsule_tail(&c) == 1);
         CHECK(!memcmp(window, before, WINDOW));
         CHECK(c.x[9] == 0 && c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
         CHECK(c.x[8] == G(TAIL) + 2ull * (uint64_t)n && c.x[10] == 0x7fffff && c.x[11] == G(POS) && c.x[12] == t.last_off);
@@ -531,59 +535,62 @@ static void run_on(void) {
         for (int r = 18; r < 32; r++) CHECK(c.vreg[r][0] == c0.vreg[r][0] && c.vreg[r][1] == c0.vreg[r][1]);
         CHECK(c.fpsr == c0.fpsr && c.x[15] == c0.x[15] && c.x[20] == c0.x[20]);
     }
-    puts("PASS: on: the tail of 1..15: the kernel's bytes, x8-x14, v0-v7, v16, v17 and NZCV as the routine leaves them");
-    setup(), memcpy(before, window, WINDOW);
-    tail_ctx(&c, 0), c.x[9] = 0x30;
-    c0 = c;
-    CHECK(hos_cloth_81b8c000_tail(&c) == 1 && c.x[9] == 0 && c.n == 0 && c.z == 1 && c.c == 0 && c.v == 0);
-    c.x[9] = c0.x[9], c.n = c0.n, c.z = c0.z, c.c = c0.c, c.v = c0.v;
-    CHECK(!memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
-    puts("PASS: on: no tail: x9 = 0 and the ands' NZCV alone");
+    puts("PASS: on: the tail of 1..15: the kernel's bytes, x8-x14, v0-v7, v16, v17 and NZCV as the routine leaves them, FPSR as "
+         "it was");
     /* declines */
-    struct { const char *what; int fpsr; uint64_t prev; } dec[] = {{"FPSR without IOC..IDC", 0x10, G(PREV)},
-                                                                   {"the slots over each other", 0x9f, G(POS) + 0x40},
-                                                                   {"past the window", 0x9f, WBASE + WINDOW - 0x100}};
+    struct { const char *what; uint64_t fpcr; uint64_t prev; } dec[] = {{"default NaN", (1u << 24) | (1u << 25), G(PREV)},
+                                                                        {"the slots over each other", 1u << 24, G(POS) + 0x40},
+                                                                        {"past the window", 1u << 24, WBASE + WINDOW - 0x100}};
     for (int k = 0; k < 3; k++) {
         setup();
         if (k) put64(INSTA + 0x30, dec[k].prev);
         memcpy(before, window, WINDOW);
-        rec_ctx(&c, NREC), c.fpsr = (uint64_t)dec[k].fpsr, c.x[10] = dec[k].prev, c0 = c;
-        hos_cloth_81b8c000(&c);
-        CHECK(!memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
-        tail_ctx(&c, 9), c.fpsr = (uint64_t)dec[k].fpsr, c0 = c;
-        CHECK(hos_cloth_81b8c000_tail(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
+        rec_ctx(&c, NREC), c.fpcr = dec[k].fpcr, c.x[10] = dec[k].prev, c0 = c;
+        CHECK(hos_site_cloth_capsule(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
+        tail_ctx(&c, 9), c.fpcr = dec[k].fpcr, c0 = c;
+        CHECK(hos_site_cloth_capsule_tail(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
     }
-    puts("PASS: on: another float state, the slots over each other, memory past the window: declined, untouched");
+    setup(), memcpy(before, window, WINDOW);
+    rec_ctx(&c, NREC), c.x[11] = G(SP) - 0x100, c0 = c;   /* (the slots over the frame) */
+    CHECK(hos_site_cloth_capsule(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(window, before, WINDOW));
+    puts("PASS: on: another float mode, the slots over each other or over the frame, memory past the window: declined, untouched");
+    /* FPSR does not gate (the lifted code raises no cumulative flag): any FPSR is answered and left as it was */
+    setup(), memcpy(before, window, WINDOW), want_records(before, NREC - 1);
+    rec_ctx(&c, NREC), c.fpsr = 0x10;
+    CHECK(hos_site_cloth_capsule(&c) == 0 && c.x[9] == 64ull * (NREC - 1) && c.fpsr == 0x10 && !memcmp(window, before, WINDOW));
+    setup(), memcpy(before, window, WINDOW);
+    want_tail(before, 9);
+    tail_ctx(&c, 9), c.fpsr = 0;
+    CHECK(hos_site_cloth_capsule_tail(&c) == 1 && c.fpsr == 0 && !memcmp(window, before, WINDOW));
+    puts("PASS: on: FPSR does not gate: the records and the tail answered whatever it holds, and it is left as it was");
 }
 
 static void run_check(void) {
     Ctx c, c0;
     setup(), memcpy(before, window, WINDOW), want_records(before, NREC);
     rec_ctx(&c, NREC), c0 = c;
-    hos_cloth_81b8c000(&c);
-    CHECK(!memcmp(&c, &c0, sizeof c));
+    CHECK(hos_site_cloth_capsule(&c) == 0 && !memcmp(&c, &c0, sizeof c));
     static uint8_t orig[WINDOW];
     memcpy(orig, window, WINDOW);
     memcpy(window + POS, before + POS, 0x80000), memcpy(window + PREV, before + PREV, 0x80000);   /* (the lifted loop) */
-    tail_ctx(&c, 0);
-    hos_cloth_81b8c000_tail(&c);
+    at_end("cloth.capsuleRecordsEnd", &c);
     CHECK(cloth_total[K_CAPREC][S_CHECKED] + cloth_local[K_CAPREC][S_CHECKED] == 1);
-    CHECK(cloth_total[K_CAPREC][S_MISMATCH] == 0);
+    CHECK(cloth_total[K_CAPREC][S_MISMATCH] == 0 && cloth_pending.k == -1);
     memcpy(window, orig, WINDOW);
     rec_ctx(&c, NREC);
-    hos_cloth_81b8c000(&c);
+    CHECK(hos_site_cloth_capsule(&c) == 0);
     memcpy(window + POS, before + POS, 0x80000), memcpy(window + PREV, before + PREV, 0x80000);
     window[POS + 16 * 3 + 2] ^= 1;
-    tail_ctx(&c, 0);
-    hos_cloth_81b8c000_tail(&c);
+    at_end("cloth.capsuleRecordsEnd", &c);
     CHECK(cloth_total[K_CAPREC][S_MISMATCH] == 1 && logged_first == 1);
-    puts("PASS: check: the records into copies, compared at the tail's head with the lifted loop's: exact compared, a byte off a MISMATCH");
+    puts("PASS: check: the records into copies, compared at the record loop's way out with the lifted loop's: exact compared, a "
+         "byte off a MISMATCH");
     for (int bad = 0; bad < 2; bad++) {
         static uint8_t want[WINDOW];
         setup(), memcpy(before, window, WINDOW), memcpy(want, window, WINDOW);
         const ClothCapTail t = want_tail(want, 9);
         tail_ctx(&c, 9), c0 = c;
-        CHECK(hos_cloth_81b8c000_tail(&c) == 0);
+        CHECK(hos_site_cloth_capsule_tail(&c) == 0);
         CHECK(!memcmp(&c, &c0, sizeof c));
         CHECK(!memcmp(window, before, WINDOW));
         /* the lifted tail, stood in for: the bytes and the registers it leaves */
@@ -592,55 +599,33 @@ static void run_check(void) {
         c.x[9] = 0, c.n = 0, c.z = 1, c.c = 1, c.v = 0;
         if (bad) c.vreg[5][1] ^= 1;
         const long m0 = cloth_total[K_CAPTAIL][S_MISMATCH];
-        hos_cloth_81b8c000_exit(&c);
+        at_end("cloth.capsuleEnd", &c);
         CHECK(cloth_total[K_CAPTAIL][S_MISMATCH] == m0 + bad);
     }
     puts("PASS: check: the tail compared at the way out: exact compared, a register off a MISMATCH");
 }
 
-static void run_counts(void) {
-    Ctx c;
-    setup(), rec_ctx(&c, NREC);
-    hos_cloth_81b8c000(&c);
-    tail_ctx(&c, 9);
-    CHECK(hos_cloth_81b8c000_tail(&c) == 1);
-    cloth_cnt_flush();
-    CHECK(cloth_cnt_total[0][0] == NREC - 1 && cloth_cnt_total[0][2] == 9);
-    long sets = 0;
-    for (int s = 64; s < 128; s++) sets += cloth_cnt_total[0][s];
-    CHECK(cloth_cnt_total[0][1] >= 1 && sets >= cloth_cnt_total[0][1]);
-    puts("PASS: HOS_CLOTH_COUNTS=1: the records and tail particles done natively counted as the lifted lines count them");
-}
-
 int main(int argc, char **argv) {
     window = (uint8_t *)calloc(1, WINDOW), before = (uint8_t *)malloc(WINDOW);
     const char *mode = argc > 1 ? argv[1] : "on";
+    hos_oot_cloth_init();   /* (check mode: the ways out's sites) */
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
-    else if (!strcmp(mode, "check")) run_check();
-    else run_counts();
+    else run_check();
     return 0;
 }
 '''
 
 
-def gate():
-    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
-    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
-             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
-    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
-    return "\n".join(lines)
-
-
 def kernels(cxx, tmp, trials):
-    t = (ROOT / "host" / "cloth_capsule.cpp").read_text(encoding="utf-8")
+    t = (ROOT / "game" / "cloth_capsule.cpp").read_text(encoding="utf-8")
     assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, "cloth_capsule.cpp: the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
     builds = [("this CPU", ["-march=native"]), ("x86-64-v2", ["-march=x86-64-v2"]), ("x86-64", ["-march=x86-64"]),
               ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
-        if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+        if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
             print("SKIP: x86-64-v2 (CPU support not established)")
             continue
         if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
@@ -648,9 +633,9 @@ def kernels(cxx, tmp, trials):
             print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
             continue
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
-        srcs = [str(ROOT / "host" / "cloth_capsule.cpp"), str(tmp / "kfix.cpp")]
+        srcs = [str(ROOT / "game" / "cloth_capsule.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "game"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -666,8 +651,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
-        (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+    copy_glue(tmp)
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                  capture_output=True, text=True).returncode == 0 else []
@@ -678,21 +662,31 @@ def hooks(cc, cxx, tmp):
                         "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
         objs.append(str(o))
     for base in (0x1000000000, (1 << 39) - 0x400000 - 0x1000):   # (the game's heap from 64 GB, its stacks near 2^39)
-        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()).replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
+        (tmp / "hos.h").write_text(HOS_H.replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
         fo = tmp / "hfix.o"
-        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                        "-Wno-unused-parameter", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "hfix.c"), "-o", str(fo)], check=True)
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
-                            ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
+                            ("check", {"HOS_NATIVE_CLOTH": "check"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
             if r.returncode:
                 raise SystemExit("FAIL (guest window at %#x, %s %s):\n%s%s" % (base, mode, extra, r.stdout, r.stderr))
-        print("PASS: the hooks as above with the guest window at %#x" % base)
+        print("PASS: the callbacks as above with the guest window at %#x" % base)
+
+
+def tail_guard():
+    """the tail's site is after the branch that skips a call with no particles left over (its guard in the tables)"""
+    x = site("cloth.capsuleTail", "f_81b8c000", "jump")
+    words = dict(x.guards).get(0x58bc)
+    assert x.offset == 0x58d0 and words and words[:2] == ((0x72000d29, 0xffffffff), (0x54000000, 0xff00001f)), x.guards
+    print("PASS: a call with no particles left over does not reach cloth.capsuleTail: its guard is the ands / b.eq that skips "
+          "the tail loop")
 
 
 def main():
@@ -701,15 +695,13 @@ def main():
     p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     p.add_argument("--trials", type=int, default=2000)
     a = p.parse_args()
+    tail_guard()
     cc = parse_compiler(a.cc)
     cxx = parse_compiler(a.cxx)
     if not cc or not shutil.which(cc[0]) or not cxx or not shutil.which(cxx[0]):
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step9-") as tmp:
-        made, why = cloth_tables.make(tmp)   # (linked: the last record's evaluator and Prepare Matrices)
-        print("PASS: " if made else "NOTE: ", "the cloth tables made from the game's image" if made else
-              "no cloth tables (%s): the last record and Prepare Matrices are linked declining" % why, sep="")
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

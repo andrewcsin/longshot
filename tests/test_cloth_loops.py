@@ -1,5 +1,6 @@
-"""HOS_NATIVE_CLOTH's two particle loops: updateAabbs' (f_81b38800, host/cloth_aabb.cpp) and the capsule collidable's cull
-(f_81b5a3c0, host/cloth_cull.cpp), their kernels and their hooks in host/oot_cloth.c.
+"""HOS_NATIVE_CLOTH's two particle loops: updateAabbs' (f_81b38800, game/cloth_aabb.cpp) and the capsule collidable's cull
+(f_81b5a3c0, game/cloth_cull.cpp), their kernels and their sites' callbacks in game/oot_cloth.c (cloth.boxes, cloth.cull and
+check mode's cloth.boxesEnd, cloth.cullEnd).
 
 - The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of cloth_wlane.hpp),
   on random particles (the game's lane 3: the default NaN, normal and huge values; garbage lane 3: NaNs quiet and
@@ -9,22 +10,23 @@
   plain particles. And by hand: FMIN of +0 and -0, a NaN box kept, -0 and FZ-subnormal inverse masses skip (IDC), FCMGE
   of a NaN false with IOC, a signalling inverse mass raises IOC, FZ flushes a subnormal position before the box test.
   Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on): one digest.
-- The hooks (host/oot_cloth.c as it is, over a guest window of its own and the constants' page):
+- The callbacks (game/oot_cloth.c as it is, over a guest window of its own and the constants' page):
   - off (0 or off): both answer 0 and write nothing;
-  - on (unset or 1): updateAabbs' loop answered with the kernel's boxes and the registers the loop leaves (x9-x15, v0-v7, v16-v19,
-    NZCV, FPSR), nothing written; the empty count (0, negative): the setup's registers and cmp's NZCV; the cull: the list
-    written, x8-x11, x26, x28, v0-v2, NZCV, FPSR (IOC for the NaN lane 3), its page marked; a list over the positions,
-    over 0xffff particles, another float mode (and for updateAabbs FPSR.IXC clear), memory past the window: declined, untouched;
-  - check: the lifted loop runs (the hook answers 0 and writes only its copy), its exit compares: an exact lift passes, a
-    register or a list byte off is a MISMATCH, NZCV alone is the lift's (counted apart); the "oot: cloth" lines name all
-    seven passes, each line under the logger's 1023 characters, the total in the last.
-nx2/oot_patches.py's splices are tested with the other passes' in tests/test_oot_cloth.py.
+  - on (unset or 1): updateAabbs' loop answered with the kernel's boxes and the registers the loop leaves (x9-x15, v0-v7,
+    v16-v19, NZCV), nothing written, FPSR as it was (whatever it holds: it does not gate); the empty count (0, negative):
+    the setup's registers and cmp's NZCV; the cull: the list written, x8-x11, x26, x28, v0-v2, NZCV, its page marked, FPSR
+    as it was (the lift raises no flag: none for the NaN lane 3's compare either); a list over the positions, over 0xffff
+    particles, another float mode (FPCR), memory past the window: declined, untouched;
+  - check: the lifted loop runs (the callback answers 0 and writes only its copy), the way out's site (its callback set by
+    hos_oot_cloth_init) compares: an exact lift passes, a register or a list byte off is a MISMATCH, NZCV alone is the
+    lift's (counted apart); the "oot: cloth" lines name every pass, each line under the logger's 1023 characters, the
+    total in the last.
+The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
-python -I -B tests/test_cloth_loops.py [--cc gcc] [--cxx c++]
+python -I -B tests/test_cloth_loops.py [--cc cc] [--cxx c++]
 """
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -33,13 +35,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
+from cloth_glue import KERNELS, SITE_SET, copy_glue, supports_x86_64_v2  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 KFIX = r'''
 #include <stdint.h>
@@ -264,7 +264,9 @@ HOS_H = r'''
 #include <stddef.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+#define A64_NOESC
 typedef void (*A64Fn)(Ctx *);
+A64Fn a64_lookup(uint64_t addr);
 #define WINDOW 0x400000ull   /* (4 MB of guest memory, and the constants' page at 0x84ca4000) */
 #define TABLE_PAGE 0x84ca4000ull
 extern uint8_t *window, table_page[0x1000];
@@ -277,7 +279,6 @@ void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
-@GATE@
 '''
 
 HFIX = r'''
@@ -286,6 +287,8 @@ HFIX = r'''
 #include <stdlib.h>
 #include "hos.h"
 #include "oot_cloth.c"
+''' + SITE_SET + r'''
+A64Fn a64_lookup(uint64_t a) { (void)a; return NULL; }   /* (no whole routine's callback is called here) */
 uint8_t *window, table_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
@@ -315,7 +318,7 @@ static void putf(uint64_t a, float f) { memcpy(window + a, &f, 4); }
 static uint32_t get32(uint64_t a) { uint32_t v; memcpy(&v, window + a, 4); return v; }
 static uint16_t get16(uint64_t a) { uint16_t v; memcpy(&v, window + a, 2); return v; }
 static uint32_t fbits_(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-#undef CONST   /* (windows.h, which host/oot_cloth.c includes on Windows, defines a macro of this name) */
+#undef CONST   /* (windows.h, which game/oot_cloth.c includes on Windows, defines a macro of this name) */
 enum { CONST = 0x3000, AINST = 0x7000, APD = 0x7100, ACUR = 0x100000, APREV = 0x140000, AMASK = 0x180000, AIM = 0x1c0000,
        CINST = 0x7400, CPD = 0x7500, CPOS = 0x200000, CIM = 0x240000, CMASK = 0x280000, CLIST = 0x2c0000, CSP = 0x300000,
        N = 60 };
@@ -372,12 +375,12 @@ static int nzcv(const Ctx *c, int n, int z, int cc, int v) { return c->n == n &&
 static void run_off(void) {
     setup(), memcpy(before, window, WINDOW);
     Ctx c = ctx(), k = c;
-    CHECK(hos_cloth_81b38800(&c) == 0 && !memcmp(&c, &k, sizeof c));
+    CHECK(hos_site_cloth_boxes(&c) == 0 && !memcmp(&c, &k, sizeof c));
     c = cctx(1, 1), k = c;
-    CHECK(hos_cloth_81b5a3c0(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
-    hos_cloth_81b38800_exit(&c), hos_cloth_81b5a3c0_exit(&c);
+    CHECK(hos_site_cloth_cull(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
+    at_end("cloth.boxesEnd", &c), at_end("cloth.cullEnd", &c);
     CHECK(!memcmp(&c, &k, sizeof c));
-    puts("PASS: off: both loops' hooks answer 0 and write nothing");
+    puts("PASS: off: both loops' callbacks answer 0 and write nothing");
 }
 
 static void run_on(void) {
@@ -390,44 +393,47 @@ static void run_on(void) {
     for (int q = 0; q < 4; q++) a.init[q] = 0x7f7f0000u;
     memcpy(a.v17, k.vreg[17], 16), memcpy(a.v18, k.vreg[18], 16), memcpy(a.v19, k.vreg[19], 16);
     cloth_aabb_81b38800_scalar(&a);
-    CHECK(hos_cloth_81b38800(&c) == 1 && !memcmp(before, window, WINDOW));
+    CHECK(hos_site_cloth_boxes(&c) == 1 && !memcmp(before, window, WINDOW));
     for (int r = 0; r < 6; r++) CHECK(vq(&c, r, a.box[r]));
     const uint32_t h[4] = {0x3f000000u, 0x3f000000u, 0x3f000000u, 0x3f000000u}, t[4] = {0x3fc00000u, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u};
     CHECK(vq(&c, 6, h) && vq(&c, 7, t) && vq(&c, 16, a.v16) && vq(&c, 17, a.v17) && vq(&c, 18, a.v18) && vq(&c, 19, a.v19));
     CHECK(c.x[9] == APD && c.x[10] == 0 && c.x[11] == AMASK + 4 * N && c.x[12] == APREV + 16 * N && c.x[13] == ACUR + 16 * N);
     CHECK(c.x[14] == AIM + 4 + 16 * N && c.x[15] == 4u && nzcv(&c, 0, 1, 1, 0) && c.fpsr == 0x9f);
-    CHECK(same_but(&c, &k, 0xfe00ull, 0xf00ffull));
+    CHECK(same_but(&c, &k, 0xfe00ull, 0xf00ffull) && c.fpcr == k.fpcr);
     /* the boxes by hand for this sheet: x of box 1 (every particle) from 0 to 14.75, z from -14.75 to 0 */
     CHECK(c.vreg[1][0] == lo64(0u, fbits_(1.0f - 6 * 0.3f)) && c.vreg[0][0] == lo64(fbits_(14.75f), fbits_(1.0f)));
     CHECK((uint32_t)c.vreg[1][1] == fbits_(-14.75f) && (uint32_t)(c.vreg[1][1] >> 32) == 0x7fc00000u);
-    hos_cloth_81b38800_exit(&c);
+    at_end("cloth.boxesEnd", &c);
     puts("PASS: on: updateAabbs' loop answered with the kernel's boxes and the registers past the loop, nothing written");
     /* the empty counts: the setup's registers, cmp w10, #1's NZCV */
     put32(AINST + 0x28, 0), c = ctx(), k = c;
-    CHECK(hos_cloth_81b38800(&c) == 1 && c.x[9] == APD && c.x[10] == 0 && nzcv(&c, 1, 0, 0, 0) && same_but(&c, &k, 0x600ull, 0x3full));
+    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[9] == APD && c.x[10] == 0 && nzcv(&c, 1, 0, 0, 0) && same_but(&c, &k, 0x600ull, 0x3full));
     CHECK(c.vreg[2][0] == lo64(0x7f7f0000u, 0x7f7f0000u) && c.vreg[5][1] == lo64(0xff7f0000u, 0xff7f0000u));
     put32(AINST + 0x28, 0xfffffffdu), c = ctx();
-    CHECK(hos_cloth_81b38800(&c) == 1 && c.x[10] == 0xfffffffdu && nzcv(&c, 1, 0, 1, 0));
+    CHECK(hos_site_cloth_boxes(&c) == 1 && c.x[10] == 0xfffffffdu && nzcv(&c, 1, 0, 1, 0));
     puts("PASS: on: updateAabbs with no particles (0, negative): the setup's registers and cmp's NZCV");
     struct { const char *why; uint64_t fpcr, fpsr, cur; } no[] = {
-        {"default NaN", 1u << 25, 0x9f, ACUR}, {"round toward zero", 3u << 22, 0x9f, ACUR}, {"FPSR.IXC clear", 1u << 24, 0x8f, ACUR},
+        {"default NaN", 1u << 25, 0x9f, ACUR}, {"round toward zero", 3u << 22, 0x9f, ACUR},
         {"positions past the window", 1u << 24, 0x9f, WINDOW - 0x100}};
     for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
         setup(), put64(AINST + 0x20, no[i].cur), memcpy(before, window, WINDOW);
         c = ctx(), c.fpcr = no[i].fpcr, c.fpsr = no[i].fpsr, k = c;
-        if (hos_cloth_81b38800(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
+        if (hos_site_cloth_boxes(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
             fprintf(stderr, "FAIL: updateAabbs answered for %s\n", no[i].why);
             exit(1);
         }
     }
-    puts("PASS: on: updateAabbs: another float mode, FPSR.IXC clear and memory past the window are left to the lifted loop");
+    setup(), c = ctx(), c.fpsr = 0x8f;
+    CHECK(hos_site_cloth_boxes(&c) == 1 && c.fpsr == 0x8f);   /* (FPSR does not gate, and is left as it was) */
+    puts("PASS: on: updateAabbs: another float mode and memory past the window are left to the lifted loop; FPSR.IXC clear is "
+         "answered, FPSR as it was");
 
     /* the cull, both forms, with and without the box test */
     for (int form_a = 0; form_a < 2; form_a++)
         for (int test = 0; test < 2; test++) {
             setup(), memcpy(before, window, WINDOW);
             c = cctx(form_a, test), k = c;
-            CHECK(hos_cloth_81b5a3c0(&c) == 1);
+            CHECK(hos_site_cloth_cull(&c) == 1);
             uint16_t want[N];
             int n = 0;
             for (int i = 0; i < N; i++) {
@@ -441,16 +447,17 @@ static void run_on(void) {
             CHECK(!memcmp(before, window, WINDOW) && marks[CLIST >> 12]);
             CHECK(c.x[8] == N && c.x[26] == 0x1122334455667788ull && nzcv(&c, 0, 1, 1, 0));
             CHECK(form_a ? (c.x[9] == CPOS + 16 * N && c.x[10] == CIM + 4 + 16 * N) : (c.x[9] == CMASK + 4 * N && c.x[10] == CPOS + 16 * N));
-            CHECK(c.fpsr == 0x9fu);   /* (IOC set already: the NaN lane 3 adds nothing new) */
+            CHECK(c.fpsr == 0x9fu);
             /* (v1, v2: the last box test's, or the entry's without the test; v0 too in form B without it) */
             CHECK(same_but(&c, &k, 1ull << 8 | 1ull << 9 | 1ull << 10 | 1ull << 11 | 1ull << 26 | 1ull << 28,
                            test ? 7 : form_a ? 1 : 0));
             c = cctx(form_a, test), c.fpsr = 0x10;
-            CHECK(hos_cloth_81b5a3c0(&c) == 1 && c.fpsr == (test ? 0x11u : 0x10u));   /* (FCMGE of the NaN lane 3: IOC) */
+            CHECK(hos_site_cloth_cull(&c) == 1 && c.fpsr == 0x10u);   /* (FCMGE of the NaN lane 3: no flag put in) */
         }
-    puts("PASS: on: the cull, both forms with and without the box test: the list, x8-x11, x26, x28, v0-v2, NZCV and FPSR, its page marked");
+    puts("PASS: on: the cull, both forms with and without the box test: the list, x8-x11, x26, x28, v0-v2 and NZCV, FPSR as it "
+         "was, its page marked");
     setup(), c = cctx(1, 1), c.x[22] = 0xffffffff00000000ull, k = c;
-    CHECK(hos_cloth_81b5a3c0(&c) == 1 && c.x[28] == 0 && c.x[26] == 0x1122334455667788ull && nzcv(&c, 1, 0, 0, 0));
+    CHECK(hos_site_cloth_cull(&c) == 1 && c.x[28] == 0 && c.x[26] == 0x1122334455667788ull && nzcv(&c, 1, 0, 0, 0));
     CHECK(same_but(&c, &k, 1ull << 26 | 1ull << 28, 0) && get32(CLIST) == 0x5a5a5a5au);
     puts("PASS: on: the cull with no particles: x26, x28 = 0 and cmp w22, #1's NZCV");
     struct { const char *why; uint64_t fpcr, x0, x22; } cno[] = {
@@ -461,13 +468,13 @@ static void run_on(void) {
     for (unsigned i = 0; i < sizeof cno / sizeof cno[0]; i++) {
         setup(), memcpy(before, window, WINDOW);
         c = cctx(1, 1), c.fpcr = cno[i].fpcr, c.x[0] = cno[i].x0, c.x[22] = cno[i].x22, k = c;
-        if (hos_cloth_81b5a3c0(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
+        if (hos_site_cloth_cull(&c) != 0 || memcmp(&c, &k, sizeof c) || memcmp(before, window, WINDOW)) {
             fprintf(stderr, "FAIL: the cull answered for %s\n", cno[i].why);
             exit(1);
         }
     }
     setup(), c = cctx(1, 1), c.fpsr = 0x9f & ~0x10u;
-    CHECK(hos_cloth_81b5a3c0(&c) == 1);   /* (compares do not round: FPSR.IXC is not asked for) */
+    CHECK(hos_site_cloth_cull(&c) == 1);   /* (compares do not round: FPSR.IXC is not asked for) */
     puts("PASS: on: the cull: another float mode, a list over what the loop reads, over 0xffff particles, memory past the window: "
          "left to the lifted loop, untouched; FPSR.IXC clear is answered");
 }
@@ -477,29 +484,29 @@ static void run_check(void) {
     for (int bad = 0; bad <= 2; bad++) {
         setup();
         Ctx c = ctx(), k = c;
-        CHECK(hos_cloth_81b38800(&c) == 0 && !memcmp(&c, &k, sizeof c));
+        CHECK(hos_site_cloth_boxes(&c) == 0 && !memcmp(&c, &k, sizeof c));
         uint64_t n;
         CHECK(aabb_answer(&c, NULL, &n) == 1 && n == N);
         if (bad == 1) c.vreg[4][1] ^= 1;
         if (bad == 2) c.c ^= 1;
-        hos_cloth_81b38800_exit(&c);
+        at_end("cloth.boxesEnd", &c);
         CHECK(cloth_pending.k == -1);
     }
     /* the cull: the hook writes only its copy; the lifted loop's list compared at the exit */
     for (int bad = 0; bad <= 2; bad++) {
         setup(), memcpy(before, window, WINDOW);
         Ctx c = cctx(1, 1), k = c;
-        CHECK(hos_cloth_81b5a3c0(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
+        CHECK(hos_site_cloth_cull(&c) == 0 && !memcmp(&c, &k, sizeof c) && !memcmp(before, window, WINDOW));
         uint64_t n;
         CHECK(cull_answer(&c, NULL, &n) == 1 && n == N && c.x[28] > 3);
         if (bad == 1) window[CLIST + 3] ^= 1;
         if (bad == 2) c.x[28]++;
-        hos_cloth_81b5a3c0_exit(&c);
+        at_end("cloth.cullEnd", &c);
     }
     cloth_flush();
     CHECK(cloth_total[K_AABB][S_CHECKED] == 3 && cloth_total[K_AABB][S_MISMATCH] == 1 && cloth_total[K_AABB][S_FLAGS] == 1);
     CHECK(cloth_total[K_CULL][S_CHECKED] == 3 && cloth_total[K_CULL][S_MISMATCH] == 2 && logged_first == 1);
-    puts("PASS: check: both loops run lifted and their exits compare: an exact lift passes, a register or a list byte off is a "
+    puts("PASS: check: both loops run lifted and their ways out's sites compare: an exact lift passes, a register or a list byte off is a "
          "MISMATCH, NZCV alone is the lift's");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
@@ -512,6 +519,7 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
     window = (uint8_t *)calloc(1, WINDOW), before = (uint8_t *)calloc(1, WINDOW);
     CHECK(window && before);
+    hos_oot_cloth_init();   /* (check mode: the ways out's sites) */
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
     else run_check();
@@ -520,25 +528,16 @@ int main(int argc, char **argv) {
 '''
 
 
-def gate():
-    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
-    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
-    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
-             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
-    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
-    return "\n".join(lines)
-
-
 def kernels(cxx, tmp, trials):
     for k in ("cloth_aabb", "cloth_cull"):   # (the guard against fusing, by text)
-        t = (ROOT / "host" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "host" / "cloth_common.hpp").read_text(encoding="utf-8")
+        t = (ROOT / "game" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "game" / "cloth_common.hpp").read_text(encoding="utf-8")
         assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, k + ": the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
     builds = [("this CPU", ["-march=native"]), ("x86-64-v2", ["-march=x86-64-v2"]), ("x86-64", ["-march=x86-64"]),
               ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
-        if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+        if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
             print("SKIP: x86-64-v2 (CPU support not established)")
             continue
         if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
@@ -546,9 +545,9 @@ def kernels(cxx, tmp, trials):
             print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
             continue
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
-        srcs = [str(ROOT / "host" / "cloth_aabb.cpp"), str(ROOT / "host" / "cloth_cull.cpp"), str(tmp / "kfix.cpp")]
+        srcs = [str(ROOT / "game" / "cloth_aabb.cpp"), str(ROOT / "game" / "cloth_cull.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "game"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -564,10 +563,9 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
+    (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
-        (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+    copy_glue(tmp)
     native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                  capture_output=True, text=True).returncode == 0 else []
     objs = []
@@ -577,7 +575,8 @@ def hooks(cc, cxx, tmp):
                         "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
         objs.append(str(o))
     fo = tmp / "hfix.o"
-    subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+    subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                    "-Wno-unused-parameter", "-ffp-contract=off",
                     "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                    ["-c", str(tmp / "hfix.c"), "-o", str(fo)], check=True)
     exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
@@ -603,9 +602,6 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-loops-") as tmp:
-        made, why = cloth_tables.make(tmp)   # (linked: the last record's evaluator and Prepare Matrices)
-        print("PASS: " if made else "NOTE: ", "the cloth tables made from the game's image" if made else
-              "no cloth tables (%s): the last record and Prepare Matrices are linked declining" % why, sep="")
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

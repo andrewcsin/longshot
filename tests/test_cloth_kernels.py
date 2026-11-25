@@ -1,4 +1,4 @@
-"""The cloth kernels (host/cloth_*.cpp, HOS_NATIVE_CLOTH): what can be held to them without the game.
+"""The cloth kernels (game/cloth_*.cpp, HOS_NATIVE_CLOTH): what can be held to them without the game.
 
 - FRSQRTE: three copies of the kernels' reciprocal square root estimate (cloth_common.hpp's and two kernels' exports)
   against the Arm pseudocode's RecipSqrtEstimate (written here in Python) on every table entry (the exponent's parity and
@@ -22,7 +22,7 @@
 - Two kernels against a plain model of the game's instructions written here (the link constraints and the tethers: each
   operation one IEEE rounding, FRSQRTS as one rounding of 3 - L*e then halved, Arm's FMIN; lane 3 through
   cloth_wlane.hpp's Arm operations in the model's own order), record by record.
-- The why functions (HOS_CLOTH_DECLINES, host/cloth_why.h): every record of every trial, one at a time on the evolving
+- The why functions (HOS_CLOTH_DECLINES, game/cloth_why.h): every record of every trial, one at a time on the evolving
   cloth, is put to the pass's why function and then to its scalar kernel: the kernel stops at it exactly when the why
   function names a failing value, and the value named fails its rule; where a whole call stops, the why function names
   that record too. A second round of trials ("harsh") puts values at and around every bound into records, particles,
@@ -47,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-import cloth_tables  # noqa: E402
+from cloth_glue import supports_x86_64_v2  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -522,7 +522,7 @@ def main():
         print("SKIP: no C++ compiler")
         return
     for k in KERNELS:   # (the kernels' guard against fusing, by text: a fused multiply-add rounds once where the game rounds twice)
-        t = (ROOT / "host" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "host" / "cloth_common.hpp").read_text(encoding="utf-8")
+        t = (ROOT / "game" / (k + ".cpp")).read_text(encoding="utf-8") + (ROOT / "game" / "cloth_common.hpp").read_text(encoding="utf-8")
         assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, k + ": the fp contract pragmas are gone"
     with tempfile.TemporaryDirectory(prefix="cloth-kernels-") as tmp:
         tmp = Path(tmp)
@@ -531,7 +531,7 @@ def main():
                   ("contract on", ["-march=native", "-ffp-contract=on"])]
         digests = {}
         for name, flags in builds:
-            if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+            if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
                 print("SKIP: x86-64-v2 (CPU support not established)")
                 continue
             if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
@@ -539,9 +539,9 @@ def main():
                 print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
                 continue
             exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
-            srcs = [str(ROOT / "host" / (k + ".cpp")) for k in KERNELS] + [str(tmp / "fixture.cpp")]
+            srcs = [str(ROOT / "game" / (k + ".cpp")) for k in KERNELS] + [str(tmp / "fixture.cpp")]
             subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                            "-I", str(ROOT / "host")] + flags + srcs + ["-o", str(exe)], check=True)
+                            "-I", str(ROOT / "game")] + flags + srcs + ["-o", str(exe)], check=True)
             if not digests:
                 out = subprocess.run([str(exe), "rsqrte"], capture_output=True, text=True, check=True).stdout.split("\n")
                 rows = [line.split() for line in out if line.strip()]

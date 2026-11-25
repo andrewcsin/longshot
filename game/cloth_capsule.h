@@ -64,7 +64,7 @@ typedef struct ClothCapRecords {
     uint32_t why;              /* out: why it stopped before n */
     uint32_t contacts;         /* out: contacting lanes in the records done */
     uint32_t nocontact;        /* out: records done with no contact */
-    uint16_t *masks;           /* (HOS_CLOTH_COUNTS) when not NULL: each record done's 16 lanes in contact, bit j = lane j */
+    uint16_t *masks;           /* when not NULL (a diagnostic's): each record done's 16 lanes in contact, bit j = lane j */
 } ClothCapRecords;
 
 typedef struct ClothCapTail {

@@ -54,17 +54,27 @@ class VersionTests(unittest.TestCase):
         self.same(r"\b(2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce)\b", MISE)
         pre_commit = re.search(r'"pypi:pre-commit" = "([\d.]+)"', (ROOT / "mise.toml").read_text(encoding="utf-8")).group(1)
         self.assertIn("pre-commit==" + pre_commit, SETUP)
-        for tool in ("node", "github:rhysd/actionlint", "github:koalaman/shellcheck"):
+        for tool in ("node", "github:rhysd/actionlint", "github:koalaman/shellcheck", "github:gitleaks/gitleaks"):
             self.assertIn("lock %s)" % tool, SETUP)   # (mise.lock's file and SHA-256)
         self.assertIn("scripts/ci_rust.sh rustfmt,clippy", SETUP)   # (mise.toml's Rust)
 
     def test_the_game_free_checks_tools(self):
         for package in ("g++", "clang", "lld", "spirv-tools", "ccache", "libdav1d-dev", "llvm", "libclang-rt-18-dev",
                         "cmake", "jq", "openssl"):
-            self.assertRegex(re.sub(r"\\\n\s*", " ", SETUP), r"apt-get install [^\n]*(?<![\w-])%s(?![\w-])" % re.escape(package), package)
+            self.assertRegex(re.sub(r"\\\n\s*", " ", SETUP), r"(?:apt_install|BASE=\()[^\n]*(?<![\w+-])%s(?![\w+-])" % re.escape(package), package)
+
+    def test_the_images_and_their_stages(self):
+        for image in ("checks", "lite"):
+            parts = subprocess.run(["bash", str(ROOT / "scripts/linux/ci_setup.sh"), "parts", image], capture_output=True,
+                                   text=True, check=True).stdout.split()
+            stage = DOCKERFILE.split("\nFROM base AS %s\n" % image)[1].split("\nFROM ")[0]
+            self.assertEqual(re.findall(r"^RUN scripts/linux/ci_setup.sh (\S+)$", stage, re.M), parts, image)
+        self.assertIn("--target checks", (ROOT / "scripts/linux/checks.sh").read_text(encoding="utf-8"))
+        # (gitleaks from mise.lock's prebuilt release: no Go toolchain baked in)
+        self.assertIn("id: gitleaks-system", (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
 
     def test_one_base(self):
-        base = re.search(r"^FROM (ubuntu:24\.04@sha256:[0-9a-f]{64})$", DOCKERFILE, re.M).group(1)
+        base = re.search(r"^FROM (ubuntu:24\.04@sha256:[0-9a-f]{64}) AS base$", DOCKERFILE, re.M).group(1)
         self.assertIn("container: " + base + "\n", CI_IMAGE)
 
     def test_the_environment_is_ci_setups(self):
@@ -91,8 +101,10 @@ class VersionTests(unittest.TestCase):
         jobs = re.findall(r"\n  ([\w-]+):\n((?:(?:    .*)?\n)+)", CI)
         for name, job in jobs:
             if "container:" in job:
-                self.assertIn("image: ${{ needs.changes.outputs.image }}", job, name)
-                self.assertIn("if: needs.changes.outputs.ready != 'true'\n        run: scripts/linux/ci_setup.sh --github-env", job, name)
+                image = re.search(r"image: \$\{\{ needs\.changes\.outputs\.(\w+) \}\}", job).group(1)
+                self.assertIn(image, ("checks", "lite"), name)
+                self.assertIn("if: needs.changes.outputs.%s_ready != 'true'\n        run: scripts/linux/ci_setup.sh "
+                              "--github-env --image %s" % (image, image), job, name)
 
     def test_the_push_is_mains_alone(self):
         on = CI_IMAGE.split("\non:\n")[1].split("\nconcurrency:")[0]

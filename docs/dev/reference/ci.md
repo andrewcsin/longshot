@@ -7,20 +7,20 @@ check needs the game: every one is game-free.
 every game-free check (`tests/run_all.py --strict`, the same line CI runs in parts) and the website's build and checks
 (`scripts/website_check.sh`). `mise run test` runs the checks alone, and takes `run_all.py`'s arguments; `mise run lint`
 runs pre-commit and actionlint as the `lint` job does. `tests/run_all.py --container` runs the checks in the CI
-image itself ([below](#the-ci-image)).
+image itself ([below](#the-ci-images)).
 
 ## Forgejo Actions
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | Pull request, push to `main` | `changes`: what the rest needs (the [CI image](#the-ci-image), and whether the compiling jobs run); `lint`: pre-commit on the changed files, ShellCheck on `scripts/` and actionlint; `third-party`: `scripts/check_third_party.py` and the guide screenshots' source review; `rust`: rustfmt, clippy, `cargo test` (with clang, lld and llvm-mc), then the synthetic game end to end from the same build; `host-windows`: the host's C for Windows with llvm-mingw; `tests`: `tests/run_all.py --strict` in 2 parts (900 s a check; the part whose checks run the release `longshot-builder` builds it first; the shader recompiler's SPIR-V fixtures are three of its checks); `website`: the website's checks (`scripts/website_check.sh`), its `dist/` kept for the preview. On a pull request, `changes` skips `rust` and `host-windows` when [only docs change](#what-a-pull-request-runs) |
+| `ci.yml` | Pull request, push to `main` | `changes`: what the rest needs (the [CI images](#the-ci-images), and whether the compiling jobs run); `lint`: pre-commit on the changed files, ShellCheck on `scripts/` and actionlint; `third-party`: `scripts/check_third_party.py` and the guide screenshots' source review; `rust`: rustfmt, clippy, `cargo test` (with clang, lld and llvm-mc), then the synthetic game end to end from the same build; `host-windows`: the host's C for Windows with llvm-mingw; `tests`: `tests/run_all.py --strict` in 2 parts (900 s a check; the part whose checks run the release `longshot-builder` builds it first; the shader recompiler's SPIR-V fixtures are three of its checks); `website`: the website's checks (`scripts/website_check.sh`), its `dist/` kept for the preview. On a pull request, `changes` skips `rust` and `host-windows` when [only docs change](#what-a-pull-request-runs) |
 | `pr-description.yml` | Pull request (opened, edited, pushed) | The title (a Conventional Commit) and the description against the template (`scripts/check_pr_description.py`), with main's script: no code of the pull request's runs. The title is here, not in `ci.yml`, because a title edit runs this file, and an edit's run of `ci.yml` would cancel the code's checks |
 | `third-party.yml` | Nightly, by hand | The third-party parts compared with their upstream archives (`check_third_party.py --upstream`); the per-change check is `ci.yml`'s `third-party` |
 | `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: names the version, calls `build-linux.yml` and `build-windows.yml` (each checks every tools.lock line's archive is in the store before it uploads anything; a release uploads no tool), signs and publishes ([releases](releases.md)) |
 | `tools.yml` | By hand (any branch; uploads on `main` only) | Make tools: the build tools named made twice from their pins (`builder/tools/make.sh --check`), uploaded to the store and given as `tools.lock` lines ([bumping a tool](releases.md#bumping-a-tool)) |
 | `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py build`; then the runner's longshot-builder's `dev tools check`, `dev release`: `sources`, `dry-run`, `files`), then the back end's build checks in the same job |
 | `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev (hourly too, for the progress data the build collects); a pull request that changes the site's sources gets a preview: `ci.yml`'s `website` job builds it once and keeps `dist/` as `website-dist-<head commit>`, and main's code uploads those files ([scripts/ci_website_dist.py](../../../scripts/ci_website_dist.py)) |
-| `ci-image.yml` | Push to `main` that changes the CI image's inputs, by hand on `main` | Builds [the CI image](#the-ci-image) and pushes it to the forge's registry |
+| `ci-image.yml` | Push to `main` that changes the CI images' inputs, by hand on `main` | Builds [the CI images](#the-ci-images) and pushes them to the forge's registry |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |
 
@@ -33,8 +33,8 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 |---|---|
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
 | `quick` | jobs of a few minutes (`changes`, `lint`, `third-party`, the title and description, the website preview's wait), on a runner kept for them so they never wait behind a build |
-| `release` | the release's `longshot-builder` builds, the CI image's build, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only the server's release runner, `unraid-linux-1`**, which carries no other label, so CI never takes it; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing. A pull request's own code never runs on it. It needs about 50 GB of disk |
-| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload, the CI image's push. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
+| `release` | the release's `longshot-builder` builds, the CI images' build, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only the server's release runner, `unraid-linux-1`**, which carries no other label, so CI never takes it; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing. A pull request's own code never runs on it. It needs about 50 GB of disk |
+| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload, the CI images' push. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
 The server's runners share 2 cores (MagicBeanDev/Infra, `runner-dind`): a release's jobs run there one at a time.
 
@@ -58,37 +58,46 @@ website's deploy, read no cache at all; the jobs that build a release read only 
 | `<llvm-mingw>-archive`, `windows-tools-downloads-<tools.lock>` | the downloads, each checked by its size and SHA-256 when taken, written when missing | `host-windows` |
 | `ccache-tests-part<K>of<N>-...` | ccache's objects, keyed by the compilers' versions and the shader recompiler's sources; the nearest older key is restored | `tests` (one per part) |
 
-The tools themselves are no cache: they are [the CI image](#the-ci-image). `ci.yml`'s jobs run with `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: incremental state is only ever
+The tools themselves are no cache: they are [the CI images](#the-ci-images). `ci.yml`'s jobs run with `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: incremental state is only ever
 written in CI, and the dev builds link faster without debug info (a failing test still names its file and line).
 
-### The CI image
+### The CI images
 
-Every `ci.yml` job that needs more than Python runs in one image, `git.magicbean.dev/magicbeandev/longshot-ci:<tag>`
-(`container: image:`), so no job installs anything: the distribution's compilers and packages (clang, lld, llvm-mc,
-g++, spirv-tools, ccache, cmake, libdav1d, the sanitizer runtimes), mise.toml's Rust with rustfmt and clippy (through
-[scripts/ci_rust.sh](../../../scripts/ci_rust.sh)'s pinned rustup), Node, pre-commit with its hooks fetched,
-actionlint and ShellCheck (mise.lock's files and SHA-256), the tests' Python packages, glslang 16.6.0 and the pinned
-SPIR-V and Vulkan headers. [scripts/linux/ci_setup.sh](../../../scripts/linux/ci_setup.sh) installs all of it, the one
-list; [scripts/linux/checks.Dockerfile](../../../scripts/linux/checks.Dockerfile) runs it on its pinned Ubuntu 24.04,
-and `tests/run_all.py --container` builds that locally (`scripts/linux/checks.sh`).
+Every `ci.yml` job that needs more than Python runs in one of two images (`container: image:`), so no job installs
+anything:
 
-- **The tag is its inputs' hash** ([scripts/linux/ci_image.sh](../../../scripts/linux/ci_image.sh) `tag`: the
-  Dockerfile, `ci_setup.sh`, `ci_image.sh`, `ci_rust.sh`, `fetch_commit.sh`, `mise.toml`, `mise.lock`,
-  `.pre-commit-config.yaml`). `ci.yml`'s `changes` job hashes the commit's inputs and asks the registry for that tag,
-  anonymously (the organization is public: no credentials are needed to pull). Every other job takes that image.
-- **A change to the inputs checks itself without pushing.** Its tag is not in the registry yet, so its jobs run on the
-  runners' own image (`ghcr.io/catthehacker/ubuntu:act-24.04`, Ubuntu 24.04 with Node) and run `ci_setup.sh
-  --github-env` first: the pull request's own tools, a few minutes more a job. A push to `main` of such a change does
-  the same until the image is pushed.
+| Image | Jobs | Parts (layers) | Size |
+|---|---|---|---|
+| `git.magicbean.dev/magicbeandev/longshot-ci-checks:<tag>` | `rust`, `host-windows`, `tests` | `system` (g++, clang, lld, llvm-mc, the sanitizer runtimes, spirv-tools, ccache, cmake, libdav1d: 943 MB), `python` (the tests' packages, pre-commit: 181 MB), `headers` (glslang 16.6.0, the SPIR-V and Vulkan headers: 71 MB), `node` (138 MB), `tools` (actionlint, ShellCheck, gitleaks: 37 MB), `rust` (mise.toml's Rust, minimal, rustfmt and clippy: 667 MB) | 2.1 GB |
+| `git.magicbean.dev/magicbeandev/longshot-ci-lite:<tag>` | `lint`, `website` | `system-lite` (git, curl, Python: 128 MB), `python`, `node`, `tools`, `hooks` (pre-commit's hooks fetched: 63 MB) | 0.6 GB |
+
+(Sizes unpacked, on the 78 MB Ubuntu base. `node` is in both: the actions run in it.)
+[scripts/linux/ci_setup.sh](../../../scripts/linux/ci_setup.sh) installs every part, the one list, each removing its
+own caches (apt's lists, docs and translations, pip's); [scripts/linux/checks.Dockerfile](../../../scripts/linux/checks.Dockerfile)
+has a stage per image and a `RUN` per part on its pinned Ubuntu 24.04, and `tests/run_all.py --container` builds
+`checks` locally (`scripts/linux/checks.sh`). Every download is pinned: the distribution's signed lists for apt,
+mise.lock's files and SHA-256 for Node, actionlint, ShellCheck and gitleaks, [scripts/ci_rust.sh](../../../scripts/ci_rust.sh)'s
+pinned rustup for Rust. gitleaks is mise.toml's prebuilt release, run by pre-commit's `gitleaks-system` hook: the
+`golang` hook built it with a Go toolchain it downloaded, 300 MB.
+
+- **A tag is its inputs' hash** ([scripts/linux/ci_image.sh](../../../scripts/linux/ci_image.sh) `tag NAME`: the
+  image's name, the Dockerfile, `ci_setup.sh`, `ci_image.sh`, `ci_rust.sh`, `fetch_commit.sh`, `mise.toml`,
+  `mise.lock`, `.pre-commit-config.yaml`). `ci.yml`'s `changes` job hashes the commit's inputs and asks the registry
+  for both tags, anonymously (the organization is public: no credentials are needed to pull).
+- **A change to the inputs checks itself without pushing.** Its tags are not in the registry yet, so its jobs run on
+  the runners' own image (`ghcr.io/catthehacker/ubuntu:act-24.04`, Ubuntu 24.04 with Node) and run their image's
+  parts first (`ci_setup.sh --github-env --image <name>`): the pull request's own tools, a few minutes more a job. A
+  push to `main` of such a change does the same until the images are pushed.
 - **Only main pushes** (`ci-image.yml`, on a push to `main` that changes the inputs, or by hand on `main`). The
-  runners give a job no Docker, so it is not `docker build`: `build` runs `ci_setup.sh` in a job container of the
-  Dockerfile's base (the same digest) on the server's release runner and keeps `/usr`, `/etc`, `/opt` and `/var/lib`
-  as one layer; `push`, on `deploy`, stacks it on that base with crane (go-containerregistry, pinned by SHA-256), sets
-  the image's environment (`ci_setup.sh env`), and pushes it with `PACKAGES_TOKEN_SEALED` (`write:package`), which
-  only main's runs can open ([below](#secrets-only-our-runners-can-open)), through `RELEASE_UPLOAD_API`'s host
-  (Cloudflare cuts uploads at 100 MB). A pull request never runs `ci-image.yml` and gets no such token, and a tag in
-  the registry is never pushed again: a pull request can't replace the image main's runs use.
-- Each runner pulls a tag once (about 3 GB) and keeps it.
+  runners give a job no Docker, so it is not `docker build`: `build` runs the image's parts in a job container of the
+  Dockerfile's base (the same digest) on the server's release runner and keeps each part's folders as a layer of its
+  own, made the same way every time (sorted, no times, no owners), so a part whose files didn't change is the same
+  layer and a runner pulls only the ones that did; `push`, on `deploy`, stacks them on that base with crane
+  (go-containerregistry, pinned by SHA-256), sets the images' environment (`ci_setup.sh env`), and pushes with
+  `PACKAGES_TOKEN_SEALED` (`write:package`), which only main's runs can open
+  ([below](#secrets-only-our-runners-can-open)), through `RELEASE_UPLOAD_API`'s host (Cloudflare cuts uploads at
+  100 MB). A pull request never runs `ci-image.yml` and gets no such token, and a tag in the registry is never pushed
+  again: a pull request can't replace the images main's runs use.
 
 ### The release's cache
 
@@ -154,7 +163,7 @@ rests on main and the `v*` tags being protected: whoever may push to main or pus
 | Secret (organization) | Sealed | Used by |
 |---|---|---|
 | `RELEASE_SIGNING_KEY_SEALED` | the release key's private PEM, `release.pem` | `release.yml` publish ([signing](releases.md#signing)) |
-| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `tools.yml` publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)); `ci-image.yml` push: [the CI image](#the-ci-image) |
+| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `tools.yml` publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)); `ci-image.yml` push: [the CI images](#the-ci-images) |
 | `CLOUDFLARE_API_TOKEN_SEALED` | the Cloudflare token | `website.yml`, deploy and preview |
 | `PREVIEW_COMMENT_TOKEN_SEALED` | optional, a Forgejo token with `write:issue` | `website.yml`, the preview's comment on a fork's PR |
 

@@ -48,7 +48,7 @@ done
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 scripts/linux/ci_image.sh context "$context"
-"$DOCKER" build -t "$IMAGE" -f scripts/linux/checks.Dockerfile "$context" >&2
+"$DOCKER" build --target checks -t "$IMAGE" -f scripts/linux/checks.Dockerfile "$context" >&2
 rm -rf "$context"
 
 RUN=(run --rm --init --network none -v "$ROOT:$ROOT" -w "$ROOT")

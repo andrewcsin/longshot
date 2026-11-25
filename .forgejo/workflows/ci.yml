@@ -6,9 +6,10 @@
 # (website.yml). The title and the description are pr-description.yml's. No game data is involved. There is no Windows
 # runner: what only Windows can check is in docs/dev/reference/releases.md, "Windows tester".
 #
-# The jobs that need tools run in the CI image (scripts/linux/checks.Dockerfile, every tool installed by
-# scripts/linux/ci_setup.sh), git.magicbean.dev/magicbeandev/longshot-ci:<a hash of its inputs>, which ci-image.yml
-# pushes from main only. A pull request that changes those inputs has no image yet: its jobs run ci_setup.sh first, on
+# The jobs that need tools run in a CI image (scripts/linux/checks.Dockerfile, its tools installed by
+# scripts/linux/ci_setup.sh): git.magicbean.dev/magicbeandev/longshot-ci-checks:<tag> (the compilers and Rust: rust,
+# host-windows, tests) or longshot-ci-lite:<tag> (lint, website), each tag a hash of the images' inputs, which
+# ci-image.yml pushes from main only. A pull request that changes those inputs has no image yet: its jobs run ci_setup.sh first, on
 # the runners' own Ubuntu 24.04, so it is checked with its own tools and pushes nothing (job changes,
 # scripts/linux/ci_image.sh). Caches are read by every run and written only by a push to main, so a pull request never
 # writes what another reads (docs/dev/reference/ci.md, Caches): main's tree (scripts/ci_git_base.sh), the registry crates'
@@ -50,8 +51,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.files.outputs.code || 'true' }}
-      image: ${{ steps.image.outputs.image }}
-      ready: ${{ steps.image.outputs.ready }}
+      checks: ${{ steps.image.outputs.checks }}
+      checks_ready: ${{ steps.image.outputs.checks_ready }}
+      lite: ${{ steps.image.outputs.lite }}
+      lite_ready: ${{ steps.image.outputs.lite_ready }}
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,7 +69,7 @@ jobs:
             mise.lock
             .pre-commit-config.yaml
           sparse-checkout-cone-mode: false
-      - name: The CI image
+      - name: The CI images
         id: image
         run: scripts/linux/ci_image.sh image "${{ github.server_url }}"
       - if: github.event_name == 'pull_request'
@@ -97,7 +100,7 @@ jobs:
     needs: changes
     runs-on: quick  # (a quick job: the runner kept free for these takes it, or any runner with room)
     container:
-      image: ${{ needs.changes.outputs.image }}
+      image: ${{ needs.changes.outputs.lite }}
     timeout-minutes: 15
     steps:
       - name: Check out source
@@ -105,8 +108,8 @@ jobs:
         with:
           persist-credentials: false
       - name: The tools (no CI image for this commit yet)
-        if: needs.changes.outputs.ready != 'true'
-        run: scripts/linux/ci_setup.sh --github-env
+        if: needs.changes.outputs.lite_ready != 'true'
+        run: scripts/linux/ci_setup.sh --github-env --image lite
       - name: pre-commit on the changed files
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -177,7 +180,7 @@ jobs:
     name: Rust (rustfmt, clippy, cargo test, end to end)
     runs-on: ubuntu-24.04
     container:
-      image: ${{ needs.changes.outputs.image }}
+      image: ${{ needs.changes.outputs.checks }}
     timeout-minutes: 40
     steps:
       # (main's tree from this runner's cache, so that checkout fetches only what the commit adds; anything amiss, and it
@@ -213,8 +216,8 @@ jobs:
           path: ${{ runner.temp }}/git-base
           key: git-base
       - name: The tools (no CI image for this commit yet)
-        if: needs.changes.outputs.ready != 'true'
-        run: scripts/linux/ci_setup.sh --github-env
+        if: needs.changes.outputs.checks_ready != 'true'
+        run: scripts/linux/ci_setup.sh --github-env --image checks
       - name: The Rust version
         id: rust
         run: |
@@ -269,7 +272,7 @@ jobs:
     name: Host C for Windows (llvm-mingw, compile only)
     runs-on: ubuntu-24.04
     container:
-      image: ${{ needs.changes.outputs.image }}
+      image: ${{ needs.changes.outputs.checks }}
     timeout-minutes: 20
     steps:
       # (main's tree from this runner's cache, so that checkout fetches only what the commit adds; anything amiss, and it
@@ -297,8 +300,8 @@ jobs:
       - name: The checkout's own objects
         run: scripts/ci_git_base.sh dissociate
       - name: The tools (no CI image for this commit yet)
-        if: needs.changes.outputs.ready != 'true'
-        run: scripts/linux/ci_setup.sh --github-env
+        if: needs.changes.outputs.checks_ready != 'true'
+        run: scripts/linux/ci_setup.sh --github-env --image checks
       - name: The Rust version and llvm-mingw's
         id: versions
         run: |
@@ -365,7 +368,7 @@ jobs:
         shard: [1/2, 2/2]
     runs-on: ubuntu-24.04
     container:
-      image: ${{ needs.changes.outputs.image }}
+      image: ${{ needs.changes.outputs.checks }}
     timeout-minutes: 60
     steps:
       # (main's tree from this runner's cache, so that checkout fetches only what the commit adds; anything amiss, and it
@@ -393,8 +396,8 @@ jobs:
       - name: The checkout's own objects
         run: scripts/ci_git_base.sh dissociate
       - name: The tools (no CI image for this commit yet)
-        if: needs.changes.outputs.ready != 'true'
-        run: scripts/linux/ci_setup.sh --github-env
+        if: needs.changes.outputs.checks_ready != 'true'
+        run: scripts/linux/ci_setup.sh --github-env --image checks
       # (the cache's key: the compilers' versions and the shader recompiler's sources, the objects worth keeping)
       - name: Compiler cache
         id: ccache
@@ -457,7 +460,7 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     container:
-      image: ${{ needs.changes.outputs.image }}
+      image: ${{ needs.changes.outputs.lite }}
     timeout-minutes: 20
     steps:
       # (main's tree from this runner's cache, so that checkout fetches only what the commit adds; anything amiss, and it
@@ -485,8 +488,8 @@ jobs:
       - name: The checkout's own objects
         run: scripts/ci_git_base.sh dissociate
       - name: The tools (no CI image for this commit yet)
-        if: needs.changes.outputs.ready != 'true'
-        run: scripts/linux/ci_setup.sh --github-env
+        if: needs.changes.outputs.lite_ready != 'true'
+        run: scripts/linux/ci_setup.sh --github-env --image lite
       - name: Build and check
         run: scripts/website_check.sh
       - if: github.event_name == 'pull_request' && hashFiles('website/dist/index.html') != ''

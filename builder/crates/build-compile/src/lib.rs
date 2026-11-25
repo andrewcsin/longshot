@@ -32,7 +32,7 @@ pub mod store;
 pub mod toolchain;
 pub mod vk_profile;
 
-pub use options::{EarlyRenderer, IrSource, IrText, Mode, Options, RendererReady, Settings};
+pub use options::{EarlyRenderer, GameLink, IrSource, IrText, Mode, Options, RendererReady, Settings};
 
 use build_core::report::{Event, Reporter, UnitResult};
 use build_core::{Error, IoContext, Result};
@@ -137,6 +137,8 @@ pub struct Built {
     pub seconds: f64,
     /// The game's executable, when linked.
     pub game: Option<PathBuf>,
+    /// The game module beside it (`game.so`), when the lifted game is linked apart ([`GameLink::Module`]).
+    pub game_module: Option<PathBuf>,
     /// The renderer's module, when linked.
     pub renderer: Option<PathBuf>,
     /// The keys of every object this build used: what a store's clean-up of this work folder keeps.
@@ -507,22 +509,23 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     let _ = state.save();
     match linked {
         Err(mut f) => {
-            let module = if f.stopped == Stopped::RendererLink { Module::Renderer } else { Module::Game };
+            let renderer = f.stopped == Stopped::RendererLink;
             f.objects = units
                 .iter()
                 .enumerate()
-                .filter(|(_, u)| u.module == module)
+                .filter(|(_, u)| (u.module == Module::Renderer) == renderer)
                 .filter_map(|(i, _)| key[i].clone())
                 .collect();
             Ok(Outcome::Failed(f))
         }
-        Ok((game, renderer)) => Ok(Outcome::Built(Built {
+        Ok(Linked { game, game_module, renderer }) => Ok(Outcome::Built(Built {
             units: units.len(),
             compiled: compiled + retried,
             retried,
             compiler_seconds: seconds_by,
             seconds: compile::since(t0),
             game,
+            game_module,
             renderer,
             keys: used,
         })),
@@ -879,7 +882,14 @@ fn beside(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-type Links = std::result::Result<(Option<PathBuf>, Option<PathBuf>), Failure>;
+/// What the links made.
+struct Linked {
+    game: Option<PathBuf>,
+    game_module: Option<PathBuf>,
+    renderer: Option<PathBuf>,
+}
+
+type Links = std::result::Result<Linked, Failure>;
 
 fn link_failure(stopped: Stopped, text: String) -> Links {
     Err(Failure { stopped, units: Vec::new(), text, objects: Vec::new() })
@@ -922,6 +932,22 @@ fn links(
         .to_vec()
     };
     let mut game = None;
+    let mut game_module = None;
+    // (RX_GAME_MODULE: the module first, whose imports the executable then keeps and exports)
+    let mut import_files = Vec::new();
+    let mut imports = link::Imports::default();
+    if p.link_game && p.split {
+        let so = l.out.join(GAME_MODULE_SO);
+        match link_game_module(r, tc, l, p, cc_id, &threads, &so)? {
+            Ok(i) => imports = i,
+            Err(f) => return Ok(Err(f)),
+        }
+        let (script, list) = (l.out.join("game_imports.ld"), l.out.join("game_imports.list"));
+        link::write_import_lists(&script, &list, &imports)?;
+        import_files =
+            vec![script.display().to_string(), format!("-Wl,--export-dynamic-symbol-list={}", list.display())];
+        game_module = Some(so);
+    }
     if p.link_game {
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
@@ -948,6 +974,7 @@ fn links(
                 format!("@{}", rsp.display()),
             ]);
             cmd.extend(rust_link.iter().cloned());
+            cmd.extend(import_files.iter().cloned());
             if s.tracy {
                 cmd.extend(
                     ["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"].map(String::from),
@@ -1007,6 +1034,26 @@ fn links(
             let mb = std::fs::metadata(&exe).map_or(0, |m| m.len() >> 20);
             r.log(format!("linked {}: {mb} MB ({:.0}s)", exe.display(), compile::since(t)));
         }
+        if game_module.is_some() {
+            // (the design's export-list check: every import of the module defined by the executable, else the module
+            // would not load, RTLD_NOW naming one symbol at a time)
+            let missing = link::missing_exports(&exe, &imports)?;
+            if !missing.is_empty() {
+                let text = format!(
+                    "link FAILED: the game module needs {} symbol(s) the game's executable does not export: {}",
+                    missing.len(),
+                    missing.iter().take(60).cloned().collect::<Vec<_>>().join(", ")
+                );
+                r.log(text.as_str());
+                let _ = std::fs::remove_file(&exe);
+                return Ok(link_failure(Stopped::GameLink, text));
+            }
+            r.log(format!(
+                "the game module's {} imports ({} weak) are the executable's exports",
+                imports.strong.len() + imports.weak.len(),
+                imports.weak.len()
+            ));
+        }
         if linux {
             if let Some(sdl) = s.sdl2.as_ref().filter(|p| p.exists()) {
                 std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (tools.lock's sdl2)
@@ -1037,7 +1084,66 @@ fn links(
         Ok(m) => m,
         Err(f) => return Ok(Err(f)),
     };
-    Ok(Ok((game, module)))
+    Ok(Ok(Linked { game, game_module, renderer: module }))
+}
+
+/// The game module's file, beside the game's executable (host/game_module.c looks there).
+pub const GAME_MODULE_SO: &str = "game.so";
+
+/// The game module (Linux): its objects linked `-shared` with ls_game_module its one export (the version script),
+/// its sections collected and its functions ordered by the guest profile as the one executable's are; and what it
+/// imports. Its replace sites' thread-local (`hos_site_callee`, a64_rt.c) stays general-dynamic: a module opened
+/// after the start may not use the static TLS block, so each access goes through `__tls_get_addr`.
+fn link_game_module(
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    p: &plan::Plan,
+    cc_id: &str,
+    threads: &[String],
+    so: &Path,
+) -> Result<std::result::Result<link::Imports, Failure>> {
+    let log = |t: &str| r.log(t);
+    let objs: Vec<PathBuf> =
+        p.units.iter().filter(|u| u.module == Module::GameModule).map(|u| u.object.clone()).collect();
+    let rsp = l.out.join("game_objs.rsp");
+    link::response_file(&rsp, &objs)?;
+    let script = l.out.join("game.ver");
+    build_core::fsx::write_if_changed(&script, link::MODULE_VERSION_SCRIPT.as_bytes())?;
+    let mut cmd = vec![tc.cc.display().to_string()];
+    cmd.extend(tc.target.iter().cloned());
+    cmd.extend(["-fuse-ld=lld".into(), "-shared".into(), "-o".into(), so.display().to_string()]);
+    cmd.extend(tc.linker(&[format!("-Map={}.map", so.display())]));
+    cmd.extend([
+        format!("-Wl,--version-script={}", script.display()),
+        "-Wl,-Bsymbolic".into(),
+        "-Wl,--gc-sections".into(),
+        "-Wl,--call-graph-profile-sort=hfsort".into(),
+        format!("@{}", rsp.display()),
+        "-lm".into(),
+    ]);
+    cmd.extend(threads.iter().cloned());
+    let t = Instant::now();
+    let res = link::run(&cmd, so, cc_id, &log)?;
+    if !res.ok {
+        let text = compile::short(&res.said, 3000);
+        r.log(format!("the game module's link FAILED ({:.0}s)", compile::since(t)));
+        r.log(text.as_str());
+        return Ok(link_failure_of(text));
+    }
+    if let Some(too_big) = link::image_too_big(so) {
+        r.log(too_big.as_str());
+        return Ok(link_failure_of(too_big));
+    }
+    if !res.skipped {
+        let mb = std::fs::metadata(so).map_or(0, |m| m.len() >> 20);
+        r.log(format!("linked {}: {mb} MB ({:.0}s)", so.display(), compile::since(t)));
+    }
+    Ok(Ok(link::module_imports(so)?))
+}
+
+fn link_failure_of<T>(text: String) -> std::result::Result<T, Failure> {
+    Err(Failure { stopped: Stopped::GameLink, units: Vec::new(), text, objects: Vec::new() })
 }
 
 /// The renderer's module, linked (or found as the last link left it); `None` without renderer objects.

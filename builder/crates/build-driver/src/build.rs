@@ -251,6 +251,10 @@ fn finished_files(
     let mut files = Vec::new();
     let exe = built.game.clone().ok_or_else(|| Error::format("the compile", "no game linked"))?;
     files.push((exe, game_dir.join(exe_name)));
+    // (RX_GAME_MODULE: the lifted game apart, beside the runtime, which looks for it there)
+    if let Some(m) = &built.game_module {
+        files.push((m.clone(), game_dir.join(build_compile::GAME_MODULE_SO)));
+    }
     if let Some(vk) = &built.renderer {
         files.push((vk.clone(), game_dir.join(vk.file_name().unwrap_or_default())));
     }

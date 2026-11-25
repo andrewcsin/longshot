@@ -544,10 +544,30 @@ gets one of 512 module-local thunks that tail-call it, and the caches keep the t
 
 The runtime (the host, the game's Rust) reaches the lifted game only through the module's table,
 `rt/a64_module.c`'s `ls_game_module`, which `host/game_module.c` reads first thing in `main`: linked into one executable it
-is called directly; with `LONGSHOT_GAME_MODULE=<path>` the module is loaded from that path and its `ls_game_module`
-looked up. A module of another table ABI (`A64_MODULE_ABI`) or lift ABI is refused with a sentence. The host's names for
+is called directly; with `LONGSHOT_GAME_MODULE=<path>` the module is loaded from that path, and with no game linked in
+from `game.so` (`game.dll`) beside the executable, and its `ls_game_module` looked up. A module of another table ABI (`A64_MODULE_ABI`) or lift ABI is refused with a sentence. The host's names for
 the image's constants (`hos_image_base` ...) are copies taken at the load; the page marks are `A64_DIRTY` and
 `A64_GPU_PAGES`, which the host's C (compiled with `-DA64_RUNTIME`) reads through the table's pointers.
+
+**The game module's link** (`RX_GAME_MODULE`, Linux, a development switch until the builder carries a runtime built in
+CI). The lifted game is linked apart, as `game.so` beside the executable:
+
+- **What goes in it**: the lifted units and the lift's C but `a64_fp.c` (the game's Rust calls it, so it stays in the
+  runtime), compiled `-fPIC`, the C also `-fvisibility=hidden -DA64_GAME_MODULE` (no runtime defaults in `a64_rt.c`).
+  With `RX_GAME_MODULE=1` the guest libc's entry hooks (`host/nn_libc.c`, every guest `memcpy` and `memset`) go in too,
+  beside the code that calls them, their page marks set inline (`HOS_WRITTEN` under `A64_GAME_MODULE`);
+  `RX_GAME_MODULE=runtime-libc` leaves them in the runtime, one import's jump a call away (the measurement's control).
+- **Its link**: `-shared` with a version script that exports `ls_game_module` alone (`local: *`), so lld binds the
+  lifted code's calls and loads of its own symbols inside the module with no PLT or GOT; `--gc-sections` and the guest
+  profile's `hfsort` order, as the one executable has. Only the runtime's functions and data are imports. The replace
+  sites' thread-local, `hos_site_callee`, stays general-dynamic (`__tls_get_addr`): a module opened after the start may
+  not use the static TLS block.
+- **The export list**: the builder reads the module's undefined dynamic symbols that name no version (those that do are
+  libc's) with a small ELF reader (`build-compile`'s `link::module_imports`), and links the executable with an
+  `EXTERN` for each (`--undefined`: the game's Rust is an archive) and `--export-dynamic-symbol-list`. Then it checks
+  that the executable exports every strong import, or the link fails naming those it misses: the module would not load
+  (`RTLD_NOW`).
+- **Not yet**: Windows (the executable's import library for `game.dll`), and play from the store.
 
 ## The guest profile
 

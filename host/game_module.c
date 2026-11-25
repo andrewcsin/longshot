@@ -4,8 +4,9 @@
    The runtime (this executable: the host, the game's Rust, the built-in mods) never names the module's symbols. It
    reads the table once, first thing in main, and keeps what it needs:
    - linked into one executable (today's player build), ls_game_module is called directly;
-   - with LONGSHOT_GAME_MODULE=<path> (the builder's play, a module apart from the runtime: game.so / game.dll), the
-     module is loaded from that path and its ls_game_module looked up.
+   - with LONGSHOT_GAME_MODULE=<path> (the builder's play, a module apart from the runtime: game.so / game.dll), or
+     with no game linked in, from game.so / game.dll beside the executable, the module is loaded and its
+     ls_game_module looked up.
    A module of another table ABI or another lift ABI (a64_config.h's base and page count) is refused with a sentence.
    The host's names for the image's constants (hos_image_base ...) are this file's copies of the module's, set at the
    load, before anything reads them. */
@@ -40,6 +41,8 @@ uint64_t hos_site_callee_get(void) { return game.site_callee_get(); }
 void hos_site_callee_set(uint64_t callee) { game.site_callee_set(callee); }
 const char *const *hos_locations_resolved(const uint64_t **at) { return game.locations(at); }
 int hos_game_module_apart(void) { return loaded == 2; }
+static char module_path[1024];
+const char *hos_game_module_path(void) { return loaded == 2 ? module_path : NULL; }
 
 /* Why table `m` cannot be used, or NULL (hos_game_module_check: tests/test_game_module.py runs it on fakes) */
 const char *hos_game_module_check(const A64Module *m) {
@@ -67,32 +70,74 @@ static void take(const A64Module *m, int how) {
     if (env_on("HOS_MARK_BITMAP_ALL")) memset(a64_gpu_pages_at, 0xff, A64_DIRTY_PAGES / 8);
 }
 
-/* The game module loaded and its table taken: 1, else 0 and why in `why` (a sentence for the player) */
+/* The module's file opened: a UTF-8 path (widened on Windows, never the ANSI code page), else NULL and why in `why` */
+static HMODULE open_module(const char *path, char *why, size_t n) {
+    HMODULE lib;
+#ifdef _WIN32
+    /* (the module's import of this executable binds to it) */
+    wchar_t wide[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, (int)(sizeof wide / sizeof *wide))) {
+        snprintf(why, n, "The game module's path %s is not a usable UTF-8 path.", path);
+        return NULL;
+    }
+    lib = LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!lib) snprintf(why, n, "The game module %s did not load (error %lu): build the game again.", path, GetLastError());
+#else
+    lib = LoadLibraryA(path);
+    if (!lib) snprintf(why, n, "The game module %s did not load (%s): build the game again.", path, hos_load_error());
+#endif
+    return lib;
+}
+
+/* The module beside this executable (game.so / game.dll, GAME_MODULE_FILE), its UTF-8 path into `out`: 0 when the
+   executable's own path is not known or too long */
+#ifdef _WIN32
+#define GAME_MODULE_FILE "game.dll"
+#else
+#define GAME_MODULE_FILE "game.so"
+#endif
+static int beside_exe(char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t w[1024];
+    const DWORD n = GetModuleFileNameW(NULL, w, (DWORD)(sizeof w / sizeof *w));
+    if (!n || n >= sizeof w / sizeof *w || !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL)) return 0;
+#else
+    const DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
+    if (!n || n >= cap) return 0;
+#endif
+    char *slash = strrchr(out, '/');
+    char *back = strrchr(out, '\\');
+    if (back > slash) slash = back;
+    if (!slash || (size_t)(slash + 1 - out) + sizeof GAME_MODULE_FILE > cap) return 0;
+    memcpy(slash + 1, GAME_MODULE_FILE, sizeof GAME_MODULE_FILE);
+    return 1;
+}
+
+/* The game module loaded and its table taken: 1, else 0 and why in `why` (a sentence for the player). Where the game
+   is, first found:
+   - LONGSHOT_GAME_MODULE=<path> (the builder's play, from its store);
+   - linked into this executable (one executable: today's player build);
+   - game.so / game.dll beside this executable (a development build's game folder with RX_GAME_MODULE, an export) */
 int hos_game_module_load(char *why, size_t n) {
     if (loaded) return 1;
-    const char *path = getenv("LONGSHOT_GAME_MODULE");
+    const char *env = getenv("LONGSHOT_GAME_MODULE");
     const A64Module *m = NULL;
-    if (path && *path) {
-        HMODULE lib;
-#ifdef _WIN32
-        /* (a UTF-8 path, widened: never the ANSI code page. The module's import of this executable binds to it) */
-        wchar_t wide[1024];
-        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, (int)(sizeof wide / sizeof *wide))) {
-            snprintf(why, n, "The game module's path (LONGSHOT_GAME_MODULE) is not a usable UTF-8 path.");
+    char beside[1024];
+    const char *path = env && *env ? env : NULL;
+    if (!path && !ls_game_module) {
+        if (!beside_exe(beside, sizeof beside)) {
+            snprintf(why, n, "This Longshot has no game in it, and LONGSHOT_GAME_MODULE names no game module: start the "
+                             "game with the builder's play.");
             return 0;
         }
-        lib = LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!lib) {
-            snprintf(why, n, "The game module %s did not load (error %lu): build the game again.", path, GetLastError());
-            return 0;
-        }
-#else
-        lib = LoadLibraryA(path);
-        if (!lib) {
-            snprintf(why, n, "The game module %s did not load (%s): build the game again.", path, hos_load_error());
-            return 0;
-        }
-#endif
+        path = beside;
+    }
+    if (path) {
+        HMODULE lib = open_module(path, why, n);
+        if (!lib && path == beside)
+            snprintf(why, n, "This Longshot has no game in it, LONGSHOT_GAME_MODULE names no game module and %s did not "
+                             "load: start the game with the builder's play.", beside);
+        if (!lib) return 0;
         typedef const A64Module *(*Entry)(uint32_t);
         const Entry entry = (Entry)(void *)GetProcAddress(lib, "ls_game_module");
         if (!entry) {
@@ -106,12 +151,8 @@ int hos_game_module_load(char *why, size_t n) {
             return 0;
         }
         take(m, 2);
+        snprintf(module_path, sizeof module_path, "%s", path);
         return 1;
-    }
-    if (!ls_game_module) {
-        snprintf(why, n, "This Longshot has no game in it, and LONGSHOT_GAME_MODULE names no game module: start the "
-                         "game with the builder's play.");
-        return 0;
     }
     m = ls_game_module(A64_MODULE_ABI);
     const char *bad = hos_game_module_check(m);

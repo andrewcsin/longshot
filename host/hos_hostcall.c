@@ -12,6 +12,15 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 
+/* rt/a64.h: an import stub's (gen/imports.c), an import of the game no HLE implements: the first call of each logged,
+   0 returned. The runtime's own, as the OS layer's other hooks are: a game module (RX_GAME_MODULE) has no weak
+   default of it (rt/a64_rt.c) and imports this one from the executable. */
+void a64_unimplemented(Ctx *A64_NOESC c, const char *sym, int *seen) {
+    if (!__atomic_exchange_n(seen, 1, __ATOMIC_RELAXED))
+        hos_log("[a64] unimplemented import %s (lr %#llx)", sym, (unsigned long long)c->x[30]);
+    c->x[0] = 0;
+}
+
 #define HOS_HOSTCALL_BASE 0x06000000ULL
 #define HOS_HOSTCALL_MAX 8192
 

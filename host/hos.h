@@ -70,7 +70,8 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HOS_STR(x) HOS_STR_(x)
 #define HOS_BUILD_ID_MAX 72
 int hos_game_module_load(char *why, size_t n);       /* 1, else 0 and why */
-int hos_game_module_apart(void);                     /* the module was loaded from LONGSHOT_GAME_MODULE */
+int hos_game_module_apart(void);                     /* the module was loaded from a file, not linked in */
+const char *hos_game_module_path(void);              /* that file's path (UTF-8), else NULL */
 void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
 /* (these name the module's own types: declared with the lift runtime's a64.h, which has them. A test harness's
    stand-in a64.h, Ctx and A64_PTR alone (tests/test_fs_save_commit.py), leaves them out) */
@@ -100,7 +101,17 @@ void hos_out_of_memory(int wait);
    the renderer's C++ allocations, MkwVkHost out_of_memory). Does not return */
 void hos_alloc_gave_up(size_t n, const char *what);
 int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the control bridge: 0 if not wholly in mapped guest memory */
-#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+#if defined(A64_WRITE_TRACK) && defined(A64_GAME_MODULE) && !defined(__EMSCRIPTEN__)
+/* (host C inside the game module, host/nn_libc.c's hooks with RX_GAME_MODULE=1: the module's own page marks set
+   inline, as hos_mem.c's hos_mark_written sets them, not one import's call away) */
+static inline void hos_mark_written_here(const void *p, size_t n) {
+    const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
+    if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
+    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
+        __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+}
+#define HOS_WRITTEN(p, n) hos_mark_written_here((p), (n))
+#elif defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 void hos_mark_written(const void *p, size_t n);   /* (hos_mem.c: guest memory written by host code, native soft watch) */
 #define HOS_WRITTEN(p, n) hos_mark_written((p), (n))
 #elif defined(A64_WRITE_TRACK)

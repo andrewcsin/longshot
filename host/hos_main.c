@@ -1360,6 +1360,7 @@ static int game_main(int argc, char **argv) {
     }
     hos_log("boot: image %zu MB at %#llx, %llu MB of memory for the game", n >> 20, IMAGE_BASE,
             (unsigned long long)(hos_total_memory >> 20));
+    if (hos_game_module_path()) hos_log("boot: the game module %s", hos_game_module_path());
 #ifndef A64_MEM_ZERO
     memory_notice();
 #endif

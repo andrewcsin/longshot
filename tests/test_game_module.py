@@ -7,7 +7,7 @@ each refusal's sentence.
   through A64_DIRTY is the module's own;
 - a missing file, a library without ls_game_module, a module of another table ABI, one lifted with another lift ABI
   (a64_config.h's base) and one whose table is incomplete are each refused with their sentence, and nothing is taken;
-- a runtime with no game linked in and no LONGSHOT_GAME_MODULE says so.
+- a runtime with no game linked in and no LONGSHOT_GAME_MODULE loads game.so beside it, and without one says so.
 
 Linux (dlopen); on Windows the same code loads game.dll by LoadLibraryExW, which this check does not run.
 
@@ -56,9 +56,15 @@ def main():
             r = subprocess.run([str(exe), path, expect], capture_output=True, text=True, timeout=60, env=env)
             if r.returncode:
                 raise SystemExit("FAIL: %s\n%s%s" % (module, r.stdout, r.stderr))
+        # (no LONGSHOT_GAME_MODULE and no game linked in: game.so beside the executable, as RX_GAME_MODULE's game folder
+        # holds it)
+        (tmp / "game.so").write_bytes((tmp / "good.so").read_bytes())
+        r = subprocess.run([str(exe), "-", "ok"], capture_output=True, text=True, timeout=60, env=env)
+        if r.returncode:
+            raise SystemExit("FAIL: game.so beside the executable\n%s%s" % (r.stdout, r.stderr))
     print("PASS: a fitting game module loads and the runtime sees its constants, calls, callee and marks; a missing "
           "file, no ls_game_module, another table ABI, another lift ABI, an incomplete table and no module at all are "
-          "each refused with their sentence")
+          "each refused with their sentence; game.so beside the runtime loads")
 
 
 if __name__ == "__main__":

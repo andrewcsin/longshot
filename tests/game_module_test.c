@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <windows.h>
 
 static char load_error[512];
@@ -18,6 +19,13 @@ HMODULE LoadLibraryA(LPCSTR name) {
     return m;
 }
 FARPROC GetProcAddress(HMODULE m, LPCSTR name) { return (FARPROC)dlsym(m, name); }
+DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
+    (void)m;
+    const ssize_t n = readlink("/proc/self/exe", out, cap ? cap - 1 : 0);
+    if (n <= 0) return 0;
+    out[n] = 0;
+    return (DWORD)n;
+}
 const char *hos_load_error(void) { return load_error; }
 
 int main(int argc, char **argv) {
@@ -55,7 +63,7 @@ int main(int argc, char **argv) {
     }
     A64_DIRTY[3] = 1;   /* (the module's own marks, written through the runtime's pointer) */
     typedef int (*Marked)(void);
-    const Marked marked = (Marked)dlsym(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD), "fake_page_marked");
+    const Marked marked = (Marked)dlsym(dlopen(hos_game_module_path(), RTLD_NOW | RTLD_NOLOAD), "fake_page_marked");
     if (!marked || !marked()) {
         printf("FAIL: a mark the runtime set is not the module's\n");
         return 1;

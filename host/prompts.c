@@ -1092,7 +1092,7 @@ static void find_layouts(void) {
     static uint64_t regions[4096][2], whole_at;   /* (whole_at: the copy unpacked whole at the last look) */
     const int64_t now = hos_now_ns();
     const uint64_t nbytes = __atomic_load_n(&lay_n, __ATOMIC_ACQUIRE);
-    if (lay.base || tries >= 30 || !nbytes || (tex.data_len && !tex.l.lo) ||
+    if (__atomic_load_n(&lay.base, __ATOMIC_RELAXED) || tries >= 30 || !nbytes || (tex.data_len && !tex.l.lo) ||
         now - last < 2000000000)
         return;
     last = now, tries++;
@@ -1114,12 +1114,10 @@ static void find_layouts(void) {
             if (unpacked(a, kept, nbytes) && (!best_whole || kept > whole_kept)) best_whole = a, whole_kept = kept;
         }
     }
-    if (best_whole && best_whole != whole_at && tries < 30) {   /* (just unpacked, maybe: its pointers not made yet) */
-        whole_at = best_whole;
-        return;
-    }
+    const uint64_t previous_whole = whole_at;
+    whole_at = best_whole;   /* (also forget the candidate when a scan found none) */
+    if (tries < 30 && (!best_whole || best_whole != previous_whole)) return;
     if (best_whole) best = best_whole;
-    else if (tries < 30) return;
     size_t kept = 0;
     if (best) {
         lay.lo = best, lay.hi = best + nbytes;
@@ -1141,14 +1139,15 @@ static void find_layouts(void) {
 }
 
 static int live_layouts(const char *dir, int face, const int *bind) {
-    const uint8_t *q = (const uint8_t *)hos_guest_range(lay.base, sizeof lay_head);
+    const uint64_t base = __atomic_load_n(&lay.base, __ATOMIC_RELAXED);
+    const uint8_t *q = (const uint8_t *)hos_guest_range(base, sizeof lay_head);
     /* (the game let the memory go: nothing written there. Unlike the textures' pool (tex_lock), nothing holds the region
        from here to the writes: the game frees its resources' regions on its own thread, with no hook here, so a region let
        go in that moment is not seen. A new run is still written only where the bytes are the file's (put_runs, guarded); the
        last change's bytes put back are not checked so) */
     if (!q || memcmp(q, lay_head, sizeof lay_head)) {
-        hos_log("prompts: the layouts at %#llx are no longer there: they change at the next start", (unsigned long long)lay.base);
-        lay.base = 0;
+        hos_log("prompts: the layouts at %#llx are no longer there: they change at the next start", (unsigned long long)base);
+        __atomic_store_n(&lay.base, 0, __ATOMIC_RELEASE);
         return 0;
     }
     Layout o;
@@ -1399,7 +1398,7 @@ void hos_prompts_live(void) {
     static int64_t last;
     const int pool = __atomic_load_n(&tex.l.base, __ATOMIC_ACQUIRE) != 0;   /* (hos_prompts_pool: lo and hi set before) */
     if (live_face_now < 0 || InterlockedCompareExchange(&busy, 1, 0)) return;
-    if (!pool && !__atomic_load_n(&lay_n, __ATOMIC_ACQUIRE) && !lay.base && !font.at) {
+    if (!pool && !__atomic_load_n(&lay_n, __ATOMIC_ACQUIRE) && !__atomic_load_n(&lay.base, __ATOMIC_RELAXED) && !font.at) {
         InterlockedExchange(&busy, 0);
         return;
     }
@@ -1417,7 +1416,7 @@ void hos_prompts_live(void) {
         }
         live_face_now = face;
         memcpy(live_bind_now, bind, sizeof live_bind_now);
-        const int found[PARTS] = {0, lay.base != 0, font.at != 0};   /* (the textures: looked at under tex_lock) */
+        const int found[PARTS] = {0, __atomic_load_n(&lay.base, __ATOMIC_RELAXED) != 0, font.at != 0};   /* (the textures: looked at under tex_lock) */
         char dir[MAX_PATH];
         int start, ready = -1;
         if (tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind)) &&
@@ -1448,7 +1447,8 @@ static volatile LONG romfs_state[3];
 /* what the Insert menu's Button prompts row can change at once (vk_api.h HOS_PROMPTS_LIVE_*): the parts the game has loaded
    from files served here, found, and the ones none was served for (a restart changes them no more); 0 with none found */
 int hos_prompts_live_parts(void) {
-    const int found = (tex.l.base ? HOS_PROMPTS_LIVE_TEXTURES : 0) | (lay.base ? HOS_PROMPTS_LIVE_LAYOUTS : 0) |
+    const uint64_t layout_base = __atomic_load_n(&lay.base, __ATOMIC_ACQUIRE);
+    const int found = (tex.l.base ? HOS_PROMPTS_LIVE_TEXTURES : 0) | (layout_base ? HOS_PROMPTS_LIVE_LAYOUTS : 0) |
                       (font.at ? HOS_PROMPTS_LIVE_TEXTS : 0);
     if (!found) return 0;
     return found | (romfs_state[1] == 3 ? HOS_PROMPTS_LIVE_TEXTURES : 0) | (romfs_state[2] == 3 ? HOS_PROMPTS_LIVE_LAYOUTS : 0) |

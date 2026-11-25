@@ -354,6 +354,8 @@ its own: a local endpoint's pipe, which a container cannot open, is opened there
   64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
 
 - **Controllers** (`BROKER_PADS`): the confined game's controller poller uses a dedicated authenticated connection.
+  The broker grants this channel to the game executable (including its relaunch in the same job).
+  The first greeting selects the controller connection. Ordinary connections cannot poll gamepads.
   The broker opens up to eight SDL gamepads and sends their buttons, six axes, motion readings and bounded display
   metadata. Device access stays outside the container; the game keeps its existing mappings, deadzones and input merge.
   Commands can enable or disable the accelerometer/gyroscope and set ordinary motors (16-bit levels,

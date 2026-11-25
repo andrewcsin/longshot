@@ -198,13 +198,23 @@ static int win_send(HANDLE h, uint16_t type, const void *p, size_t n) {
     (void)h; (void)type; (void)p; (void)n; return 1;
 }
 static void drop_in(HANDLE *p) { if (*p != INVALID_HANDLE_VALUE) closed++; *p = INVALID_HANDLE_VALUE; }
-static int connect_pipe(HANDLE *p, SRWLOCK *lock, uint32_t *caps) {
-    (void)lock; (void)caps; *p = (HANDLE)(uintptr_t)1; return 1;
+static int connect_pipe(HANDLE *p, SRWLOCK *lock, uint32_t *caps, int controller_channel) {
+    (void)lock; (void)caps; CHECK(controller_channel); *p = (HANDLE)(uintptr_t)1; return 1;
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 '''
 READER_MAIN = r'''
 int main(void) {
+    uint8_t hello[8];
+    broker_put32(hello, BROKER_VERSION);
+    broker_put32(hello + 4, BROKER_PADS);
+    BrokerFrame greeting = {.length = 8, .payload = hello};
+    int dedicated = 0;
+    CHECK(controller_greeting(&greeting, 1, 1, &dedicated) == BROKER_OK && dedicated);
+    CHECK(controller_greeting(&greeting, 0, 1, &dedicated) == BROKER_E_POLICY);
+    CHECK(controller_greeting(&greeting, 1, 0, &dedicated) == BROKER_E_POLICY);
+    greeting.length = 4;
+    CHECK(controller_greeting(&greeting, 1, 0, &dedicated) == BROKER_OK && !dedicated);
     BrokerPadSnapshot snapshot = {0};
     uint8_t payload[4 + sizeof snapshot + 1] = {0};
     snapshot.count = BROKER_PADS_MAX;
@@ -239,7 +249,8 @@ def main():
         request = between(windows, 'static int request_in(', '\nstatic int request(')
         exchange = between(windows, 'int hos_broker_pad_exchange(', '\n/* path made whole')
         client = between(source, 'static BrokerPadSnapshot latest;', '\nint hos_pad_broker_list(')
-        c.write_text(READER_PRELUDE + reader + request + exchange + client + READER_MAIN, encoding='utf-8')
+        greeting = between(windows, "static int controller_greeting(", "\n/* ---- one client")
+        c.write_text(READER_PRELUDE + reader + request + exchange + client + greeting + READER_MAIN, encoding='utf-8')
         subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'host'), str(c), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

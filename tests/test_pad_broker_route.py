@@ -26,7 +26,9 @@ def main():
     fixture = r'''
 #include <stdint.h>
 #include <stdio.h>
+#ifndef _WIN32
 #define _WIN32
+#endif
 #include "pad_broker.h"
 #include "broker_frame.h"
 typedef int BOOL;

@@ -59,6 +59,7 @@
 #ifndef BROKER_HAS_NET
 #define BROKER_HAS_NET 0
 #endif
+#include <wchar.h>
 #include "pad_broker.h"
 #include "sandbox_win_plan.h"
 
@@ -176,7 +177,7 @@ static int request(uint16_t type, const void *payload, size_t n, void *out, size
 }
 
 /* A new connection to the pipe LONGSHOT_BROKER_PIPE names, greeted (BROKER_HELLO) on *cp under lk: 1 */
-static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities) {
+static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {
     const char *name = getenv("LONGSHOT_BROKER_PIPE");
     if (!sbxw_pipe_name_ok(name)) return 0;
     wchar_t *w = wide_of(name);
@@ -193,10 +194,11 @@ static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities) {
     DWORD mode = PIPE_READMODE_MESSAGE;
     if (!SetNamedPipeHandleState(h, &mode, NULL, NULL)) return CloseHandle(h), 0;
     InterlockedExchangePointer((PVOID *)cp, h);
-    uint8_t v[4], back[8];
+    uint8_t v[8], back[8];
     size_t n = 0;
     broker_put32(v, BROKER_VERSION);
-    if (request_in(cp, lk, BROKER_HELLO, v, 4, back, sizeof back, &n, 3000) != BROKER_OK || n < 4 ||
+    broker_put32(v + 4, BROKER_PADS);
+    if (request_in(cp, lk, BROKER_HELLO, v, controller_channel ? 8 : 4, back, sizeof back, &n, 3000) != BROKER_OK || n < 4 ||
         broker_le32(back) != BROKER_VERSION) {
         drop_in(cp);
         return 0;
@@ -205,7 +207,7 @@ static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities) {
     return 1;
 }
 /* the game's channel: connected and greeted once */
-static int connect_env_pipe(void) { return hos_broker_running() || connect_pipe(&chan, &chan_lock, &game_capabilities); }
+static int connect_env_pipe(void) { return hos_broker_running() || connect_pipe(&chan, &chan_lock, &game_capabilities, 0); }
 int hos_broker_has_pads(void) { return adopted && (game_capabilities & (1u << BROKER_PADS)) != 0; }
 
 /* The side channel: a second connection of this process's, made at its first use, for the requests that wait for the
@@ -214,7 +216,7 @@ static HANDLE side = INVALID_HANDLE_VALUE;
 static SRWLOCK side_lock = SRWLOCK_INIT, side_make = SRWLOCK_INIT;
 static int side_request(uint16_t type, const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n, int timeout_ms) {
     AcquireSRWLockExclusive(&side_make);
-    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock, NULL);
+    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock, NULL, 0);
     ReleaseSRWLockExclusive(&side_make);
     return request_in(&side, &side_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
 }
@@ -229,7 +231,7 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     size_t n = 0;
     if (GetTickCount64() < retry) return 0;
     if (pads == INVALID_HANDLE_VALUE) {
-        if (!connect_pipe(&pads, &lock, NULL)) {
+        if (!connect_pipe(&pads, &lock, NULL, 1)) {
             retry = GetTickCount64() + 1000;
             if (!warned) hos_log("hid: controller broker connection failed; retrying"), warned = 1;
             return 0;
@@ -387,7 +389,7 @@ static Client clients[CHANNELS_MAX];
 static volatile LONG live_clients, live_net, perf_sending, perf_sends;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
-static HANDLE the_job;
+static HANDLE the_job, game_process;
 static PSID the_sid;
 static ULONGLONG opened_at;
 static SRWLOCK open_lock = SRWLOCK_INIT;
@@ -714,10 +716,34 @@ static int run_curl(const wchar_t *curl, const char *line, HANDLE f, char *buf, 
     return started;
 }
 
+/* client_is_ours already checked the job and AppContainer. Only the game image
+   gets the controller capability, including its in-job relaunch of the same exe.
+   Use the process handles held by the broker throughout the check. */
+static int controller_game_process(HANDLE client) {
+    if (GetProcessId(client) == GetProcessId(game_process)) return 1;
+    wchar_t game_path[SBXW_PATH_MAX], client_path[SBXW_PATH_MAX];
+    DWORD game_len = SBXW_PATH_MAX, client_len = SBXW_PATH_MAX;
+    return QueryFullProcessImageNameW(game_process, PROCESS_NAME_NATIVE, game_path, &game_len) &&
+           QueryFullProcessImageNameW(client, PROCESS_NAME_NATIVE, client_path, &client_len) &&
+           game_len == client_len && !wmemcmp(game_path, client_path, game_len);
+}
+
+/* The first greeting may dedicate a new pipe to controller traffic.
+   Four bytes is the ordinary greeting used by existing clients. */
+static int controller_greeting(const BrokerFrame *f, int first, int game_client, int *dedicated) {
+    const int wants_pads = f->length == 8 && broker_le32(f->payload + 4) == BROKER_PADS;
+    if ((!wants_pads && f->length != 4) || broker_le32(f->payload) != BROKER_VERSION) return BROKER_E_FRAME;
+    if (wants_pads && (!first || !game_client)) return BROKER_E_POLICY;
+    *dedicated = wants_pads;
+    return BROKER_OK;
+}
+
 /* ---- one client ---- */
 static DWORD WINAPI client_thread(void *arg) {
     Client *cl = (Client *)arg;
     void *pads = NULL;
+    int first = 1, controller_channel = 0;
+    const int game_client = controller_game_process(cl->process);
     uint8_t *buf = (uint8_t *)malloc(BUF_CAP), *out = (uint8_t *)malloc(BROKER_PAYLOAD_MAX);
     while (buf && out) {
         BrokerFrame f;
@@ -725,14 +751,25 @@ static DWORD WINAPI client_thread(void *arg) {
         HANDLE given = NULL;
         int r;
         size_t n = 0;
+        if (controller_channel != (f.type == BROKER_PADS)) {
+            reply(cl->pipe, f.type, BROKER_E_POLICY, NULL, 0);
+            break;
+        }
+        const int opening = first;
+        first = 0;
         switch (f.type) {
         case BROKER_HELLO: {
+            r = controller_greeting(&f, opening, game_client, &controller_channel);
+            if (r != BROKER_OK) {
+                reply(cl->pipe, f.type, r, NULL, 0);
+                break;
+            }
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
-                                       (1u << BROKER_TRUST) | (1u << BROKER_PADS));
-            reply(cl->pipe, f.type, f.length == 4 && broker_le32(f.payload) == BROKER_VERSION ? BROKER_OK : BROKER_E_FRAME, back, 8);
+                                       (1u << BROKER_TRUST) | (game_client ? 1u << BROKER_PADS : 0u));
+            reply(cl->pipe, f.type, BROKER_OK, back, 8);
             break;
         }
         case BROKER_NET_CHANNEL:
@@ -893,7 +930,7 @@ int hos_broker_win_listen(const char *name, const char *user_sid, const char *co
 
 int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir) {
     (void)name;
-    the_job = (HANDLE)job, the_sid = (PSID)container_sid;
+    the_job = (HANDLE)job, game_process = (HANDLE)game, the_sid = (PSID)container_sid;
     read_policy(game_dir);
     bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
     HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);

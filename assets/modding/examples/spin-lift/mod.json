@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/spin-lift",
   "name": "Spin and Lift",
   "version": "0.1.0",

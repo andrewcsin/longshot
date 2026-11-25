@@ -10,13 +10,17 @@
 //!   off a build that lacks it) and its declared settings (`ModSettings`: each id with its value's type, so
 //!   `longshot/settings`' `get` and `set` take only its ids).
 //!
-//! Neither ships: `types/` is the author's ([`crate::files`]).
+//! - `types/mod.schema.json`: `mod.json`'s JSON Schema ([`api::manifest::schema`]), for an editor with no network; the
+//!   manifest names the served copy (`"$schema"`, [`reference`]).
+//!
+//! None ships: `types/` is the author's ([`crate::files`]).
 
 use std::path::Path;
 
-use api::manifest::{ModManifest, SettingType};
+use api::manifest::{ModManifest, SettingType, schema};
 
 use crate::error::{Error, Result};
+use crate::moddir::MANIFEST;
 
 /// The API's declarations (`schema::paths::OUT_DTS`, which `cargo run -p schema-gen` writes from the schema).
 pub(crate) const LONGSHOT_DTS: &str = include_str!("../../../../assets/modding/packages/api/longshot.d.ts");
@@ -100,11 +104,23 @@ pub(crate) fn write(dir: &Path, m: Option<&ModManifest>) -> Result<Vec<(&'static
     let mut out = vec![
         (API_FILE, write_if_changed(dir, API_FILE, LONGSHOT_DTS)?),
         (TESTING_FILE, write_if_changed(dir, TESTING_FILE, TESTING_DTS)?),
+        (schema::LOCAL_FILE, write_if_changed(dir, schema::LOCAL_FILE, &schema::text())?),
     ];
     if let Some(m) = m {
         out.push((ENV_FILE, write_if_changed(dir, ENV_FILE, &env_types(m))?));
     }
     Ok(out)
+}
+
+/// Names the schema in the mod's `mod.json` (`"$schema"`, its first field) when it names none; the rest of its text is
+/// kept. Whether it was written (`false`: it names one already, or it is not a JSON object, which `mod check` says).
+pub(crate) fn reference(dir: &Path) -> Result<bool> {
+    let path = dir.join(MANIFEST);
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+    match schema::with_ref(&text) {
+        Some(new) => write_if_changed(dir, MANIFEST, &new),
+        None => Ok(false),
+    }
 }
 
 #[cfg(test)]

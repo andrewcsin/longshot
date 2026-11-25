@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/red-cucco",
   "name": "Red Cucco",
   "version": "0.1.0",

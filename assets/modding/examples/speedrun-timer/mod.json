@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/speedrun-timer",
   "name": "Speedrun Timer",
   "version": "0.1.0",

@@ -1,7 +1,7 @@
-//! `mod init [folder] [--id OWNER/NAME]`: a new mod in the folder (made when it is not there): its `mod.json`, a
-//! `src/main.ts` to change into the mod, a `tsconfig.json` for TypeScript 7's `tsgo`, the API's types (`types/`, as
-//! `mod types` writes them), a `.gitignore` and a README. Nothing needs Node or npm: the game compiles `src/` itself as
-//! it loads it.
+//! `mod init [folder] [--id OWNER/NAME]`: a new mod in the folder (made when it is not there): its `mod.json` (naming
+//! its JSON Schema, `"$schema"`), a `src/main.ts` to change into the mod, a `tsconfig.json` for TypeScript 7's `tsgo`,
+//! the API's types and the schema's local copy (`types/`, as `mod types` writes them), a `.gitignore` and a README.
+//! Nothing needs Node or npm: the game compiles `src/` itself as it loads it.
 //!
 //! The id is `--id`'s (`owner/name`; `owner.name`, a repository's form, is taken too), else `local/<the folder's
 //! name>`: the owner `local` is for a mod never published. A folder that has a `mod.json` already is refused; a file
@@ -38,7 +38,8 @@ A Longshot script mod (`{{id}}`), made with `Longshot.exe mod init`. It writes L
 change: change it into your own.
 
 - `src/main.ts`: the mod. The game compiles it as it loads it, and reloads it when a file changes.
-- `mod.json`: its id, version, permissions and settings (the game's manifest: docs/modding/manifest.md).
+- `mod.json`: its id, version, permissions and settings (the game's manifest: docs/modding/manifest.md). Its
+  `$schema` is the manifest's JSON Schema, for your editor (`types/mod.schema.json` is a copy of it).
 - `types/`: the API's types for your editor and TypeScript 7's `tsgo`, written by `Longshot.exe mod types`.
 
 `Longshot.exe mod check` checks it as the game would take it (`--types`: with tsgo too), `mod run` plays it, and
@@ -175,6 +176,11 @@ mod tests {
         for f in ["mod.json", "src/main.ts", "tsconfig.json", ".gitignore", "README.md", "types/longshot.d.ts"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
+        // (its mod.json names the schema, and the schema's local copy is beside the types)
+        let man: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("mod.json")).expect("written")).expect("JSON");
+        assert_eq!(man["$schema"], api::manifest::schema::URL);
+        assert!(dir.join(api::manifest::schema::LOCAL_FILE).is_file());
         let m = ModDir::open(&dir).expect("a mod");
         let man = m.manifest.as_ref().expect("the game reads it");
         assert_eq!(man.id, "local/heart-log");

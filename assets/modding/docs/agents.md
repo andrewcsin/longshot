@@ -20,6 +20,7 @@ that takes a mod's folder takes it as its first argument (default: the folder yo
 | `Longshot.exe mod types [folder]` | The API's types written again: `types/longshot.d.ts`, `types/longshot-testing.d.ts`, `types/longshot-env.d.ts` |
 | `Longshot.exe mod check [folder] [--types]` | The mod as the game would take it: its manifest and the lint rules, its modules compiled and linked, its assets and sites; `--types`: TypeScript 7's type check too (tsgo) |
 | `Longshot.exe mod format [folder] [--check]` | Its sources formatted |
+| `Longshot.exe mod schema` | `mod.json`'s JSON Schema (`init` and `types` write it to `types/mod.schema.json`; `mod.json`'s `"$schema"` names it) |
 | `Longshot.exe mod test [folder] [--filter TEXT] [--echo]` | Its tests, headless, on the game's engine over a fake game: seconds, no game run |
 | `Longshot.exe mod run [folder] [-- game arguments]` | The game played with the mod's folder linked in, in dev mode, reloaded when a file changes |
 | `Longshot.exe mod pack [folder]` | The `.lsmod` a player installs |

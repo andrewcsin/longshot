@@ -167,46 +167,6 @@ impl SettingSpec {
 /// F24, Num0 to Num9, and the named ones.
 #[must_use]
 pub fn key_ok(k: &str) -> bool {
-    const NAMED: [&str; 38] = [
-        "Backspace",
-        "Tab",
-        "Enter",
-        "Shift",
-        "Ctrl",
-        "Alt",
-        "Space",
-        "PageUp",
-        "PageDown",
-        "End",
-        "Home",
-        "Left",
-        "Up",
-        "Right",
-        "Down",
-        "Delete",
-        "Num*",
-        "Num+",
-        "Num-",
-        "Num.",
-        "Num/",
-        "LShift",
-        "RShift",
-        "LCtrl",
-        "RCtrl",
-        "LAlt",
-        "RAlt",
-        ";",
-        "=",
-        ",",
-        "-",
-        ".",
-        "/",
-        "`",
-        "[",
-        "\\",
-        "]",
-        "'",
-    ];
     let b = k.as_bytes();
     if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
         return true;
@@ -224,8 +184,50 @@ pub fn key_ok(k: &str) -> bool {
         };
         return (1..=24).contains(&f);
     }
-    NAMED.contains(&k)
+    KEY_NAMES.contains(&k)
 }
+
+/// The keys a keybind names by a word or a sign (beside A to Z, 0 to 9, F1 to F24 and Num0 to Num9).
+pub(crate) const KEY_NAMES: [&str; 38] = [
+    "Backspace",
+    "Tab",
+    "Enter",
+    "Shift",
+    "Ctrl",
+    "Alt",
+    "Space",
+    "PageUp",
+    "PageDown",
+    "End",
+    "Home",
+    "Left",
+    "Up",
+    "Right",
+    "Down",
+    "Delete",
+    "Num*",
+    "Num+",
+    "Num-",
+    "Num.",
+    "Num/",
+    "LShift",
+    "RShift",
+    "LCtrl",
+    "RCtrl",
+    "LAlt",
+    "RAlt",
+    ";",
+    "=",
+    ",",
+    "-",
+    ".",
+    "/",
+    "`",
+    "[",
+    "\\",
+    "]",
+    "'",
+];
 
 /// The names a controller button may have, by the Switch's own labels.
 #[must_use]

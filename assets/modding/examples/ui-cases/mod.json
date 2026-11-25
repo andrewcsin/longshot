@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/ui-cases",
   "name": "UI cases",
   "version": "0.1.0",

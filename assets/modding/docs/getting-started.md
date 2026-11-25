@@ -58,6 +58,7 @@ first-mod/
     longshot.d.ts               the API's types
     longshot-testing.d.ts       the test API's types (step 6)
     longshot-env.d.ts           the mod's own: its required features and settings, from mod.json
+    mod.schema.json             mod.json's JSON Schema, for your editor
   .gitignore
   README.md
 ```
@@ -82,6 +83,7 @@ Every mod has a `mod.json`. `init` wrote this one (add `license`, which a releas
 
 ```json
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/first-mod",
   "name": "First Mod",
   "version": "0.1.0",
@@ -97,6 +99,7 @@ Every mod has a `mod.json`. `init` wrote this one (add `license`, which a releas
 
 | Field | What it says |
 |---|---|
+| `$schema` | The manifest's JSON Schema, so your editor completes and checks the fields; the game ignores it |
 | `id` | `owner/name`. The owner is `local` until you publish: then it is your account's name |
 | `name`, `version`, `license` | What the Mods tab shows. A version has three parts |
 | `api` | The API version the mod is written for. While the API is 0.x, a mod written for another minor version stays off, and says so |

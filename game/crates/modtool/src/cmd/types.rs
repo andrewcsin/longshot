@@ -1,7 +1,8 @@
 //! `mod types [folder] [--game] [--lib]`: the API's types in the mod's folder written again (`types/longshot.d.ts`,
-//! the test API's `types/longshot-testing.d.ts`, and the mod's own of them, `types/longshot-env.d.ts`:
-//! [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s `requires` or `settings`. A file that
-//! already says the same is left as it is.
+//! the test API's `types/longshot-testing.d.ts`, the mod's own of them, `types/longshot-env.d.ts`, and `mod.json`'s
+//! schema, `types/mod.schema.json`: [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s
+//! `requires` or `settings`. A `mod.json` that names no `"$schema"` is given one, the served schema's URL, as its
+//! first field. A file that already says the same is left as it is.
 //!
 //! `--game`: also the types made from the player's own game ([`crate::components`]: its actor components and its
 //! behaviour trees' node classes), beside `mod.json`, read where the builder has the game's files (`mod data`'s
@@ -31,6 +32,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     let dir = moddir::folder(a.at_most("types", 1)?);
     let m = ModDir::open(&dir)?;
     let mut written = apitypes::write(&dir, m.manifest.as_ref().ok())?;
+    written.push((moddir::MANIFEST, apitypes::reference(&dir)?));
     for (rel, w) in &written {
         out.line(if *w { format!("wrote {rel}") } else { format!("{rel}: up to date") });
     }
@@ -221,9 +223,16 @@ mod tests {
         assert!(text.contains("wrote types/longshot.d.ts") && text.contains("wrote types/longshot-env.d.ts"), "{text}");
         let env = std::fs::read_to_string(s.path().join("types/longshot-env.d.ts")).expect("written");
         assert!(env.contains("\"on\": boolean;"), "{env}");
+        // (the manifest names the schema, first; the schema's local copy beside the types)
+        let man = std::fs::read_to_string(s.path().join("mod.json")).expect("kept");
+        let url = api::manifest::schema::URL;
+        assert!(man.starts_with(&format!("{{\"$schema\": \"{url}\", \"id\": \"me/t\"")), "{man}");
+        let local = std::fs::read_to_string(s.path().join("types/mod.schema.json")).expect("written");
+        assert_eq!(local, api::manifest::schema::text());
         let (r, text) = b.run(&["types", &dir]);
         assert!(r.is_ok());
         assert!(text.contains("types/longshot.d.ts: up to date"), "{text}");
+        assert!(text.contains("mod.json: up to date") && text.contains("types/mod.schema.json: up to date"), "{text}");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/first-mod",
   "name": "First Mod",
   "version": "0.1.0",

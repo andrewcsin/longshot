@@ -142,6 +142,9 @@ base64 = "=0.23.1"
 # (release: the release key's ECDSA P-256 signature of SHA256SUMS checked, pure Rust)
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std"] }
 libc = "=0.2.191"
+# (api's tests: mod.json's JSON Schema checked against the built-in mods, the examples and the shared vectors; no
+#  HTTP or file resolving)
+jsonschema = { version = "=0.29.1", default-features = false }
 # (build-assets: the button prompts' fonts and pictures, the pipeline lists' xz, the icon's JPEG, all pure Rust)
 ab_glyph_rasterizer = "=0.1.10"
 crc32fast = "=1.5.5"

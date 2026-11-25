@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/rupee-alarm",
   "name": "Rupee Alarm",
   "version": "0.1.0",

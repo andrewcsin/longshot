@@ -65,8 +65,9 @@ or contacts npm; `install` never runs a mod's code either.
 Longshot.exe mod init [folder] [--id OWNER/NAME]
 ```
 
-A new mod in the folder (made when it is not there): `mod.json`, `src/main.ts` (it logs Link's hearts: change it into
-yours), `tsconfig.json` for TypeScript 7, `types/` (as [`types`](#types) writes it), a `.gitignore` and a README. The
+A new mod in the folder (made when it is not there): `mod.json` (its `"$schema"` naming the manifest's
+[schema](#schema)), `src/main.ts` (it logs Link's hearts: change it into yours), `tsconfig.json` for TypeScript 7,
+`types/` (as [`types`](#types) writes it), a `.gitignore` and a README. The
 id is `--id`'s (`owner/name`; `owner.name` is taken too), else `local/<the folder's name>`: the owner `local` is for a
 mod never published, and `longshot` and `system` are Longshot's own. A folder that has a `mod.json` already is refused;
 a file of the others that is there already is kept.
@@ -91,9 +92,12 @@ strips types as it compiles):
 - `types/longshot-testing.d.ts`: the test API (`longshot/testing`: `Tests`, `FakeGame`, `Assert`; [testing](testing.md));
 - `types/longshot-env.d.ts`: the mod's own, from `mod.json`: its required features (the API's types give a field a
   build can lack as `T | null`; a required one is `T`) and its declared settings (`settings.get` and `set` take only
-  their ids, each with its value's type). Run `types` again after changing `requires` or `settings`.
+  their ids, each with its value's type). Run `types` again after changing `requires` or `settings`;
+- `types/mod.schema.json`: `mod.json`'s JSON Schema, a copy of what [`schema`](#schema) prints, for an editor with no
+  network.
 
-A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
+A `mod.json` that names no `"$schema"` is given one as its first field, the schema's URL (the rest of the file is kept
+as it is). A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
 them out. Result: `{"api": "<API version>", "files": [{"file", "written"}]}`.
 
 `--game` also writes the types made from **your own copy of the game**, read where the builder has your game's files
@@ -120,6 +124,19 @@ unless it returns a literal. An export whose types cannot be said, a name the en
 a function is listed (`not ok - ...`), nothing is written and the command fails; the result has `"problems"`. Commit
 `mod.d.ts`: it ships. [`check`](#check) says when it is stale (not what `--lib` makes now; its first comment lines
 aside).
+
+### schema
+
+```text
+Longshot.exe mod schema
+```
+
+Prints `mod.json`'s JSON Schema (draft 2020-12): every field with its description, the permissions, the patterns of
+ids and versions, and the rules between fields ([the manifest](manifest.md#every-field)). It is made from the game's
+own reader of manifests, so it is this Longshot's. A mod's `mod.json` names the served copy,
+`"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"`, and [`init`](#init) and [`types`](#types) write a copy into `types/mod.schema.json`.
+Longshot's own built-in mods' fields are in it too (`rust`, a setting's `native` and `place`, `legacyOption`, `ipc`,
+`system`), each said to be theirs alone. Result: `{"url", "schema"}`.
 
 ### check
 

@@ -85,8 +85,16 @@ old HUD mod, and needs Longshot 0.9 or newer:
 `mod.json` is one JSON object in UTF-8 (a byte order mark before it is fine). **Fields Longshot does not know are
 ignored**, so a tool can keep its own data in the file. Everything else is checked as below.
 
+**For your editor:** `"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"` as the first field names the manifest's JSON Schema (draft 2020-12), so an
+editor completes the fields and marks what the game would refuse. `Longshot.exe mod init` writes it, `mod types` adds
+it to a `mod.json` without one, and both put a copy beside the types, `types/mod.schema.json`, for an editor with no
+network; `Longshot.exe mod schema` prints it ([the tools](tools.md#schema)). The schema is made from the game's own
+reader, so it says what this Longshot takes, but a few rules are the reader's alone: a value twice across two lists,
+a mod naming itself, a default outside its own setting's bounds, and the reserved owners. `mod check` says those.
+
 | Field | Type | Required | Default | What it is |
 |---|---|---|---|---|
+| `$schema` | string | no | none | The manifest's JSON Schema, for your editor (above). Longshot ignores it |
 | `id` | string | yes | | The mod's id, `owner/name` ([Ids](#ids)) |
 | `name` | string | yes | | The name players see: 1 to 128 bytes, no control characters. The Mods tab, its restart question, the permission prompt, your windows' title bars and the mod inspector show it; the id only where two mods have the same name, and beside the name on your mod's page |
 | `author` | string | no | none | Who made it, as the Mods tab shows it: 1 to 128 bytes, no control characters |

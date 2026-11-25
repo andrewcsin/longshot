@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/worker-sum",
   "name": "Worker Sum",
   "version": "0.1.0",

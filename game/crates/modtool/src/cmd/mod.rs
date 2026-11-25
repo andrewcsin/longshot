@@ -13,6 +13,7 @@ pub(crate) mod live;
 pub(crate) mod pack;
 pub(crate) mod publish;
 pub(crate) mod run;
+pub(crate) mod schema;
 pub(crate) mod serve;
 pub(crate) mod shaders;
 pub(crate) mod show;

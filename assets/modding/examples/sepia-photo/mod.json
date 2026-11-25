@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/sepia-photo",
   "name": "Sepia Photo",
   "version": "0.1.0",

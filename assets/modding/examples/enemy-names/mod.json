@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/enemy-names",
   "name": "Enemy Names",
   "version": "0.1.2",

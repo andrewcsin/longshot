@@ -5,8 +5,8 @@ shows them on the HUD, and turns them red at a number of hearts the player choos
 (`Longshot.exe mod`), the manifest, the game's reload, tests, a HUD, a setting, and packing the mod to share it. It
 takes about half an hour, and needs no Longshot checkout, no Node and nothing installed but Longshot.
 
-The finished mod is in the game's SDK as `sdk/examples/first-mod` (in the repository,
-[`assets/modding/examples/first-mod`](../examples/first-mod)), with its tests: copy it if you would rather start from
+The finished mod is in Longshot's repository as
+[`assets/modding/examples/first-mod`](../examples/first-mod), with its tests: copy it if you would rather start from
 the end.
 
 > **The API is a preview (0.x).** Script mods run in the game, but few have been played with yet, and a new minor version
@@ -24,7 +24,7 @@ the end.
   Linux, in [the folder you start Longshot
   from](../../../docs/user/updates-and-saves.md#the-folder-you-start-longshot-from)), is also every mod tool:
   `Longshot.exe mod <command>` makes, checks, tests, plays and packs a mod, on the game's own manifest reader, compiler
-  and script engine. The game it built has the guides (`sdk/docs/`) and the examples.
+  and script engine. The guides and the examples are in Longshot's repository, on the forge.
 - **An editor**, any. One that knows TypeScript (VS Code, Zed, a JetBrains IDE) shows the API as you type, from the
   types the mod's folder carries.
 - **Optionally, TypeScript 7** (`tsgo`), for full type checks: `Longshot.exe mod check --types` runs it. It is an npm

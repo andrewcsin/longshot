@@ -6,7 +6,7 @@ launcher's builder and your game: no Longshot checkout, no Node, no Python. The 
 and packs it ([the tools](tools.md)).
 
 This page is for you and for the agent. Tell the agent "I want to make a mod for Longshot: read
-`<game folder>/sdk/docs/modding/agents.md`", and it has what it needs.
+https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs/agents.md", and it has what it needs.
 
 ## The builder's command line
 
@@ -30,12 +30,13 @@ nothing else: `{"ok", "command", "result", "notes"}`, or the failure's `error`. 
 found, a test failed), 2 (a usage error) or 77 (`check --types` without tsgo); `run`'s is the game's ([the
 tools](tools.md)).
 
-## What is in the game folder
+## Where things are
 
-- `sdk/docs/modding/`: these guides. Start with [getting-started.md](getting-started.md), [scripting.md](scripting.md)
-  and [the API guide](api-guide.md).
-- `sdk/examples/`: forty-one small mods with their tests ([the list](examples.md)).
-- `logs/longshot_log.txt`: the game's log, where a mod's log lines and faults go.
+- These guides, in Longshot's repository ([`assets/modding/docs/`](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs)). Start with
+  [getting-started.md](getting-started.md), [scripting.md](scripting.md) and [the API guide](api-guide.md).
+- The examples, forty-one small mods with their tests ([`assets/modding/examples/`](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/examples); [the
+  list](examples.md)). The game folder carries neither.
+- In the game folder, `logs/longshot_log.txt`: the game's log, where a mod's log lines and faults go.
 
 The API's types are the mod's own: `mod init` writes them into its `types/`, and `mod types` writes them again after a
 Longshot update or a change of `mod.json`'s `requires` or `settings`.

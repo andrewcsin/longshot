@@ -1,8 +1,8 @@
 # Making this mod with a coding agent
 
-This folder is a Longshot script mod, `{{id}}`, inside the game's `mods/` folder. You (the agent) change it with the
-person you work for. Read the game's guide first: `sdk/docs/modding/agents.md` in the game folder, then
-`sdk/docs/modding/getting-started.md` and `scripting.md`. The API's types are in `types/longshot.d.ts`, written by
+This folder is a Longshot script mod, `{{id}}`, made with `Longshot.exe mod init`. You (the agent) change it with the
+person you work for. Read the guide first: `agents.md` in https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs, then
+`getting-started.md` and `scripting.md` beside it. The API's types are in `types/longshot.d.ts`, written by
 `Longshot.exe mod types` (and `Longshot.exe mod init`) from `mod.json`'s `requires` and settings.
 
 ## The loop

@@ -8,5 +8,5 @@ change it into your own.
 - `types/`: the API's types, written by `Longshot.exe mod types` from `mod.json`'s `requires` and settings.
 - `mod.json`: its id, version, permissions and settings (the game's [manifest](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs/manifest.md)).
 
-The game's guides are in its folder, `sdk/docs/modding/` (start with `getting-started.md`). `Longshot.exe mod check
+The guides are in Longshot's repository, https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs (start with `getting-started.md`). `Longshot.exe mod check
 --types`, `test`, `run` and `pack` are the loop.

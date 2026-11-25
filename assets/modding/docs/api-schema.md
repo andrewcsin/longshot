@@ -115,19 +115,16 @@ Why these names:
 - **`game/modapi/`**, apart from the crates: the schema belongs to no one language. It feeds the Rust bindings, the
   TypeScript types, the docs and the mod tools, and later perhaps Lua (the spec's 7.1). It is under `game/` because the
   mod API is the game side's, not the host's (`host/` is generic Switch emulation: game/DESIGN.md).
-- **`assets/modding/`** for what the build ships to mod authors: what the game folder's `sdk/` is made of (the
-  packages, the examples and the template). In `assets/` because every builder carries that folder: a
-  pull request built over a nightly's tools (the launcher's pull-request track replaces only the top folders the
-  nightly has) ships its own. The system mods are crates and folders of `game/mods/`, beside the code they use.
+- **`assets/modding/`** for what mod authors use: the API's declarations (which the builder's `mod types` carries),
+  the docs, the examples and the template (which `mod init` carries). The game folder carries none of it (no `sdk/`). The system mods are crates and folders of `game/mods/`, beside the code they use.
 - **`assets/modding/packages/api/`**: the API's declarations, with a `package.json` that is `"private": true` (nothing
   is on npm): `schema-gen` checks its `version` is the API's.
 - **`api` and `script` apart**: `api` holds the services and the loader and knows no interpreter; it starts script
   mods through its own trait (`api::script::ScriptHost`), which `script` implements. A native system mod depends on
   `api` alone. The game's own reads and writes are `oot`'s, which `api` calls; no service touches guest memory itself.
-- **`assets/modding/docs/`** gathers every page for mod authors, with the rest of what the game folder's `sdk/` is made
-  of (it ships them as `sdk/docs/modding/`); the loader's contract, [mods.md](../../../docs/dev/reference/mods.md), and
+- **`assets/modding/docs/`** gathers every page for mod authors, read on the forge; the loader's contract, [mods.md](../../../docs/dev/reference/mods.md), and
   the players' [using-mods.md](../../../docs/user/using-mods.md) stay with the developers' and the players' pages in
-  `docs/`, which the SDK links on the forge.
+  `docs/`, which these pages link on the forge.
 - Not `gen/`: the repository ignores `gen/` (it is the lifter's output).
 
 ## Generated files

@@ -1271,6 +1271,14 @@ void weak_laptop_apply() {
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 bool debug_warning = false;
 int debug_warning_choice = 0;
+/// The Debug tools on, answered yes to their warning (the menu's, or the Settings mod's confirm): autosave goes off
+void debug_tools_enable() {
+    opts.debug_tools = 1;
+    menu_game_set("debug_tools", 1);   // (the cheats system mod's setting, which the row shows)
+    opts.transition_autosave = 0;
+    sync_transition_autosave();
+    save();
+}
 
 static bool request_native_preview(Out target, bool from_field = false);
 void set_row(Row& r, int v, int dir, bool keep = true) {
@@ -6376,24 +6384,38 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
 
 // ---- (longshot, version 57) the menu's settings as declarations (vk_api.h MkwVkSettingDecl; the contract:
 // docs/dev/reference/settings-declarations.md): every page's headings and rows as the menu draws them, in its order, for the
-// Settings system mod (game/mods/settings), which draws them with the mods' UI. The renderer keeps each row's effect: a set
-// goes through menu_setting_set as the control bridge's does, a press and a typed text through menu_tick (settings_decl_tick)
+// Settings system mod (game/mods/settings), which draws them with the mods' UI. Every row is one of the generic kinds: the
+// Debug tools' panel's rows toggles, choices, buttons and links, Teleport's and Inventory's pages a button for each place
+// and a toggle or a slider for each item, the Controls page's grid a BINDING for each control. The renderer keeps each
+// row's effect: a set goes through menu_setting_set as the control bridge's does (a tool's, a binding's, an item's here),
+// a press and a typed text through menu_tick (settings_decl_tick)
 namespace {
+/// What a declaration stands for (None: a tab, a page or a heading)
+struct DeclTarget {
+    enum What : char { None, Row, Binding, ResetBindings, Teleport, Item } what = None;
+    int index = -1;   // (Row: in rows; Binding: in controls; Teleport: in teleport_names; Item: in item_names)
+};
 struct DeclList {
     uint64_t generation = 0;
     int lang = -1;
     std::deque<std::string> strings;                   // (every text a declaration points at: a deque keeps them where they are)
     std::deque<std::vector<const char*>> choices;      // (likewise, the choices' arrays)
     std::vector<MkwVkSettingDecl> decls;
-    std::vector<int> row;                              // (each declaration's index in rows; -1 a tab, a page or the bindings)
+    std::vector<DeclTarget> target;                    // (each declaration's)
     std::unordered_map<std::string, int> by_key;       // (a row's key: its declaration)
     const char* keep(std::string t) { return strings.emplace_back(std::move(t)).c_str(); }
+    /// Translated texts as a declaration's choices
+    void choices_of(MkwVkSettingDecl& d, std::initializer_list<const char*> names, bool translate = true) {
+        std::vector<const char*>& c = choices.emplace_back();
+        for (const char* name : names) c.push_back(keep(translate ? i18n::tr(name) : name));
+        d.choices = c.data(), d.nchoices = (int)c.size();
+    }
 };
 std::deque<DeclList> decl_lists;   // (the newest last; the one before kept: valid until the generation moves on twice)
 std::atomic<uint64_t> decl_generation{0};
 struct DeclAsk {
     std::string key, text;
-    bool typed = false;   // (a TEXT row's text; else a BUTTON's press)
+    bool typed = false;   // (a TEXT row's text; else a press)
 };
 std::vector<DeclAsk> decl_asks;   // (made at menu_tick: settings_decl_tick)
 /// A row's default: Options' own for a row of opts, the game side's for a game row, else its lo
@@ -6408,7 +6430,14 @@ int decl_default(const Row& r) {
 }
 int decl_kind(const Row& r) {
     if (r.heading) return MKWVK_SETTING_HEADING;
-    if (r.cheat >= 0) return MKWVK_SETTING_CUSTOM;
+    if (r.cheat >= 0) {   // (the Debug tools' panel: cheat_decl)
+        switch (r.cheat) {
+        case 0: case 1: case 7: return MKWVK_SETTING_TOGGLE;
+        case 4: case 5: case 6: case 11: return MKWVK_SETTING_CHOICE;
+        case 8: case 10: return MKWVK_SETTING_LINK;
+        default: return MKWVK_SETTING_BUTTON;
+        }
+    }
     if (field_row(r)) return MKWVK_SETTING_TEXT;
     if (!r.setting) return r.value ? MKWVK_SETTING_CHOICE : MKWVK_SETTING_LINK;   // (the Controls row: its page)
     switch (r.setting->kind) {
@@ -6417,21 +6446,198 @@ int decl_kind(const Row& r) {
     case menu::Kind::Action: return MKWVK_SETTING_BUTTON;
     case menu::Kind::Page: return MKWVK_SETTING_LINK;
     case menu::Kind::Line: return MKWVK_SETTING_LINE;
-    case menu::Kind::Custom: return MKWVK_SETTING_CUSTOM;
+    case menu::Kind::Custom: return MKWVK_SETTING_LINK;   // (the Controls row: its page, whose grid is the bindings)
     default: return MKWVK_SETTING_CHOICE;
     }
 }
+// (the Debug tools' panel's rows as declarations: Heart protection, No-clip flight and Free camera the cheats mod's
+// switches; Set time an hour, Inventory item a pouch item and Change quantity an amount (each kept by the menu, Set time's
+// and Change quantity's press acting on it); Movement speed the cheats mod's choice; Mark position, Return to mark and
+// Switch age buttons; Teleport and Inventory links to their pages)
+constexpr int kPouchDeltas = 20;   // (Change quantity: -10 .. -1, then 1 .. 10)
+int pouch_delta_index(int delta) { return delta < 0 ? delta + 10 : delta + 9; }
+int pouch_delta_of(int index) {
+    const int i = std::clamp(index, 0, kPouchDeltas - 1);
+    return i < 10 ? i - 10 : i - 9;
+}
+void cheat_decl(DeclList& l, MkwVkSettingDecl& d, int c) {
+    switch (c) {
+    case 0: case 1: case 7: d.lo = 0, d.hi = 1, l.choices_of(d, {"Off", "On"}); break;
+    case 4: d.lo = 0, d.hi = 23, d.default_value = 12; break;
+    case 5: {
+        std::vector<const char*>& names = l.choices.emplace_back(std::begin(pouch_items), std::end(pouch_items));
+        d.lo = 0, d.hi = kPouchItems - 1, d.choices = names.data(), d.nchoices = (int)names.size();
+        break;
+    }
+    case 6: d.lo = 0, d.hi = kPouchDeltas - 1, d.default_value = pouch_delta_index(1); break;
+    case 11: {
+        std::vector<const char*>& names = l.choices.emplace_back(std::begin(link_speed_names), std::end(link_speed_names));
+        d.lo = 0, d.hi = kLinkSpeeds - 1, d.choices = names.data(), d.nchoices = (int)names.size();
+        d.flags |= MKWVK_SETTING_STOPS_AT_ENDS;
+        break;
+    }
+    case 8: d.opens = "teleport"; break;
+    case 10: d.opens = "inventory"; break;
+    default: break;
+    }
+    d.step = 1;
+    if (c == 4 || c == 6) d.verb = l.keep(i18n::tr(cheat_confirm(c)));   // (Set, Apply: a press acts on the value)
+    else if (*cheat_button_text(c) && c != 8 && c != 10) d.verb = l.keep(i18n::tr(cheat_button_text(c)));   // (Mark, Return, Switch)
+}
+/// A tool's value now (the cheats mod's, or the menu's own)
+int cheat_decl_value(int c) {
+    switch (c) {
+    case 0: return cheat_setting(kHeartProtection) != 0;
+    case 1: return cheat_setting(kNoClipFlight) != 0;
+    case 7: return cheat_setting(kFreeCamera) != 0;
+    case 4: return clock_hour;
+    case 5: return pouch_item;
+    case 6: return pouch_delta_index(pouch_delta);
+    case 11: return std::clamp(cheat_setting(kMovementSpeed), 0, kLinkSpeeds - 1);
+    default: return 0;
+    }
+}
+std::string cheat_decl_text(int c, int v) {
+    char t[16];
+    switch (c) {
+    case 0: case 1: case 7: return i18n::tr(v ? "On" : "Off");
+    case 4: return snprintf(t, sizeof t, "%02d:00", std::clamp(v, 0, 23)), t;
+    case 5: return pouch_items[std::clamp(v, 0, kPouchItems - 1)];
+    case 6: return snprintf(t, sizeof t, "%+d", pouch_delta_of(v)), t;
+    case 11: return link_speed_names[std::clamp(v, 0, kLinkSpeeds - 1)];
+    case 9: {   // (Switch age: Link's age now, once a save has said it)
+        const int age = link_age.load(std::memory_order_relaxed);
+        return age < 0 ? "" : i18n::tr(age ? "Adult" : "Kid");
+    }
+    default: return "";
+    }
+}
+/// A tool's value set as the panel's Left and Right set it: 1, or 0 for a tool with no value
+int cheat_decl_set(int c, int v) {
+    switch (c) {
+    case 0: menu_game_set(kHeartProtection, v != 0); return 1;
+    case 1: menu_game_set(kNoClipFlight, v != 0); return 1;
+    case 7: menu_game_set(kFreeCamera, v != 0); return 1;
+    case 4: clock_hour = std::clamp(v, 0, 23); return 1;
+    case 5: pouch_item = std::clamp(v, 0, kPouchItems - 1); return 1;
+    case 6: pouch_delta = pouch_delta_of(v); return 1;
+    case 11: menu_game_set(kMovementSpeed, std::clamp(v, 0, kLinkSpeeds - 1)); return 1;
+    default: return 0;
+    }
+}
+/// A tool's press (menu_tick's): as its row's confirm in the panel. Teleport and Inventory are links: no press
+void cheat_decl_press(int c) {
+    if (c >= 2 && c <= 4) menu_game_action(c == 4 ? 100 + clock_hour : c);
+    if (c == 6) menu_game_action(200 + pouch_item * 32 + pouch_delta + 10);
+    if (c == 9) menu_game_action(999), open_now = false;   // (the cheats mod's age switch: back to the game for its reload)
+}
+bool cheat_decl_presses(int c) { return (c >= 2 && c <= 4) || c == 6 || c == 9; }
+
+/// The bindings of a control as BINDING's state text: "pad0\tpad1\tkey0\tkey1\ttoggle", "" a slot it has not
+std::string binding_text(int i) {
+    const int button = controls[i].button;
+    std::string t;
+    for (int slot = 0; slot < 2; slot++)
+        t += std::string(keys_only(i) ? "" : i18n::tr(pad_name(host->binding(HOS_BIND_PAD, button, slot)))) + "\t";
+    for (int slot = 0; slot < 2; slot++) {
+        const int k = host->binding(HOS_BIND_KEY, button, slot);
+        t += std::string(k ? key_name(k) : i18n::tr("None")) + "\t";
+    }
+    if (has_toggle(button)) t += i18n::tr(toggle_on(button) ? "On" : "Off");
+    return t;
+}
+/// A control's bindings as they were when the player last reset them (its toggle too)
+bool binding_is_default(int i) {
+    const int button = controls[i].button;
+    return !host->binding_is_default || ((!has_toggle(button) || toggle_on(button) == toggle_default(button)) &&
+                                         host->binding_is_default(button));
+}
+/// An input bound to a control's slot, taken from the controls that had it (the host names them: approved as named)
+void binding_take(int set, int button, int slot, int code) {
+    uint64_t conflicts = 0;
+    if (!host->rebind_control(set, button, slot, code, 0, &conflicts) && conflicts)
+        host->rebind_control(set, button, slot, code, conflicts, &conflicts);
+}
+/// MKWVK_BIND(slot, code) on control i: the input taken from any other control that had it (as the grid's Rebind). 1
+/// bound, -2 a slot this control has not
+int binding_set(int i, int value) {
+    const int slot = (int)((unsigned)value >> 16), raw = value & 0xFFFF, code = raw == 0xFFFF ? -1 : raw;
+    const int button = controls[i].button;
+    if (slot == 4) {
+        if (!has_toggle(button)) return -2;
+        toggle_set(button, code > 0);
+    } else if (slot == 0 || slot == 1) {
+        if (keys_only(i) || code >= HOS_PAD_N) return -2;
+        if (code < 0) host->bind(HOS_BIND_PAD, button, slot, -1);
+        else binding_take(HOS_BIND_PAD, button, slot, code);
+        opts.pad_layout = detect_pad_layout();
+    } else if (slot == 2 || slot == 3) {
+        if (code <= 0) host->bind(HOS_BIND_KEY, button, slot - 2, 0);
+        else binding_take(HOS_BIND_KEY, button, slot - 2, code);
+    } else return -2;
+    save();
+    return 1;
+}
+/// Reset to defaults (the grid's last row, answered yes)
+void bindings_reset_all() {
+    host->bind(HOS_BIND_PAD, -1, 0, 0);
+    opts.pad_layout = 0;
+    opts.hold_toggle = 0;
+    toggle_set(HOS_KEY_SPRINT, toggle_default(HOS_KEY_SPRINT));
+    if (cheat_setting("sprint")) apply_sprint_layout(true);
+    save();
+}
+/// One control's Reset (answered yes): false while another control holds an input its defaults need
+bool binding_reset(int i) {
+    const int button = controls[i].button;
+    if (!host->reset_binding(button)) return false;
+    if (has_toggle(button)) toggle_set(button, toggle_default(button));
+    opts.pad_layout = detect_pad_layout();
+    save();
+    return true;
+}
+
+// (an item of the Inventory page: one Link has or not a toggle, an amount a slider; -1 until a save is loaded)
+constexpr int kItemMost = 999;
+int item_count(int i) { return item_counts[i].load(std::memory_order_relaxed); }
+int item_set(int i, int v) {
+    const int have = item_count(i);
+    if (have < 0) return -1;
+    if (!item_kinds[i]) {
+        if ((have > 0) != (v != 0)) menu_game_action(OOT_CHEAT_ITEM_ACTION + i * 256 + 200);   // (unlock or relock)
+        return 1;
+    }
+    for (int delta = std::clamp(v, 0, kItemMost) - have; delta;) {   // (in the game side's steps: op - 64, -64 .. 63)
+        const int d = std::clamp(delta, -63, 63);
+        if (!menu_game_action(OOT_CHEAT_ITEM_ACTION + i * 256 + 64 + d)) break;
+        delta -= d;
+    }
+    return 1;
+}
+
 void decl_build(DeclList& l) {
-    const auto add = [&l](MkwVkSettingDecl d, int row) {
+    const auto add = [&l](MkwVkSettingDecl d, DeclTarget to) {
         l.decls.push_back(d);
-        l.row.push_back(row);
-        if (row >= 0 && d.kind != MKWVK_SETTING_HEADING) l.by_key.emplace(d.key, (int)l.decls.size() - 1);   // (a row's key)
+        l.target.push_back(to);
+        if (to.what != DeclTarget::None) l.by_key.emplace(d.key, (int)l.decls.size() - 1);   // (a row's key)
+    };
+    const auto heading = [&](const char* page, const char* key, const char* label) {
+        MkwVkSettingDecl d{};
+        d.key = key, d.page = page, d.section = "", d.kind = MKWVK_SETTING_HEADING, d.label = l.keep(i18n::tr(label)), d.help = "";
+        add(d, {});
+        return key;
     };
     for (int t = 0; t <= TAB_PAGE; t++) {
         MkwVkSettingDecl d{};
         d.key = kTabIds[t], d.page = "", d.section = "", d.label = l.keep(i18n::tr(kTabLabels[t])), d.help = "";
         d.kind = t < TAB_COUNT ? MKWVK_SETTING_TAB : MKWVK_SETTING_PAGE;
-        add(d, -1);
+        add(d, {});
+    }
+    for (const char* page : {"teleport", "inventory"}) {   // (the Debug tools' Teleport and Inventory)
+        MkwVkSettingDecl d{};
+        d.key = page, d.page = "", d.section = "", d.kind = MKWVK_SETTING_PAGE, d.help = "";
+        d.label = l.keep(i18n::tr(*page == 't' ? "Teleport" : "Inventory"));
+        add(d, {});
     }
     for (int t = 0; t <= TAB_PAGE; t++) {
         std::unordered_map<std::string, std::string> heading_id;   // (a heading's label: its section's id)
@@ -6449,13 +6655,17 @@ void decl_build(DeclList& l) {
                 const auto found = heading_id.find(r.name ? r.name : "");
                 d.key = section = l.keep(found != heading_id.end() ? found->second : core_key(r));
                 d.section = "";
-                add(d, i);
+                add(d, {});
                 continue;
             }
             d.section = section;
             d.key = l.keep(r.value ? ini_key(r) : r.setting && r.setting->key ? r.setting->key : "@" + std::string(r.name));
+            if (r.cheat >= 0) {
+                cheat_decl(l, d, r.cheat);
+                add(d, {DeclTarget::Row, i});
+                continue;
+            }
             d.lo = r.lo, d.hi = r.hi, d.step = r.step, d.default_value = decl_default(r);
-            if (d.kind == MKWVK_SETTING_CUSTOM && r.cheat >= 0) d.widget = "debug_tool";
             if (d.kind == MKWVK_SETTING_LINK)
                 d.opens = r.setting && r.setting->opens ? r.setting->opens : kTabIds[TAB_PAGE];   // (the Controls row)
             const menu::Setting* st = r.setting;
@@ -6466,19 +6676,56 @@ void decl_build(DeclList& l) {
                 d.choices = c.data(), d.nchoices = (int)c.size();
             }
             if (st && st->verb) d.verb = l.keep(i18n::tr(st->verb));
+            if (st && st->confirm) d.confirm = l.keep(i18n::tr(st->confirm));
+            if (r.value == &opts.debug_tools)   // (turning the tools on asks first, as set_row's warning does)
+                d.confirm = l.keep(i18n::tr("Debug tools can change your progress. Use a backup save. Enabling Debug tools "
+                                            "turns off autosave. You can turn it back on in the Debug tab."));
             int now = 0, fallback = 0;
             d.flags = (r.restart ? MKWVK_SETTING_RESTART : 0) | (r.preset_exempt ? MKWVK_SETTING_PRESET_EXEMPT : 0) |
                       (stops_at_ends(r) ? MKWVK_SETTING_STOPS_AT_ENDS : 0) | (st && st->wraps ? MKWVK_SETTING_WRAPS : 0) |
-                      (st && st->confirm ? MKWVK_SETTING_CONFIRM : 0) |
                       (st && st->commit_on_release ? MKWVK_SETTING_COMMIT_ON_RELEASE : 0) | (r.hint ? MKWVK_SETTING_HINTS : 0) |
                       (r.value && menu_game_row_values(r.value, &now, &fallback) ? MKWVK_SETTING_GAME : 0);
-            add(d, i);
+            add(d, {DeclTarget::Row, i});
         }
-        if (t == TAB_PAGE) {   // (the Controls page's grid, under its rows: the host's bindings, drawn by the mod)
+        if (t == TAB_PAGE) {   // (the Controls page's grid, under its rows: a BINDING each, then Reset to defaults)
+            const char* grid = heading(kTabIds[t], "bindings", "Controls");
+            for (int i = 0; i < kControls; i++) {
+                MkwVkSettingDecl d{};
+                d.key = l.keep(std::string("bind_") + bind_names[controls[i].button]), d.page = kTabIds[t], d.section = grid;
+                d.kind = MKWVK_SETTING_BINDING, d.label = l.keep(i18n::tr(controls[i].name)), d.help = "";
+                d.lo = -1, d.hi = HOS_PAD_N - 1, d.step = 1, d.default_value = 1;
+                char ask[512];
+                snprintf(ask, sizeof ask, i18n::tr("Restore the default bindings and toggle for %s?"), i18n::tr(controls[i].name));
+                d.confirm = l.keep(ask);
+                add(d, {DeclTarget::Binding, i});
+            }
             MkwVkSettingDecl d{};
-            d.key = "@bindings", d.page = kTabIds[t], d.section = "", d.kind = MKWVK_SETTING_CUSTOM, d.widget = "bindings";
-            d.label = l.keep(i18n::tr("Controls")), d.help = "";
-            add(d, -1);
+            d.key = "@Reset to defaults", d.page = kTabIds[t], d.section = grid, d.kind = MKWVK_SETTING_BUTTON;
+            d.label = l.keep(i18n::tr("Reset to defaults")), d.help = "", d.verb = l.keep(i18n::tr("Reset"));
+            d.confirm = l.keep(i18n::tr("Restore the default bindings and toggles for all controls?"));
+            add(d, {DeclTarget::ResetBindings, -1});
+        }
+    }
+    for (int s = 0; s < kTeleportSections; s++) {   // (Teleport: a button for each place, by section)
+        const char* section = heading("teleport", l.keep(std::string("teleport_") + std::to_string(s)), teleport_sections[s].name);
+        for (int i = teleport_sections[s].first; i < teleport_section_end(s); i++) {
+            MkwVkSettingDecl d{};
+            d.key = l.keep(std::string("@teleport:") + teleport_names[i]), d.page = "teleport", d.section = section;
+            d.kind = MKWVK_SETTING_BUTTON, d.label = teleport_names[i], d.help = teleport_notes[i] ? l.keep(i18n::tr(teleport_notes[i])) : "";
+            add(d, {DeclTarget::Teleport, i});
+        }
+    }
+    for (int s = 0; s < kItemSections; s++) {   // (Inventory: an item Link has or not a toggle, an amount a slider)
+        const char* section = heading("inventory", l.keep(std::string("inventory_") + std::to_string(s)), item_sections.s[s].name);
+        const int end = s + 1 < kItemSections ? item_sections.s[s + 1].first : kItems;
+        for (int i = item_sections.s[s].first; i < end; i++) {
+            MkwVkSettingDecl d{};
+            d.key = l.keep(std::string("@item:") + item_names[i]), d.page = "inventory", d.section = section;
+            d.label = item_names[i], d.help = "";
+            d.kind = item_kinds[i] ? MKWVK_SETTING_SLIDER : MKWVK_SETTING_TOGGLE;
+            d.lo = 0, d.hi = item_kinds[i] ? kItemMost : 1, d.step = 1;
+            if (!item_kinds[i]) l.choices_of(d, {"Off", "On"});
+            add(d, {DeclTarget::Item, i});
         }
     }
 }
@@ -6495,24 +6742,51 @@ DeclList& decl_now() {
     }
     return decl_lists.back();
 }
-/// A row by its declaration's key (menu_mu held): its index in rows, -1 none
-int decl_row(const char* key) {
-    if (!key) return -1;
+/// What a declaration's key stands for (menu_mu held): None for no row
+DeclTarget decl_target(const char* key) {
+    if (!key) return {};
     DeclList& l = decl_now();
     const auto found = l.by_key.find(key);
-    return found == l.by_key.end() ? -1 : l.row[(size_t)found->second];
+    return found == l.by_key.end() ? DeclTarget{} : l.target[(size_t)found->second];
 }
 void copy_text(char* out, size_t cap, const char* t) {
     if (cap) snprintf(out, cap, "%s", t ? t : "");
+}
+/// Whether a press of what key stands for does something
+bool decl_presses(const DeclTarget& to) {
+    switch (to.what) {
+    case DeclTarget::Row: {
+        const Row& r = rows[to.index];
+        return r.cheat >= 0 ? cheat_decl_presses(r.cheat) : r.setting && r.setting->on_activate;
+    }
+    case DeclTarget::Binding: return host && host->reset_binding;
+    case DeclTarget::ResetBindings: return host && host->bind;
+    case DeclTarget::Teleport: return true;
+    default: return false;
+    }
 }
 /// The presses and texts asked since the last tick, made as the menu's own Activate and Enter make them (menu_mu held)
 void settings_decl_tick() {
     std::vector<DeclAsk> asks;
     asks.swap(decl_asks);
     for (const DeclAsk& a : asks) {
-        const int i = decl_row(a.key.c_str());
-        if (i < 0) continue;
-        Row& r = rows[i];
+        const DeclTarget to = decl_target(a.key.c_str());
+        menu_refresh = true;
+        if (to.what == DeclTarget::Binding) {
+            if (!binding_reset(to.index)) logf("menu: %s: another control holds an input its defaults need", a.key.c_str());
+            continue;
+        }
+        if (to.what == DeclTarget::ResetBindings) {
+            bindings_reset_all();
+            continue;
+        }
+        if (to.what == DeclTarget::Teleport) {
+            menu_game_action(1000 + to.index);
+            open_now = false, page = 0;   // (back to the game: the map change starts with an event)
+            continue;
+        }
+        if (to.what != DeclTarget::Row) continue;
+        Row& r = rows[to.index];
         if (a.typed) {
             const FieldRow* f = field_row(r);
             if (!f) continue;
@@ -6520,14 +6794,16 @@ void settings_decl_tick() {
             snprintf(field.text, sizeof field.text, "%.*s", std::clamp(field.max, 0, (int)sizeof field.text - 1), a.text.c_str());
             field.len = field.caret = (int)strlen(field.text);
             if (const char* why = f->apply()) logf("menu: %s: %s", a.key.c_str(), why);
-            menu_refresh = true;
+            continue;
+        }
+        if (r.cheat >= 0) {
+            if (cheats_on()) cheat_decl_press(r.cheat);
             continue;
         }
         const menu::Setting* st = r.setting;
         if (!st || !st->on_activate || (st->locked && st->locked())) continue;
         if (st->confirm) save(), pipeline_cache_save(true);   // (Restart, Quit: as the menu's second press, saved first)
         st->on_activate();
-        menu_refresh = true;
     }
 }
 } // namespace
@@ -6550,13 +6826,42 @@ const MkwVkSettingDecl* menu_decl(int i) {
 int menu_decl_state(const char* key, MkwVkSettingState* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
-    const int i = decl_row(key);
-    if (i < 0 || !out) return 0;
-    const Row& r = rows[i];
-    row_sync(r);
+    const DeclTarget to = decl_target(key);
+    if (to.what == DeclTarget::None || !out) return 0;
     *out = MkwVkSettingState{};
+    switch (to.what) {
+    case DeclTarget::Binding:
+        if (!host || !host->binding) return 0;
+        out->value = binding_is_default(to.index);
+        out->shown = 1;
+        copy_text(out->text, sizeof out->text, binding_text(to.index).c_str());
+        return 1;
+    case DeclTarget::ResetBindings:
+        out->shown = host && host->bind;
+        return 1;
+    case DeclTarget::Teleport:
+        out->shown = cheats_on();
+        return 1;
+    case DeclTarget::Item: {
+        const int have = item_count(to.index);
+        out->shown = cheats_on();
+        out->value = item_kinds[to.index] ? std::max(have, 0) : have > 0;
+        copy_text(out->text, sizeof out->text, item_kinds[to.index] ? std::to_string(out->value).c_str() : i18n::tr(have > 0 ? "On" : "Off"));
+        if (have < 0) copy_text(out->locked, sizeof out->locked, i18n::tr("Load a save to edit this item."));
+        return 1;
+    }
+    default: break;
+    }
+    const Row& r = rows[to.index];
+    if (r.cheat >= 0) {
+        out->value = cheat_decl_value(r.cheat);
+        out->shown = row_shown(to.index);
+        copy_text(out->text, sizeof out->text, cheat_decl_text(r.cheat, out->value).c_str());
+        return 1;
+    }
+    row_sync(r);
     out->value = r.value ? *r.value : 0;
-    out->shown = row_shown(i);
+    out->shown = row_shown(to.index);
     out->fixed = row_fixed(r.value);
     if (const FieldRow* f = field_row(r)) copy_text(out->text, sizeof out->text, f->field->text);
     else if (r.value) copy_text(out->text, sizeof out->text, r.text ? i18n::tr(r.text(out->value)) : std::to_string(out->value).c_str());
@@ -6568,25 +6873,47 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
 void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     std::lock_guard lk(menu_mu);
     copy_text(out, cap, "");
-    const int i = decl_row(key);
-    if (i < 0 || !rows[i].value) return;
-    copy_text(out, cap, rows[i].text ? i18n::tr(rows[i].text(value)) : std::to_string(value).c_str());
+    const DeclTarget to = decl_target(key);
+    if (to.what == DeclTarget::Binding) {   // (the name of an input of MKWVK_BIND(slot, code))
+        const int slot = (int)((unsigned)value >> 16), raw = value & 0xFFFF, code = raw == 0xFFFF ? -1 : raw;
+        copy_text(out, cap, slot < 2 ? i18n::tr(pad_name(code)) : code > 0 ? key_name(code) : i18n::tr("None"));
+        return;
+    }
+    if (to.what == DeclTarget::Item) copy_text(out, cap, std::to_string(value).c_str());
+    if (to.what != DeclTarget::Row) return;
+    const Row& r = rows[to.index];
+    if (r.cheat >= 0) copy_text(out, cap, cheat_decl_text(r.cheat, value).c_str());
+    else if (r.value) copy_text(out, cap, r.text ? i18n::tr(r.text(value)) : std::to_string(value).c_str());
 }
 int menu_decl_set(const char* key, int value) {
+    {
+        std::lock_guard lk(menu_mu);
+        const DeclTarget to = decl_target(key);
+        if (to.what == DeclTarget::None) return 0;
+        menu_refresh = true;
+        if (to.what == DeclTarget::Binding) return host && host->binding && host->bind && host->rebind_control ? binding_set(to.index, value) : -1;
+        if (to.what == DeclTarget::Item) return cheats_on() ? item_set(to.index, value) : -1;
+        if (to.what != DeclTarget::Row) return 0;
+        const Row& r = rows[to.index];
+        if (r.cheat >= 0) return cheats_on() ? cheat_decl_set(r.cheat, value) : -1;
+        if (r.value == &opts.debug_tools && value > 0 && !opts.debug_tools) {   // (the player said yes to its confirm)
+            debug_tools_enable();
+            return 1;
+        }
+    }
     MkwVkSetting s{};
     return key ? menu_setting_set(key, value, &s) : 0;
 }
 int menu_decl_press(const char* key) {
     std::lock_guard lk(menu_mu);
-    const int i = decl_row(key);
-    if (i < 0 || !rows[i].setting || !rows[i].setting->on_activate) return 0;
+    if (!decl_presses(decl_target(key))) return 0;
     decl_asks.push_back({key, "", false});
     return 1;
 }
 int menu_decl_put_text(const char* key, const char* utf8) {
     std::lock_guard lk(menu_mu);
-    const int i = decl_row(key);
-    if (i < 0 || !field_row(rows[i])) return 0;
+    const DeclTarget to = decl_target(key);
+    if (to.what != DeclTarget::Row || !field_row(rows[to.index])) return 0;
     decl_asks.push_back({key, utf8 ? utf8 : "", true});
     return 1;
 }
@@ -7091,13 +7418,7 @@ void menu_tick() {
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
         }
         if (press[5] || press[7]) {
-            if (!press[5] && debug_warning_choice != 0) {
-                opts.debug_tools = 1;
-                menu_game_set("debug_tools", 1);   // (the cheats system mod's setting, which the row shows)
-                opts.transition_autosave = 0;
-                sync_transition_autosave();
-                save();
-            }
+            if (!press[5] && debug_warning_choice != 0) debug_tools_enable();
             debug_warning = false;
             changed = true;
         }

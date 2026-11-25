@@ -39,25 +39,36 @@ menu shows them, the places worked out already (below).
 |---|---|
 | `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
-| `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `CUSTOM` |
+| `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below) |
 | `label`, `help` | in the menu's language (`menu_i18n.h` stays the renderer's); `help` is the row's help line and its tooltip |
 | `lo`, `hi`, `step`, `default_value` | its range, step and a fresh options file's value |
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
-| `verb` | what a button's press does, for a prompt |
-| `widget` | a `CUSTOM` row's name (the list below) |
-| `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `CONFIRM` (a second press acts), `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place) |
+| `verb` | what a button's press does, for a prompt; on a `CHOICE`, a press acts on the value chosen (Set time's Set), drawn as a button beside it |
+| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Debug tools, Reset to defaults), in the menu's language; none for most rows |
+| `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
 
 Against an API `SettingDecl` (`game/crates/api/src/settings/decl.rs`): `key`, `kind`, `default`, `label`, `help`,
 `restart` and `preset_exempt` are the same; the section is `page` and `section`, already ordered; `shown_if` is the
 state's `shown`, worked out by the renderer each time (what this PC can run, the feature that is on: rules no data
 would say); a slider's format is its value's text, the renderer's.
 
-**Custom rows.** Two, each drawn by the mod from data of another channel, never by the renderer:
+**Every row is one of these kinds.** No row is drawn from another channel's data: what the menu drew with code of its
+own is declared with the generic kinds, and the renderer answers its state, a set and a press.
 
-| `widget` | Where | Its data |
-|---|---|---|
-| `bindings` | the Controls page, under its rows | the host's bindings (`MkwVkHost` `rebind_control`, `reset_binding`, `binding_is_default`) |
-| `debug_tool` | the Debug tab, the Debug tools' panel's rows | the game side's cheats (`game_cheat_action`) |
+| Rows | Declared as |
+|---|---|
+| The Controls page's grid | a `BINDING` for each control, key `bind_` and its name in the options file's `pad_`/`key_` lines (`bind_a`, `bind_move_up`), under the `bindings` heading; then `@Reset to defaults`, a `BUTTON` with its `confirm` |
+| The Debug tools' panel | Heart protection, No-clip flight and Free camera `TOGGLE`s; Set time an hour, Inventory item a pouch item, Change quantity an amount and Movement speed `CHOICE`s, Set time's and Change quantity's `verb` acting on the value chosen; Mark position, Return to mark and Switch age `BUTTON`s (Switch age's state text Link's age now); Teleport and Inventory `LINK`s to their pages. Their presses go to the game side's cheats (`game_cheat_action`), as the panel's do |
+| Teleport (`teleport`) | a heading for each section and a `BUTTON` for each place (`@teleport:<name>`): a press takes Link there and closes the menu |
+| Inventory (`inventory`) | a heading for each section and an item (`@item:<name>`): one Link has or not a `TOGGLE`, an amount a `SLIDER` (0 to 999); locked until a save is loaded |
+
+**A binding.** A control's inputs: two of the gamepad's, two keys and its toggle. Its state's `value` is 1 while they
+are its defaults; its `text` is `pad0\tpad1\tkey0\tkey1\ttoggle`, each the input's name in the menu's language (an empty
+gamepad pair: a control of the keys alone; an empty toggle: none). `renderer_setting_set(key, MKWVK_BIND(slot, code))`
+binds one input (slot 0 and 1 the gamepad's, a code `lo ..= hi`; 2 and 3 the keys, a Windows virtual key; 4 the toggle,
+0 or 1; code -1 clears), taking it from any other control that had it, as the grid's Rebind does after its question.
+`renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
+defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`.
 
 **Places and order** are the renderer's, in the declarations' order: the menu model (`gpu/vk/menu_model.h`) works out
 every module's `after`, `before` and `order` once, the game's rows among them by `game/mods/game-settings`' `LAYOUT`,
@@ -76,14 +87,18 @@ while the tree is built again. Its events go back as `renderer_setting_set`, `_p
 hears its UI through `ModApi::ui_take_events`, as a script does through `onEvents`.
 
 A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with texts of its own (Native,
-Auto) is a `Choice` of its values' texts, which keeps the renderer's format. A `CUSTOM` row is a line saying it is
-in the Insert menu only, until its drawing is ported.
+Auto) is a `Choice` of its values' texts, which keeps the renderer's format. A `CHOICE` with a `verb` is the `Choice`
+and a `Button` on a line. A `BINDING` is a line of its label, a `Choice` for each gamepad input (the renderer's names of
+`lo ..= hi`), a `Keybind` for each key (its key's name back as a virtual key), a `Toggle` for its toggle and a Reset
+button, off while the control is at its defaults. A row with a `confirm` asks it first: the page gives way to a dialog
+of the question, a yes button (the row's verb, or its label) and Cancel, and only a yes presses (or turns the toggle on).
 
 ## Where it stands
 
 The declarations are complete: every row of every page the menu draws. The mod draws them as its settings page in the
 Mods tab (the `settings` surface), beside the C++ menu that still draws them, so the two can be compared in the game.
-Still to do, in order: the Insert menu hosting the mod's tree as its body; the generic primitives the remaining rows need
-(a key capture field, a multi-line text area, an image preview, a slider with its own value texts); the custom rows'
-drawing; the Mods tab on the mod UI path; then the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that
-hosts the mod UI layer (opening and closing, input routing, the overlay).
+Every row is a generic kind, and the mod draws each. Still to do, in order: the Insert menu hosting the mod's tree as its
+body; the generic primitives the rows still want (a `Keybind` that takes a gamepad's input too, a multi-line text area,
+an image preview, a slider with its own value texts); the Mods tab on the mod UI path; then the C++ drawing of
+`gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer (opening and closing, input routing, the
+overlay).

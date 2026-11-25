@@ -201,14 +201,17 @@ enum {
     MKWVK_SETTING_LINK,      /* opens the page opens */
     MKWVK_SETTING_TEXT,      /* typed text, renderer_setting_put_text (state.text its text now) */
     MKWVK_SETTING_LINE,      /* a line of text, never selected */
-    MKWVK_SETTING_CUSTOM     /* drawn by the mod from data of another channel, named by widget */
+    MKWVK_SETTING_BINDING    /* a control's inputs: the gamepad's (two slots), the keys (two), its toggle. state.value 1 while
+                                they are its defaults; state.text "pad0\tpad1\tkey0\tkey1\ttoggle" ("" a slot it has not);
+                                renderer_setting_set(key, MKWVK_BIND(slot, code)) binds one, taking the input from any other
+                                control; renderer_setting_press puts its defaults back */
 };
 enum {
     MKWVK_SETTING_RESTART = 1,            /* a change applies at the next start */
     MKWVK_SETTING_PRESET_EXEMPT = 2,      /* the Quality preset leaves it alone */
     MKWVK_SETTING_STOPS_AT_ENDS = 4,      /* the arrows stop at lo and hi (else a CHOICE goes round) */
     MKWVK_SETTING_WRAPS = 8,              /* a SLIDER that goes round past its ends */
-    MKWVK_SETTING_CONFIRM = 16,           /* a BUTTON asks for a second press before it acts */
+    /* (16: unused, was CONFIRM: a declaration's confirm text says it) */
     MKWVK_SETTING_COMMIT_ON_RELEASE = 32, /* a heavy SLIDER: set once the drag ends */
     MKWVK_SETTING_HINTS = 64,             /* the row has hints (state.hint): a presenter keeps room for one */
     MKWVK_SETTING_GAME = 128              /* a system mod's setting the menu shows in place (game.h GameSettingRow) */
@@ -225,11 +228,15 @@ typedef struct MkwVkSettingDecl {
     const char *const *choices;   /* CHOICE, TOGGLE: the texts of lo .. lo + nchoices - 1 when they never change, else NULL */
     int nchoices;
     const char *opens;     /* LINK: the page's id; else NULL */
-    const char *verb;      /* BUTTON: what a press does, for a prompt ("Save"), or NULL */
-    const char *widget;    /* CUSTOM: "bindings" (the Controls page's grid: the host's bindings), "debug_tool" (a row of the
-                              Debug tools' panel: the game side's cheats); NULL for every other kind */
+    const char *verb;      /* BUTTON: what a press does, for a prompt ("Save"); CHOICE: a press acts on the value chosen
+                              (Set time's Set): drawn as a button beside it; else NULL */
+    const char *confirm;   /* the question asked before a press acts, or a TOGGLE is turned on (Restart, Debug tools), in
+                              the menu's language; NULL none */
     int flags;             /* MKWVK_SETTING_RESTART ... */
 } MkwVkSettingDecl;
+/* A BINDING's value for renderer_setting_set and renderer_setting_text: slot 0 and 1 the gamepad's (code a HOS_PAD_*
+   position, lo..hi), 2 and 3 the keys (a Windows key code), 4 its toggle (0 or 1); code -1 clears the slot */
+#define MKWVK_BIND(slot, code) ((int)(((unsigned)(slot) << 16) | ((unsigned)(code) & 0xFFFFu)))
 /* A row as it is now (renderer_setting_state) */
 typedef struct MkwVkSettingState {
     int value;             /* its value (TOGGLE 0 or 1, CHOICE and SLIDER lo..hi) */

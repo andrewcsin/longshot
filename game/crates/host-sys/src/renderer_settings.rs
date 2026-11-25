@@ -31,8 +31,9 @@ pub enum Kind {
     Text,
     /// A line of text.
     Line,
-    /// Drawn by the mod from another channel's data, named by [`Decl::widget`].
-    Custom,
+    /// A control's inputs: two of the gamepad's, two keys and its toggle ([`Binding`]). [`set`] binds one
+    /// ([`bind::value`]), [`press`] puts the control's defaults back.
+    Binding,
 }
 
 impl Kind {
@@ -50,7 +51,7 @@ impl Kind {
             8 => Self::Link,
             9 => Self::Text,
             10 => Self::Line,
-            11 => Self::Custom,
+            11 => Self::Binding,
             _ => return None,
         })
     }
@@ -72,8 +73,6 @@ pub mod flag {
     pub const STOPS_AT_ENDS: i32 = 4;
     /// A slider that goes round past its ends.
     pub const WRAPS: i32 = 8;
-    /// A button that asks for a second press.
-    pub const CONFIRM: i32 = 16;
     /// A heavy slider: set when the drag ends.
     pub const COMMIT_ON_RELEASE: i32 = 32;
     /// The row has hints.
@@ -109,10 +108,10 @@ pub struct Decl {
     pub choices: Vec<String>,
     /// A link's page.
     pub opens: String,
-    /// What a button's press does, for a prompt (`""` none).
+    /// What a button's press does, for a prompt; on a choice, a press acts on the value chosen (`""` none).
     pub verb: String,
-    /// A custom row's widget (`"bindings"`, `"debug_tool"`).
-    pub widget: String,
+    /// The question asked before a press acts, or a toggle is turned on (`""` none).
+    pub confirm: String,
     /// [`flag`]s.
     pub flags: i32,
 }
@@ -140,6 +139,48 @@ pub struct State {
     pub hint: String,
     /// Why it cannot change now (`""` it can).
     pub locked: String,
+}
+
+/// A [`Kind::Binding`]'s slots and values (`MKWVK_BIND`).
+pub mod bind {
+    /// The gamepad's first and second inputs (a code: the renderer's pad position, `lo ..= hi`).
+    pub const PAD: [u16; 2] = [0, 1];
+    /// The first and second keys (a code: a Windows virtual key).
+    pub const KEY: [u16; 2] = [2, 3];
+    /// The toggle (a code: 0 off, 1 on).
+    pub const TOGGLE: u16 = 4;
+
+    /// The value that binds `code` to `slot` (`None`: clears the slot).
+    #[must_use]
+    pub fn value(slot: u16, code: Option<u16>) -> i32 {
+        (i32::from(slot) << 16) | i32::from(code.unwrap_or(0xFFFF))
+    }
+}
+
+/// A [`Kind::Binding`]'s inputs as its state's text gives them, each its name in the menu's language.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Binding {
+    /// The gamepad's two (`None`: a control of the keys alone).
+    pub pad: Option<[String; 2]>,
+    /// The two keys.
+    pub keys: [String; 2],
+    /// Its toggle's text (`None`: none).
+    pub toggle: Option<String>,
+}
+
+impl Binding {
+    /// From a state's text, `"pad0\tpad1\tkey0\tkey1\ttoggle"` (`""` a slot the control has not).
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut c = text.split('\t').map(str::to_owned);
+        let mut next = || c.next().unwrap_or_default();
+        let (p0, p1, k0, k1, t) = (next(), next(), next(), next(), next());
+        Self {
+            pad: (!p0.is_empty() || !p1.is_empty()).then_some([p0, p1]),
+            keys: [k0, k1],
+            toggle: (!t.is_empty()).then_some(t),
+        }
+    }
 }
 
 /// The renderer's declarations now and their generation; `(0, [])` with no renderer (or one older than version 57).
@@ -299,7 +340,7 @@ mod real {
             choices,
             opens: s(d.opens),
             verb: s(d.verb),
-            widget: s(d.widget),
+            confirm: s(d.confirm),
             flags: d.flags,
         }
     }
@@ -361,5 +402,20 @@ mod tests {
         assert_eq!(Kind::from_c(4), Some(Kind::Toggle));
         assert_eq!(Kind::from_c(99), None);
         assert!(Kind::Slider.has_value() && !Kind::Button.has_value());
+        assert_eq!(Kind::from_c(11), Some(Kind::Binding));
+    }
+
+    #[test]
+    fn a_bindings_text_and_values() {
+        let b = Binding::parse("A\tNone\tSpace\tNone\tOff");
+        assert_eq!(b.pad, Some(["A".to_owned(), "None".to_owned()]));
+        assert_eq!(b.keys, ["Space".to_owned(), "None".to_owned()]);
+        assert_eq!(b.toggle.as_deref(), Some("Off"));
+        let keys = Binding::parse("\t\tW\tUp\t");
+        assert_eq!((keys.pad, keys.toggle), (None, None));
+        assert_eq!(Binding::parse(""), Binding { keys: [String::new(), String::new()], ..Binding::default() });
+        assert_eq!(bind::value(bind::KEY[0], Some(0x20)), 0x0002_0020);
+        assert_eq!(bind::value(bind::PAD[1], None), 0x0001_FFFF);
+        assert_eq!(bind::value(bind::TOGGLE, Some(1)), 0x0004_0001);
     }
 }

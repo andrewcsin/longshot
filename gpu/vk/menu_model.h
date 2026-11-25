@@ -52,7 +52,7 @@ struct Setting {
     std::function<int(int v)> restart_value = {};  // what a restart compares, when not v (two values that run the same)
     const char* verb = nullptr;                    // what Activate does, for a presenter's prompt ("Save", "Tap"; a text id)
     const void* tag = nullptr;          // the describer's own (the ImGui menu: its record of a row it still describes itself)
-    bool confirm = false;               // an Action that asks for a second Activate before it acts (Restart, Quit)
+    const char* confirm = nullptr;      // an Action that asks before it acts (Restart, Quit): the question (a text id)
     bool commit_on_release = false;     // a heavy Slider: dragging updates visual preview only; commits on mouse release
     bool unsaved = false;               // a UI-only row synced to another saved option (skipped by save() and load())
     std::function<int()> sync = {};                       // refreshes *value from underlying option state before draw/input

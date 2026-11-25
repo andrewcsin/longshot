@@ -114,6 +114,7 @@ struct {
 } hits;
 void save() { ++saves; }
 void menu_game_set(const char*, int) {}   // (the game side's: the cheats mod's Debug tools setting)
+''' + block(menu, "void debug_tools_enable(") + '''
 void warning_input() {
 ''' + warning + '''
 }

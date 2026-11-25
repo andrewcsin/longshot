@@ -885,7 +885,9 @@ The renderer's module reaches the game side only through `MkwVkHost` (version 49
 `mod_edit_id` and the page's setters over `game.h`'s `game_mods_snapshot`, the loader's rows, edited by a mod's id). Its own reactions to a game setting stay its own: Sprint's controls laid
 out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
 cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions
-(Mark position, Teleport, Inventory...) go to `game_cheat_action`. The menu's options file hands the game side every line
+(Mark position, Teleport, Inventory...) go to `game_cheat_action`. The same rows, and the Controls page's grid, Teleport's places and
+Inventory's items, are declared to the Settings system mod as generic rows
+([settings declarations](settings-declarations.md)): no row there is drawn by code of its own. The menu's options file hands the game side every line
 it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
 post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
 passes, which the renderer's own CRT and colour-vision code draws (`menu_game_passes`).

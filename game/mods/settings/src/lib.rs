@@ -5,8 +5,10 @@
 //! help, range, choices, page and section, in the menu's order) and keeps each row's effect. This mod reads them when
 //! their generation moves on, reads the rows of the page shown while the Insert menu is open, and draws them as one
 //! tree of the generic elements ([`view::build`]): the tab strip, a section a heading, and a `Toggle`, `Choice`,
-//! `Slider`, `Button`, `TextInput` or `Text` a row, each input's `focusKey` its row's key. The player's changes go back
-//! to the renderer by key ([`Settings::apply`]): a value set as the menu's arrows set it, a press, a text.
+//! `Slider`, `Button`, `TextInput` or `Text` a row (a binding a line of `Choice`s, `Keybind`s, a `Toggle` and a
+//! Reset), each input's `focusKey` its row's key. A row with a question (`confirm`) asks it in a dialog first. The
+//! player's changes go back to the renderer by key ([`Settings::apply`]): a value set as the menu's arrows set it, a
+//! press, a text.
 //!
 //! **Where it is drawn.** As its own settings page (the `settings` surface: its page in the Mods tab), beside the
 //! Insert menu that still draws the same rows itself, so the two can be compared in the game; the menu hosting this
@@ -19,9 +21,9 @@ use std::borrow::Cow;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::services::ui::UiEvent;
 use api::services::ui::snapshot::{event, value};
-use host_sys::renderer_settings::{self as rs, Decl, State};
+use host_sys::renderer_settings::{self as rs, Decl, State, bind};
 
-use view::{Action, Built, Source, View};
+use view::{Action, Built, Source, Then, View};
 
 /// The mod's id.
 pub const ID: &str = "system/settings";
@@ -137,20 +139,24 @@ impl Settings {
         &self.view
     }
 
-    /// One of the player's events on the tree drawn last, made: a value set, a press, a text, a page opened.
+    /// One of the player's events on the tree drawn last, made: a value set, a press, a text, a page opened, a
+    /// question asked or answered.
     pub fn apply(&mut self, e: &UiEvent) {
         let Some(a) = self.built.actions.get(&e.node).cloned() else { return };
         let number = || (e.value_kind == value::NUMBER || e.value_kind == value::BOOL).then_some(e.a);
-        if !matches!(a, Action::Confirm(_)) {
-            // (anything else done disarms a button that asks again)
-            self.view.armed = None;
-        }
         match (a, e.kind) {
             (Action::Toggle(key), event::CHANGE) => {
                 if let Some(v) = number() {
                     rs::set(&key, i32::from(v != 0.0));
                 }
             }
+            (Action::ToggleAsks(ask), event::CHANGE) => match number() {
+                Some(v) if v != 0.0 => self.view.asking = Some(ask),
+                Some(_) => {
+                    rs::set(&ask.key, 0);
+                }
+                None => {}
+            },
             (Action::Choice(key, vals), event::CHANGE) => {
                 if let Some(v) = number().and_then(index_of).and_then(|i| vals.get(i).copied()) {
                     rs::set(&key, v);
@@ -164,12 +170,36 @@ impl Settings {
             (Action::Press(key), event::PRESS) => {
                 rs::press(&key);
             }
-            (Action::Confirm(key), event::PRESS) => {
-                if self.view.armed.as_deref() == Some(key.as_str()) {
-                    self.view.armed = None;
-                    rs::press(&key);
-                } else {
-                    self.view.armed = Some(key);
+            (Action::Ask(ask), event::PRESS) => self.view.asking = Some(ask),
+            (Action::Yes, event::PRESS) => {
+                if let Some(ask) = self.view.asking.take() {
+                    match ask.then {
+                        Then::Press => {
+                            rs::press(&ask.key);
+                        }
+                        Then::Set(v) => {
+                            rs::set(&ask.key, v);
+                        }
+                    }
+                }
+            }
+            (Action::No, event::PRESS) => self.view.asking = None,
+            (Action::Bind(key, slot, codes), event::CHANGE) => {
+                if let Some(&code) = number().and_then(index_of).and_then(|i| codes.get(i)) {
+                    rs::set(&key, bind::value(slot, u16::try_from(code).ok()));
+                }
+            }
+            (Action::BindKey(key, slot), event::CHANGE) => {
+                // (a key's name as the Keybind gives it; an empty one clears the slot)
+                let name = e.text.as_deref().unwrap_or_default();
+                let code = host_sys::input::key_vk(name).and_then(|vk| u16::try_from(vk).ok());
+                if code.is_some() || name.is_empty() {
+                    rs::set(&key, bind::value(slot, code));
+                }
+            }
+            (Action::BindToggle(key), event::CHANGE) => {
+                if let Some(v) = number() {
+                    rs::set(&key, bind::value(bind::TOGGLE, Some(u16::from(v != 0.0))));
                 }
             }
             (Action::Text(key), event::SUBMIT) => {

@@ -50,7 +50,7 @@ pub struct MkwVkSettingDecl {
     pub nchoices: c_int,
     pub opens: *const c_char,
     pub verb: *const c_char,
-    pub widget: *const c_char,
+    pub confirm: *const c_char,
     pub flags: c_int,
 }
 

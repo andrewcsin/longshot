@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::renderer_settings::{Decl, State};
+use crate::renderer_settings::{Decl, Kind, State};
 
 #[derive(Default)]
 struct Fake {
@@ -32,7 +32,7 @@ pub fn put(decls: Vec<Decl>) {
     with(|f| {
         f.generation += 1;
         for d in &decls {
-            if d.kind.is_some_and(|k| k.has_value() || k == crate::renderer_settings::Kind::Text) {
+            if d.kind.is_some_and(|k| k.has_value() || matches!(k, Kind::Text | Kind::Binding)) {
                 f.states.entry(d.key.clone()).or_insert_with(|| State {
                     value: d.default_value,
                     shown: true,
@@ -92,13 +92,20 @@ pub(crate) fn set(key: &str, value: i32) -> i32 {
     })
 }
 
-fn has_kind(f: &Fake, key: &str, kind: crate::renderer_settings::Kind) -> bool {
+fn has_kind(f: &Fake, key: &str, kind: Kind) -> bool {
     f.decls.iter().any(|d| d.key == key && d.kind == Some(kind))
 }
 
 pub(crate) fn press(key: &str) -> bool {
     with(|f| {
-        if !has_kind(f, key, crate::renderer_settings::Kind::Button) {
+        // (a button's action, a choice's verb, a binding's defaults back)
+        let presses = f.decls.iter().any(|d| {
+            d.key == key
+                && (d.kind == Some(Kind::Button)
+                    || d.kind == Some(Kind::Binding)
+                    || (d.kind == Some(Kind::Choice) && !d.verb.is_empty()))
+        });
+        if !presses {
             return false;
         }
         f.asked.push(format!("press {key}"));
@@ -108,7 +115,7 @@ pub(crate) fn press(key: &str) -> bool {
 
 pub(crate) fn put_text(key: &str, text: &str) -> bool {
     with(|f| {
-        if !has_kind(f, key, crate::renderer_settings::Kind::Text) {
+        if !has_kind(f, key, Kind::Text) {
             return false;
         }
         f.asked.push(format!("text {key} {text}"));

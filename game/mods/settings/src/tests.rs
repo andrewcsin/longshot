@@ -6,10 +6,10 @@ use std::collections::HashMap;
 
 use api::services::ui::UiEvent;
 use api::services::ui::snapshot::{event, value};
-use host_sys::renderer_settings::{Decl, Kind, State, flag};
+use host_sys::renderer_settings::{Decl, Kind, State, bind};
 
 use super::Settings;
-use super::view::{self, Action, Source, View};
+use super::view::{self, Action, Asking, Source, Then, View};
 
 /// The menu's rows as declared, from the C++ menu as built (`tests/test_settings_decls.py --write`).
 const MENU_ROWS: &str = include_str!("../tests/menu_rows.tsv");
@@ -60,7 +60,7 @@ fn small() -> (Vec<Decl>, Fake) {
         decl("graphics", Kind::Toggle, "hidden_row", "Hidden"),
         decl("graphics", Kind::Text, "@Custom output size", "Custom output size"),
         Decl { opens: "motion".into(), ..decl("controls", Kind::Link, "motion_page", "Motion") },
-        Decl { flags: flag::CONFIRM, ..decl("controls", Kind::Button, "@Restart", "Restart") },
+        Decl { confirm: "Restart now?".into(), ..decl("controls", Kind::Button, "@Restart", "Restart") },
         decl("controls", Kind::Button, "@Bug report", "Bug report"),
         decl("motion", Kind::Toggle, "gyro", "Motion controls"),
     ];
@@ -111,7 +111,7 @@ fn the_other_tab_and_a_page_opened_by_a_link() {
     let b = view::build(&decls, &View { tab: 1, ..View::default() }, &f);
     assert_eq!(b.drawn, ["motion_page", "@Restart", "@Bug report"]);
     assert!(b.actions.values().any(|a| *a == Action::Open("motion".into(), "Motion".into())));
-    let page = view::build(&decls, &View { tab: 1, page: Some(("motion".into(), "Motion".into())), armed: None }, &f);
+    let page = view::build(&decls, &View { tab: 1, page: Some(("motion".into(), "Motion".into())), asking: None }, &f);
     assert_eq!(page.drawn, ["gyro"]);
     assert!(page.actions.values().any(|a| *a == Action::Back));
     assert!(!page.ops.contains("\"Tabs\""));
@@ -148,14 +148,31 @@ fn the_players_changes_go_to_the_renderer_by_key() {
         0.0,
         Some("3440x1440"),
     ));
-    // (the tab strip: the Controls tab, then Restart asks again before it presses)
+    // (the tab strip: the Controls tab, then Restart asks its question in a dialog before it presses: no, then yes)
     s.apply(&ev(node_of(&s, &Action::Tabs), event::CHANGE, value::NUMBER, 1.0, None));
     assert_eq!(s.view().tab, 1);
     assert!(s.redraw(&f).is_some());
-    let restart = node_of(&s, &Action::Confirm("@Restart".into()));
+    let ask = Asking {
+        key: "@Restart".into(),
+        title: "Restart".into(),
+        question: "Restart now?".into(),
+        yes: "Restart".into(),
+        then: Then::Press,
+    };
+    let restart = node_of(&s, &Action::Ask(ask.clone()));
     s.apply(&ev(restart, event::PRESS, value::NONE, 0.0, None));
-    assert_eq!(s.view().armed.as_deref(), Some("@Restart"));
-    s.apply(&ev(restart, event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(s.view().asking.as_ref(), Some(&ask));
+    assert!(s.redraw(&f).is_some());
+    assert!(s.built().ops.contains("\"Restart now?\""));
+    assert!(s.built().drawn.is_empty(), "the dialog in the page's stead");
+    s.apply(&ev(node_of(&s, &Action::No), event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(s.view().asking, None);
+    assert!(s.redraw(&f).is_some());
+    s.apply(&ev(node_of(&s, &Action::Ask(ask)), event::PRESS, value::NONE, 0.0, None));
+    assert!(s.redraw(&f).is_some());
+    s.apply(&ev(node_of(&s, &Action::Yes), event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(s.view().asking, None);
+    assert!(s.redraw(&f).is_some());
     s.apply(&ev(node_of(&s, &Action::Press("@Bug report".into())), event::PRESS, value::NONE, 0.0, None));
     s.apply(&ev(node_of(&s, &Action::Open("motion".into(), "Motion".into())), event::PRESS, value::NONE, 0.0, None));
     assert_eq!(s.view().page.as_ref().map(|p| p.0.as_str()), Some("motion"));
@@ -204,7 +221,7 @@ fn kind_of(name: &str) -> Option<Kind> {
         "link" => Kind::Link,
         "text" => Kind::Text,
         "line" => Kind::Line,
-        "custom" => Kind::Custom,
+        "binding" => Kind::Binding,
         _ => return None,
     })
 }
@@ -218,7 +235,7 @@ fn menu() -> (Vec<Decl>, Fake) {
         let [page, kind, key, label, opens] = c[..] else { panic!("a line of five cells: {line:?}") };
         let kind = kind_of(kind).unwrap_or_else(|| panic!("a kind: {line:?}"));
         decls.push(Decl { opens: opens.into(), hi: 3, ..decl(page, kind, key, label) });
-        if kind.has_value() || kind == Kind::Text {
+        if kind.has_value() || matches!(kind, Kind::Text | Kind::Binding) {
             f.states.insert(key.into(), shown(0));
         }
     }
@@ -261,4 +278,113 @@ fn the_mod_draws_every_row_of_the_menu_on_every_tab_and_page() {
     for d in decls.iter().filter(|d| d.kind == Some(Kind::Link)) {
         assert!(decls.iter().any(|p| p.kind == Some(Kind::Page) && p.key == d.opens), "{} opens {}", d.key, d.opens);
     }
+}
+
+/// The Controls page's grid: a binding's line, and the player's inputs back as `MKWVK_BIND` values.
+#[test]
+fn a_binding_is_a_line_of_its_inputs_and_binds_by_slot() {
+    host_sys::fake::reset();
+    let decls = vec![
+        decl("", Kind::Page, "controls_page", "Controls"),
+        Decl { lo: -1, hi: 2, confirm: "Restore A?".into(), ..decl("controls_page", Kind::Binding, "bind_a", "A") },
+        Decl { lo: -1, hi: 2, ..decl("controls_page", Kind::Binding, "bind_move_up", "Move forward") },
+    ];
+    host_sys::fake::settings::put(decls);
+    host_sys::fake::settings::put_state(
+        "bind_a",
+        State { value: 0, shown: true, text: "B\tNone\tSpace\tNone\tOff".into(), ..State::default() },
+    );
+    host_sys::fake::settings::put_state(
+        "bind_move_up",
+        State { value: 1, shown: true, text: "\t\tW\tUp\t".into(), ..State::default() },
+    );
+    for (code, name) in [(-1, "None"), (0, "A"), (1, "B"), (2, "X")] {
+        for slot in bind::PAD {
+            host_sys::fake::settings::put_text_of("bind_a", bind::value(slot, u16::try_from(code).ok()), name);
+        }
+    }
+    host_sys::fake::settings::put_text_of("bind_a", bind::value(bind::TOGGLE, Some(1)), "On");
+    let mut s = Settings::new();
+    s.refresh();
+    let renderer = super::Renderer;
+    s.view = View { page: Some(("controls_page".into(), "Controls".into())), ..View::default() };
+    assert!(s.redraw(&renderer).is_some());
+    let ops = s.built().ops.clone();
+    assert_eq!(s.built().drawn, ["bind_a", "bind_move_up"]);
+    // (A: its two gamepad inputs a choice each, B chosen; its keys; its toggle; Reset on: not its defaults)
+    assert!(ops.contains("\"options\":[\"None\",\"A\",\"B\",\"X\"],\"value\":2"));
+    assert!(ops.contains("\"Keybind\",{\"label\":\"A\",\"focusKey\":\"bind_a:key2\",\"value\":\"Space\""));
+    assert!(ops.contains("\"focusKey\":\"bind_a:toggle\",\"value\":false"));
+    assert!(ops.contains("\"focusKey\":\"bind_a:reset\",\"onPress\":true}"));
+    // (Move forward: keys alone, no toggle, at its defaults: Reset off)
+    assert!(!ops.contains("bind_move_up:pad"));
+    assert!(!ops.contains("bind_move_up:toggle"));
+    assert!(ops.contains("\"focusKey\":\"bind_move_up:reset\",\"onPress\":true,\"disabled\":true"));
+    let pad1 = node_of(&s, &Action::Bind("bind_a".into(), bind::PAD[1], vec![-1, 0, 1, 2]));
+    s.apply(&ev(pad1, event::CHANGE, value::NUMBER, 3.0, None));
+    s.apply(&ev(pad1, event::CHANGE, value::NUMBER, 0.0, None));
+    let key = node_of(&s, &Action::BindKey("bind_a".into(), bind::KEY[1]));
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("F6")));
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("NoSuchKey")));
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("")));
+    s.apply(&ev(node_of(&s, &Action::BindToggle("bind_a".into())), event::CHANGE, value::BOOL, 1.0, None));
+    // (Reset asks first)
+    let reset =
+        s.built().actions.iter().find(|(_, a)| matches!(a, Action::Ask(q) if q.key == "bind_a")).map(|(id, _)| *id);
+    s.apply(&ev(reset.expect("A's Reset"), event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(s.view().asking.as_ref().map(|q| q.question.as_str()), Some("Restore A?"));
+    assert!(s.redraw(&renderer).is_some());
+    s.apply(&ev(node_of(&s, &Action::Yes), event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(
+        host_sys::fake::settings::asked(),
+        [
+            format!("set bind_a {}", bind::value(1, Some(2))),
+            format!("set bind_a {}", bind::value(1, None)),
+            format!("set bind_a {}", bind::value(3, Some(0x75))),
+            format!("set bind_a {}", bind::value(3, None)),
+            format!("set bind_a {}", bind::value(4, Some(1))),
+            "press bind_a".to_owned(),
+        ]
+    );
+}
+
+/// The Debug tab's rows as generic kinds: a toggle that asks before it is turned on, a choice a press acts on.
+#[test]
+fn a_toggle_asks_before_it_turns_on_and_a_choice_has_its_verb() {
+    host_sys::fake::reset();
+    let decls = vec![
+        decl("", Kind::Tab, "debug", "Debug"),
+        Decl {
+            confirm: "Debug tools can change your progress.".into(),
+            ..decl("debug", Kind::Toggle, "debug_tools", "Debug tools")
+        },
+        Decl { lo: 0, hi: 2, verb: "Set".into(), ..decl("debug", Kind::Choice, "@Set time", "Set time") },
+    ];
+    host_sys::fake::settings::put(decls);
+    let mut s = Settings::new();
+    s.refresh();
+    let renderer = super::Renderer;
+    assert!(s.redraw(&renderer).is_some());
+    let tools = s
+        .built()
+        .actions
+        .iter()
+        .find(|(_, a)| matches!(a, Action::ToggleAsks(q) if q.key == "debug_tools" && q.then == Then::Set(1)))
+        .map(|(id, _)| *id)
+        .expect("the toggle");
+    s.apply(&ev(tools, event::CHANGE, value::BOOL, 1.0, None));
+    assert!(s.view().asking.is_some());
+    assert!(s.redraw(&renderer).is_some());
+    s.apply(&ev(node_of(&s, &Action::Yes), event::PRESS, value::NONE, 0.0, None));
+    assert!(s.redraw(&renderer).is_some());
+    let tools = s.built().actions.iter().find(|(_, a)| matches!(a, Action::ToggleAsks(_))).map(|(id, _)| *id);
+    s.apply(&ev(tools.expect("the toggle"), event::CHANGE, value::BOOL, 0.0, None));
+    let time = node_of(&s, &Action::Choice("@Set time".into(), vec![0, 1, 2]));
+    s.apply(&ev(time, event::CHANGE, value::NUMBER, 2.0, None));
+    s.apply(&ev(node_of(&s, &Action::Press("@Set time".into())), event::PRESS, value::NONE, 0.0, None));
+    assert!(s.built().ops.contains("\"focusKey\":\"@Set time:press\""));
+    assert_eq!(
+        host_sys::fake::settings::asked(),
+        ["set debug_tools 1", "set debug_tools 0", "set @Set time 2", "press @Set time"]
+    );
 }

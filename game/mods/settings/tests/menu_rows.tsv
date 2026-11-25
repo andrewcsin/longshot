@@ -12,6 +12,8 @@
 	page	recordings	Play recording	
 	page	sim_turf_settings	Simulated turf	
 	page	controls_page	Controls	
+	page	teleport	Teleport	
+	page	inventory	Inventory	
 graphics	choice	quality_preset	Quality preset	
 graphics	heading	resolution	Resolution and upscaling	
 graphics	choice	ultrawide	Aspect ratio	
@@ -99,20 +101,20 @@ nfc	button	tap_tag	Tap tag
 nfc	button	remove_tag	Remove tag	
 nfc	button	scan_tag	Scan tag on controller	
 debug	toggle	debug_tools	Debug tools	
-debug	custom	@Heart protection	Heart protection	
+debug	toggle	@Heart protection	Heart protection	
 debug	toggle	autosave:	Autosave:	
 debug	choice	damage_taken	Damage taken	
-debug	custom	@No-clip flight	No-clip flight	
-debug	custom	@Mark position	Mark position	
-debug	custom	@Return to mark	Return to mark	
-debug	custom	@Set time	Set time	
-debug	custom	@Inventory item	Inventory item	
-debug	custom	@Change quantity	Change quantity	
-debug	custom	@Free camera	Free camera	
-debug	custom	@Teleport	Teleport	
-debug	custom	@Switch age	Switch age	
-debug	custom	@Inventory	Inventory	
-debug	custom	@Movement speed	Movement speed	
+debug	toggle	@No-clip flight	No-clip flight	
+debug	button	@Mark position	Mark position	
+debug	button	@Return to mark	Return to mark	
+debug	choice	@Set time	Set time	
+debug	choice	@Inventory item	Inventory item	
+debug	choice	@Change quantity	Change quantity	
+debug	toggle	@Free camera	Free camera	
+debug	link	@Teleport	Teleport	teleport
+debug	button	@Switch age	Switch age	
+debug	link	@Inventory	Inventory	inventory
+debug	choice	@Movement speed	Movement speed	
 debug	heading	developer	Developer	
 debug	button	save_pipeline_list	Save my pipeline list	
 debug	toggle	frame_pacing	Frame pacing	
@@ -196,4 +198,161 @@ sim_turf_settings	slider	sim_turf_far_power	Far power
 sim_turf_settings	button	@Reset current simulated-turf area	Reset current area	
 controls_page	choice	layout_preset	Layout preset	
 controls_page	choice	button_prompts	Button prompts	
-controls_page	custom	@bindings	Controls	
+controls_page	heading	bindings	Controls	
+controls_page	binding	bind_a	A	
+controls_page	binding	bind_b	B	
+controls_page	binding	bind_x	X	
+controls_page	binding	bind_y	Y	
+controls_page	binding	bind_l	L	
+controls_page	binding	bind_r	R	
+controls_page	binding	bind_zl	ZL	
+controls_page	binding	bind_zr	ZR	
+controls_page	binding	bind_plus	Plus	
+controls_page	binding	bind_minus	Minus	
+controls_page	binding	bind_ls	Left stick press	
+controls_page	binding	bind_rs	Right stick press	
+controls_page	binding	bind_up	D-pad up	
+controls_page	binding	bind_down	D-pad down	
+controls_page	binding	bind_left	D-pad left	
+controls_page	binding	bind_right	D-pad right	
+controls_page	binding	bind_move_up	Move forward	
+controls_page	binding	bind_move_down	Move back	
+controls_page	binding	bind_move_left	Move left	
+controls_page	binding	bind_move_right	Move right	
+controls_page	binding	bind_cam_up	Camera up	
+controls_page	binding	bind_cam_down	Camera down	
+controls_page	binding	bind_cam_left	Camera left	
+controls_page	binding	bind_cam_right	Camera right	
+controls_page	binding	bind_walk	Walk	
+controls_page	binding	bind_sprint	Sprint	
+controls_page	binding	bind_note_l	Ocarina note (L)	
+controls_page	binding	bind_note_r	Ocarina note (R)	
+controls_page	binding	bind_note_a	Ocarina note (A)	
+controls_page	binding	bind_note_y	Ocarina note (Y)	
+controls_page	binding	bind_note_x	Ocarina note (X)	
+controls_page	binding	bind_toggle_hud	Toggle HUD	
+controls_page	button	@Reset to defaults	Reset to defaults	
+teleport	heading	teleport_0	Overworld	
+teleport	button	@teleport:Kokiri Forest	Kokiri Forest	
+teleport	button	@teleport:Hyrule Field	Hyrule Field	
+teleport	button	@teleport:Kakariko Village	Kakariko Village	
+teleport	button	@teleport:Market	Market	
+teleport	button	@teleport:Hyrule Castle	Hyrule Castle	
+teleport	button	@teleport:Lost Woods	Lost Woods	
+teleport	button	@teleport:Sacred Forest Meadow	Sacred Forest Meadow	
+teleport	button	@teleport:Lake Hylia	Lake Hylia	
+teleport	button	@teleport:Graveyard	Graveyard	
+teleport	button	@teleport:Death Mountain Trail	Death Mountain Trail	
+teleport	button	@teleport:Death Mountain Crater	Death Mountain Crater	
+teleport	button	@teleport:Goron City	Goron City	
+teleport	button	@teleport:Zora's River	Zora's River	
+teleport	button	@teleport:Zora's Domain	Zora's Domain	
+teleport	button	@teleport:Zora's Fountain	Zora's Fountain	
+teleport	button	@teleport:Gerudo Valley	Gerudo Valley	
+teleport	button	@teleport:Gerudo Fortress	Gerudo Fortress	
+teleport	button	@teleport:Haunted Wasteland	Haunted Wasteland	
+teleport	button	@teleport:Desert Colossus	Desert Colossus	
+teleport	heading	teleport_1	Dungeons	
+teleport	button	@teleport:Inside the Deku Tree	Inside the Deku Tree	
+teleport	button	@teleport:Dodongo's Cavern	Dodongo's Cavern	
+teleport	button	@teleport:Jabu-Jabu's Belly	Jabu-Jabu's Belly	
+teleport	button	@teleport:Forest Temple	Forest Temple	
+teleport	button	@teleport:Fire Temple	Fire Temple	
+teleport	button	@teleport:Water Temple	Water Temple	
+teleport	button	@teleport:Shadow Temple	Shadow Temple	
+teleport	button	@teleport:Spirit Temple	Spirit Temple	
+teleport	button	@teleport:Bottom of the Well	Bottom of the Well	
+teleport	button	@teleport:Ice Cavern	Ice Cavern	
+teleport	button	@teleport:Gerudo Training Ground	Gerudo Training Ground	
+teleport	button	@teleport:Ganon's Castle	Ganon's Castle	
+inventory	heading	inventory_0	Equipment	
+inventory	toggle	@item:Kokiri Sword	Kokiri Sword	
+inventory	toggle	@item:Master Sword	Master Sword	
+inventory	toggle	@item:Giant's Knife	Giant's Knife	
+inventory	toggle	@item:Biggoron's Sword	Biggoron's Sword	
+inventory	toggle	@item:Deku Shield	Deku Shield	
+inventory	toggle	@item:Hylian Shield	Hylian Shield	
+inventory	toggle	@item:Mirror Shield	Mirror Shield	
+inventory	toggle	@item:Goron Tunic	Goron Tunic	
+inventory	toggle	@item:Zora Tunic	Zora Tunic	
+inventory	toggle	@item:Iron Boots	Iron Boots	
+inventory	toggle	@item:Hover Boots	Hover Boots	
+inventory	heading	inventory_1	Items	
+inventory	slider	@item:Deku Sticks	Deku Sticks	
+inventory	slider	@item:Deku Nuts	Deku Nuts	
+inventory	slider	@item:Bombs	Bombs	
+inventory	slider	@item:Bombchus	Bombchus	
+inventory	toggle	@item:Fairy Slingshot	Fairy Slingshot	
+inventory	slider	@item:Deku Seeds	Deku Seeds	
+inventory	toggle	@item:Fairy Bow	Fairy Bow	
+inventory	slider	@item:Arrows	Arrows	
+inventory	toggle	@item:Fire Arrow	Fire Arrow	
+inventory	toggle	@item:Ice Arrow	Ice Arrow	
+inventory	toggle	@item:Light Arrow	Light Arrow	
+inventory	toggle	@item:Din's Fire	Din's Fire	
+inventory	toggle	@item:Farore's Wind	Farore's Wind	
+inventory	toggle	@item:Nayru's Love	Nayru's Love	
+inventory	toggle	@item:Fairy Ocarina	Fairy Ocarina	
+inventory	toggle	@item:Ocarina of Time	Ocarina of Time	
+inventory	toggle	@item:Hookshot	Hookshot	
+inventory	toggle	@item:Longshot	Longshot	
+inventory	toggle	@item:Boomerang	Boomerang	
+inventory	toggle	@item:Lens of Truth	Lens of Truth	
+inventory	slider	@item:Magic Beans	Magic Beans	
+inventory	toggle	@item:Megaton Hammer	Megaton Hammer	
+inventory	slider	@item:Empty Bottle	Empty Bottle	
+inventory	toggle	@item:Zelda's Letter	Zelda's Letter	
+inventory	heading	inventory_2	Masks	
+inventory	toggle	@item:Keaton Mask	Keaton Mask	
+inventory	toggle	@item:Skull Mask	Skull Mask	
+inventory	toggle	@item:Spooky Mask	Spooky Mask	
+inventory	toggle	@item:Bunny Hood	Bunny Hood	
+inventory	toggle	@item:Goron Mask	Goron Mask	
+inventory	toggle	@item:Zora Mask	Zora Mask	
+inventory	toggle	@item:Gerudo Mask	Gerudo Mask	
+inventory	toggle	@item:Mask of Truth	Mask of Truth	
+inventory	heading	inventory_3	Upgrades	
+inventory	toggle	@item:Goron's Bracelet	Goron's Bracelet	
+inventory	toggle	@item:Silver Gauntlets	Silver Gauntlets	
+inventory	toggle	@item:Golden Gauntlets	Golden Gauntlets	
+inventory	toggle	@item:Silver Scale	Silver Scale	
+inventory	toggle	@item:Golden Scale	Golden Scale	
+inventory	toggle	@item:Bomb Bag	Bomb Bag	
+inventory	toggle	@item:Big Bomb Bag	Big Bomb Bag	
+inventory	toggle	@item:Biggest Bomb Bag	Biggest Bomb Bag	
+inventory	toggle	@item:Quiver	Quiver	
+inventory	toggle	@item:Big Quiver	Big Quiver	
+inventory	toggle	@item:Biggest Quiver	Biggest Quiver	
+inventory	toggle	@item:Bullet Bag	Bullet Bag	
+inventory	toggle	@item:Big Bullet Bag	Big Bullet Bag	
+inventory	toggle	@item:Biggest Bullet Bag	Biggest Bullet Bag	
+inventory	toggle	@item:Adult's Wallet	Adult's Wallet	
+inventory	toggle	@item:Giant's Wallet	Giant's Wallet	
+inventory	toggle	@item:Magic Meter	Magic Meter	
+inventory	toggle	@item:Double Magic	Double Magic	
+inventory	toggle	@item:Double Defense	Double Defense	
+inventory	heading	inventory_4	Quest	
+inventory	toggle	@item:Kokiri's Emerald	Kokiri's Emerald	
+inventory	toggle	@item:Goron's Ruby	Goron's Ruby	
+inventory	toggle	@item:Zora's Sapphire	Zora's Sapphire	
+inventory	toggle	@item:Forest Medallion	Forest Medallion	
+inventory	toggle	@item:Fire Medallion	Fire Medallion	
+inventory	toggle	@item:Water Medallion	Water Medallion	
+inventory	toggle	@item:Shadow Medallion	Shadow Medallion	
+inventory	toggle	@item:Spirit Medallion	Spirit Medallion	
+inventory	toggle	@item:Light Medallion	Light Medallion	
+inventory	toggle	@item:Zelda's Lullaby	Zelda's Lullaby	
+inventory	toggle	@item:Epona's Song	Epona's Song	
+inventory	toggle	@item:Saria's Song	Saria's Song	
+inventory	toggle	@item:Sun's Song	Sun's Song	
+inventory	toggle	@item:Song of Time	Song of Time	
+inventory	toggle	@item:Song of Storms	Song of Storms	
+inventory	toggle	@item:Minuet of Forest	Minuet of Forest	
+inventory	toggle	@item:Bolero of Fire	Bolero of Fire	
+inventory	toggle	@item:Serenade of Water	Serenade of Water	
+inventory	toggle	@item:Nocturne of Shadow	Nocturne of Shadow	
+inventory	toggle	@item:Requiem of Spirit	Requiem of Spirit	
+inventory	toggle	@item:Prelude of Light	Prelude of Light	
+inventory	toggle	@item:Stone of Agony	Stone of Agony	
+inventory	toggle	@item:Gerudo's Card	Gerudo's Card	
+inventory	slider	@item:Gold Skulltula Tokens	Gold Skulltula Tokens	

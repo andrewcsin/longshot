@@ -100,6 +100,12 @@ bool known_module_is_loaders(const KnownModule& known);
 /// -1: unset or not one of auto|lite/0|1; SELECT_AUTO/SELECT_LITE otherwise
 int parse_model_env(const char* value);
 
+/// (Linux) Whether a list of upscaler names has fsr4up-vk's ("4.1.2 (fsr4up-vk)"): a native Vulkan library that carries
+/// AMD's four FSR 4.1.2 networks and reads the one to run from FSR4UP_INT8 each time a context is made.
+bool names_fsr4up(const char* version_names);
+/// What FSR4UP_INT8 is set to for a selection: "lite" for Lite; nullptr for Auto (unset: the library's own pick).
+const char* fsr4up_env(Selection model);
+
 /// Points each provider's IsSupported (vtable entry 2) at the delegating answer, in this process's copy only. Refused, with
 /// no slot written, unless `library` is one of the known libraries (known_library: the caller hashed the file it loaded),
 /// the scan has the 4.1.2 shape and every slot still holds what the scan read.

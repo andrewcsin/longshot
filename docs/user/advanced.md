@@ -39,8 +39,10 @@ whether each started, and why not.
   `amd_fidelityfx_upscaler_vk.dll` the build fetches (FSR SDK 2.4's: the game checks the file's SHA-256 before it looks
   inside, and leaves any other file to AMD's own pick, with the row hidden). On a GPU AMD's library lists no FSR 4 model
   for (an NVIDIA or Intel GPU, a Radeon AMD names for none) the Lite network stands in, so FSR 4 is offered there too,
-  with nothing to choose; `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there. Linux can retain the saved Lite value but
-  cannot force it, so Auto is used.
+  with nothing to choose; `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there. On Linux the row is shown when the FSR 4
+  library beside the game is [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s, which carries the same four networks:
+  **Auto** is that library's own pick for the GPU and **Lite (INT8)** asks it for the Lite network, on any GPU it runs
+  on. With another library (fsr4-vk has no Lite network) the row stays hidden and Auto is used.
 - **Intel XeSS** (Windows): put Intel's `libxess.dll`, from the `bin` folder of a recent
   [Intel XeSS SDK](https://github.com/intel/xess/releases) release, beside `bin\longshot.exe` or in the game folder. It
   runs on Intel Arc and Iris Xe GPUs, and on other GPUs whose Vulkan driver has what XeSS needs. There is no XeSS for

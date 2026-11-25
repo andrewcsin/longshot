@@ -115,8 +115,16 @@ after the 4.1.2 vtable shape check, and only in this process's copy; without the
 understood, or with a vtable that changed under the scan, nothing is written (Auto). Once the loader has listed its
 upscalers, `known_module_is_loaders` checks that the module under that name is still the one that was checked, and
 otherwise the hook answers as AMD does (`release`). A newer AMD file is Auto only until its layout is read and its
-SHA-256 added. The log's `vk: AMD FSR 4: models:` lines say what was found. Linux has no Lite provider: the row is hidden
-and the switch does nothing.
+SHA-256 added. The log's `vk: AMD FSR 4: models:` lines say what was found.
+
+Linux has no provider to hook: the library there is not AMD's. When it is fsr4up-vk's (it lists itself as
+`4.1.2 (fsr4up-vk)`: `fsr4_models::names_fsr4up`), the row is shown on any GPU, because that library carries AMD's four
+networks and reads the one to run from `FSR4UP_INT8` each time a context is made. `make_context` sets it to `lite` for
+Lite and unsets it for Auto (the library's own pick: FP8 where the GPU runs it, else the INT8 network of AMD's table,
+else full INT8) just before the create call, and again before the retry as Auto when Lite fails. A forced Lite context
+runs AMD's shaders, not the tuned passes, as on Windows. A `FSR4UP_INT8` the player set themselves is theirs: the row
+is hidden, nothing is written over it, and the log says so. With any other library (fsr4-vk lists Auto, INT8 and FP8
+and has no Lite) the row is hidden and the switch does nothing.
 
 Where AMD's library lists no FSR 4 for the GPU (its own `IsSupported` says no for every model: an NVIDIA or Intel GPU, a
 Radeon AMD names for none) and the Lite provider is hooked, `load` asks the list again with Lite answering and, when

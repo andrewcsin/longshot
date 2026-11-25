@@ -78,6 +78,9 @@ std::atomic<bool> g_lite_failed{false};
 // (AMD's library lists no FSR 4 for this GPU and the hooked Lite provider stands in: every context is Lite's, whatever
 // the row says, and there is nothing to choose. RX_VK_FSR4_STANDIN=0: FSR 4 is not offered there, as before)
 std::atomic<bool> g_standin{false};
+// (linux) The library is fsr4up-vk, which reads the network to run from FSR4UP_INT8 as each context is made: the row's
+// value is written there before a context. False where the player set FSR4UP_INT8 themselves: theirs is left as it is
+std::atomic<bool> g_fsr4up{false};
 }  // namespace
 
 FsrWhy fsr4_why() {
@@ -1180,7 +1183,20 @@ bool load() {
     // (a model to choose only where AMD's own pick runs too: an AMD GPU that is not on the stand-in)
     g_lite_available = dev.props.vendorID == 0x1002 && !g_standin && fsr4_models::hook_installed() &&
                        fsr4_models::has_model(fsr4_models::MODEL_LITE);
-    if (g_lite_available)
+#ifndef _WIN32
+    // (linux) No provider is hooked here. fsr4up-vk carries AMD's four 4.1.2 networks and takes FSR4UP_INT8 at each context,
+    // so the row can ask it for Lite on any GPU it runs on. Another library (fsr4-vk has no Lite) keeps the row hidden
+    if (fsr4_models::names_fsr4up(listed.c_str())) {
+        const char* own = getenv("FSR4UP_INT8");
+        if (own && *own)
+            logf("vk: AMD FSR 4: model: FSR4UP_INT8=%s is set: fsr4up-vk follows it, and the FSR 4 model row is not shown", own);
+        else
+            g_fsr4up = true, g_lite_available = true;
+    }
+#endif
+    if (g_fsr4up)
+        logf("vk: AMD FSR 4: model: fsr4up-vk's Lite is available (RX_VK_FSR4_MODEL=lite selects it, as FSR4UP_INT8=lite)");
+    else if (g_lite_available)
         logf("vk: AMD FSR 4: model: Lite is available (RX_VK_FSR4_MODEL=lite selects it)");
     else if (g_standin)
         logf("vk: AMD FSR 4: model: INT8 Lite is the only one here; the FSR 4 model row is not shown");
@@ -1217,6 +1233,20 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
     const bool suppress = lite && fsr4_models::native_model() != fsr4_models::MODEL_LITE;
     tune::suppress(suppress);
     fsr4_models::set_model(lite ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO);
+    // (linux) fsr4up-vk reads FSR4UP_INT8 while it makes the context (its choose_net): Lite's name, or unset for its own pick.
+    // Contexts are made one at a time, and the game's own switches were read at their first ask
+    const auto tell_fsr4up = [](bool want_lite) {
+#ifndef _WIN32
+        if (!g_fsr4up.load(std::memory_order_relaxed)) return;
+        if (const char* v = fsr4_models::fsr4up_env(want_lite ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO))
+            setenv("FSR4UP_INT8", v, 1);
+        else
+            unsetenv("FSR4UP_INT8");
+#else
+        (void)want_lite;
+#endif
+    };
+    tell_fsr4up(lite);
     c->tuned = tune::on() && !suppress;
     c->backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     c->backend.deviceContext = l.device_context;
@@ -1253,6 +1283,7 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
         c->effective = effective;
         tune::suppress(false);
         fsr4_models::set_model(fsr4_models::SELECT_AUTO);
+        tell_fsr4up(false);
         c->tuned = tune::on();
         r = fsr4_models::create_attempt(c->context, (ffxReturnCode_t)FFX_API_RETURN_OK, create, destroy);
     }

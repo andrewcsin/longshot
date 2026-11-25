@@ -414,6 +414,11 @@ void test_selection() {
     check(parse_model_env("0") == SELECT_AUTO, "0");
     check(parse_model_env("1") == SELECT_LITE, "1");
     check(parse_model_env("LITE") == -1, "invalid env");
+    check(names_fsr4up("4.1.2 (fsr4up-vk)") && names_fsr4up("4.1.2 (fsr4up-vk), 3.1.6"), "fsr4up-vk's name is known in a list");
+    check(!names_fsr4up(nullptr) && !names_fsr4up("") && !names_fsr4up("4.1.2, 3.1.6, 2.3.4") &&
+          !names_fsr4up("4.1.1 Vulkan Auto, 4.1.1 Vulkan INT8"), "AMD's and fsr4-vk's names are not fsr4up-vk's");
+    check(fsr4up_env(SELECT_AUTO) == nullptr, "Auto leaves FSR4UP_INT8 unset");
+    check(fsr4up_env(SELECT_LITE) && std::strcmp(fsr4up_env(SELECT_LITE), "lite") == 0, "Lite is FSR4UP_INT8=lite");
 }
 
 void test_native_model() {

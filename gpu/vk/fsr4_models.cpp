@@ -526,6 +526,14 @@ int parse_model_env(const char* value) {
     return -1;
 }
 
+bool names_fsr4up(const char* version_names) {
+    return version_names && std::strstr(version_names, "(fsr4up-vk)") != nullptr;
+}
+
+const char* fsr4up_env(Selection model) {
+    return model == SELECT_LITE ? "lite" : nullptr;
+}
+
 const KnownLibrary* known_library(const char* sha256_hex) {
     if (!sha256_hex || std::strlen(sha256_hex) != 64) return nullptr;
     for (const KnownLibrary& k : kKnown) {

@@ -295,7 +295,6 @@ mod coverage {
     /// Every engine site of `game/sites.def` the core does not install is a system mod's: listed here so a new
     /// engine line is placed on purpose.
     const SYSTEM_MODS: &[&str] = &[
-        "text.letterStep",
         "menu.buttonWait",
         "menu.buttonWaitNoDecideAnim",
         "shadow.cascadeSize",

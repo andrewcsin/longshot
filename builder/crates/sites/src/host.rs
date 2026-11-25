@@ -1,7 +1,8 @@
 //! The host's list of sites, `game/sites.def`: a flag byte and a callback slot for each site (`HOS_SITE`, and
 //! `HOS_SITE_ENGINE` for a site the engine's own feature uses, on from the start), the values the inline rules read
 //! (`HOS_VALUE`) and the tables (`HOS_TABLE`), and the sites that change the game's outcome on a worker thread (`HOS_SITE_OUTCOME`, which the host
-//! refuses a callback set at run time). A site with no line here would not link, so the lift stops first.
+//! refuses a callback set at run time). A built-in mod's own site that is not a data rule needs no line: its slot is
+//! made from its definition ([`HostList::with_mod_sites`]). A site with neither would not link, so the lift stops first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,6 +62,17 @@ fn site_line(line: &str) -> Option<(&str, &str, bool)> {
 }
 
 impl HostList {
+    /// A flag and a slot for each of a built-in mod's definitions (`game/mods/<name>/sites.toml`) that is not a data
+    /// rule and has no line of its own, as game-sites' `build.rs` makes them: the mod's folder says the site is the
+    /// game's, and the mod puts its handler on it by name at start. A site with a line keeps it.
+    pub fn with_mod_sites(&mut self, defs: &[toml::Table]) {
+        for d in defs.iter().filter(|d| !d.contains_key("rule")) {
+            if let Some(name) = d.get("name").and_then(toml::Value::as_str) {
+                self.sites.entry(crate::table::ident(name)).or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+
     /// Every site's line in `text`, in order (an identifier named twice is twice here): its identifier and its name.
     pub fn site_lines(text: &str) -> Vec<(String, String)> {
         text.lines().filter_map(site_line).map(|(i, n, _)| (i.into(), n.into())).collect()
@@ -134,5 +146,20 @@ mod tests {
             (t.ident.as_str(), t.ctype.as_str(), t.symbol.as_str()),
             ("rules_life", "table", "hos_rules_life_table")
         );
+    }
+
+    #[test]
+    fn a_mod_s_site_has_a_slot_without_a_line_and_a_rule_none() {
+        let mut list = HostList::parse("HOS_SITE_ENGINE(m_kept, \"m.kept\", fn)\n");
+        let defs: Vec<toml::Table> =
+            ["name = \"m.step\"", "name = \"m.kept\"", "name = \"m.rule\"\nrule = \"mul_f32\""]
+                .iter()
+                .map(|t| t.parse().unwrap())
+                .collect();
+        list.with_mod_sites(&defs);
+        assert_eq!(list.sites.get("m_step").map(String::as_str), Some("m.step"));
+        assert!(!list.sites.contains_key("m_rule"), "a rule has no slot");
+        assert_eq!(list.engine, ["m.kept".to_string()].into(), "a line kept as it is");
+        assert_eq!(list.sites.len(), 2);
     }
 }

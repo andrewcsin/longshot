@@ -117,7 +117,8 @@ impl Tables {
     /// Every definitions file with its owner: the core's ([`Tables::definitions`], owner [`CORE`]), then each built-in
     /// mod's own `mods/<name>/sites.toml` (owner `system/<name>`), by the folder's name. A built-in mod's sites are
     /// gathered from its folder as a player's mod's are ([`modsites::TABLE`]), and are the game's own sites as the
-    /// core's are: each has its `game/sites.def` line and its place in each build's `locations.toml`.
+    /// core's are: each has its flag and slot (made from its definition, [`Tables::host`], or its `game/sites.def`
+    /// line) and its place in each build's `locations.toml`.
     pub fn definition_files(&self) -> Vec<(String, PathBuf)> {
         let mut out = vec![(CORE.to_owned(), self.definitions())];
         let mut mods: Vec<(String, PathBuf)> = std::fs::read_dir(self.dir.join("mods"))
@@ -192,13 +193,20 @@ impl Tables {
         std::fs::read_to_string(path).map_err(|source| ResolveError::Io { path: path.into(), source })
     }
 
-    /// The host's list, or `None` when there is no `sites.def`.
+    /// The host's list, or `None` when there is no `sites.def`: its lines, and a slot for each built-in mod's own site
+    /// that is not a data rule and has no line there ([`HostList::with_mod_sites`]), as game-sites' `build.rs` makes
+    /// one.
     pub fn host(&self) -> Result<Option<HostList>, ResolveError> {
         let path = self.host_list();
         if !path.is_file() {
             return Ok(None);
         }
-        Ok(Some(HostList::parse(&self.read(&path)?)))
+        let mut list = HostList::parse(&self.read(&path)?);
+        for (_, file) in self.definition_files().into_iter().skip(1) {
+            let shown = self.shown(&file);
+            list.with_mod_sites(&parse_definitions(&self.read(&file)?, &shown)?);
+        }
+        Ok(Some(list))
     }
 }
 

@@ -30,7 +30,9 @@ A site is written twice, in two files. Its **definition**, in `game/sites/sites.
 callback may expect. A site that only a built-in mod (`game/mods/<name>/`) handles is defined in that mod's own
 `game/mods/<name>/sites.toml`, in the same format: the lifter gathers those from the mods' folders as it gathers a
 player's mod's (`sites::Tables::definition_files`, the core's first, then the mods' by folder name), and they are the
-game's own sites all the same (a `HOS_SITE` line and a location each). Each site has one owner: the core or one mod
+game's own sites all the same (a flag, a slot and a location each: a built-in mod's site that is not a rule needs no
+`game/sites.def` line, its slot made from its definition by `game-sites`' `build.rs` and `sites::Tables::host`, and
+its mod puts its handler on it by name at start, as Text speed and size does on `text.letterStep`). Each site has one owner: the core or one mod
 (`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). That is the same in every game build. Its **location**, in `game/sites/<build id>/locations.toml`,
 says only where the site is in that build:
 
@@ -545,8 +547,8 @@ does not name a location has 0 for it, so what needs it is off there. Struct off
    <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
 4. Give the site its line in `game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for a core feature
-   (installed at start by `oot::engine::install`); `HOS_SITE(<ident>, "<name>")` for one a service or a mod sets at
-   run time; and `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread.
+   (installed at start by `oot::engine::install`); `HOS_SITE(<ident>, "<name>")` for one a service sets at run time;
+   none for a built-in mod's own site (its slot is made from its `sites.toml`); and `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread.
    The callback is a `fn(&mut SiteCx) -> i32`: it reads and writes the registers `args` names through `cx.guest()`
    (by the names in `oot::layout`, never a number), and returns the site's answer (0 where its form takes none). A
    system mod's handler goes through the API (`hooks.unsafe`).

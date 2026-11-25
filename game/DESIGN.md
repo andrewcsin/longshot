@@ -129,7 +129,8 @@ game thread, but a mod's own serial site reached on the main thread.
 ## Site chains
 
 `game/sites.def` lists every site the host knows, as today (`HOS_SITE`, `HOS_SITE_ENGINE`, `HOS_VALUE`, `HOS_TABLE`,
-`HOS_SITE_OUTCOME`, `HOS_MODSITE`). `game-sites`' `build.rs` reads it and generates, for each site, the two symbols the
+`HOS_SITE_OUTCOME`, `HOS_MODSITE`), and a built-in mod's own site with no line there is given one from its
+`game/mods/<name>/sites.toml`. `game-sites`' `build.rs` reads them and generates, for each site, the two symbols the
 lifted code names (`hos_site_on_<ident>`, a byte, and `hos_site_fn_<ident>`, the slot), its dispatcher, and its entry in
 the table. The lift and its key do not change.
 

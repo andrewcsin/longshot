@@ -117,6 +117,27 @@ fn the_host_list_names_each_site_once() {
     assert_eq!(starts, lines.len(), "a HOS_SITE line the reader does not take");
 }
 
+#[test]
+fn a_built_in_mod_s_site_has_its_slot_from_its_own_table() {
+    // (Text speed and size's text.letterStep has no line in game/sites.def: its slot is made from the mod's
+    // sites.toml, under the same identifier, so the lifted code names the same two symbols as before)
+    let tables = Tables::new(game());
+    let host = tables.host().unwrap().unwrap();
+    assert!(
+        !HostList::site_lines(&host_text()).iter().any(|(_, n)| n == "text.letterStep"),
+        "text.letterStep has a line in game/sites.def again"
+    );
+    assert_eq!(host.sites.get("text_letterStep").map(String::as_str), Some("text.letterStep"));
+    assert!(!host.engine.contains("text.letterStep"), "not an engine feature's: the mod's");
+    // (and every built-in mod's site that is not a rule has its slot, from a line or its table)
+    for (owner, d) in tables.owned_definitions().unwrap() {
+        let name = d.get("name").and_then(|v| v.as_str()).unwrap();
+        if owner != sites::CORE && !d.contains_key("rule") {
+            assert_eq!(host.sites.get(&ident(name)).map(String::as_str), Some(name), "{owner}'s {name}: no slot");
+        }
+    }
+}
+
 // ---- the drive target's two sites (tests/test_drive_target.py checks their callbacks)
 
 const DRIVE_ENTRY: u64 = 0x804f_5030; // (f_804f5030)

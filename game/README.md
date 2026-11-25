@@ -3,8 +3,8 @@
 Everything of Longshot's that is about the game, rather than the Switch it ran on. The host (`host/`) is the generic
 Horizon OS layer: memory, threads, files, input, audio, video. The renderer (`gpu/`) is the generic NVN-to-Vulkan
 replay. Neither names the game's code: they reach it through `game/game.h`. This folder is the one that knows which
-game runs. (Some of the game's settings are still carried out host-side, by generic hooks the game sets: Text speed's
-scale and Camera speed in `host/nn_vi.c`, the ocarina's note controls in `host/nn_hid.c`, the wide screen's
+game runs. (Some of the game's settings are still carried out host-side, by generic hooks the game sets: Camera speed in
+`host/nn_vi.c`, the ocarina's note controls in `host/nn_hid.c`, the wide screen's
 sizes in `host/hos_main.c`.)
 
 The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
@@ -49,7 +49,8 @@ The C is gone where the Rust replaced it, and the host and the renderer call the
 C had (the hook sites' slots and tables, `game_*`, the `hos_*` the host already called). A feature on a hook site is
 written as Field of view is:
 
-- the site's slot is `game-sites`', made from `sites.def`; the core installs its engine callbacks at start
+- the site's slot is `game-sites`', made from `sites.def` (a built-in mod's own site's from its `sites.toml`, with
+  no line there: Text speed and size's `text.letterStep`); the core installs its engine callbacks at start
   (`crates/oot/src/engine.rs`), and a system mod puts its handler on the sites its manifest names (the Field of view mod
   on `camera.lens`, over `oot::sysmods::fov::lens`);
 - the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;

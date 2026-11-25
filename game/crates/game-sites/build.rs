@@ -1,5 +1,7 @@
 //! Makes the site table from `game/sites.def` (and each site's form from the site tables, `game/sites/sites.toml` and
-//! the built-in mods' `game/mods/<name>/sites.toml`).
+//! the built-in mods' `game/mods/<name>/sites.toml`). A built-in mod's own site that is not a data rule and has no
+//! line in `sites.def` gets one made from its definition, as a `HOS_SITE` line (after the file's, in the mods'
+//! folders' order): the mod's folder says the site is the game's, and the mod puts its handler on it by name.
 //!
 //! For each site the lifted code names two symbols, which must be defined with exactly these names:
 //! `hos_site_on_<ident>` (a byte: the hook calls the slot when it is not 0) and `hos_site_fn_<ident>` (the slot: the
@@ -106,6 +108,21 @@ fn parse_forms(path: &Path) -> BTreeMap<String, Form> {
     out
 }
 
+/// The names of the sites a built-in mod's table defines that are not data rules (a rule has no flag or slot: its
+/// value's or table's line is in `sites.def`).
+fn slot_sites(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let doc: toml::Table = text.parse().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    doc.get("site")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .filter(|t| !t.contains_key("rule"))
+        .filter_map(|t| t.get("name").and_then(toml::Value::as_str).map(str::to_owned))
+        .collect()
+}
+
 fn rust_int(c_type: &str) -> &'static str {
     match c_type {
         "uint8_t" | "int8_t" => "AtomicU8",
@@ -181,7 +198,7 @@ fn main() {
     println!("cargo::rerun-if-changed={}", toml_path.display());
 
     let def = std::fs::read_to_string(&def_path).expect("game/sites.def is read");
-    let lines = parse_def(&def);
+    let mut lines = parse_def(&def);
     let mut forms = parse_forms(&toml_path);
     // (the built-in mods' own sites: game/mods/<name>/sites.toml, as the lifter gathers them, builder/crates/sites
     // Tables::definition_files)
@@ -198,6 +215,11 @@ fn main() {
     for path in own {
         println!("cargo::rerun-if-changed={}", path.display());
         forms.extend(parse_forms(&path));
+        for name in slot_sites(&path) {
+            if !lines.iter().any(|l| matches!(l, Line::Site { name: n, .. } if *n == name)) {
+                lines.push(Line::Site { ident: name.replace('.', "_"), name, engine: None });
+            }
+        }
     }
     let outcome: Vec<&str> =
         lines.iter().filter_map(|l| if let Line::Outcome { name } = l { Some(name.as_str()) } else { None }).collect();
@@ -263,7 +285,7 @@ fn main() {
     o.push_str("];\n\n");
     writeln!(
         o,
-        "/// Every site, in game/sites.def's order.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"
+        "/// Every site, in game/sites.def's order, then the built-in mods' own.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"
     )
     .unwrap();
 

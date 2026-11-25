@@ -19,7 +19,7 @@ turns into mid IR.
 - [`src/place.rs`](src/place.rs): `place`: each found site checked against the lift and its form (`Placed`, `Point`,
   `Hook`, `Placement`).
 - [`src/host.rs`](src/host.rs): `HostList`, the host's list `game/sites.def` (a flag and a callback slot per site,
-  the values the inline rules read).
+  the values the inline rules read), with a slot for each built-in mod's own site.
 - [`src/code.rs`](src/code.rs): what the resolver reads of the game: a module's code and the lift's functions.
 - [`src/modsites.rs`](src/modsites.rs): the mods' own sites (a manifest mod's `sites.toml`, the unsafe tier): the
   mods' rules, each mod's sites found and placed after the game's, whole or not at all, a slot of the game side's pool
@@ -37,8 +37,8 @@ site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserro
 - **A hook is never placed by guess**: a signature, anchor or fingerprint found nowhere or more than once stops the
   lift naming the site (a signature found nowhere names its nearest misses).
 - A fault in a table stops with the file, the site and the rule.
-- Every site has its line in `game/sites.def`, and every rule's value is there, or the lift stops (it would not
-  link).
+- Every site has its line in `game/sites.def` (a built-in mod's own site its slot from its `sites.toml` instead,
+  `Tables::host`), and every rule's value is there, or the lift stops (it would not link).
 - Nothing here matches lifted text: it reads instruction words and the plan only.
 - The tables hold names, offsets and a few masked words per site, nothing else of the game
   ([what a table may hold](../../../docs/dev/reference/hooks.md#what-a-table-may-hold)).

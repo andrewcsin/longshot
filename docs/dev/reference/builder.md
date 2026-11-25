@@ -226,7 +226,7 @@ longshot-builder dev lift --work <dir> --repo <checkout> --exefs <dir>/exefs    
 
 `longshot-builder lift --work <dir>` is the same lift as a build runs it (the tree's tables and profile, the lifts'
 store). `longshot-builder dev` with no arguments prints its usage, with the rest: `--profile-generate`, `--profile`, the IR's switches
-(`--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`), `--unit-cost`, `--force`.
+(`--sync-all-at-calls`, `--mark-each`, `--no-simplify`), `--unit-cost`, `--force`.
 
 1. **Discovery** (`cfg`): the entries from the image alone (the modules' symbols, relocations, unwind tables, BL and
    ADR targets, the HLE hooks), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
@@ -383,7 +383,7 @@ and only when its bytes change.
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
 | `image.c` | The boot constants `host/hos_main.c` reads (`hos_image_base` ..., the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, the thread hooks) | one object |
 | `locations.c` | `hos_locations_resolved`: the build's named locations (`game/sites/sites.toml`'s `[[location]]` tables, each one's entry for the build), names in name order with their addresses; none (NULL) for a build whose tables name none ([named locations](hooks.md#named-locations)) | one object |
-| `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls. The config is the lift's choices (the window's base, the marks' table, the GPU page bitmap, polls), which the host must be compiled with: `-I gen/rt`, and none of them defined on the command line | included by `host/` and `gpu/` |
+| `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls. The config is the lift ABI's fixed choices (the window's base, the marks' table, the GPU page bitmap, polls; `builder/rt/a64_config.h`, a lift asked for others refused), which the host is compiled with: `-I gen/rt`, and none of them defined on the command line | included by `host/` and `gpu/` |
 | `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime ([below](#the-runtime)) | an object each, at `-O2` |
 | `functions.txt` | `<entry> <instructions> <unit>` a function | none: for tools (profiles, Tracy) |
 | `edits.txt` | `<entry> <edits' key> <what changes it>` a function the edits change | none: what the lift did |
@@ -529,11 +529,17 @@ work folder (or the whole cache) is always safe; the next build is a first build
 
 `rt/` is the lifter's own runtime: what the IR calls (`a64_svc`, `a64_trap`, `a64_icall_site`, `a64_ijump_site`,
 `a64_lookup`, the exclusive monitor `recomp_ldxr` ... `recomp_clrex`, `recomp_cntpct`, the setjmp calls `recomp_sj_*`,
-`a64_icall`; `a64_dirty` it defines; `a64_poll_cur`, `a64_gpu_pages` and `lsp_register` are the host's), and what the
+`a64_icall`; the data every lifted store or replace site touches it defines: `a64_dirty`, `a64_gpu_pages` (which the
+host sets), the thread-local `hos_site_callee` (which the host and the game's Rust read and put back through
+`hos_site_callee_get` and `_set`); `a64_poll_cur` and `lsp_register` are the host's), and what the
 host uses of it (the context, `recomp_load*`/`store*`, `A64_MARK`, `A64_POLL`, `a64_vset64`, the weak hooks it
 overrides). `a64_fp.c` holds the two exact float helpers host code calls in place of guest instructions
 (`recomp_fpe_fma32`, `recomp_fpe_div32`), under the lifter's [float model](#floating-point). The lift copies `rt/`
-into gen/rt/ with its config, so the host and the lifted code are always compiled against the same guest model.
+into gen/rt/ with its config, `a64_config.h`, which is fixed: the lift ABI's choices, which `llvm`'s `abi` repeats and a
+lift asked for others refuses. So the host and the lifted code are always compiled against the same guest model, and a
+game module built on a player's PC fits any runtime of the same ABI. A host function more than 2 GB from `a64_lookup`
+(a host call, seen from a game module apart from the runtime's executable) has no 32-bit offset for the call caches: it
+gets one of 512 module-local thunks that tail-call it, and the caches keep the thunk.
 
 ## The guest profile
 

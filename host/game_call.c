@@ -66,11 +66,4 @@ int game_run(Ctx *c, uint64_t fn) {
     return 1;
 }
 
-/* The replace sites' callee: a replaced call's hook stores the function the lifted code calls there before the site's
-   callback (builder/crates/edits' site.rs), so the callback can call the game's function by what this build's code calls.
-   A C thread-local, the host's: the lifted code names it. Read and put back for the game's Rust (game_host.h), which
-   cannot name a C thread-local: a handler chain keeps the site's own and puts it back before each handler, since a
-   handler's own calls into the game reach other replace sites, which store theirs */
-_Thread_local uint64_t hos_site_callee;
-uint64_t hos_site_callee_get(void) { return hos_site_callee; }
-void hos_site_callee_set(uint64_t callee) { hos_site_callee = callee; }
+/* (the replace sites' callee, hos_site_callee with its get and set, is the game module's: builder/rt/a64_rt.c) */

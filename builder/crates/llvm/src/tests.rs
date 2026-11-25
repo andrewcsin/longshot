@@ -476,3 +476,26 @@ fn a_nan_constant_is_defined_with_its_payload() {
     assert!(text.contains(&format!("bitcast i32 {} to float", 0x7fc0_1234)), "{text}");
     compiles(&text);
 }
+
+#[test]
+fn the_abi_is_the_runtime_s_a64_config_h() {
+    // (builder/rt/a64_config.h, which the runtime is built with: the IR's fixed choices are its values)
+    let h = include_str!("../../../rt/a64_config.h");
+    let define = |name: &str| {
+        let line = h.lines().find(|l| l.starts_with(&format!("#define {name} "))).unwrap_or_else(|| panic!("{name}"));
+        let v = line.split_whitespace().nth(2).unwrap().trim_end_matches("ULL");
+        match v.strip_prefix("0x") {
+            Some(hex) => u64::from_str_radix(hex, 16).unwrap(),
+            None => v.parse::<u64>().unwrap(),
+        }
+    };
+    assert_eq!(define("A64_HOST_BASE"), abi::MEMORY_BASE);
+    assert_eq!(define("A64_DIRTY_PAGES"), abi::DIRTY_PAGES);
+    assert_eq!(define("A64_MARK_BITMAP") == 1, abi::MARK_BITMAP);
+    assert_eq!(define("A64_POLLING") == 1, abi::POLLS);
+    assert!(Options::default().abi_differs().is_empty());
+    let o = Options { polls: false, dirty_pages: 4096, ..Options::default() };
+    assert_eq!(o.abi_differs(), ["polls", "the page marks' size"]);
+    let o = Options { callee_saved: false, count_checks: true, ..Options::default() };
+    assert!(o.abi_differs().is_empty(), "the sync and the counters are no part of the ABI");
+}

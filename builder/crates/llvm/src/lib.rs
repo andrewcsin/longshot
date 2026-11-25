@@ -48,7 +48,21 @@ pub mod ctx {
     pub const SIZE: u64 = 864;
 }
 
-/// What the build asks of the lifted code, decided when the IR is written (gen/rt/a64_config.h tells the host).
+/// The lift ABI's fixed choices (builder/rt/a64_config.h, which the runtime is built with): every lift of a game
+/// module writes its IR with these, so the module loads into any runtime of the same ABI id.
+pub mod abi {
+    /// Back edges poll for an interrupt (A64_POLLING).
+    pub const POLLS: bool = true;
+    /// A store marks its pages only where the GPU bitmap says a GPU mapping is (A64_MARK_BITMAP).
+    pub const MARK_BITMAP: bool = true;
+    /// The soft write watch's pages (A64_DIRTY_PAGES).
+    pub const DIRTY_PAGES: u64 = 1 << 27;
+    /// Where guest address 0 is in the host (A64_HOST_BASE).
+    pub const MEMORY_BASE: u64 = 0x1000_0000_0000;
+}
+
+/// What the build asks of the lifted code, decided when the IR is written. The ABI's part (polls, the bitmap, the
+/// pages, the base) is fixed for a game module ([`abi`], [`Options::abi_differs`]); a test's standalone IR may differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Back edges poll for an interrupt (A64_POLLING).
@@ -71,13 +85,34 @@ impl Default for Options {
     /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB, callee-saved registers kept.
     fn default() -> Options {
         Options {
-            polls: true,
-            mark_bitmap: true,
-            dirty_pages: 1 << 27,
-            memory_base: 0x1000_0000_0000,
+            polls: abi::POLLS,
+            mark_bitmap: abi::MARK_BITMAP,
+            dirty_pages: abi::DIRTY_PAGES,
+            memory_base: abi::MEMORY_BASE,
             callee_saved: true,
             count_checks: false,
         }
+    }
+}
+
+impl Options {
+    /// The ABI choices these options make differently from the runtime's ([`abi`]), named: empty when the IR they
+    /// write can be linked into a game module.
+    pub fn abi_differs(&self) -> Vec<&'static str> {
+        let mut d = Vec::new();
+        if self.polls != abi::POLLS {
+            d.push("polls");
+        }
+        if self.mark_bitmap != abi::MARK_BITMAP {
+            d.push("the GPU page bitmap");
+        }
+        if self.dirty_pages != abi::DIRTY_PAGES {
+            d.push("the page marks' size");
+        }
+        if self.memory_base != abi::MEMORY_BASE {
+            d.push("the guest window's base");
+        }
+        d
     }
 }
 

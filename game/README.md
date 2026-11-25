@@ -116,8 +116,8 @@ What stands in for something not in this tree yet, or binds what will move:
   a function the header declares.
 - `host/broker.c`, `broker_grants.c` and `sandbox_windows.c` still test for `broker_net.h` (`BROKER_HAS_NET`, from
   when the sandbox and the network engine were ported apart): it is always there now, and the guard can go.
-- `hos_site_callee` is a C thread-local the lifted code writes, the host's (`host/game_call.c`); the chains read and
-  set it through `hos_site_callee_get` and `_set`.
+- `hos_site_callee` is a C thread-local the lifted code writes, the game module's (`builder/rt/a64_rt.c`: Windows
+  cannot import thread-local data); the chains read and set it through `hos_site_callee_get` and `_set`.
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
   the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
   `game_host.h`.
@@ -127,7 +127,8 @@ What stands in for something not in this tree yet, or binds what will move:
   locations, which the lift writes into `gen/locations.c` from `sites/sites.toml`'s `[[location]]` entries for the build; `hos_input_movie_clock`
   (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
-  `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,
+  `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set` (the lift
+  runtime's, `builder/rt/a64_rt.c`),
   `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
   `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down`, `hos_switch_set` (`host/game_host.c`),
   `hos_quit` (`host/hos_relaunch.c`), `hos_thread_background` (`host/hos_thread.c`), and the mods' network link

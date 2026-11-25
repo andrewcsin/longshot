@@ -8,7 +8,11 @@
 - no file of host/ or gpu/ names an Ocarina of Time symbol (an identifier oot_* or hos_oot_*) outside its comments and
   strings: the game's hooks have generic names in game/game.h;
 - a host symbol game/ declares for itself (an extern or a prototype of a function or variable host/ defines) is declared
-  by host/game_host.h too (or a header it includes): the header is all the game takes, no side door beside it.
+  by host/game_host.h too (or a header it includes): the header is all the game takes, no side door beside it;
+- the data every lifted store or replace site touches (the page marks a64_dirty, the GPU page bitmap a64_gpu_pages, the
+  replace sites' thread-local hos_site_callee) is the game module's: builder/rt/a64_rt.c defines each, and no file of
+  host/, gpu/ or game/ defines one (the runtime reaches the callee through hos_site_callee_get and _set: Windows cannot
+  import thread-local data).
 
 An include, "..." or <...>, is followed as the build finds it (builder/crates/build-compile's plan): a "..." from the
 file's own folder first, then the -I folders, the host's and the game's -I host/posix and -I host, the renderer's
@@ -45,6 +49,12 @@ DECLARED = re.compile(r"^[ \t]*(?:extern[ \t]+)?(?!return\b|else\b|static\b|type
 DEFINED = re.compile(r"^(?!static\b|extern\b|typedef\b)(?:[A-Za-z_]\w*[ \t\*]+)+\**((?:hos|rx)_\w+)[ \t]*"
                      r"(?:\([^;]*?\)\s*\{|(?:\[[^\]]*\])?[ \t]*(?:=[^;]*)?[;,])", re.M)
 OOT = re.compile(r"\b(?:hos_)?oot_\w+")
+# (the game module's data: the lift runtime's, defined there alone)
+MODULE_DATA = ("a64_dirty", "a64_gpu_pages", "hos_site_callee")
+LIFT_RUNTIME = "builder/rt/a64_rt.c"
+MODULE_DATA_DEFINED = re.compile(r"^[ \t]*(?:(?:_Thread_local|thread_local|static|volatile|__thread)[ \t]+)*"
+                                 r"(?:uint8_t|uint64_t|unsigned char|unsigned long long)[ \t]+(%s)\b[ \t]*(?:\[[^\]]*\])?[ \t]*[;=]"
+                                 % "|".join(MODULE_DATA), re.M)
 
 
 def strip(text):
@@ -164,6 +174,15 @@ def problems(tree, read):
             elif not to.startswith("game/") and to not in HOST_FOR_THE_GAME and not (quote == "<" and to.startswith(POSIX)) and not (
                     to.startswith("third_party/") and any(rel.startswith(top) for top in VENDORED)):
                 out.append("%s includes %s: the game reaches the host through host/game_host.h" % (rel, to))
+    # (the game module's data: defined by the lift runtime, by nothing of host/, gpu/ or game/)
+    for top in ("host", "gpu", "game"):
+        for rel in files(tree, top):
+            for name in MODULE_DATA_DEFINED.findall(strip(read(rel))):
+                out.append("%s defines %s, the game module's: builder/rt/a64_rt.c defines it" % (rel, name))
+    runtime = set(MODULE_DATA_DEFINED.findall(strip(read(LIFT_RUNTIME))))
+    for name in MODULE_DATA:
+        if name not in runtime:
+            out.append("%s does not define %s: the game module holds it" % (LIFT_RUNTIME, name))
     return out
 
 
@@ -177,7 +196,8 @@ def main():
     if found:
         raise SystemExit("FAIL: the game's line is crossed:\n  " + "\n  ".join(found))
     print("PASS: host/ and gpu/ reach game/ through game.h and options.h, game/ the host through game_host.h, "
-          "and no generic file names an oot_ symbol (%(files)d files, %(includes)d includes)" % SEEN)
+          "no generic file names an oot_ symbol, and the game module's data is the lift runtime's alone "
+          "(%(files)d files, %(includes)d includes)" % SEEN)
 
     # (the check must see a crossing: each planted alone, in memory)
     planted = (
@@ -187,6 +207,8 @@ def main():
         ("game/crates/script/shim/qjs_shim.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
         ("game/crates/script/shim/qjs_shim.c", "int hos_broker_launch(const char *game_dir);\n",
          "a host symbol host/game_host.h does not give"),
+        ("host/mark_bitmap.c", "uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];\n", "the GPU page bitmap defined by the host"),
+        ("host/game_call.c", "_Thread_local uint64_t hos_site_callee;\n", "the replace sites' callee defined by the host"),
     )
     given = "".join(comments_out(read(h)) for h in ("host/game_host.h", "host/hos.h", "host/romfs.h"))
     if re.search(r"\bhos_broker_launch\b", given):

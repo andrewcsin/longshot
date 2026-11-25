@@ -117,7 +117,7 @@ state, registers are SSA values between the places that need them in memory, fla
 gen/ is the contract between the lift and the compile ([the gen/ folder](builder.md#the-gen-folder)): the units and
 `units.txt`, the function table (`table.c`, what `a64_lookup` searches), the import stubs (`imports.c`), the boot
 constants `host/hos_main.c` reads (`image.c`), and the runtime in `gen/rt/`, copied from
-[`builder/rt`](../../../builder/rt) with the lift's config (`a64_config.h`). The host is compiled with `-I gen/rt`, so the
+[`builder/rt`](../../../builder/rt) with the lift ABI's fixed config (`a64_config.h`). The host is compiled with `-I gen/rt`, so the
 lifted code and the host share one guest model: the context, guest memory, the page marks, the exclusive monitor, the
 setjmp calls, the float helpers ([the runtime](builder.md#the-runtime)).
 

@@ -65,7 +65,7 @@ _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpc
 
 /* The soft write watch: a store marks the 4 KB pages of its first and last byte (a release store, so a scan that
    clears a mark has seen the data it marks). With A64_MARK_BITMAP only a store whose first or last byte is on a page the
-   GPU maps marks: host/mark_bitmap.c keeps that bitmap. The lifted code marks the same way (builder/crates/llvm `mark`). */
+   GPU maps marks: a64_rt.c defines that bitmap, host/mark_bitmap.c sets it. The lifted code marks the same way (builder/crates/llvm `mark`). */
 extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 #define A64_DIRTY_AT(a) (((uint64_t)(a) >> 12) & (A64_DIRTY_PAGES - 1))
 #if defined(A64_NO_MARKS)
@@ -120,6 +120,11 @@ A64Fn a64_lookup_host(uint64_t addr);                             /* host functi
 void a64_ijump_hook(Ctx *c, uint64_t target);                     /* asked first by every uncached BR (longjmp) */
 uint64_t a64_cntpct_host(void);                                   /* the 19.2 MHz counter */
 void a64_unimplemented(Ctx *A64_NOESC c, const char *sym, int *seen);   /* an import stub's (gen/imports.c) */
+
+/* The replace sites' callee (a64_rt.c's thread-local, the module's own): read and put back through these */
+uint64_t hos_site_callee_get(void);
+void hos_site_callee_set(uint64_t callee);
+uint32_t a64_far_count(void);   /* how many far host functions have a module-local thunk (a64_rt.c) */
 
 /* setjmp in lifted code (host/hos_setjmp.c): a call of a function that calls __setjmp pushes a slot with its setjmp
    return addresses, takes a host setjmp on it, and runs the owner's code from the return address a guest longjmp

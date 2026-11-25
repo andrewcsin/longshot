@@ -7,31 +7,14 @@ use image::Image;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-/// The runtime's files, as gen/rt/ holds them (builder/rt/).
+/// The runtime's files, as gen/rt/ holds them (builder/rt/): `a64_config.h` is the lift ABI's fixed choices, which
+/// the runtime is built with and every lift's IR is written with (llvm's `abi`).
 pub const RUNTIME: &[(&str, &str)] = &[
     ("a64.h", include_str!("../../../../rt/a64.h")),
+    ("a64_config.h", include_str!("../../../../rt/a64_config.h")),
     ("a64_rt.c", include_str!("../../../../rt/a64_rt.c")),
     ("a64_fp.c", include_str!("../../../../rt/a64_fp.c")),
 ];
-
-/// `rt/a64_config.h`: the lift's choices the host must be compiled with, as the IR was written with them.
-pub fn config_h(o: &llvm::Options) -> String {
-    format!(
-        "/* Written by longshot-builder: the choices this lift's IR was written with (builder/crates/llvm Options). The host\n   \
-         is compiled against them through a64.h: do not define these on the command line. */\n\
-         #ifndef A64_CONFIG_H\n#define A64_CONFIG_H\n\
-         #define A64_HOST_BASE {:#x}ULL   /* where guest address 0 is */\n\
-         #define A64_DIRTY_PAGES {:#x}ULL   /* the page marks' table: a byte per 4 KB page */\n\
-         #define A64_WRITE_TRACK 1   /* (stores mark their pages: always) */\n\
-         #define A64_MARK_BITMAP {}   /* only stores whose first or last byte is on a GPU page mark */\n\
-         #define A64_POLLING {}   /* back edges poll for an interrupt */\n\
-         #endif\n",
-        o.memory_base,
-        o.dirty_pages,
-        u8::from(o.mark_bitmap),
-        u8::from(o.polls),
-    )
-}
 
 /// `table.c`: every function's entry and code, ascending (a64_rt.c's `a64_lookup` searches it), and each hooked
 /// address's `f_<address>`, a tail call of its host function.

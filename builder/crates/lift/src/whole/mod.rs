@@ -790,6 +790,14 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
             format!("The game's image is missing from {} (image.bin, image.json).", o.image.display()),
         ));
     }
+    let differs = o.codegen.abi_differs();
+    if !differs.is_empty() {
+        // (a game module's IR has the runtime's fixed choices: builder/rt/a64_config.h)
+        return Err(Error::format(
+            "the lift's options",
+            format!("{} differ from the runtime's fixed lift ABI (builder/rt/a64_config.h)", differs.join(", ")),
+        ));
+    }
     let image = image::Image::load(&o.image).map_err(|e| Error::format("the game's image", e.to_string()))?;
     let host = match &o.host {
         Some(h) => Host::read(h)?,
@@ -927,7 +935,6 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         ("locations.c".into(), sites::locations_c(&named)),
         ("functions.txt".into(), functions_text),
         (EDITS_FILE.into(), s.edits.list_text()),
-        ("rt/a64_config.h".into(), files::config_h(&o.codegen)),
     ];
     out.extend(files::RUNTIME.iter().map(|(n, t)| (format!("rt/{n}"), (*t).to_string())));
     match &o.npdm {

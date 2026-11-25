@@ -267,7 +267,7 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!((patched.units_lifted, patched.units_written), (1, 1));
 
     // (another codegen option: every unit)
-    o.codegen.polls = false;
+    o.codegen.callee_saved = false;
     assert_eq!(run(&o, &quiet()).unwrap().units_lifted, 2);
 }
 
@@ -337,7 +337,7 @@ fn without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file(
 /// Whether asking for a text of a lift gen/ no longer holds is refused.
 fn texts_not_of_this_lift(o: &LiftOptions) -> bool {
     let mut other = o.clone();
-    other.codegen.polls = !other.codegen.polls;
+    other.codegen.callee_saved = !other.codegen.callee_saved;
     Texts::new(other, None).text(&format!("lifted_{F0:08x}.ll")).is_err()
 }
 
@@ -451,8 +451,8 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     let d = scratch("mark-bitmap");
     let rt = d.join("rt");
     std::fs::create_dir_all(&rt).unwrap();
-    let o = llvm::Options { mark_bitmap: true, dirty_pages: 4096, ..llvm::Options::default() };
-    std::fs::write(rt.join("a64_config.h"), files::config_h(&o)).unwrap();
+    let config = files::RUNTIME.iter().find(|(n, _)| *n == "a64_config.h").unwrap().1;
+    std::fs::write(rt.join("a64_config.h"), config.replace("0x8000000ULL", "0x1000ULL")).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rt/a64.h"), rt.join("a64.h")).unwrap();
     let c = d.join("m.c");
     std::fs::write(
@@ -565,4 +565,68 @@ fn the_switch_table_is_read_as_the_lift_needs_it() {
     for bad in ["switch\t1\ta\n", "switch\t0\ta\nwrite\t10\t00\t1\n", "write\t10\t00\n", "nonsense\n"] {
         assert!(switches::Switches::parse(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn a_lift_off_the_runtime_s_fixed_abi_is_refused() {
+    // (a game module's IR has builder/rt/a64_config.h's choices: polls off would not load into the runtime)
+    let dir = scratch("abi");
+    let mut o = options(&dir);
+    o.codegen.polls = false;
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("polls differ from the runtime's fixed lift ABI"), "{e}");
+    assert!(!o.gen_dir.join("table.c").exists(), "nothing written");
+    // (the frozen header is written as builder/rt holds it)
+    o.codegen.polls = true;
+    run(&o, &quiet()).unwrap();
+    let written = std::fs::read_to_string(o.gen_dir.join("rt/a64_config.h")).unwrap();
+    assert_eq!(written, include_str!("../../../../rt/a64_config.h"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_far_host_function_is_cached_through_a_module_thunk_and_the_callee_is_the_module_s() {
+    // (a64_rt.c with every host function taken as far, as the runtime's host calls are from a game module: a cached
+    // BLR keeps a thunk of the module's, which tail-calls the host function; and the replace sites' callee is read and
+    // put back through the module's get and set)
+    let Some(cc) = clang() else { return };
+    let d = scratch("far");
+    let rt = d.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    for (n, t) in files::RUNTIME {
+        std::fs::write(rt.join(n), t).unwrap();
+    }
+    let c = d.join("far.c");
+    std::fs::write(
+        &c,
+        "#include \"a64.h\"\n#include <stdio.h>\n\
+         static void lifted(Ctx *A64_NOESC c) { c->x[0] = 1; }\n\
+         static int host_runs;\n\
+         static void host(Ctx *A64_NOESC c) { host_runs++; c->x[0] = 42; }\n\
+         const uint32_t a64_fn_count = 1;\nconst uint32_t a64_fn_addr[] = {0x1000};\nconst A64Fn a64_fn_ptr[] = {lifted};\n\
+         A64Fn a64_lookup_host(uint64_t addr) { return addr == 0x6000000 ? host : NULL; }\n\
+         int main(void) {\n\
+             static Ctx c;\n    uint64_t site[2] = {0, 0};\n\
+             a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || !site[0]) return 1;\n\
+             const A64Fn t = a64_lookup(0x6000000);\n    if (!t || t == host || a64_far_count() != 1) return 2;\n\
+             c.x[0] = 0;\n    a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || host_runs != 2) return 3;\n\
+             a64_icall_site(&c, 0x1000, site);\n    if (c.x[0] != 1 || a64_far_count() != 1) return 4;\n\
+             hos_site_callee_set(0x80001234);\n    if (hos_site_callee_get() != 0x80001234) return 5;\n\
+             return 0;\n}\n",
+    )
+    .unwrap();
+    let exe = d.join("far");
+    let r = Command::new(&cc)
+        .args(["-O1", "-mcx16", "-DA64_TEST_ALL_FAR", "-I"])
+        .arg(&rt)
+        .arg(&c)
+        .arg(rt.join("a64_rt.c"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let ran = Command::new(&exe).status().unwrap();
+    assert!(ran.success(), "far.c failed its check {:?}", ran.code());
+    let _ = std::fs::remove_dir_all(&d);
 }

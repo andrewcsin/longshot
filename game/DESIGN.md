@@ -1464,7 +1464,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `oot::call`, through `host-sys` |
 | `game/flags.c`, `flags.h` | `oot::flags` |
 | `game/phases.c`, `phases.h` | `game_sites::phase` |
-| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list); `hos_site_callee`, the thread-local the lifted code writes, is the host's (`host/game_call.c`) |
+| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list); `hos_site_callee`, the thread-local the lifted code writes, is the game module's (`builder/rt/a64_rt.c`) |
 | the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
 | `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are the host's C, `host/render_sites.c`, installed by `oot::engine` through `host_sys::sites` |
 | `game/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |

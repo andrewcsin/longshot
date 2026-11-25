@@ -25,11 +25,8 @@ extern const char hos_main_build_id[];
 const char *hos_romfs_dir;
 HosRomfsIndex *hos_romfs_index;
 
-/* what the lifted code asks of the host besides the runtime: the GPU's pages (none) and the interrupt poll (no
-   interrupts) */
-#if A64_MARK_BITMAP
-uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
-#endif
+/* what the lifted code asks of the host besides the runtime (which holds the GPU's page bitmap, none set here): the
+   interrupt poll (no interrupts) */
 void a64_poll_cur(void) {}
 
 /* the guest's stack: below the image, apart from the trampolines' addresses */

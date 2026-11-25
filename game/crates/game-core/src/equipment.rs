@@ -10,13 +10,16 @@ const HUD_SLOT: u64 = 0x384;
 const HUD_DIRTY: u64 = 0x388;
 const WIDGET_NAME: u64 = 0x88;
 const MODEL_NAME: u64 = 0x2b0;
-const SITES: [&str; 11] = [
+const SITES: [&str; 14] = [
     "items.shortcutConfirm",
     "items.nativeSelected",
     "items.usableVisual",
     "items.usableCount",
     "items.usableStock",
     "items.usableSelected",
+    "items.inventoryCurrent",
+    "items.inventorySelected",
+    "items.inventorySelectedFrame",
     "items.customFocusCurrent",
     "items.customFocusMatch",
     "items.customHudTick",
@@ -47,8 +50,13 @@ impl Registry {
     fn current(&self) -> Option<&Item> {
         self.items.get(self.equipped?)?.as_ref()
     }
-    fn inventory_slot_selected(&self, _slot_key: u64) -> Option<bool> {
-        None
+    // None leaves the native decision in charge. An empty or unreadable slot
+    // cannot match a custom item, even if its native kind was equipped before.
+    fn inventory_slot_selected(&self, slot_key: u64) -> Option<bool> {
+        let equipped = self.current()?;
+        let mut buf = [0; CAP];
+        let name = mem::read(slot_key, 0).and_then(|p| name_at(p, &mut buf));
+        Some(name == Some(equipped.name.as_bytes()))
     }
     fn select(&mut self, item: Option<usize>) {
         if self.equipped != item {
@@ -184,6 +192,29 @@ pub(crate) fn usable_selected(site: &mut SiteCx<'_, '_>) -> i32 {
         }
     }
     0
+}
+pub(crate) fn inventory_current(site: &mut SiteCx<'_, '_>) -> i32 {
+    if registry().current().is_some() {
+        // Only the Items page's snapshot. Its native focus fallback and special
+        // equipment markers already understand the "no native item" value.
+        site.guest().set_w(0, u32::MAX);
+    }
+    0
+}
+pub(crate) fn inventory_selected(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    if let Some(selected) = registry().inventory_slot_selected(c.x(25)) {
+        c.set_w(26, u32::from(selected));
+    }
+    0
+}
+pub(crate) fn inventory_selected_frame(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let Some(selected) = registry().inventory_slot_selected(c.x(25)) else { return 0 };
+    // The page recomputes the equipped animation frame after checking whether
+    // the item can be used. Its disabled and empty paths bypass this choice.
+    c.set_vreg_f32(0, c.vreg_f32(if selected { 11 } else { 10 }));
+    1
 }
 pub(crate) fn custom_focus_current(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();

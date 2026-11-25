@@ -2261,6 +2261,40 @@ signature = "f9401c08 aa0003f3 aa0103f4 f9401100 973c573c 1e204001 1e220280 1e20
 builds.e0f3ccfa = { fn = "f_833dce60" }
 
 [[site]]
+name = "items.inventoryCurrent"
+doc = "The Items page has no native equipped item while a custom item is selected"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:nativeItem"]
+signature_offset = 0x5c
+signature = "f9400380 f90013e1 94000000/fc000000 f9400388 b90033e0"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x68 }
+
+[[site]]
+name = "items.inventorySelected"
+doc = "The inventory slot's actor name identifies the equipped custom item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x25:ptr:actorName", "w26:u32:selected"]
+signature_offset = 0x2f8
+signature = "3100053f 7a4912a0 f9404369 f947d210 1a9f17fa 7100591f"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x30c }
+
+[[site]]
+name = "items.inventorySelectedFrame"
+engine = "game_equipment_inventory_selected_frame"
+doc = "Choose the Items page's equipped animation frame by actor name on its slot refresh"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x25:ptr:actorName", "s10:f32:normal", "s11:f32:equipped", "s0:f32:frame"]
+signature_offset = 0x45c
+signature = "6b0902bf 3a410924 f9403e69 1e2b0d40 8b080d28 f9400108 f9402500"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x468, to = 0x46c }
+
+[[site]]
 name = "items.customFocusCurrent"
 doc = "A custom selection can search the reopened shortcut list even without a native item"
 at = "before"

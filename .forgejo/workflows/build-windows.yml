@@ -51,7 +51,9 @@ jobs:
   package:
     name: longshot-builder-<version>-windows-x64.exe
     runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
-    timeout-minutes: 60
+    # (the server's release runner builds everything a release needs on 2 shared cores: over an hour; 3 h is the
+    # runners' own cap, runner/*/config.yml)
+    timeout-minutes: 180
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

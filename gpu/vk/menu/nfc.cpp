@@ -65,6 +65,7 @@ const char* nfc_scan_says(int variant) {
     case 4: return "That tag was read, but it is not a figure's tag: nothing was saved.";
     case 5: return "No Switch 2 Pro Controller over USB: plug it in, with Steam and any bridge program closed.";
     case 6: return "The tag could not be read, or its file could not be written. Scan again.";
+    case 7: return "Scanning from the controller is unavailable in the Windows sandbox. Turn off the sandbox to scan a tag.";
     default: return nullptr;
     }
 }

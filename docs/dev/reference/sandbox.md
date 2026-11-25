@@ -310,7 +310,7 @@ a path; or the held line saying why not.
 
 ## Windows
 
-**Built, not yet run on Windows.** Every run (the same rule and the same `HOS_SANDBOX` as Linux), the game starts itself
+Every run (the same rule and the same `HOS_SANDBOX` as Linux), the game starts itself
 again inside an **AppContainer** named
 `Longshot.Game`, with **no capabilities**: no `internetClient`, no private network, no device class of its own, so it has
 no network at all. The first process stays outside as the **broker** and ends with the game's exit code once the game and
@@ -353,6 +353,16 @@ its own: a local endpoint's pipe, which a container cannot open, is opened there
   Longshot's only, as `<name>.new` made fresh (a link there is removed, never followed) renamed over `<name>`, at most
   64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
 
+- **Controllers** (`BROKER_PADS`): the confined game's controller poller uses a dedicated authenticated connection.
+  The broker opens up to eight SDL gamepads and sends their buttons, six axes, motion readings and bounded display
+  metadata. Device access stays outside the container; the game keeps its existing mappings, deadzones and input merge.
+  Commands can enable or disable the accelerometer/gyroscope and set ordinary motors (16-bit levels,
+  durations at most one second). No device path, raw HID report, keyboard or mouse request is accepted. One connection
+  owns the controller session; disconnect closes its devices. A failed exchange clears input, with reconnection at
+  most once a second. The request timeout allows five seconds for SDL's device initialization/hotplug; these device
+  operations can stall the controller poller, as native device opening can. Raw HD haptics are unavailable through this
+  transport, so the game selects ordinary motor vibration. Unconfined Windows and Linux retain native SDL access.
+
 What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
@@ -363,7 +373,8 @@ to start instead.
 
 ### What needs checking on Windows
 
-Nothing of this has run on Windows yet. Known to work in an AppContainer, from how Windows treats them (and how UWP apps
+The confined gameplay run used a PS4 and a Switch Pro controller. Motion, ordinary rumble, hotplug and reconnect,
+Xbox and Steam Input, SDL2 and other controllers remain to be tested. Expected to work in an AppContainer, from how Windows treats them (and how UWP apps
 run): windows, the keyboard and the mouse (raw input too), D3D11 and D3D12 devices, WASAPI sound output, the clipboard,
 and reading the drivers in `System32` and the DriverStore. Known **not** to work without a capability, and so not here:
 the microphone (WASAPI capture needs the `microphone` capability: a mod's or the game's voice input gets silence), the
@@ -374,7 +385,8 @@ network (by design), other processes' named objects. To be checked by a run, eac
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **XInput pads** | `xinput1_4` talks to the XUSB driver through a device interface | an Xbox pad moves Link |
-| **HID pads through SDL** (DualSense, Switch Pro, the Switch 2 Pro over USB) | opening `\\?\HID#...` needs device access a capability-free container may not have; SDL's Windows.Gaming.Input backend is the way round | each pad shows in the Controls tab and rumbles |
+| **HID pads through SDL** (DualSense, Switch Pro) | opening `\\?\HID#...` needs device access a capability-free container may not have; WGI can enumerate a device without usable input. SDL device access now runs in the controller broker | each pad opens and its buttons and sticks work; test motion, ordinary rumble and reconnect separately. Raw HD haptic reports are not brokered |
+| **Switch 2 Pro over USB** | Longshot's USB driver creates a virtual pad in the game process, which the broker cannot see. It is disabled in the sandbox, including its NFC reader | use `HOS_SANDBOX=0` for this USB driver; test the controller and NFC reader outside the sandbox |
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the broker), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies |
 | **A restart from the Insert menu** | the new run waits for the old one by its process id | the restart comes back, still confined (`sandbox: in the AppContainer`) |

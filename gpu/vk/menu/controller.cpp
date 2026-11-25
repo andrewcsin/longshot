@@ -21,7 +21,7 @@ int vibration_says() { return vibration_status_cache.load(std::memory_order_rela
 const char* vibration_cell() {
     static const char* t[] = {"No controller", "Off", "Motors", "HD rumble", "Fine haptics (cable)",
                               "Fine haptics (Bluetooth)", "Four motors", "HD rumble (RenHDrum)", "Motors: no sound card",
-                              "Motors: no RenHDrum", "Motors (Bluetooth)", "Grips (RenHDrum)"};
+                              "Motors: no RenHDrum", "Motors (Bluetooth)", "Grips (RenHDrum)", "Motors: sandbox"};
     const int s = vibration_says();
     return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : t[2];
 }
@@ -39,7 +39,8 @@ const char* vibration_why(int s) {
         "motors play.",
         "Its Bluetooth connection can't be written to here, so its motors play; on a USB cable, its voice coils play the "
         "game's fine vibration.",
-        "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller."};
+        "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller.",
+        "The Windows sandbox supports ordinary motor vibration only."};
     return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : nullptr;
 }
 // (under Test vibration's help: what plays the controller now; every one, for the help's height)

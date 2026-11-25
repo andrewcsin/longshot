@@ -28,11 +28,11 @@ no DOM, no CSS, no class components, no context, no portals, no suspense, and no
 checker TSX compiles to `longshot/ui`'s JSX runtime (the game compiles every `.tsx` that way, whatever they say):
 
 ```json
-{ "compilerOptions": { "target": "ES2023", "lib": ["ES2023"], "module": "NodeNext", "moduleResolution": "NodeNext",
-    "moduleDetection": "force", "types": ["@longshot/api"], "strict": true, "isolatedModules": true,
+{ "compilerOptions": { "target": "ES2023", "lib": ["ES2023"], "module": "ESNext", "moduleResolution": "Bundler",
+    "moduleDetection": "force", "types": [], "strict": true, "isolatedModules": true,
     "verbatimModuleSyntax": true, "noEmit": true,
     "jsx": "react-jsx", "jsxImportSource": "longshot/ui" },
-  "include": ["src", "test", "longshot-env.d.ts"] }
+  "include": ["src", "test", "types"] }
 ```
 
 `src/main.tsx`:
@@ -63,7 +63,7 @@ mount(<LinkHud />);
 ```
 
 The game compiles `src/main.tsx` as it loads it, its JSX to calls of `longshot/ui/jsx-runtime` (React's automatic
-runtime: nothing to import for it), and `longshot-mod test` runs it the same way, with nothing built. [Your first mod](getting-started.md)
+runtime: nothing to import for it), and `Longshot.exe mod test` runs it the same way, with nothing built. [Your first mod](getting-started.md)
 builds such a HUD step by step ([first-mod](../examples/first-mod)); a larger example, with a window, a list
 and its tests, is [link-hud](../examples/link-hud); every example with a UI is TSX.
 
@@ -87,7 +87,7 @@ Elements are components too, imported by name; there are no tag names (`<div>` d
 | Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` |
 | Extension points | `Slot` |
 
-Each element's props are typed in `@longshot/api` (`longshot.d.ts`, module `"longshot/ui"`); an unknown prop is a type
+Each element's props are typed in the API's types (`types/longshot.d.ts`, module `"longshot/ui"`); an unknown prop is a type
 error, and in the game the host refuses it (below, Errors). The ones to know:
 
 - **Every element**: `width`, `height` (virtual px), `grow` (`true` or 0 to 64: its share of the free room), `onLayout`
@@ -625,7 +625,7 @@ loop, a callback or after an early `return`. A different order is a fault that s
 | `useMemo(fn, deps)` | `fn()` again only when a dep changed |
 | `useEffect(fn, deps?)` | `fn` after the frame's batch is committed; the function it returns is its cleanup, run before it runs again and when the component goes. No deps: after every render; `[]`: once |
 | `useGame(selector, isEqual?)` | `selector()` now, and again at each `update`; the component renders again only when the value changed: by default `Object.is`, or for two plain objects or two arrays their own keys' values one level deep, so a new `{ life, rupees }` each update is fine. `isEqual(previous, next)` decides instead when given (`true`: the same, no render), for a deeper value or a coarser test. The selector's calls need their permissions (`state.read`) |
-| `useSetting(id)` | `[value, set]` of one of the mod's [declared settings](settings.md) (`longshot/settings`' `get`, `set` and `changed`, typed from `mod.json` by `longshot-mod types`; `set(null)` puts back its default); renders again when it changes, by the player, the mod or a loaded save |
+| `useSetting(id)` | `[value, set]` of one of the mod's [declared settings](settings.md) (`longshot/settings`' `get`, `set` and `changed`, typed from `mod.json` by `Longshot.exe mod types`; `set(null)` puts back its default); renders again when it changes, by the player, the mod or a loaded save |
 | `useEvent(event, fn)` | `event.on(fn)` for the component's life, for any event of the API (`update` of `"longshot/game"`); `fn` may change between renders without subscribing again |
 | `useFrame(fn)` | `fn(frame)` every game frame (`{ frame, dt }`), for animation: the one hook that costs every frame |
 
@@ -691,7 +691,7 @@ image files and 16 MiB of them decoded (an image 2,048 px a side and 4 MiB at mo
 
 ## Testing in the fake game
 
-`longshot-mod test` runs a mod's UI as the game would: its batches are applied with the game's host's rules (a batch the
+`Longshot.exe mod test` runs a mod's UI as the game would: its batches are applied with the game's host's rules (a batch the
 game would refuse is refused here too, as a fault), and `game.ui` reads the tree and acts as the player. Actions are
 events the mod gets at its next frame, so step a frame after one; the UI itself shows from the end of the first frame.
 

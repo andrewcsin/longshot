@@ -309,7 +309,8 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
 - **A mod's own tests** (its `test/` folder, or every mod of a folder of mods): `dev.py game-tests <mod folder>` runs
   them in the game's test mode, headless from a repository save (`--save`, default `kokiri-start`) in the runtime
   (`--runtime`, default `rt-<checkout>` else `rt-base`), as one job of the queue in shared mode, and prints the results
-  (`--json` for `longshot-mod test --game`, which takes this route for a mod in the checkout; `--dry-run` for the plan).
+  (`--json` for the results' JSON; `--dry-run` for the plan). The builder's `mod test` runs the same files over a fake
+  game, with no game run.
   Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`.
 - **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE`, with its settings in its own
   profile's `settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the

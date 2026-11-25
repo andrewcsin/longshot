@@ -179,7 +179,7 @@ What stands in for something not in this tree yet, or binds what will move:
   game's last module and translated (`game_files::modules`, `exefs_modules.txt`); one that makes code memory at its
   start-up is left out. Not built:
   running an exlaunch-style start-up at build time in a confined emulator, reading a package's `sites.toml`
-  before the game has unpacked it, a table checker without a build and `longshot-mod sites port`.
+  before the game has unpacked it, a table checker without a build and a `sites port` (the old Node tools' command, not in the builder's).
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
@@ -226,13 +226,5 @@ What stands in for something not in this tree yet, or binds what will move:
   when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
   position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
-  The Mods tab's (`system/mods-tab`, `longshot-game/src/mods_tab`) is `longshot-game`'s own, as it reads the
-  loader's tab: the Mods tab on the mods' UI, in the Settings mod's tree, drawn by the menu while its Menu drawn by
-  mods row is on (`docs/dev/reference/settings-declarations.md`). None of it has run in the game.
-- `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
-  copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the
-  examples are not carried yet, so `new` says the game has no SDK and `where` lists none (`LONGSHOT_SDK` naming a
-  checkout's `assets/modding/packages/mod-tools` gives them all). A command's file calls are confined to its folders
-  (`modtool::fence`), but the processes it starts (`spawnSync`, `spawnDetached`) and the control bridge's socket are
-  not; and a path is checked, then used (a link swapped in between is not seen). zstd is the host's (`libzstd`'s
-  symbols), argv is taken as UTF-8 on Windows.
+- The mod tools are the builder's `mod` command (the crate `modtool`, `Longshot.exe mod ...`); the game binary's
+  `longshot mod` only says so (`longshot-game::modtool`, which keeps `--version [--json]` and `--help`).

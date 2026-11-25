@@ -3,7 +3,7 @@
 A content mod can give its actors a look of their own: the **images** on a copied actor's model (a skin), a **model** of
 its own, and **animations** of its own. Everything the game needs is made on the player's PC, from the mod's own files
 and the player's own copy of the game, the first time the game starts with the mod, and kept in `modcache/`: a mod ships
-only what its author made (PNG images, glTF sources, the animation files `longshot-mod anim` writes), never a file of the
+only what its author made (PNG images, glTF sources, the animation files `Longshot.exe mod anim` writes), never a file of the
 game or one made from it.
 
 > **Preview, not yet run in the game.** The files are made after the game's own (read on a PC with the game: every
@@ -40,7 +40,7 @@ other actor using that model keep their textures: only this copy's references ch
   one (a skin of a shared texture renames it only in this model). A name the model does not use: the skin is not made,
   and the log says which. The game's names follow a pattern: `_Alb` the colour, `_Nrm` the normal map, `_Rgh` the
   roughness, `_AO` the ambient occlusion, `_Emm` the glow. Your game's models and textures are its `models` and
-  `textures` lists ([`longshot mod data`](tools.md#data)), made on your PC.
+  `textures` lists ([`Longshot.exe mod data`](tools.md#data)), made on your PC.
 - **The image**: a PNG (any colour type and bit depth, not interlaced), at most 4096 pixels a side; any size, though the
   game texture's own is the one its UVs were painted for. Its alpha is kept.
 - **`format`**: `"auto"` (when left out) or `"bc7"`: BC7, compressed as the game's textures are (a quarter of RGBA8), in
@@ -118,17 +118,13 @@ The start checks each file (an animation file, inside its bounds) against the ac
 clips it holds and the bones it moves that the model lacks (the game moves the bones it finds by name and leaves the
 others).
 
-### Making a clip: glTF and `longshot-mod anim`
+### Making a clip: glTF and `mod anim`
 
-1. **The skeleton**, from your own game, to animate against:
-
-   ```sh
-   longshot-mod skeleton --game ~/my-dump --model Animal_Cucco.Animal_Cucco
-   ```
-
-   writes `Animal_Cucco.Animal_Cucco.skeleton.gltf`: the model's bones, their names and rest poses (the model is the
-   copied actor's ModelInfo's `<ModelProjectName>.<FmdbName>`, as `read.component(actor, "ModelInfo")` gives them). It is
-   made of your game's file: **never commit or ship it** (`longshot-mod pack` leaves `*.skeleton.gltf` out).
+1. **The skeleton**, from your own game, to animate against: the model's bones, their names and rest poses (the model
+   is the copied actor's ModelInfo's `<ModelProjectName>.<FmdbName>`, as `read.component(actor, "ModelInfo")` gives
+   them). The old tools' `skeleton` command exported it as a `.skeleton.gltf`; it is not in the builder's tools yet
+   ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)). Such a file is made of your game's file:
+   **never commit or ship it** (`Longshot.exe mod pack` leaves `*.skeleton.gltf` out).
 2. **Animate** it in your 3D tool (Blender imports and exports glTF): each animation named as the clip it is (`Wait`),
    moving bones by their names. Keep the skeleton's units and rest pose; translation, rotation and scale are each taken
    where the animation gives them (a bone part it does not animate is left as the skeleton has it). Export glTF 2.0
@@ -136,14 +132,14 @@ others).
 3. **Write the game's file**:
 
    ```sh
-   longshot-mod anim anims/puff.glb --loop        # anims/puff.anim.bfres: every animation of the glTF, 30 frames a second
+   Longshot.exe mod anim anims/puff.glb --loop    # anims/puff.anim.bfres: every animation of the glTF, 30 frames a second
    ```
 
    It holds your curves only (the bones' names and your keys), so it ships with the mod. `--fps` samples at another rate,
    `--loop` marks the clips looping, `--out` names the file, `--name` the name written inside it (the file's name
    without `.anim.bfres` when left out). A clip is at most 1023 frames.
 
-`longshot-mod check` reads the mod's PNGs and glTF files as the game and `anim` take them, and says which would be refused.
+`Longshot.exe mod check` reads the mod's PNGs and glTF files as the game and `anim` take them, and says which would be refused.
 
 ## In the fake game
 

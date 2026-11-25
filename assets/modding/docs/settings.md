@@ -8,7 +8,7 @@ a declared setting on it as its standard row); one that wants a page
 for testing mounts a `DebugPage` ([A debug page](ui.md#a-debug-page)), which the Mods tab opens from its Debug line.
 
 The example is [rupee-alarm](../examples/rupee-alarm). The rules here are the game's manifest reader's,
-which the launcher and the fake game (`assets/modding/packages/mod-tools/lib/settings.js`) keep too:
+which the launcher keeps too (the fake game uses the game's own):
 `tests/mod_vectors/manifest.json` holds all three to the same cases.
 
 ## Declaring them
@@ -106,8 +106,8 @@ and `changed` as a hook ([Mods' UI](ui.md#hooks)).
 
 ### Types
 
-`longshot-mod types` (and `check` and `dev`, which write it too) writes `longshot-env.d.ts` from `mod.json`, with each
-setting's id and the type of its value:
+`Longshot.exe mod types` (and `check --types`, which writes it too) writes `types/longshot-env.d.ts` from `mod.json`,
+with each setting's id and the type of its value:
 
 ```ts
 declare module "longshot" {

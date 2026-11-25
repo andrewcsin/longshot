@@ -8,9 +8,9 @@ those ideas, each with a short example and a link to where it is explained in fu
 [the reference](reference.md).
 
 A mod needs no build: the game compiles its TypeScript itself as it loads it
-([how TypeScript runs](scripting.md#how-typescript-runs)). Its tools are the game's own: `longshot mod check`, `dev`,
-`test --game`, `lint` and `pack`, run by the game exe, with no Node ([the tools](tools.md)). TypeScript 7, the type
-checker, is optional: `check` uses one when it finds it ([your first mod](getting-started.md#1-what-you-need)).
+([how TypeScript runs](scripting.md#how-typescript-runs)). Its tools are the builder's: `Longshot.exe mod check`,
+`test`, `run` and `pack`, with no Node ([the tools](tools.md)). TypeScript 7, the type checker, is optional: `check
+--types` runs its tsgo when it is installed ([your first mod](getting-started.md#1-what-you-need)).
 
 **Contents:** [The modules](#the-modules) · [Events are values](#events-are-values) ·
 [Handles](#handles-release-and-stalehandleerror) · [Game objects](#game-objects-answer-null-once-gone) ·
@@ -160,7 +160,7 @@ try {
 ```
 
 A feature the mod cannot do without goes in `mod.json`'s `requires`: on a build without it the mod stays off and says
-why, and `longshot-mod types` tells TypeScript that its fields are never `null`. `has()` takes any text and answers
+why, and `Longshot.exe mod types` tells TypeScript that its fields are never `null`. `has()` takes any text and answers
 `false` for a name this API does not have, so a mod written for a newer API asks rather than throws. More:
 [supporting several game builds](scripting.md#supporting-several-game-builds).
 
@@ -287,7 +287,7 @@ permissions.changed.on(({ permission, granted }) => { /* taken back in the Mods 
 `request()` shows the game's prompt and settles at a later frame with the player's answer; the player can take an
 optional permission back at any time on the mod's Permissions page. Logging, `has`, `version`, the `frame` event,
 settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot/lifecycle` need no permission. Ask for as little as you can:
-`longshot-mod lint` warns about a permission declared and never used. More: [scripting](scripting.md#permissions),
+`Longshot.exe mod check` warns about a permission declared and never used. More: [scripting](scripting.md#permissions),
 [the permission table](permissions.md).
 
 ## Multiplayer modes
@@ -301,7 +301,7 @@ settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot/
 | `"host"` | Only the host | |
 
 A mod with `state.write`, `items.grant`, `content.add` or `actors.spawn` changes the world everyone shares, so it cannot be `"local"`:
-the game refuses such a manifest, and `longshot-mod lint` says so first. Co-op itself is not in Longshot yet
+the game refuses such a manifest, and `Longshot.exe mod check` says so first. Co-op itself is not in Longshot yet
 ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)), and how a room compares its players' mods comes with
 it. More: [the manifest](manifest.md#every-field).
 

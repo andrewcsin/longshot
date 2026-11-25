@@ -158,9 +158,9 @@ const brave = tree({
   `add[1] (Hop)` or `patch[0]` and the valid alternatives: the classes near a misspelt name, a class's parameters): a
   class the category's trees do not use or of a refused kind, an unknown or mistyped parameter or input, a node nothing
   reaches, a cycle, a tree with a child-replacement table.
-- **In the fake game**: `longshot-mod types --game <your dump>` writes `longshot-ainb-schema.txt` beside mod.json (your
-  game's, so never commit or ship it: `.gitignore` it), and the fake game checks `add` against it as the game does
-  (`game.content.problems`). Without it, it checks the shape only.
+- **In the fake game**: the shape only. The old tools' `types --game`, which wrote your game's node classes
+  (`longshot-ainb-schema.txt`) for the fake game to check `add` against, is not in the builder's tools yet ([what they
+  do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 ### Calling your script from a tree
 
@@ -173,7 +173,7 @@ import { flag, tree } from "longshot/content";
 const PING = flag({ id: "Ping", kind: "bool" });        // "M1a2b3c4d.Ping"
 const NEAR = flag({ id: "Near", kind: "bool" });
 tree({ id: "Guard", from: "AI/Some.action.root.ainb",   // (the node's flag name and value: the inputs your game's schema
-  add: [                                                // names, longshot-mod types --game)
+  add: [                                                // names, read from your own game)
     { id: "Start", kind: "sequence", children: ["Tell", { command: 0 }] },
     { id: "Tell", class: "OneShotSetNonStructGameDataBool", inputs: { /* the flag: PING, the value: true */ } },
   ],

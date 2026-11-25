@@ -122,7 +122,7 @@ Ask `has()` first, as above.
 
 ## In the fake game
 
-[`longshot-mod test`](scripting.md) runs them all. What a test scripts:
+[`Longshot.exe mod test`](testing.md) runs them all. What a test scripts:
 
 | The game | In a test |
 |---|---|

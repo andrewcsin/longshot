@@ -136,7 +136,7 @@ The fake game does the same: `game.turnOff()` fires `stopping` with `{ reason: "
 module again in a new realm, its storage and settings kept.
 
 ```ts
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "keeps its count across being turned off": async (game, assert) => {

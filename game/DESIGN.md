@@ -49,7 +49,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mods-stamp` | `game/crates/mods-stamp` | The mods a build took (the build record's `"mods"`): the canonical list, its hashes and what changed since; SHA-256 and hex (`api::system` re-exports them). Shared with the builder (`game_files::code_mods`), so both sides make the stamp by one code. | no |
 | `profile-mods` | `game/crates/profile-mods` | The Mod API's part of a launcher profile (docs/dev/reference/profiles.md's Mods), over the builder's `launcher-profile` (`profile.json` v1 kept whole, the folder's layout): `"mods"` read and written in place, the profile's trust file and `mods/`, the mods' switches `LONGSHOT_PROFILE` stands for, and its mods' stamp (over `mods-stamp`). For the game (`api`'s list, `longshot-game`'s start) and the builder (`play::mods_stamp`). | no |
-| `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
+| `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
@@ -78,8 +78,8 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 - `cc` (`script`'s build dependency): compiles the vendored QuickJS-ng C for each target with the right compiler and
   flags (`x86_64-pc-windows-gnullvm` included), which a hand-written `build.rs` would get wrong.
 
-- `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so `longshot mod format`
-  runs in the game binary and a mod's author needs no Node (Node stays optional, for type checking). oxc does not
+- `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so the builder's `mod format`
+  needs no Node. oxc does not
   publish it, so it comes from oxc's repository at `crates_v0.157.0`, the compiler's release, and the oxc crates both
   use are patched to that tag (`[patch.crates-io]`): one copy, the same source as crates.io's 0.157.0.
 - `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, the Rust port of the miniz the C used.
@@ -260,16 +260,16 @@ functions reach a script through the generated tables in `api::bindings`: the en
 `api::Value` and back, and never knows a service. Every budget and limit of the C (`modrt_internal.h`) keeps its value.
 
 TypeScript is compiled with oxc 0.157.0 with the C build's options (ES2023, JSX automatic from `longshot/ui`, a source
-map), behind `script::ts::compile`, so the fake game's `oxc-transform` still gives the same bytes.
+map), behind `script::ts::compile`, and the builder's `mod test` compiles with the same module.
 
-## Node is optional for mods
+## Mods need no Node
 
-A mod's author needs the game binary and nothing else: `longshot mod` (the game exe's mod tool, which runs
-`assets/modding/packages/mod-tools/lib/game-cli.js` in QuickJS, hosted by the `modtool` module of the `script`
-crate) checks, packs, formats (`mod-format`), types, tests and runs a mod. `longshot mod test` runs a mod's tests
-against the fake game in QuickJS too, the mod in a context of its own as the game gives it one, so a test runs on
-the engine the mod will run on. Node is for type checking with `tsc`, and for the two commands that still need it:
-`shaders` (glslang) and `sites port` (a checkout's Python). A new tool goes into the binary, not into Node.
+A mod's author needs the builder and nothing else: its `mod` command (the crate `modtool`, `Longshot.exe mod ...`)
+makes, checks, formats (`mod-format`), types, tests, packs, publishes and runs a mod, and installs mods from sources, on
+the game's own crates (`api`'s manifest reader, `script` for TypeScript and the engine, `content` for packages and
+assets). `mod test` runs a mod's tests on the game's own script engine and API services, with the game under them faked
+in Rust (`modtool::testing_game`), so a test runs on the engine the mod will run on. Node is never needed; a package
+from npm is vendored into the mod (`mod vendor`). A new tool goes into `modtool`, not into Node.
 
 ## The post-process interface
 
@@ -886,7 +886,7 @@ designed, but:
   mod's first clash is its Mods tab row's (`Services::sites_note`, after "Running.").
 - *Changed from the C:* **64-bit integers cross as their decimal text**, a string, not a `BigInt` (the value model has
   no BigInt): in a told record and in a filter's draft, which must give one back as a string of digits in range.
-  `unsafe.md`, the schema's doc of `listen` and the fake game (`mod-tools`' `prelude.js`) say so.
+  `unsafe.md`, the schema's doc of `listen` and the fake game say so.
 - An in-place event's record is a plain object, not frozen (`call_kept` makes its arguments unfrozen, as the told
   visits' have been).
 

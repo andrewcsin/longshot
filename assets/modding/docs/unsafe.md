@@ -147,8 +147,8 @@ times, the listed one is taken. Found nowhere, or several times and not settled,
 "not available for your game version". So one release works on game versions you never saw, and never hooks a guess.
 The build checks your table and finds each site in the player's game: its log says, a line a mod, whether the sites
 were placed or why not, and the game folder's `mod_sites.txt` keeps the same with a line a site (the Mods tab shows the
-reason). A tool that checks a table without a build, and `longshot-mod sites port` (finding your sites again in a new
-game version), are not in this Longshot yet.
+reason). `Longshot.exe mod check` reads a table without a build, with the builder's reader of it; finding your sites
+again in a new game version (the old tools' `sites port`) is not in the builder's tools yet.
 
 **What a table may hold** is what the repository's tables hold: names, offsets and a few instruction words, most with
 their operands masked. Never more of the game's code than the signature needs, nor any other bytes of your dump.
@@ -260,7 +260,7 @@ accepted once.
 
 ### Testing in the fake game
 
-The fake game has the unsafe tier too (`lib/fake-unsafe.js`): nothing in it is the game's.
+The fake game has the unsafe tier too (`game/crates/modtool/src/testing_game/`): nothing in it is the game's.
 
 ```js
 game.memory.map(0x84000000, 256, { kind: "data" });      // a part of memory: code, readOnly, data, heap, region, system
@@ -284,7 +284,7 @@ The examples: [memory-viewer](../examples/memory-viewer) (a window that shows me
 | The slots the lifted code reads | `game_sites::modsite` (`game/crates/game-sites/src/modsite.rs`): slot `k`'s `hos_site_on_modsite_s<k>`, `hos_site_fn_modsite_s<k>` (its trampoline into `hos_modsite_call`), `hos_modsite_value_<k>` |
 | The build | `build-driver`'s `modsites.rs` (which mods' sites are taken: `game_files::code_mods`, their permission, hash and acceptance), `sites::modsites` (the mods' rules, resolve, place each mod whole, `mod_sites.txt`), called by the lift (`lift::whole::mod_sites`, in its key); a manifest mod's `exefs/`: `game_files::code_mods::with_manifest_exefs`; the switches: `game_files::switches`, the functions their code changes lifted for each state (`lift::whole::switches`, `lift::switch`) |
 | The Mods tab | `api::loader` (a manifest mod's code, its `sites.toml` and with `exefs` its patch files, hashed (`code_hash`), accepted and held back until the build has it, or held with the build's reason; the "Unsafe" line); the switches set at the start: `api::loader::switch`, `longshot-game`'s `switches.rs` |
-| The fake game | `assets/modding/packages/mod-tools/lib/fake-unsafe.js` |
+| The fake game | `game/crates/modtool/src/testing_game/`: `memory.rs` (`game.memory`), `own_sites.rs` (a mod's own sites) |
 | The checks | the crates' own tests (`sites` (`modsites`, `tests/modsites.rs`), `lift` (`whole`), `game-files` (`code_mods`, `switches`), `build-driver` (`modsites`), `api::loader`, `api::services::memory`, `api::services::hooks`, `game_sites::modsite`), the examples' tests |
 
 Not built yet: placing a patch's code by Longshot's own pchtxt words (`@cave`, `@label`): a patch names its addresses.

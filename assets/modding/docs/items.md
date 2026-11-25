@@ -32,7 +32,7 @@ order the game made them. The game adds items on its own threads; they are told 
 
 | What | Named by | Example |
 |---|---|---|
-| An item | the game's actor name of it: every one your game has is in its `items` list ([`longshot mod data`](tools.md#data)) | `Item_Bomb`, `Item_Melody_SariaSong` (a song) |
+| An item | the game's actor name of it: every one your game has is in its `items` list ([`Longshot.exe mod data`](tools.md#data)) | `Item_Bomb`, `Item_Melody_SariaSong` (a song) |
 | A place (a check) | `map/id`: the map Link was in (as `state().map` of `longshot/game`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
 | A reason | why an item reached the pouch, in the API's own words, plus `learned` for a song | `pickedUp`, `bought`, `borrowed`, `event`, `script`... |
 

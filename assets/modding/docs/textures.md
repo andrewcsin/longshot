@@ -65,7 +65,7 @@ Each image is named for one of the game's textures, in one of two forms:
 
 Names are matched without regard to case. Folders may be nested as deep as the file's path needs.
 
-Every texture file of your game is also in its `textures` list ([`longshot mod data`](tools.md#data), the launcher's
+Every texture file of your game is also in its `textures` list ([`Longshot.exe mod data`](tools.md#data), the launcher's
 Game data page). The names come from **your own copy of the game**: the texture index, `modcache/texture_index.txt` in the game folder, a
 list of every texture of every `.bntx.zs` file, made from your RomFS (it stays on your PC; never share it). The game makes
 it at the first start with a texture pack on (the log says how long it took: each texture file's header is read, once),

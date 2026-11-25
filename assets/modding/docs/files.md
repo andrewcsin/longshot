@@ -14,7 +14,7 @@ The game's data is a read-only file system, the RomFS. Longshot serves it as lay
 - A path that no mod has is the game's own file.
 
 Which files your game has (its models, textures, sound archives and streams, tables, maps, text archives) is in the
-reference your game makes on your PC, [`longshot mod data`](tools.md#data): each row names its file in the RomFS.
+reference your game makes on your PC, [`Longshot.exe mod data`](tools.md#data): each row names its file in the RomFS.
 - A path that several mods have is served **the last layer's copy** (the mod lowest in the list), whole. The Mods tab
   says how many of a mod's files are taken by a mod lower in the list.
 - An **archive** that several mods ship whole (a `.zs` file that is a SARC archive in the game: an actor pack, a text

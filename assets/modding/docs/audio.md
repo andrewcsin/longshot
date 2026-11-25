@@ -14,7 +14,7 @@ The player is told "Can play its own sounds", and for `audio.game` "Can change h
 and voices are" (low). A mod hears nothing: the game's own audio and the microphone never reach a
 script, and a mod cannot read back what it played. A romfs mod that replaces one of the game's sounds names it by its
 file: your game's sounds and music, and the files that hold them, are its `sounds` and `songs` lists
-([`longshot mod data`](tools.md#data)).
+([`Longshot.exe mod data`](tools.md#data)).
 
 ## Loading and playing
 

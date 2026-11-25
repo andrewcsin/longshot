@@ -22,6 +22,7 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 |---|---|---|
 | A **package** `something.lsmod` | a zip with `mod.json` at its root | the manifest's |
 | A **folder mod** | a folder with `mod.json`: directly in `mods/` (a manual mod), or at `<owner>/<name>/` of its id ([Ids](manifest.md#ids)) | the manifest's. The folder at `<owner>/<name>/` of its id wins over every other copy of that id (a folder directly in `mods/`, a package), which is what you want while developing (`longshot mod dev` copies there, in the game folder's `mods/` that `longshot mod run` loads). With none there, copies of one id in two places (two folders, or a folder and a package) load neither: the Mods tab names both, remove one. A mod's grants and storage are its id's, so no other copy can take them |
+| A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. The folder at `<owner>/<name>/` of its id wins over every other copy of that id (a folder directly in `mods/`, a package) (while developing, `Longshot.exe mod run` links your folder in, in place of every copy). With none there, copies of one id in two places (two folders, or a folder and a package) load neither: the Mods tab names both, remove one. A mod's grants and storage are its id's, so no other copy can take them |
 | An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.json` | `local/<folder name>` |
 
 A `.zip` with no `mod.json` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of
@@ -32,11 +33,10 @@ share.
 
 ## Making a package
 
-**With `longshot-mod pack`** (from `@longshot/mod-tools`, [the author's guide](scripting.md#the-dev-loop)), in the mod's
-folder: it packs `mod.json`, `src/` and the mod's other files (not tests, `node_modules/`, dot files or the npm and
-TypeScript project files, `longshot-env.d.ts` among them), checks
-every name against the rules below before writing anything, and writes `<owner>.<name>_<version>.lsmod`. By hand, or
-from another tool, as follows.
+**With `Longshot.exe mod pack`** ([the tools](tools.md#pack)), in the mod's folder: it checks the mod as `mod check`
+does, packs `mod.json`, `src/`, `vendor/` and the mod's other files (not tests, `types/`, `node_modules/`, dot files or
+the npm and TypeScript project files), reads the package back with the game's own reader (the rules below), and writes
+`<owner>.<name>_<version>.lsmod`. By hand, or from another tool, as follows.
 
 **`mod.json` must be at the root of the archive**, not inside a folder. Zip the *contents* of your mod's folder, not
 the folder itself.
@@ -80,6 +80,33 @@ with zipfile.ZipFile("mooki.heart-tracker_1.2.0.lsmod", "w", zipfile.ZIP_DEFLATE
             path = os.path.join(folder, f)
             z.write(path, os.path.relpath(path, "heart-tracker").replace(os.sep, "/"))
 ```
+
+## npm packages in a mod
+
+The game loads only a mod's own files: it has no `node_modules/` and never fetches anything. To use a package from npm,
+**vendor** it: copy the files the mod uses into the mod, where they ship with it.
+
+```sh
+npm install left-pad            # or pnpm, yarn, bun: anything that fills node_modules/
+Longshot.exe mod vendor         # vendor/left-pad@1.3.0/..., the mod's imports rewritten to it
+```
+
+`mod vendor` ([the tools](tools.md#vendor)) reads `node_modules/` and changes the mod so it no longer needs it:
+
+- each import of a package in `src/`, `test/` or `tests/` (`import pad from "left-pad"`) is resolved as Node and the
+  bundlers resolve it (the package's `exports` with the conditions `import`, `module` and `default`, then `module` and
+  `main`), and only the files it reaches are copied, into `vendor/<name>@<version>/`, with the package's licence files
+  and its TypeScript declarations;
+- the import is rewritten to the copied file (`../vendor/left-pad@1.3.0/index.js`), which the game loads as any file of
+  the mod;
+- `vendor/longshot-vendor.json` records each package (name, version, licence, content hash, files) and what each
+  rewritten import was: run `mod vendor` again after an update in `node_modules/` and it updates `vendor/`, and removes a
+  package no longer imported.
+
+What can't be vendored is refused, with nothing written: Node's built-in modules (`node:fs`, `path`), native addons, a
+package that offers only `require`, files the game cannot load, and CommonJS that calls `require()`. A package's code is
+never run, and npm is never contacted. `vendor/` ships with the mod (`node_modules/` never does), and a mod's
+[details](publishing.md#vendored-npm-packages) list its vendored packages and their licences for players.
 
 ## What the reader checks
 

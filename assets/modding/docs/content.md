@@ -10,7 +10,7 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 [seven-rupee](../examples/seven-rupee).
 
 **The game's names** (the actor to copy, the map, the item, the label, the model) are your own game's: these pages show
-a few as examples and list none. Your game lists every one on your PC: [`longshot mod data`](tools.md#data), which the
+a few as examples and list none. Your game lists every one on your PC: [`Longshot.exe mod data`](tools.md#data), which the
 launcher shows as the docs' Game data page.
 
 > **Preview.** Built from reading the game's files; the feature tests ([a mod's own tests in the game](../../../docs/dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm)
@@ -204,23 +204,16 @@ actor({
 - **`scripts`**: the mod's [scripted components](behaviour.md) every one of these actors runs (at most 16).
 
 Which components an actor has, and which paths each has, are the player's game's: read them with
-[`read.component`](#reading-the-games-data), or have them typed by `longshot-mod types --game`.
+[`read.component`](#reading-the-games-data), or, once the builder's tools have it again, typed by `types --game` ([below](#component-types)).
 
 ### Component types
 
-```sh
-longshot-mod types --game ~/my-dump        # a dump's folder, its romfs, or a runtime's
-```
-
-reads the actor components of **your own copy of the game** and writes `longshot-components.d.ts` and
-`longshot-components.json` beside mod.json: a type for each component type with its paths and their types, and
-`components` typed by them (an unknown path, or a number where the game has a string, is a TypeScript error); the fake
-game checks your content module's components against them too (`game.content.problems`). They are made of the game's
-files: **never commit or ship them** (the examples' `.gitignore` lists them, and `longshot-mod pack` leaves them out).
-Each mod author makes their own, from their own game, and again after a game update. It needs Node 22.15 or later, or
-the `zstd` command. It writes `longshot-ainb-schema.txt` too: the node classes of your game's behaviour trees, which
-the fake game checks a tree's [new nodes](behaviour.md#new-nodes) against (the same file the game makes in
-`modcache/`; never commit or ship it either).
+Not in the builder's tools yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)): the old
+tools' `types --game` read the actor components of **your own copy of the game** and wrote `longshot-components.d.ts`
+and `longshot-components.json` beside mod.json (a type for each component type with its paths and their types), and
+`longshot-ainb-schema.txt` (the node classes of your game's behaviour trees). Files like these are made of the game's
+files: **never commit or ship them** (the examples' `.gitignore` lists them, and `Longshot.exe mod pack` leaves them
+out).
 
 ## Items
 
@@ -447,7 +440,7 @@ sound({ replace: "BGM_Field", file: "music/field.ogg" });   // the stream's name
 
 `sound` puts your file in place of one of the game's **streams**: its music and long sounds, the files of
 `Sound/Resource/Stream/` (`replace` is a file's name there without `.bwav`; your game lists them as its `songs` and
-`sounds`, [`longshot mod data`](tools.md#data)). Wherever the game plays that stream, it plays yours. Nothing of the
+`sounds`, [`Longshot.exe mod data`](tools.md#data)). Wherever the game plays that stream, it plays yours. Nothing of the
 game ships with your mod: the content stage decodes your `.ogg` (Ogg Vorbis) or `.wav` file on the player's PC, gives it
 the stream's channels (a mono file to both sides of a stereo stream, a stereo one mixed for a mono stream), resamples it
 to 48 kHz and writes it in the game's own format (a DSP-ADPCM BWAV), once: the next start with the same files writes
@@ -614,7 +607,7 @@ log and on both mods' Mods tab lines, the lower mod's used. Two mods changing on
 
 ## Testing in the fake game
 
-`longshot-mod test` runs your content module before your entry, as the game does, and gives the test what it made:
+`Longshot.exe mod test` runs your content module before your entry, as the game does, and gives the test what it made:
 
 ```js
 export default {

@@ -701,7 +701,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    name from the module), and nothing else: no buffer, storage image, specialization constant, discard, atomic, barrier
    or pointer cast; every loop a counted one (constant start, bound and step, the counter left alone by the body), at
    most 1,024 turns through loops inside each other and calls; back edges only from a loop's continue block; no
-   recursion. The renderer never compiles GLSL: `longshot-mod shaders` does, with the pinned glslang, and `-g` keeps the
+   recursion. The renderer never compiles GLSL: the mod's author does, with the pinned glslang (docs/modding/tools.md), and `-g` keeps the
    source, which the game side compares with the mod's `.glsl`. The renderer copies a shader's words and params out of
    the game side's list as it takes it (the list is valid only until its generation has changed twice).
 3. **The points are the gameplay upscale's.** Before it: the network's input (`fx_run(..., MKWVK_FX_BEFORE_UPSCALE)` ahead

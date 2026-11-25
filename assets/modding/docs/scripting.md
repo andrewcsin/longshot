@@ -34,37 +34,34 @@ reach for: what a module does not import, it does not touch. Write the script in
 the game runs either as you wrote it, with **no build step**.
 
 The game compiles a TypeScript module to JavaScript itself, as it loads it ([How TypeScript runs](#how-typescript-runs)).
-It does not need Node, and neither do the tools: the game exe answers `longshot mod check`, `pack`, `test --game` and
-the rest ([the tools](tools.md)). Node is only for the type checker, if you want one, and for the fake game
-(`longshot-mod test`, the npm package's wrapper of the same tools).
+It does not need Node, and neither do the tools: the launcher's builder answers `Longshot.exe mod check`, `test`,
+`pack` and the rest ([the tools](tools.md)), on the game's own compiler and script engine. Nothing needs Node or npm;
+TypeScript 7's `tsgo`, the type checker, is optional.
 
 ## Getting started
 
-Write a mod in **TypeScript**: the editor and `tsc` know the whole API, so a misspelt call, a missing permission's
+Write a mod in **TypeScript**: the editor and `tsgo` know the whole API, so a misspelt call, a missing permission's
 function or a `null` map is red before anything runs. Your `src/` is what the game runs: the game strips the types and
-compiles the JSX of each module when it loads it, and `longshot-mod test` runs the same sources in the fake game,
-compiled by the same compiler. (A mod can also be [plain JavaScript](#plain-javascript).)
+compiles the JSX of each module when it loads it, and `Longshot.exe mod test` runs the same sources over the fake game,
+on the same engine and compiled by the same compiler. (A mod can also be [plain JavaScript](#plain-javascript).)
 
-The fake game runs on Node 22 or later. [mise](https://mise.jdx.dev) is the easy way to have it: install mise, then in the
-mod's folder `mise use node@26` (the current LTS line), which writes a `mise.toml` mise reads whenever you are there. Any Node 22
-or later on the PATH works too. TypeScript does not come through mise but through npm, pinned in each mod's
-`package.json`: it is the type checker `longshot mod check` runs, which nothing needs in order to run.
+`Longshot.exe mod init heart-log` makes the folder below, but the test: `mod.json`, `src/main.ts`, `tsconfig.json`,
+`types/`, a `.gitignore` and a README ([init](tools.md#init)).
 
 ### The folder
 
 ```
 heart-log/
   mod.json            the manifest; its "entry" is the source, src/main.ts
-  mise.toml           the Node the tools run on (mise use node@26; optional)
-  package.json        typescript (7.0.2), @longshot/api and @longshot/mod-tools as devDependencies
   tsconfig.json       the settings below
+  types/              the API's types, written by mod init and mod types (not shipped, not committed)
   src/
     main.ts           the entry module: what the game loads (and what a package holds)
   test/
-    hearts.test.ts    tests, run in the game (longshot mod test --game) and against the fake game (longshot-mod test)
+    hearts.test.ts    tests, run over the fake game (mod test) and in the game's test mode
 ```
 
-The repository has this mod complete (but its `mise.toml`, which first-mod has) in [`assets/modding/examples/heart-log`](../examples/heart-log): copy it to
+The repository has this mod complete in [`assets/modding/examples/heart-log`](../examples/heart-log): copy it to
 start. [The other examples](examples.md) show timers, flags, dependencies and what each fault looks like.
 
 ### The manifest
@@ -87,7 +84,7 @@ start. [The other examples](examples.md) show timers, flags, dependencies and wh
 | Field | What to put |
 |---|---|
 | `id` | `owner/name`. Before you publish, the owner is `local`; on the portal it is your account |
-| `api` | The API version you wrote for: `version.api` in the game, the version of `@longshot/api` in `package.json`. The game checks it before it reads a line of your code: while the API is 0.x, a mod written for another minor version stays off, and the log and the Mods tab say so (never an import that fails) |
+| `api` | The API version you wrote for: `version.api` in the game, the one `types/longshot.d.ts` was written for. The game checks it before it reads a line of your code: while the API is 0.x, a mod written for another minor version stays off, and the log and the Mods tab say so (never an import that fails) |
 | `runtime`, `entry` | `"js"` and the module that runs first: its source, `src/main.ts` (or `.tsx`, or a `.js`) |
 | `permissions` | What the mod needs, from the [permission table](#permissions). The player is asked for these when enabling it |
 | `requires` | [Features](#supporting-several-game-builds) the mod cannot run without: on a game build that lacks one, the mod stays off and says why |
@@ -127,14 +124,14 @@ Every module of the API has named exports and a default export, its namespace ob
 "longshot/log"; log.info(...)` and `import { info } from "longshot/log"; info(...)` are the same function. Use
 whichever reads better.
 
-A mod imports its own files by relative path, with an extension, as TypeScript's `NodeNext` resolution writes it:
+A mod imports its own files by relative path, with an extension:
 `import { format } from "./format.js"` in `src/main.ts` imports `src/format.ts` (the game takes `./format.js` when that
 file exists, else `./format.ts`, else `./format.tsx`; `.mjs` names a `.mts`). `"./format.ts"` written out works too. An
 import with no extension does not resolve. Nothing else resolves either: no `node:` modules, no bare npm names, no
-`longshot/...` module this API version does not have, and no `import()`: a mod's modules are its static imports. npm
-libraries that are plain JavaScript can be bundled into the mod by a tool of your own (esbuild; the tools have no
-bundler). `longshot mod lint` (and the portal) refuse a package whose scripts come to more than 2 MB together; the
-game reads a module of up to 8 MB.
+`longshot/...` module this API version does not have, and no `import()`: a mod's modules are its static imports. An
+npm package that is plain JavaScript is copied into the mod's `vendor/`, its imports rewritten to it, by
+`Longshot.exe mod vendor` ([vendor](tools.md#vendor)). `mod check` refuses a package whose scripts come to more than
+2 MB together; the game reads a module of up to 8 MB.
 
 A JSON file of the mod's is a module too, imported with its attribute: its default export is the file's value.
 
@@ -179,66 +176,45 @@ says. It is your type checker's settings, and the editor's.
 
 ### TypeScript settings
 
-`@longshot/api` holds `longshot.d.ts`, the whole API as TypeScript module declarations (`declare module
-"longshot/game"` and the rest) with every member's permission, version and errors in its documentation. Generated
-from the same schema as the game's own bindings, it cannot disagree with them. `tsconfig.json`:
+`Longshot.exe mod types` (and `mod init`, and `mod check --types`) writes the API's types into the mod's `types/`:
+`types/longshot.d.ts`, the whole API as TypeScript module declarations (`declare module "longshot/game"` and the rest)
+with every member's permission, version and errors in its documentation; `types/longshot-testing.d.ts`, the test
+API; and `types/longshot-env.d.ts`, the mod's own ([below](#checking-types)). Generated from the same schema as the
+game's own bindings, they cannot disagree with them; they are the API of the Longshot that wrote them, so run `mod
+types` again after an update. `tsconfig.json`, as `mod init` writes it:
 
 ```jsonc
 {
   "compilerOptions": {
     "target": "ES2023",                 // the language QuickJS-ng runs in the game (spec 7.2)
     "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game (the API's types add `using`)
-    "module": "NodeNext",               // ES modules, imports with their extension ("./format.js")
+    "module": "ESNext",
     "moduleDetection": "force",         // every file is a module, as the game loads it
-    "moduleResolution": "NodeNext",
-    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
+    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "jsx": "react-jsx",                 // a .tsx: longshot/ui's JSX runtime, as the game compiles it
+    "jsxImportSource": "longshot/ui",
+    "types": [],
     "strict": true,
     "isolatedModules": true,            // each file compiles alone, as the game compiles it
     "verbatimModuleSyntax": true,       // a type-only import says so (import type)
     "resolveJsonModule": true,          // import t from "./t.json" with { type: "json" }, typed from the file
-    "jsx": "react-jsx",                 // a .tsx: longshot/ui's JSX runtime, as the game compiles it
-    "jsxImportSource": "longshot/ui",
-    "noEmit": true                      // tsc only checks: the game compiles src/
+    "noEmit": true                      // tsgo only checks: the game compiles src/
   },
-  // longshot-env.d.ts: written by longshot mod check (and dev, and types) from mod.json's "requires" and "settings"
-  "include": ["src", "test", "longshot-env.d.ts"]
+  "include": ["src", "test", "types"]   // types/: the API's, written by Longshot.exe mod types
 }
 ```
 
-`package.json` (`"type": "module"`, which `NodeNext` needs):
-
-```json
-{
-  "name": "heart-log",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "check": "longshot-mod check",
-    "test": "longshot-mod test",
-    "pack": "longshot-mod pack"
-  },
-  "devDependencies": {
-    "@longshot/api": "file:../Longshot/modapi/packages/api",
-    "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools",
-    "typescript": "7.0.2"
-  }
-}
-```
-
-Then `npm install`, and your editor marks a wrong call red as you type. (TypeScript 7 is the native compiler: its
-`typescript` package is the `tsc` command, and npm installs the build of it for your OS. `@longshot/mod-tools` brings
-`oxc-transform`, the npm build of the game's compiler, at the game's version.) `npm run check` and `npm run pack` run
-`longshot-mod`, the same `check` and `pack` as the game's `longshot mod` (from a checkout they run on Node:
-[the tools](tools.md#from-a-checkout-longshot-mod-on-node)); `npm test` runs the fake game.
+No `package.json` and no install: your editor reads `types/` through `include`, and marks a wrong call red as you
+type.
 
 A field a game build can lack is typed `Opt<Feature, T>`: `T | null`, unless your manifest `requires` that feature.
-`longshot mod check` (and `dev`, and `types` alone) writes `longshot-env.d.ts` beside `mod.json` from its `requires`
-(and its `settings`, each id with its value's type: [settings](settings.md)), and with it in your project
-`player.state()!.life` is a `number` rather than `number | null`. It is written again at every check, so it follows
-the manifest; leave it out of version control (the examples' `.gitignore` does):
+`mod types` writes `types/longshot-env.d.ts` from `mod.json`'s `requires` (and its `settings`, each id with its value's
+type: [settings](settings.md)), and with it in your project `player.state()!.life` is a `number` rather than `number |
+null`. Run `mod types` again after changing `requires` or `settings` (`check --types` writes it too). `types/` is
+yours and never ships; the `.gitignore` `mod init` writes leaves it out:
 
 ```ts
-// longshot-env.d.ts, written by longshot mod check from mod.json's "requires"
+// types/longshot-env.d.ts, written by Longshot.exe mod types from mod.json's "requires"
 export {};
 declare module "longshot" {
   interface RequiredFeatures {
@@ -248,28 +224,23 @@ declare module "longshot" {
 }
 ```
 
-> **Not published yet.** `@longshot/api` and `@longshot/mod-tools` are not on a package registry while the API is a
-> preview, and nothing should fetch the `@longshot` scope from the public registry: nobody there owns it.
-> `npm create longshot-mod` (the spec's project template) does not exist yet either. Until they are published, point
-> your `package.json` at the folders of a Longshot checkout as above, **both** of them (the tools name the types as an
-> optional peer, which npm does not install for you).
+> **No packages to install.** There are no `@longshot` packages on npm, and nothing should fetch the `@longshot` scope
+> from the public registry: nobody there owns it. The types come from `Longshot.exe mod types`.
 
 ### Checking types
 
 ```sh
-longshot mod check   # mod.json, its entry, the imports, then tsc --noEmit (npm run check, with longshot-mod)
+Longshot.exe mod check --types   # mod.json, its modules compiled and linked, the lint rules, then tsgo --noEmit
 ```
 
 Nothing checks your types before the game runs the mod: the game, like the fake game, only strips them. A type
 error is a mistake the game finds when the line runs, or never. Checking is optional, and recommended:
-`longshot mod check [folder]` reads `mod.json` and its entry, compiles your modules with the game's compiler and links them
+`Longshot.exe mod check [folder]` reads `mod.json`, compiles your modules with the game's compiler and links them
 without running them (so an import of a file that is not there, of a name a module does not export, or of an API module
-this version does not have fails here), writes `longshot-env.d.ts`, then runs `tsc --noEmit` with your `tsconfig.json`.
-The `tsc` is the mod's own, `node_modules/typescript` in the mod's folder (its `devDependencies`, after `npm install`;
-never one in a folder above it); else `LONGSHOT_TSC`, the path of a `tsc`; else a `tsc` on the PATH. The check prints
-which one it ran (`using typescript 7.0.2 from the mod's node_modules (...)`). The examples pin TypeScript 7.0.2. Without
-a `tsc` the check says the types were not checked, and how to get one (`npm i -D typescript@7.0.2`), and checks the
-rest. `longshot mod dev` checks types at each change too.
+this version does not have fails here), and applies the lint rules (the permissions the code uses against those it
+declares, `mod:` imports, data reads, budgets). With `--types` it writes `types/` as `mod types` does, then runs
+TypeScript 7's `tsgo --noEmit -p <folder>` with your `tsconfig.json`: the mod's own (`node_modules/.bin`), else one on
+the PATH. Without tsgo it says so and exits 77 ([check](tools.md#check)).
 
 There is no build command: the game compiles your sources, so there is nothing to build, and no `dist/` to keep
 in step with them.
@@ -277,51 +248,44 @@ in step with them.
 ### Plain JavaScript
 
 A mod can be plain JavaScript: `mod.json`, a `main.js` beside it (`"entry": "main.js"`) or in `src/`, and tests in
-`test/*.test.js`. The game loads it as it is, `longshot-mod test` runs it as it is, and `longshot mod pack` packs the
+`test/*.test.js`. The game loads it as it is, `Longshot.exe mod test` runs it as it is, and `mod pack` packs the
 folder. Write the same code without the types. To have the editor check it anyway, use the `tsconfig.json` above with
 `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and give types in JSDoc (`/** @type {number |
 null} */`). Every example is TypeScript, even [`misbehaving`](../examples/misbehaving), which passes the API
-wrong types on purpose: each such call carries a `// @ts-expect-error`, so `tsc` checks that the types still refuse it,
+wrong types on purpose: each such call carries a `// @ts-expect-error`, so `tsgo` checks that the types still refuse it,
 and the game runs it as written.
 
 ## Testing with the fake game
 
-`longshot-mod test` runs your mod's tests against the **fake game**: the same API with no game behind it. Your
-script sees what it would see in the game (its own realm, only the `longshot` modules to import, built-ins frozen, no
-`eval`) while a test scripts the game's state and steps its frames. No game, no dump, any PC.
+`Longshot.exe mod test` runs your mod's tests against the **fake game**: your mod on the game's own script engine,
+compiled by the game's own compiler, through the API's own services, with the game under them faked in Rust. Your
+script sees what it would see in the game (its own runtime, only the `longshot` modules to import, built-ins frozen,
+no `eval`) while a test scripts the game's state and steps its frames. No game, no dump, any PC.
 
-> **The fake game is not a sandbox.** It is built on Node's `node:vm`, which is not a security boundary: a hostile
-> script can break out of its realm and do anything Node can, and your tests themselves are ordinary Node code.
-> Run `longshot-mod test` on your own mods and mods you trust, as you would run any other program. The sandbox
-> described [below](#what-a-script-cannot-do) is the game's, not the fake game's.
+> **The fake game is not the game's sandbox.** `mod test` runs your mod's code and its tests on your PC, outside the
+> game's process sandbox. Run it on your own mods and mods you trust, as you would run any other program
+> ([what the tools run](tools.md#what-the-tools-run-on-your-pc)). The sandbox described
+> [below](#what-a-script-cannot-do) is the game's.
 
 ```sh
-longshot-mod test              # in the mod's folder (npm test)
-longshot-mod test --filter hearts --echo
-longshot mod types             # writes longshot-env.d.ts from mod.json's requires (check does too)
+Longshot.exe mod test                         # in the mod's folder
+Longshot.exe mod test --filter hearts --echo  # the tests whose name has "hearts"; the mod's log lines as they come
 ```
 
-Without an install, from a Longshot checkout: `node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/heart-log`.
-It needs Node 22 or later (a mod that uses `using` itself needs Node 24, whose JavaScript has it), and `oxc-transform`,
-which `@longshot/mod-tools` depends on (`npm install` in the mod's folder; else the mod's own `node_modules`, never one
-in a folder above it, else `LONGSHOT_OXC_TRANSFORM`). Like `npm test`, it runs the mod's code and its tests on your PC,
-with your rights ([what the tools run](tools.md#what-the-tools-run-on-your-pc)). Nothing is built first: the fake game
-compiles your `src/` with `oxc-transform`, the npm build of the game's own compiler at the same version and with the
-same options, so a test runs the very JavaScript the game would; the TypeScript tests, and the `src/` files they import
-themselves, are compiled by it too. Nothing checks types here (`longshot mod check` does). Without `oxc-transform` the
-command says what to install and exits 77.
+Nothing is built first: the fake game compiles your `src/` and your tests as the game would, so a test runs the very
+JavaScript the game would. Nothing checks types here (`mod check --types` does).
 
-The same test files run in the real game too: `longshot mod test --game` starts the game in its test mode
-and prints the results the same way. A test reaches the state it needs through the setup API (`game.loadSave`,
-`game.teleport`, `game.press`, `game.waitFor`, ...), which both places have; one that needs the fake game's own helpers
-marks itself `{ fake: true, run }`. [Testing your mod](testing.md) has all of it.
+The same test files run in the real game too, in its test mode ([testing](testing.md#in-the-game)). A test reaches
+the state it needs through the setup API (`game.loadSave`, `game.teleport`, `game.press`, `game.waitFor`, ...), which
+both places have; one that needs the fake game's own helpers marks itself `{ fake: true, run }`. [Testing your
+mod](testing.md) has all of it.
 
 A test file is `test/<anything>.test.ts` (or `.test.js` in a JavaScript mod). Its default export maps each test's name
-to a function, which gets a fresh fake game for your mod (not started yet) and Node's `assert/strict`. `satisfies
-Tests` types both:
+to a function, which gets a fresh fake game for your mod (not started yet) and an `assert` with `node:assert/strict`'s
+calls. `satisfies Tests` types both:
 
 ```ts
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 export default {
   "logs the hearts once, then when they change": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
@@ -338,8 +302,9 @@ export default {
 } satisfies Tests;
 ```
 
-A test imports your own modules as `src/` does, by path with an extension: `import { count } from "../src/format.js"`. Tests run in Node, not in the mod's sandbox, so they may use anything Node has. Make up map and flag names: tests,
-like everything you publish, carry nothing taken from the game's files.
+A test imports your own modules as `src/` does, by path with an extension: `import { count } from
+"../src/format.js"`. Import only types from `longshot/testing` (`import type`): nothing of it runs. Make up map and
+flag names: tests, like everything you publish, carry nothing taken from the game's files.
 
 ### The fake game
 
@@ -362,54 +327,50 @@ like everything you publish, carry nothing taken from the game's files.
 | `game.storedData(scope, slot)`, `game.seedStorage(...)`, `game.storageSnapshot()` | What a mod stored; data as an earlier version left it; the disk, for a restart (`new FakeGame({ storage })`) |
 | `game.logs` | Every line the mod logged: `{ level, text, frame }` (and the game's own line when lines were dropped) |
 | `game.faults`, `game.frame`, `game.time` | Callbacks that threw or ran out of time; frames and fake seconds so far |
-| `new FakeGame({ strict: false })` | Count faults as the game does, stopping the mod after 3 in a minute, instead of failing the test at the first. `longshot-mod test` hands each test a strict game; make a lenient one for the same mod with `new game.constructor({ modDir: game.modDir, manifest: game.manifest, strict: false })` (or import `FakeGame` from `@longshot/mod-tools`) |
+| `game.fresh({ strict: false })` | The game started again for the mod (a new world, its disk kept), counting faults as the game does instead of failing the test at the first. `mod test` hands each test a strict game ([testing](testing.md#the-fake-game-is-strict-a-fault-fails-frames)) |
 
 By default a callback that throws fails the test, with the mod's own stack. The fake game checks every value against
 the schema both ways: an argument of the wrong type throws `ArgumentError` in your script, as in the game, and a
 `setPlayer({ life: "full" })` in a test fails at once. A mod.json whose `api` is not the fake game's version is
 refused before the mod's code is read, as the game refuses it.
 
-Time limits: a round of listeners that runs over 2 s is cut off and counts as a fault named `Timeout` (and an entry
-module that runs that long fails `start()`). That catches a loop that never ends; the game's own budget, 5 ms a
-callback, is not enforced here (the game's is: see [Running it in the game](#running-it-in-the-game)). Other mods
-(`game.addMod`, `game.fakeMod`: [mods together](mods-together.md)), workers ([workers](workers.md)) and a fake server
+Time limits: a test's code between two of the game's steps may run 10 s at most, to catch a loop that never ends; a
+mod's 5 ms budget would fail a test on a slow PC, so it is the game's to enforce (see [Running it in the
+game](#running-it-in-the-game)). Workers ([workers](workers.md)) and a fake server
 for the network (`game.net.server`: [the network](net.md)) are there, and so are the mod's settings (`game.setSetting`,
 `game.setting`: [settings](settings.md)).
 
 ## The dev loop
 
-The loop is: edit, `longshot mod check` (and your editor's red marks), `longshot mod dev` beside the game that
-`longshot mod run` started to try it there, `longshot mod test --live` for its tests in that game (or
-`longshot mod test --game` for a run of their own), `longshot mod lint` before you share it, and `longshot mod pack`
-(or `publish`) to share it. Each is the game's own command ([the tools](tools.md)); `longshot-mod`, the npm package's
-wrapper of the same tools, hands them to the game and also runs the tests against the fake game, on Node.
+The loop is: edit, `Longshot.exe mod check --types` (and your editor's red marks), `mod test` against the fake game,
+`mod run` to play the game with the mod's folder linked in (it reloads the mod when a file changes), and `mod pack`
+(or `publish`) to share it. Each is the builder's ([the tools](tools.md)).
 
 | Command | Does |
 |---|---|
-| `longshot mod check [folder]` | `mod.json`, its entry, its modules compiled with the game's compiler and linked, then `tsc --noEmit` with the mod's `tsc` when there is one ([Checking types](#checking-types)) |
-| `longshot mod dev [folder]` | Watches; checks each change and asks the running game to reload it; the mod's log lines ([the tools](tools.md#dev)) |
-| `longshot mod test --game [folder]` | Runs the tests in the game's test mode ([testing](testing.md)) |
-| `longshot mod test --live [folder] [--filter TEXT]` | Runs the tests in the running game, which goes on ([testing](testing.md#in-the-running-game-test---live)) |
-| `longshot mod restart [id] [--manifest]` | Starts the mod again from its entry, or the game itself to read `mod.json` ([the tools](tools.md#restart)) |
-| `longshot mod eval <code>` | Runs code in the running mod's own runtime and prints its default export, in a game `run --eval` started ([the tools](tools.md#eval)) |
-| `longshot-mod test [folder] [--filter TEXT] [--echo]` | Runs the tests in the fake game, which compiles `src/` as the game does (Node) |
-| `longshot mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
-| `longshot mod lint [folder]` | The manifest, the permissions the code uses against those it declares, `mod:` imports, the game's own files, budget hints ([the tools](tools.md#lint)) |
-| `longshot mod types [folder] [--game DIR]` | `longshot-env.d.ts` from the manifest; a library's `mod.d.ts`; with `--game`, the types of the game's actor components ([the tools](tools.md#types)) |
-| `longshot-mod shaders [folder] [--check]` | Compiles the mod's screen effects (`.glsl`) to SPIR-V with glslang ([screen effects](gfx.md); Node) |
-| `longshot mod add <owner/name> [folder]` | Another mod as a dependency, with its types ([the tools](tools.md#add)) |
-| `longshot mod publish [folder] [--dry-run]` | Lint, pack and the release record; the upload waits for the portal ([the tools](tools.md#publish)) |
-| `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port); Node) |
+| `Longshot.exe mod init [folder] [--id OWNER/NAME]` | A new mod: `mod.json`, `src/main.ts`, `tsconfig.json`, `types/` ([the tools](tools.md#init)) |
+| `Longshot.exe mod check [folder] [--types]` | `mod.json`, its modules compiled with the game's compiler and linked, the lint rules; `--types`: then `tsgo --noEmit` ([Checking types](#checking-types)) |
+| `Longshot.exe mod types [folder]` | The API's types written into `types/`, with `types/longshot-env.d.ts` from the manifest ([the tools](tools.md#types)) |
+| `Longshot.exe mod format [folder] [--check]` | The sources formatted ([the tools](tools.md#format)) |
+| `Longshot.exe mod test [folder] [--filter TEXT] [--echo]` | Runs the tests over the fake game ([testing](testing.md)) |
+| `Longshot.exe mod run [folder] [-- game arguments]` | Plays the game with the mod's folder linked in, in dev mode ([the tools](tools.md#run)) |
+| `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
+| `Longshot.exe mod publish [folder] ...` | Check, pack and the release's repo entry, signed ([publishing](publishing.md)) |
+
+Screen effects' shaders are compiled with glslang by hand ([glslang](tools.md#screen-effects-glslang)). The game's test
+mode runs the tests in the real game ([testing](testing.md#in-the-game)). Not in the builder's tools yet: a library's
+`mod.d.ts`, `types --game`, `sites port`, and the commands that drove a running game (`reload`, `restart`, `log`,
+`eval`; [what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 `pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
-and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`), and leaves out `test/`, `node_modules/`,
-dot files, `package.json` and its lock files, `tsconfig.json`, `longshot-env.d.ts`, `AGENTS.md` and `CLAUDE.md`, and what `add` writes for you (`types/`, `longshot-lock.json`). It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
-and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
-stamps, so the same files make the same package, byte for byte, in the game and in Node).
+and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`, `vendor/`), and leaves out
+`test/`, `tests/`, `types/`, `node_modules/`, dot files, the npm and TypeScript project files, `AGENTS.md` and
+`CLAUDE.md` ([packages](packages.md)). It checks the mod first, as `check` does, and reads the package back with the
+game's own archive reader, so a name or a size the game would refuse fails here ([pack](tools.md#pack)).
 
 In the game, a folder mod reloads when its files change ([hot reload](dev.md), for everyone), keeping what you ask it
 to across the reload (`dev.keep`), and the mod inspector (F8) shows each mod's frame time, heap and faults;
-`longshot mod dev` is the other half of that loop, and prints the game's log lines that name your mod. A fault's line,
+the mod's log lines and faults are in the game's log (`logs/longshot_log.txt`). A fault's line,
 and a warning or error you log with an error's stack, name your source's line and column (`at tick (src/main.ts:12:5)`):
 the game keeps the source map of every module it compiles ([source maps](dev.md#source-maps)).
 
@@ -771,7 +732,7 @@ else
 
 Calling a function or subscribing to an event the build lacks throws `NotAvailableError`, whose `feature` names it.
 A record field whose feature is missing (such as `life` without `player.state.life`) reads `null`. Put the feature
-in `requires` if your mod cannot do without it; with `longshot mod types`, TypeScript then knows it is never `null`.
+in `requires` if your mod cannot do without it; with `Longshot.exe mod types`, TypeScript then knows it is never `null`.
 
 ## What a script cannot do
 
@@ -837,6 +798,7 @@ of time) cannot be caught at all.
 Put the mod's folder in the profile's `mods` folder, as it is (`longshot mod run` loads each folder of the game
 folder's `mods` folder instead, as a development mod): there is no build first, since the game compiles `src/` as
 it loads it. It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `longshot mod pack` (a
+`mods/<name>/` ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
 `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:
 

@@ -5,7 +5,7 @@ claim. Everything between two mods goes through Longshot, which copies the value
 for mod authors; [For contributors](#for-contributors) at the end says how the host does it. The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 9.8.
 
-The module is `longshot/mods`. It needs no permission. Its types are in `@longshot/api`
+The module is `longshot/mods`. It needs no permission. Its types are in the API's `longshot.d.ts`
 (`game/modapi/together/longshot-together.d.ts`).
 
 ## A library and a mod that uses it
@@ -57,10 +57,10 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   at the import: it may not be there, so use `load()` (below); but an optional dependency on a
   [system mod](#system-mods-as-libraries) is imported, as it is always there. Only the names in the library's `exports` can be
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
-- **The published types.** `longshot-mod types` writes the library's `mod.d.ts` beside its `mod.json` (with the
-  library's `tsc`), declaring the module
-  `"mod:<id>"` with each export's return type wrapped in `Promise`, as dependents see it. Commit it: `longshot-mod check`
-  fails a library without it, and `pack` packs it. The portal publishes it with the release (spec 9.8).
+- **The published types.** The library's `mod.d.ts` beside its `mod.json` declares the module `"mod:<id>"` with each
+  export's return type wrapped in `Promise`, as dependents see it. The builder's tools do not write it yet: write it by
+  hand, or from tsc's declaration output. Commit it: `Longshot.exe mod pack` packs it. The portal publishes it with the
+  release (spec 9.8).
 
 What a call can be refused with: `ModCallError`, whose `mod` is the mod called and whose `reason` says why:
 
@@ -119,10 +119,10 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Its permissions are its own.** An export runs with the permissions of the mod that defines it, as for any library: a
   system mod's export can do what the system mod holds (Discord's local socket, `ipc`), and the calling mod gets none of
   it. `caller()` is the player's mod; a system mod that guards an export (`guard`) checks the caller's own permissions.
-- **Its types are in `@longshot/api`.** Each library system mod's published declarations (its `mod.d.ts`, which
-  `longshot-mod types` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `schema-gen` (game/tools/schema-gen)), so
-  `"types": ["@longshot/api"]` in `tsconfig.json` is all a dependent needs, with no portal and no path to a checkout or a
-  game folder. `longshot-mod add system/discord` (with `--optional`) writes the `mod.json` entry and nothing else.
+- **Its types are in the API's.** Each library system mod's published declarations (its committed `mod.d.ts`) are
+  part of the API's `longshot.d.ts` (written by `schema-gen` (game/tools/schema-gen)), which `Longshot.exe mod types`
+  writes into a mod's `types/`, so a dependent needs nothing more, with no portal and no path to a checkout or a game
+  folder. Add the `mod.json` entry (`"dependencies"`) by hand: the old tools' `add` is not in the builder's.
 - **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
@@ -289,7 +289,7 @@ is the game's, in Rust.
 
 The services' tests are beside them (`services/together/tests.rs`, `services/net/tests.rs`).
 
-The native object's members, which the fake game's copy (`assets/modding/packages/mod-tools/lib/`) implements too:
+The native object's members, which the fake game has too (it runs the same engine):
 
 | Member | Does |
 |---|---|

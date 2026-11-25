@@ -5,7 +5,7 @@ How Longshot's modding API is defined and what is made from it. For contributors
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) (sections 7.1, 9, 12.4 and
 13 above all); this page is milestone M4's pieces 1 and 2 of the
 [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan): the schema with its generator, and the
-fake game with `longshot-mod test`.
+fake game with `Longshot.exe mod test`.
 
 > **Status:** the schema, the generator and the fake game (pieces 1 and 2), and in the game the QuickJS-ng runtime and
 > the loader of script mods (pieces 3 to 5), in Rust under `game/crates/` ([below](#layout); game/DESIGN.md has the
@@ -82,7 +82,12 @@ game/crates/script/                      script mods
   src/ts.rs, sourcemap.rs                TypeScript compiled as a module loads (oxc), its cache in modcache/js; a fault's
                                          and a logged warning's frames named by the original file (dev.md#source-maps)
   src/testing.rs                         the game's test mode's runner (--mod-tests, the control bridge's mod_test)
-  src/modtool/                           longshot mod <command>: mod-tools' JavaScript run in QuickJS-ng
+game/crates/modtool/                     the builder's Longshot.exe mod <command> (tools.md), on the game's crates
+  src/cmd/                               one file a command: init, types, check, format, test, run, pack, publish...
+  src/lint.rs, scan.rs                   check's rules; what a module imports and uses of the API, read by oxc
+  src/apitypes.rs                        the types a mod's types/ gets: longshot.d.ts, longshot-testing.d.ts, its env
+  src/testing_game/                      mod test's fake game: the game's engine and services over a game faked in
+                                         Rust (world, input, camera, ui, net, disk...); fake.js, a test's game members
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md (built by script's build.rs)
 third_party/oxc-runtime/                 oxc's runtime helpers a compiled module may import, served by the game
 game/crates/oot/                         the game's services the API reads through (flags, state, actors, items, ...)
@@ -94,39 +99,28 @@ game/crates/longshot-game/               the crates wired together behind game/g
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
                                          mod-inspector) (system-mods.md)
 assets/modding/                          what the build ships to mod authors (in assets/, which every builder carries)
-  packages/api/                          @longshot/api: package.json + longshot.d.ts (generated)
-  packages/mod-tools/                    @longshot/mod-tools: the longshot-mod command and the fake game
-    bin/longshot-mod.js                  the command: test, check, pack, types, dev, lint... (tools.md); no build
-    lib/schema.json                      the fake game's copy of the schema (generated)
-    lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
-    lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
-    lib/fake-input.js                    the fake game's controller and camera (game.input, game.camera)
-    lib/fake-audio.js                    the fake game's longshot/audio: plays recorded, files' headers read (game.audio)
-    lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (made from game/modapi/ui/runtime.js)
-    lib/compile.js, ts-hooks.js          TypeScript: oxc-transform with the game's options; the mod's tsc for check
-    lib/source-maps.js                   the fake game's twin of script::sourcemap (Node's SourceMap)
-    lib/check.js, pack.js                longshot-mod check and pack
-    lib/game-test.js                     longshot-mod test --game: the same tests in the real game (testing.md)
+  packages/api/                          the API's longshot.d.ts (generated; mod types copies it into a mod's
+                                         types/) and the package.json whose version is the API's
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
-  templates/new-mod/                     the mod `longshot mod new` writes
+  templates/new-mod/                     what `Longshot.exe mod init` writes (its mod.json, src/main.ts, tsconfig.json)
   docs/                                  the guide, and the reference and permission table (generated)
 ```
 
 Each crate's own tests are beside its code (`cargo test -p api`, `-p script`, `-p schema`: the schema's in
-`game/crates/schema/tests/schema.rs`); mod-tools' are in `assets/modding/packages/mod-tools/test/`.
+`game/crates/schema/tests/schema.rs`); the mod tools' are in `game/crates/modtool/` (`cargo test -p modtool`).
 
 Why these names:
 
 - **`game/modapi/`**, apart from the crates: the schema belongs to no one language. It feeds the Rust bindings, the
-  TypeScript types, the docs and a Node tool, and later perhaps Lua (the spec's 7.1). It is under `game/` because the
+  TypeScript types, the docs and the mod tools, and later perhaps Lua (the spec's 7.1). It is under `game/` because the
   mod API is the game side's, not the host's (`host/` is generic Switch emulation: game/DESIGN.md).
 - **`assets/modding/`** for what the build ships to mod authors: what the game folder's `sdk/` is made of (the
   packages, the examples and the template). In `assets/` because every builder carries that folder: a
   pull request built over a nightly's tools (the launcher's pull-request track replaces only the top folders the
   nightly has) ships its own. The system mods are crates and folders of `game/mods/`, beside the code they use.
-- **`assets/modding/packages/<name>/`**, one folder per npm package, named after the package (`@longshot/api` is `api`), so
-  each can be published from its own folder. They are `"private": true` until the API is ready to publish.
+- **`assets/modding/packages/api/`**: the API's declarations, with a `package.json` that is `"private": true` (nothing
+  is on npm): `schema-gen` checks its `version` is the API's.
 - **`api` and `script` apart**: `api` holds the services and the loader and knows no interpreter; it starts script
   mods through its own trait (`api::script::ScriptHost`), which `script` implements. A native system mod depends on
   `api` alone. The game's own reads and writes are `oot`'s, which `api` calls; no service touches guest memory itself.
@@ -148,15 +142,14 @@ bindings are not committed: `api`'s `build.rs` makes them again at each build.
 | `$OUT_DIR/bindings.rs` of `api` (`api::bindings`) | The API's Rust side, made at each build by `api`'s `build.rs` through `schema::emit::rust`, with no interpreter in it. See [The Rust bindings](#the-rust-bindings) |
 | `$OUT_DIR/system_mods.rs` of `api` (included by `api::system`) | The system mods the build ships (`game/mods/<name>/`): each script one's name, the hash of its files and its manifest's `system` defaults, the local endpoints they declare (`SYSTEM_IPC`) and their switches. Made from `game/mods/` by `schema::emit::system_mods_rust`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
 | `assets/modding/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
-| `assets/modding/packages/mod-tools/lib/schema.json` | The schema resolved to plain JSON for the fake game: types already parsed, implied errors added, features listed |
 | `assets/modding/docs/reference.md` | The reference |
 | `assets/modding/docs/permissions.md` | The permission table, with what needs each permission |
 | `assets/modding/docs/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
-| `assets/modding/packages/mod-tools/lib/ui-runtime.js`, `together-runtime.js`, `behaviour-runtime.js`, `testing-runtime.js` | The fake game's copies of `game/modapi/ui/runtime.js`, `together/runtime.js`, `behaviour/runtime.js` and `testing/runner.js`, each with lines naming where it comes from and its source's SHA-256 |
 
-The game itself takes those four sources as they are: the bindings embed each (`include_str!`) in `MODULES` (a
-module's `js`, with its path) and `HOST_JS` (the test runner). The generator also checks that both packages' `version`
-is the API's `major.minor`, and that the fake game fakes every function, event and record constant.
+The game takes the shipped JavaScript (`game/modapi/ui/runtime.js`, `together/runtime.js`, `behaviour/runtime.js` and
+`testing/runner.js`) as it is: the bindings embed each (`include_str!`) in `MODULES` (a module's `js`, with its path)
+and `HOST_JS` (the test runner), and `mod test` runs the same engine, so the fake game has no copies of its own. The
+generator also checks that the API package's `version` is the API's `major.minor`.
 
 ## The schema
 
@@ -220,8 +213,8 @@ Some of the API is better written in the language the mod runs than as schema fu
 hooks and reconciler (spec 11.1: "JavaScript that ships with the API and runs inside the mod's own sandbox"). Such a
 module is a `[[module]]` with `js`, the source (one of the schema crate's `JS_SOURCES`,
 `game/crates/schema/src/paths.rs`), and `types`, its hand-written declarations; it holds no namespace of the schema. The bindings embed the source
-(`MODULES`' `js`), `schema-gen` writes a copy for the fake game (`lib/ui-runtime.js`), and the declarations are
-included in `longshot.d.ts`.
+(`MODULES`' `js`), the fake game runs that same embedded source, and the declarations are included in
+`longshot.d.ts`.
 
 The source is one function expression, `(native, api) => ({ [specifier]: moduleObject })`. The game evaluates it in the
 mod's context the first time the mod imports one of its modules (`script::modules`' `js_module`, from the module
@@ -236,11 +229,10 @@ loader, under the entry's budget), so a mod that never imports it never pays for
   classes, and `permissions.has`, which `mount` asks for the surface's permission before it sends anything).
 
 It returns each module's object, frozen; the engine makes a module of it as of a schema namespace (its own members
-named exports, the object the default). The fake game does the same in the mod's realm (`lib/prelude.js` makes the
-`native` object there, so the source never holds a Node object). The generated `MODULES` gives such a module its `js`
+named exports, the object the default). The fake game is the same engine, so it does the same. The generated `MODULES` gives such a module its `js`
 and no namespace; the prelude does not freeze it (it freezes itself). The guide for authors is [Mods' UI](ui.md).
 
-A second source, `game/modapi/together/runtime.js` (embedded the same way, and copied to `lib/together-runtime.js`),
+A second source, `game/modapi/together/runtime.js` (embedded the same way),
 makes `longshot/mods`, `longshot/net`, `longshot/ipc` and `longshot/worker`, in a mod's runtime or a worker's. It is
 called with `native`, the together members of `script::natives` (over `api::services::together` and
 `api::services::net`, with `script::worker`'s members; the list is in
@@ -404,8 +396,8 @@ value model's (the spec's 7.1):
 
 A record field may name a **feature**, the path of the function returning its record (or of an event carrying it)
 then the field's name (`feature = "player.state.life"`, `"actors.lifted.lifter"`): on a build without it, the field reads `null`, never a made-up 0, and its
-TypeScript type is `Opt<"player.state.life", QuarterHearts>`, which a mod's `longshot-env.d.ts` (`longshot-mod types`,
-from its manifest's `requires`) narrows to the plain type. Records may contain records declared before them. An
+TypeScript type is `Opt<"player.state.life", QuarterHearts>`, which a mod's `types/longshot-env.d.ts`
+(`Longshot.exe mod types`, from its manifest's `requires`) narrows to the plain type. Records may contain records declared before them. An
 `options = true` record is an argument's options: all its fields may be left out, and it may have none yet.
 
 ### Handles, records inside records, and filtered events
@@ -459,7 +451,7 @@ What each output makes of it:
 - **TypeScript**: `export interface Store` in the module `"longshot"`, and each binding a `const` of it
   (`export const global: Store;`), or of `Store & { ... }` when it has members of its own.
 - **The reference**: the interface once, under Types (`Store (interface)`), and each binding says it is one.
-- **The fake game**: a fake per binding's function in `services.js` (they call one implementation, `lib/storage.js`).
+- **The fake game**: the same service (`api::storage`), over the fake game's disk, kept in memory.
 
 The interface's name is a type name (UpperCamelCase, not taken); an interface no namespace implements is refused.
 
@@ -528,9 +520,7 @@ be one too. What each output makes of it:
 - **The adapter** (`script::bind`'s `handle_object`): a frozen object of the handle class (so it crosses back as
   `Value::Handle`) whose prototype is its type's (the module methods, and the dispose of a release that is one), with
   its own methods bound to it and each event an object with `on`.
-- **The fake game**: `lib/prelude.js` `makeHandle` makes the same object; a handle crosses the bridge as its id (own
-  methods' fakes in `services.js` get it first, by their path, `cameraOverride.setPosition`) or as `{ $handle, id,
-  generation }` (the module methods' fakes, `actors.info`).
+- **The fake game**: the same engine makes the same object.
 
 Handles have no features of their own: a handle exists only where the function that made it does. A mod's resources
 are given back when the mod stops (`Services::mod_stopped`: each service's per-mod state cleared, and the journal's
@@ -564,7 +554,7 @@ doc = "..."
   (or not finite) skips that filter for the frame and counts as a fault, as a throw does.
 - **TypeScript**: `export function intercept(filter: (draft: Draft<PadState, "frame" | "connected">) => void, options?:
   FilterOptions): Subscription`.
-- **The fake game**: `lib/prelude.js` `makeFilter` and `runFilters`, the same rules.
+- **The fake game**: the same engine and services, the same rules.
 
 A filter is a feature (`input.pad.intercept`), as a function is.
 
@@ -652,7 +642,7 @@ Everything a script sees happens at the `acquire` phase, on the game's main thre
 runtime (`longshot-game::runtime`'s `frame`), always in this order: the loader's frame (`api::loader`'s
 `Loader::frame`), then the game's test mode's (`longshot-game::mod_tests`), then the services' frame
 (`api::services`' `Services::frame`, `game/crates/api/src/services/frame.rs`). Each service keeps its place by its
-events' `order` in the schema; the fake game (`lib/fake-game.js` `frames`) follows the same list.
+events' `order` in the schema; the fake game runs the same `Services::frame` (`game/crates/modtool/src/testing_game/session.rs`).
 
 `Loader::frame`:
 
@@ -693,56 +683,35 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
 
 ## The fake game
 
-`@longshot/mod-tools` implements the same schema in Node, for `longshot-mod test` (the spec's 13). How a mod runs in
-it:
+`Longshot.exe mod test` (the spec's 13) runs a mod's tests over a fake game, in the builder
+(`game/crates/modtool/src/testing_game/`). Nothing of the API is written twice for it:
 
-1. `lib/fake-game.js` reads `lib/schema.json`, and refuses to load when `lib/services.js` does not have exactly one
-   fake per function and one payload per event: a function added to the schema without its fake fails at once.
-   `schema-gen --check` makes the same comparison by reading `services.js` as text (`schema::emit::check_fakes`), so it
-   fails without Node too.
-2. Each mod gets a fresh `node:vm` context (`vm.constants.DONT_CONTEXTIFY`, so its global is its own realm's)
-   with code generation from strings and WebAssembly off.
-   `lib/prelude.js` runs in it first and builds the API's objects from the schema, in the mod's own realm: argument
-   checks (`lib/values.js`, the same function the host side uses), the events' `on()` with their subscriptions, the
-   per-frame records, the error classes, then the language cuts (`eval`, `SharedArrayBuffer`, `Atomics`,
-   `WebAssembly` removed) and a deep freeze of the built-ins and the API. The fake game makes one
-   `vm.SyntheticModule` per specifier from those objects (named exports and `default`); nothing goes on the global.
-   Only strings cross between the realm and the fake game, so the API never hands a script a host object. **This is fidelity, not security:** `node:vm` is not a security boundary, a hostile mod can reach Node
-   from it, and the guide tells authors to run only the tests of mods they trust. The game's protection is the
-   QuickJS runtime and the process sandbox, not this.
-3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
-   command adds itself). Only the API's modules and relative imports inside the mod's folder resolve, as in the game;
-   a manifest whose `api` is not the fake game's is refused before the mod's code is read. A TypeScript mod
-   (`src/**/*.ts` or `.tsx`, `"entry": "src/main.ts"`) runs from its sources, as in the game, with nothing built:
-   `lib/compile.js` compiles each module as it is imported with `oxc-transform` (the npm build of the oxc release the
-   game links, pinned as mod-tools' one dependency), with the game's options (`OXC_OPTIONS`: target `es2023`, JSX for
-   `longshot/ui/jsx-runtime`'s automatic runtime, a source map, the file named by its path in the mod's folder), and
-   keeps it in memory until the file changes. An import of `./format.js` is `./format.js`, else `./format.ts`, else
-   `./format.tsx`, as the game resolves it. A module that does not compile fails the start with the game's message
-   (`src/main.ts:3:7: ...`). Without `oxc-transform`, exit 77 saying what to install. Nothing is downloaded.
-4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
-   `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
-   listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises
-   settle. Every call checks context, permission and feature first and then the arguments, in the generated
-   thunks' order; every result and payload is checked against the schema. The entry module and each round of listeners
-   have a time limit (2 s, to catch an endless loop, not the game's 5 ms budget).
-5. **Mods together** (`lib/together.js`): a test can add mods (`game.addMod(folder)`, before the first frame) and stand
-   in for one (`game.fakeMod(id, { exports, ... })`); they share the world and run in load order, and the together step
-   runs after items as in the game, in the same rounds. `game.net.server(origin)` is a fake server (WebSocket handlers,
-   HTTPS routes) the mod's `longshot/net` reaches under the host's rules. A worker is a realm of its own, its turns run
-   between the step's rounds (in order, not on a thread: determinism over realism).
+1. The mod runs in the game's own script engine (`script`: QuickJS-ng, with its budgets and language cuts), compiled
+   by the game's own compiler (`script::ts`, oxc), over the API's own services (`api::services`) and the generated
+   bindings. A call checks its context, permission, feature and arguments exactly as in the game, and fails the same
+   way. A function added to the schema is there as soon as its service is.
+2. What is faked, in Rust, is the game under the services: its records in a stand-in host's guest memory, laid out
+   as `oot` reads them (`world.rs`), so the services read the game through the same code; the controller, keyboard
+   and mouse (`input.rs`), the camera, the renderer's side of the mods' UI (`ui.rs`), the network engine
+   (`net.rs`: a test's servers), the disk (`disk.rs`) and the mapped memory of the unsafe tier (`memory.rs`).
+3. Each test gets a game of its own (`session.rs`): the engine, the services, the mod started when the test asks
+   (`game.start()`, or its first `frames()`). A frame is the game's: the world's frame, the permissions' switches,
+   the services' acquire phase with every event, the mods that stopped reaped; then the test's code goes on.
+4. The test runs in the game's own test runner (`game/modapi/testing/runner.js`, in its fake mode); `fake.js` adds the
+   fake game's members to a test's `game` (`setActor`, `enterMap`, `grant`...), each a call into `hooks.rs`. Its
+   types are `game/modapi/testing/longshot-testing.d.ts`, which `mod types` writes into a mod's
+   `types/longshot-testing.d.ts`.
 
-`longshot-mod test` finds `test/**/*.test.ts` and `.test.js` (and `.mts`, `.mjs`), gives each test a fresh fake game
-and `node:assert/strict`, and exits 1 when one fails. TypeScript tests load through `lib/ts-hooks.js`, registered with
-`node:module`'s `register`: the hooks compile them (and the sources they import) with the same `oxc-transform` and
-options, in memory, so each test keeps its own path and its relative imports. `check` compiles and links the mod's
-modules without running them (an import that names no file, or a name a module does not export, fails there), then
-runs `tsc --noEmit`; `pack` writes the `.lsmod` (`mod.json`, `src/` and the assets) after checking its names against
-the game's rules for an archive's names (`content::archive`; assets/modding/docs/packages.md). There is no `build`: the game compiles `src/` itself.
-`longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's `requires`, and for a library (a manifest
-with `exports`) `mod.d.ts` beside `mod.json`, its exports' types with every return wrapped in `Promise`, as dependents
-see them (`lib/declarations.js`: read from the declarations `tsc` writes of the entry, `emitDeclarationOnly`). `dev`, `lint`, `add`, `publish` and `sites port` are the rest of the spec's loop ([the tools](tools.md)); `lint` reads
-which permission each member needs from `lib/schema.json`'s namespaces (`lib/scan.js`).
+This runs the mod's code outside the game's sandbox: **it is fidelity, not security**, and the guide tells authors to
+run only the tests of mods they trust.
+
+`check` compiles and links the mod's modules without running them (an import that names no file, or a name a module
+does not export, fails there), applies the lint rules (`lint.rs`: the permissions each member needs, read from the
+schema, against those the manifest declares, with `scan.rs`'s reading of the source), and with `--types` runs
+TypeScript 7's `tsgo --noEmit`. `pack` writes the `.lsmod` after checking its names against the game's rules for an
+archive's names (`content::archive`; [packages](packages.md)). There is no `build`: the game compiles `src/` itself.
+`types` writes the mod's `types/` from the API's declarations and its manifest's `requires` and `settings`; a
+library's `mod.d.ts` is not made by the builder's tools yet. The rest of the spec's loop is [the tools](tools.md).
 
 ## Adding to the API
 
@@ -751,8 +720,8 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
    that was kept for it). New permissions go to `api.toml` with their first user. A function that will grow takes a
    trailing options record now.
 2. `cargo run -p schema-gen`.
-3. Add the fakes to `assets/modding/packages/mod-tools/lib/services.js` (a function's, an event's payload, a record constant's
-   value; and fake state with its setter in `fake-game.js`).
+3. When a service reads a part of the game the fake game does not have yet, add it under
+   `game/crates/modtool/src/testing_game/` (and a setter in `fake.js` when a test sets it up).
 4. Build `api`: its `build.rs` makes the bindings again, and the new namespace's trait (`<Namespace>Api`, with the
    accessor of `ApiServices`) or the new methods of an existing one fail the build until `Services` implements them.
    Write them in a file of `game/crates/api/src/services/` (`game.rs` for `longshot/game`'s; a new namespace gets a
@@ -761,7 +730,7 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
    `api::services::features` once the game gives what it needs: until then the function throws `NotAvailableError`
    and its feature stays absent. A service with events fires them from its step in `Services::frame`, at its order.
    Test it beside its code (the services' tests use `MainThread::for_tests()` and the fakes of `host-sys` and `oot`).
-5. Bump `[api] version` (and both packages' `version`) when the release that carries the change is cut; while the
+5. Bump `[api] version` (and the API package's `version`) when the release that carries the change is cut; while the
    API is 0.x, a minor may break.
 
 ## Where the later namespaces go

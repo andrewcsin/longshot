@@ -12,22 +12,21 @@ pressed by it, so the inspector does not open. Your
 mod's `log.debug` lines are always in the game's log (`mod runtime: <id>: debug: ...`); the inspector's Log tab filters
 them by level.
 
-**Dev mode** is the game started by `longshot mod run`, or a [test run](testing.md). All it changes is `dev.enabled()`,
+**Dev mode** is the game started by `Longshot.exe mod run`, or a [test run](testing.md). All it changes is `dev.enabled()`,
 which is true in it: a mod's permissions, budgets, limits, reloads and log are the same.
 
 `HOS_MODS_WATCH=0` turns the watching off (for an A/B: a change then waits for the next start, the inspector's
 Reload or Shift+F8); `HOS_MODS_WATCH=poll` walks the folders every 2 s
 instead of asking the system.
 
-## Dev runs: `longshot mod run`
+## Dev runs: `Longshot.exe mod run`
 
-`longshot mod run` ([the game's commands](tools.md#the-games-own-commands)) starts the game in dev mode
-(`--mod-dev`), in a Dev profile of its own (`dev/` in the game folder: a mods list, a trust file and a user folder
-seeded with a copy of the player's newest save) and with the control bridge on, so `longshot mod reload`, `restart`,
-`log`, `status` and `test --live` reach it. The player's own list and saves are left as they are. A mod made with
-`longshot mod new` is in the game's `mods/` already: nothing is copied, and the game reloads it when a file changes.
-`longshot mod run --eval` also lets [`longshot mod eval`](tools.md#eval) run code in a running folder mod's own
-runtime, behind its gates.
+`Longshot.exe mod run [folder]` ([run](tools.md#run)) checks the mod, then plays the launcher profile through the
+builder with the mod's folder **linked in, not copied**: the game reads the folder where it is, in place of a mod of the
+same id in the profile. The game starts in dev mode (`--mod-dev`). The game reloads the mod when a file changes: a
+folder outside the profile's `mods/` is walked every 2 s. The command ends when the game does. The old commands that
+reached a running game (`reload`, `restart`, `log`, `status`, `eval`, `test --live`) are not in the builder's tools
+yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 ## What a reload does
 
@@ -51,8 +50,7 @@ checked against what the mod started with (by name, size and time; dot files and
 
 The game's state, the mod's [storage](storage.md) and its [settings](settings.md) stay as they are: a reload is the
 same mod starting again in the same game. Its `mod.json` is not read again: a change of its permissions, settings or
-entry takes a start of the game again (`longshot mod restart --manifest`, which `longshot mod dev` asks for by itself
-when such a field changes: [restart](tools.md#restart)). It starts with the permissions granted *now*: one the player took back in the Mods
+entry takes a start of the game again (close the game and `mod run` again). It starts with the permissions granted *now*: one the player took back in the Mods
 tab since is not there, and one they granted is.
 
 A mod whose entry failed, or that stopped (its faults, or a reload's new code that throws), stays watched: its next
@@ -104,7 +102,7 @@ mods: 1 changed path is loaded in this map (Model/Made_Up.bfres.zs): the Mods ta
 Its Enter takes Link back into the same map through the game's own map change (as [`world.travel`](world.md) does: the
 same queue, so a travel waiting is replaced) and, once the map has loaded again and he is in play, puts him back where he
 stood, facing as he faced. The game loads the map's files again, the changed ones from their new bytes. In dev mode
-(`longshot mod run`) the reload is made by itself. What it does not do:
+(`Longshot.exe mod run`) the reload is made by itself. What it does not do:
 
 - a map that is in no destination of [`world.destinations()`](world.md) is not reloaded (the line says so): the change
   shows when you next enter it;
@@ -145,8 +143,8 @@ script runtime: mooki/tracker: fault in longshot/game update listener: TypeError
   `sections`). A map that cannot be read is said once in the log (`the source map of lib/bundle.js is left out: ...`)
   and the lines keep the module's own places.
 - `info` and `debug` lines are not looked at: log the error with `warn` or `error` to get its places mapped.
-- The fake game (`longshot-mod test`) compiles with the same compiler and maps a fault's stack and a warning the same
-  way.
+- The fake game (`Longshot.exe mod test`) runs the same engine and compiler, and maps a fault's stack and a warning
+  the same way.
 
 ## Keeping state across a reload
 
@@ -170,12 +168,10 @@ a function, a `Map` or a class instance is not kept (the log says so, and the ne
 
 The mod inspector's **Reload** reloads the folder mod chosen in its table, as a change of its files would (`reason:
 "request"`), and starts again one that failed or stopped. A packaged mod and a built-in one have no Reload. It works with
-`HOS_MODS_WATCH=0` too, where nothing reloads by itself. `longshot mod reload` asks the game for the same over the
-control bridge.
+`HOS_MODS_WATCH=0` too, where nothing reloads by itself.
 
-`longshot mod restart` is the other way to start a folder mod again: from its entry in a new runtime, as the Mods tab's
-switch off and on does it (`lifecycle.stopping` first), with no `dev.keep` values carried
-([restart](tools.md#restart)).
+The Mods tab's switch, off and on, is the other way to start a folder mod again: from its entry in a new runtime
+(`lifecycle.stopping` first), with no `dev.keep` values carried.
 
 ## Timers
 

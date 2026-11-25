@@ -83,7 +83,7 @@ a thread of the game's. Nothing starts until a mod connects. The engine does not
 
 ## In the fake game
 
-`longshot-mod test` gives the fake game an IPC stand-in (`assets/modding/packages/mod-tools/lib/fake-ipc.js`):
+`Longshot.exe mod test` gives the fake game an IPC stand-in:
 `game.ipc.listen(endpoint, onConnect)` puts a fake program at an endpoint, and `onConnect(conn)` gets each connection:
 `conn.on("data", fn)`, `conn.send(bytes)`, `conn.close()`, `conn.received`. An endpoint nobody listens at closes with
 `"failed"`; `game.ipc.unset("$XDG_RUNTIME_DIR")` makes a variable unset and `game.ipc.platform = "windows"` makes `unix:`

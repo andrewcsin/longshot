@@ -139,7 +139,7 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 | `reload(id)` | `mods.control` | A reload of a folder mod, dev mode or not (true when there is one to make) |
 
 An id that is no mod's is `ArgumentError`. A call without the permission is `PermissionError`. The types are in
-`@longshot/api` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`, `SlowFrame`).
+the API's `longshot.d.ts` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`, `SlowFrame`).
 
 **What it costs.** The numbers are counters the script runtime keeps anyway at each frame's end (`script::budget`):
 a ring of the last 120 frames' times (`History`), the frames over the warning, the collector's time, and the last
@@ -163,10 +163,10 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
-- Its types are its `mod.d.ts` beside `mod.json`, written by `longshot-mod types` (committed), and
-  `schema-gen` (game/tools/schema-gen) puts them into `@longshot/api`'s `longshot.d.ts`: a dependent's `"types": ["@longshot/api"]` has
-  `"mod:system/<name>"` with no portal and no path. A change of its exports is a `longshot-mod types`, then
-  `cargo run -p schema-gen`.
+- Its types are its `mod.d.ts` beside `mod.json` (committed; written by hand, as the builder's tools do not make a
+  library's yet), and `schema-gen` (game/tools/schema-gen) puts them into the API's `longshot.d.ts`: a dependent's
+  `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no path. A change of its exports is
+  a change of its `mod.d.ts`, then `cargo run -p schema-gen`.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
 
@@ -282,7 +282,7 @@ theirs to translate (the `text` setting).
 ## Other mods and the Discord status
 
 `system/discord` (version 0.3.0) exports `setActivity` and `clearActivity`, so another mod can put its own lines in the
-player's status: a fishing tally, a speedrun's split. Its types are in `@longshot/api`; the
+player's status: a fishing tally, a speedrun's split. Its types are in the API's `longshot.d.ts`; the
 [discord-status example](../examples/discord-status) is one such mod.
 
 ```ts
@@ -368,17 +368,17 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 ## Making a system mod
 
 1. Put it in `game/mods/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
-   `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `@longshot/api`, no npm
-   install), and `test/`. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.json`'s
+   `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `longshot.d.ts` and
+   `longshot-testing.d.ts`, nothing installed), and `test/`. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.json`'s
    `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`,
    `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`; so the trust table's hash
    covers the sources the game runs.
-2. Test it with `longshot-mod test` in its folder. The fake game trusts a mod as a system mod by its folder
+2. Test it with `Longshot.exe mod test` in its folder. The fake game trusts a mod as a system mod by its folder
    (`game/mods/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
    worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
-3. After a change, run `cargo run -p schema-gen` (and `longshot-mod check` for the types). Every change to a system
+3. After a change, run `cargo run -p schema-gen` (and `Longshot.exe mod check --types` for the types). Every change to a system
    mod's files changes its hash in the build's table, which `api`'s build script makes again at the next build of the
    game side (`liblongshot_rs.a`), so testing a change in the game takes that build.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.

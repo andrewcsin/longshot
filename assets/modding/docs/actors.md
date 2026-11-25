@@ -33,7 +33,7 @@ frame and hides behind walls.
 | the fields below | what the game keeps of it, [each with its unit and how sure it is](#what-an-actor-reads) |
 
 Every actor file your game has (the names `spawn` and a `file` filter take) is in its `actors` list, made on your PC by
-[`longshot mod data`](tools.md#data) (the launcher's Game data page); these docs list none.
+[`Longshot.exe mod data`](tools.md#data) (the launcher's Game data page); these docs list none.
 
 `list(filter?)` gives every live actor in the order they appeared, at most 1,024. The list is made once a frame, at the
 frame's serial point after `update`: what it says is the actors as the game left them at the end of its last frame. A

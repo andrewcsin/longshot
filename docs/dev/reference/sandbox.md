@@ -9,7 +9,7 @@ send nothing anywhere but where a mod you installed declares it may (the broker 
 
 **When it is on**: every run of the game, with mods or none, wherever the system allows it (`host/hos_main.c`: Linux's
 `main()` confines the process before SDL, the sound or Vulkan start a thread; Windows' relaunches the game in the
-AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor `longshot mod ...`. A step the system refuses (a kernel without Landlock, a Windows drive
+AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor the builder's `mod ...` commands. A step the system refuses (a kernel without Landlock, a Windows drive
 with no permissions to grant) leaves the run unconfined, and the log says which.
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,

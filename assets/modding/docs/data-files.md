@@ -84,7 +84,7 @@ A path is the one `audio.load` takes, relative to the mod's folder with `/` betw
 - an absolute path (`/x`), a drive letter or any `:` (`C:/x`, a Windows stream), a `\`;
 - an empty, `.` or `..` part (`data/../x`): a path never leaves the mod's folder;
 - a part that starts with `.` (`.env`, `.git/config`) or is `node_modules`: the author's, which
-  [`longshot-mod pack`](scripting.md#the-dev-loop) never puts in a package. A mod that read them would work in its folder and
+  [`Longshot.exe mod pack`](tools.md#pack) never puts in a package. A mod that read them would work in its folder and
   fail once packed, and a `.` file is where secrets live;
 - a control character or one of `< > " | ? *`, which no system's file name holds; more than 511 bytes, or not UTF-8.
 
@@ -146,11 +146,11 @@ try {
 ## Packages, lint and tests
 
 A packaged mod (`.lsmod`) is unpacked whole before it starts ([packages](packages.md)), and its files are read from
-there, as its modules are: the same paths, the same rules. [`longshot-mod pack`](scripting.md#the-dev-loop) puts in every file of
+there, as its modules are: the same paths, the same rules. [`Longshot.exe mod pack`](tools.md#pack) puts in every file of
 the mod's folder but the author's (tests, `node_modules`, `.` files, the npm and TypeScript files): keep data in a folder
 of its own, `data/`, and it ships.
 
-[`longshot-mod lint`](tools.md#lint) reads the source for what would fail: a JSON import without `with { type: "json"
+[`Longshot.exe mod check`](tools.md#check) reads the source for what would fail: a JSON import without `with { type: "json"
 }`, or of a file that is missing, not JSON or left out of the package; and each `files.text`, `bytes`, `json`, sync
 read or `list` written with a literal path (`files.text("data/names.txt")`) that breaks a path rule, names no file (or
 folder), is over 4 MB, is not UTF-8 or JSON for `text` and `json`, or that the package leaves out. A path built at run
@@ -162,7 +162,7 @@ messages; its reads settle at the next frame, and the 16 MB is that of the reads
 
 ## What a game run confirms
 
-The checks are game-free (tests/test_mod_files.py runs the host's code; the fake game's are
-assets/modding/packages/mod-tools/test/files.test.mjs). A game run confirms the rest: a read settled in play, a JSON module of a
+The checks are game-free (the fake game's disk is `game/crates/modtool/src/testing_game/disk.rs`, over the API's own
+reads). A game run confirms the rest: a read settled in play, a JSON module of a
 packaged mod in the profile's mods folder, a changed file read fresh while the game runs, and Windows' rules (a junction refused,
 a name in another case not found).

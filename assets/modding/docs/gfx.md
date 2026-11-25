@@ -15,7 +15,7 @@ world layer: [World drawing](world.md).
 import gfx from "longshot/gfx";
 
 using tone = gfx.effect({
-  shader: "effects/tone.glsl",          // in the mod's folder, compiled beside it by `longshot-mod shaders`
+  shader: "effects/tone.glsl",          // in the mod's folder, compiled beside it with glslang
   at: "afterUpscale",                   // or "beforeUpscale", "beforeHud"
   params: { amount: 0.6, tint: [1.07, 0.74, 0.43] },
 });
@@ -70,15 +70,16 @@ says what broke the template, in words) and again in the renderer before any dri
 
 ## Compiling
 
+The builder has no command for it yet ([glslang](tools.md#screen-effects-glslang)): run the pinned **glslang 16.6.0**
+yourself (in a Longshot checkout `mise run setup` fetches it), once for each `.glsl`, writing a `.glsl.spv` beside it:
+
 ```sh
-longshot-mod shaders            # every .glsl in the mod's folder -> a .glsl.spv beside it
-longshot-mod shaders --check    # are the .spv files what their .glsl compile to now?
+glslangValidator -V -g -S frag --target-env vulkan1.0 -o effects/tone.glsl.spv effects/tone.glsl
 ```
 
-It runs the pinned **glslang 16.6.0** (`glslangValidator` on the PATH, or `LONGSHOT_GLSLANG=<its path>`; in a Longshot
-checkout `mise run setup` fetches it) as `glslangValidator -V -g -S frag --target-env vulkan1.0`. The `-g` keeps the GLSL
+The `-g` keeps the GLSL
 inside the SPIR-V, and the game compares it with the `.glsl` beside it: **a `.spv` made from another version of its
-`.glsl` is refused** (*run longshot-mod shaders again*). Ship both files. The game does not compile GLSL itself: the
+`.glsl` is refused**: compile it again. Ship both files. The game does not compile GLSL itself: the
 player's PC has no shader compiler, and the check of the SPIR-V is what protects it, whoever made the file. The portal
 will compile every shader again from its `.glsl` with the same glslang (spec 15.4).
 

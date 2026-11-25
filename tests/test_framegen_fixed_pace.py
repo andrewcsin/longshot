@@ -223,7 +223,7 @@ static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made
         int64_t due[8] = {};
         const int64_t set_extra = extra;
         if (timed) fixed_dues(p.before, p.at, made, pace_lead(c.frame, made) + set_extra, due);
-        const int64_t hand_due = timed && due[made] < now ? due[made] + (now - p.at) : 0;   /* framegen_record's */
+        const int64_t hand_due = timed ? fixed_hand_due(due[made], p.at, now) : 0;         /* framegen_record's */
         const int first = timed ? fifo_catch_up(made, due, slot, 0, refresh, now, hand_due) : 0;
         r.caught += first;
         if (hand_due) r.behind++, r.caught_behind += first;
@@ -735,6 +735,12 @@ int main() {
         p = fixed_clock(c, 850 * ms, 0, 860 * ms, false, false);                  /* the set after it: timed again */
         CHECK(p.timed && p.before == 840 * ms && c.frame != frame_was);
     }
+    /* where a set's hand-over puts its game frame (fixed_hand_due): its own time and how far the place is behind the
+       hand-over when it is due before it; none at or after it */
+    CHECK(fixed_hand_due(100 * ms, 90 * ms, 130 * ms) == 140 * ms);
+    CHECK(fixed_hand_due(100 * ms, 130 * ms, 130 * ms) == 100 * ms);
+    CHECK(fixed_hand_due(130 * ms, 90 * ms, 130 * ms) == 0);
+    CHECK(fixed_hand_due(131 * ms, 90 * ms, 130 * ms) == 0);
     /* how long the game's thread was held in its present (wait), each taken to 2 ms at most and smoothed over 16 presents:
        over 1 ms (the game below its cap, held by the replay) its sets are at their hand-over, until it is under 0.5 ms
        again; the first set on the presents then is at its hand-over too (the lag taken again). Held 8 ms each from
@@ -802,7 +808,7 @@ def check_sources(source, main_cpp):
                  "set->frame_ns = fg.clock.frame;", "set->span_ns = place.at - place.before;",
                  "set->hand_span_ns = now - before;", "set->hand_frame_ns = fg.game_ns;", "set->lag_ns = place.lag;",
                  "set->extra_ns = extra;", "set->by_time = true;", "set->game[k] = k == set->made;",
-                 "set->hand_due_ns = set->due[set->made] < now ? set->due[set->made] + (now - place.at) : 0;"):
+                 "set->hand_due_ns = fixed_hand_due(set->due[set->made], place.at, now);"):
         assert part in body, "framegen_record's times: " + part
     # (on the game's timeline: the game's thread's presents, the smoothed lag later, fixed_clock; RX_VK_FG_GAME_CLOCK=0
     # the hand-over; a hitch, framegen_record's gap, takes the lag again)
@@ -1003,7 +1009,7 @@ def main():
                "\n".join(block(source, m, where="gpu/vk/vk_framegen.cpp") for m in (
                    "void fixed_dues(", "ClockPlace fixed_clock(", "bool pace_feeds(", "int64_t pace_lead(",
                    "int64_t pace_delay(", "bool fixed_on_timeline(", "int64_t fifo_slot(", "int fifo_pick(",
-                   "int fifo_catch_up(")) + "\n" +
+                   "int fifo_catch_up(", "int64_t fixed_hand_due(")) + "\n" +
                block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + MAIN)
     with tempfile.TemporaryDirectory(prefix="framegen-fixed-pace-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"

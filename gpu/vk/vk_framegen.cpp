@@ -332,6 +332,15 @@ int fifo_pick(int frames, int shown, int k) {
     return ((k + 1) * frames * 2 + shown) / (2 * shown) - 1;
 }
 
+/// (longshot) The time RX_VK_FG_GAME_CLOCK=0's hand-over gives a fixed set's game frame, for a set on the game's presents
+/// (fixed_clock) whose game frame is due (game_due) before the hand-over (now): its due time and how far its place is
+/// behind the hand-over. 0 otherwise: a game frame due after the hand-over has its own time to be held to, and at the
+/// hand-over itself it is due a lead and the GPU's delay later, never before. fifo_catch_up holds the game frame to the
+/// later of its own time and this one
+int64_t fixed_hand_due(int64_t game_due, int64_t place_at, int64_t now) {
+    return game_due < now ? game_due + (now - place_at) : 0;
+}
+
 // doc: docs/dev/reference/architecture.md#frame-generations-presents (rule 6: under FIFO the made frames do not queue)
 /// (longshot) FIFO's catch-up (display_main's take): how many made frames a fixed multiplier's set on the game's timeline
 /// leaves out, spread over it (fifo_pick). The frames shown go a refresh apart at the least (fifo_slot), the first a
@@ -1863,7 +1872,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->extra_ns = extra;
         // (its game frame due before its hand-over, the place that far behind it: FIFO's catch-up holds it to where the
         // hand-over puts it. Never at the hand-over itself, RX_VK_FG_GAME_CLOCK=0: a lead and a delay after it)
-        set->hand_due_ns = set->due[set->made] < now ? set->due[set->made] + (now - place.at) : 0;
+        set->hand_due_ns = fixed_hand_due(set->due[set->made], place.at, now);
         set->by_time = true;
     }
     const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},

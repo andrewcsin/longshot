@@ -30,7 +30,7 @@ def main():
     structs = fg[fg.index("struct Img {"):fg.index("int64_t now_ns()")]
     functions = "\n".join([block(replay, "void blit_crop_to_rect("), block(replay, "void blit_crop("),
                            block(fg, "void fixed_dues("), block(fg, "ClockPlace fixed_clock("),
-                           block(fg, "int64_t pace_lead("),
+                           block(fg, "int64_t pace_lead("), block(fg, "int64_t fixed_hand_due("),
                            block(fg, "bool framegen_record("),
                            block(fg, "VkImage framegen_hdr(")])
     template = (ROOT / "tests/present_source_crop_test.cpp").read_text(encoding="utf-8")

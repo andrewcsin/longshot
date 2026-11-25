@@ -238,7 +238,9 @@ before it, the clips left open closed at the end; a colour token is the menu's, 
 
 A flexbox subset (`gpu/vk/modui_layout.cpp`): a container lays its children along its axis (across for `Row`, `Button`
 and `Badge`; down for the rest), each at its measured size; `grow` shares out the free room; a row too wide takes the
-room back from what has no width of its own, so its text wraps; a column too tall (a window's body, the settings page)
+room back first from its inputs (`Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, which fill what they are given),
+down to 240 px each, so a `Button` or a `Text` beside one keeps its size, then from what has no width of its own, so
+its text wraps; a column too tall (a window's body, the settings page)
 takes it back from its `Scroll` and `List` children first; `wrap` breaks a row (or a column) into lines; `justify` places
 what is left along the axis, `align` across it (stretch by default in a column, centre in a row).
 

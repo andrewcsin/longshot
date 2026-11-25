@@ -177,7 +177,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
           step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
           onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
-        <Button focusKey="@tune-done" width={96} onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>Done</Text></Button>
+        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>Done</Text></Button>
       </Row>
     </Window>
   );
@@ -227,7 +227,7 @@ function SettingLineOf(props: RowProps): UiNode {
             onReset={() => settle(d.key, host.set(d.key, d.default))}
             onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
           {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
-          <Button focusKey={`@close:${d.key}`} width={96} disabled={disabled} help="Tune it over the game: the menu closes, this row stays at the screen's bottom."
+          <Button focusKey={`@close:${d.key}`} disabled={disabled} help="Tune it over the game: the menu closes, this row stays at the screen's bottom."
             onPress={() => tune(d)}><Text>Tune</Text></Button>
         </Row>
       );

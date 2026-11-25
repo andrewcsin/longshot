@@ -31,6 +31,11 @@ int align_of(const MkwVkUiNode& n) {
 int justify_of(const MkwVkUiNode& n) {
     return n.type == MKWVK_UI_BUTTON || n.type == MKWVK_UI_BADGE ? (int)MKWVK_UI_JUSTIFY_CENTER : (int)n.justify;
 }
+/// An input that takes the room it is given (kInputW with none): the first to give it up in a row too wide
+bool fills(const MkwVkUiNode& n) {
+    return n.type == MKWVK_UI_TOGGLE || n.type == MKWVK_UI_CHOICE || n.type == MKWVK_UI_SLIDER || n.type == MKWVK_UI_TEXT_INPUT ||
+           n.type == MKWVK_UI_KEYBIND;
+}
 int count_children(const MkwVkUiSnapshot& s, int node) {
     int k = 0;
     for (int c = s.nodes[node].first; c >= 0; c = s.nodes[c].next) k++;
@@ -132,18 +137,33 @@ void Layout::flex(int node, float iw, float ih, bool definite, std::vector<Item>
             for (size_t k = i; k < j; k++) grow += items[k].grow;
             if (free > 0 && definite && grow > 0) {
                 for (size_t k = i; k < j; k++) items[k].main += free * items[k].grow / grow;
-            } else if (free < 0 && horiz) {   // (a row too wide: what has no width of its own gives up its share)
-                float shrinkable = 0;
-                for (size_t k = i; k < j; k++) {
-                    const MkwVkUiNode& cn = s_.nodes[items[k].node];
-                    if (!(cn.flags & MKWVK_UI_FLAG_HAS_WIDTH) && cn.type != MKWVK_UI_SPACER && cn.type != MKWVK_UI_DIVIDER)
-                        shrinkable += items[k].main;
+            } else if (free < 0 && horiz) {
+                // (a row too wide: first the inputs that take whatever room they are given (a Toggle, Choice, Slider,
+                // TextInput or Keybind, kInputW with none) give up what they have past kInputMinW, so a Button or a Text
+                // beside one keeps its own width (a slider's Tune button whole, not "T..."); then, still too wide, what
+                // has no width of its own gives up its share)
+                const auto own_width = [&](const MkwVkUiNode& cn) {
+                    return (cn.flags & MKWVK_UI_FLAG_HAS_WIDTH) || cn.type == MKWVK_UI_SPACER || cn.type == MKWVK_UI_DIVIDER;
+                };
+                std::vector<bool> changed(j - i, false);
+                float spare = 0;
+                for (size_t k = i; k < j; k++)
+                    if (fills(s_.nodes[items[k].node]) && !own_width(s_.nodes[items[k].node]))
+                        spare += std::max(0.0f, items[k].main - kInputMinW);
+                const float take = std::min(spare, -free);
+                for (size_t k = i; k < j && take > 0; k++) {
+                    if (!fills(s_.nodes[items[k].node]) || own_width(s_.nodes[items[k].node])) continue;
+                    items[k].main -= take * std::max(0.0f, items[k].main - kInputMinW) / spare;
+                    changed[k - i] = true;
                 }
-                const float keep = shrinkable > 0 ? std::max(0.0f, (shrinkable + free) / shrinkable) : 1.0f;
-                for (size_t k = i; k < j && shrinkable > 0; k++) {
-                    const MkwVkUiNode& cn = s_.nodes[items[k].node];
-                    if ((cn.flags & MKWVK_UI_FLAG_HAS_WIDTH) || cn.type == MKWVK_UI_SPACER || cn.type == MKWVK_UI_DIVIDER) continue;
-                    items[k].main *= keep;
+                const float left = free + take;   // (what is still too wide: negative, or 0)
+                float shrinkable = 0;
+                for (size_t k = i; k < j && left < 0; k++)
+                    if (!own_width(s_.nodes[items[k].node])) shrinkable += items[k].main;
+                const float keep = shrinkable > 0 && left < 0 ? std::max(0.0f, (shrinkable + left) / shrinkable) : 1.0f;
+                for (size_t k = i; k < j; k++) {
+                    if (keep < 1.0f && !own_width(s_.nodes[items[k].node])) items[k].main *= keep, changed[k - i] = true;
+                    if (!changed[k - i]) continue;
                     float cw = 0, ch = 0;
                     measure(items[k].node, items[k].main, ih, &cw, &ch);   // (narrower: its text wraps, taller)
                     items[k].cross = ch;

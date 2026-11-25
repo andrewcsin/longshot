@@ -28,6 +28,7 @@ constexpr float kGap = 12;               // (Row, Column, Section, Tab, Grid, a 
 constexpr float kListGap = 6;
 constexpr float kRowH = 60;              // (an input's row: the menu's 40 points)
 constexpr float kInputW = 540;           // (an input's width with no room given: the menu's column)
+constexpr float kInputMinW = 240;        // (the narrowest an input gets before a Button or a Text beside it gives up room)
 constexpr float kButtonPadY = 10, kButtonPadX = 24, kButtonMinH = 56, kButtonMinW = 120;
 constexpr float kBadgePadY = 4, kBadgePadX = 12, kBadgeMinH = 32;
 constexpr float kWindowPad = 24, kTitleBar = 54, kWindowW = 720;

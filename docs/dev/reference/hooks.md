@@ -51,8 +51,8 @@ signature = "79409289 34000009/ff00001f 37100008/fff8001f"   # (ldrh w9, [x20, #
 builds.e0f3ccfa = { fn = "f_80b1e140", offset = 0x74 }       # (ldrh w9, [x20, #0x48]; then cbz w9 to the return)
 ```
 
-That is the shape of the Insert menu's Text speed and Text size (the text system mod, `game/mods/text`, which holds
-its site, its handler and its layout and is named nowhere else), with a made-up signature in place of the table's. A
+That is the shape of the Insert menu's Text speed and Text size (the text system mod, `game/mods/text`, TypeScript,
+which holds its site and its rules over it and is named nowhere else: [Rules](#rules)), with a made-up signature in place of the table's. A
 long entry may be written as a table of its own at the row's end, the same data:
 
 ```toml

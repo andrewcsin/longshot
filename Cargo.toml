@@ -54,7 +54,6 @@ members = [
     "game/mods/shadows",
     "game/mods/skip-title",
     "game/mods/sprint-walk",
-    "game/mods/text",
     "game/mods/voice-language",
     "game/mods/widescreen",
 ]
@@ -114,7 +113,6 @@ sysmod-settings = { path = "game/mods/settings" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-skip-title = { path = "game/mods/skip-title" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
-sysmod-text = { path = "game/mods/text" }
 sysmod-voice-language = { path = "game/mods/voice-language" }
 sysmod-widescreen = { path = "game/mods/widescreen" }
 serde = { version = "1.0", features = ["derive"] }

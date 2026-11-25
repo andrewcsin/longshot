@@ -28,7 +28,6 @@ sysmod-settings.workspace = true
 sysmod-shadows.workspace = true
 sysmod-skip-title.workspace = true
 sysmod-sprint-walk.workspace = true
-sysmod-text.workspace = true
 sysmod-voice-language.workspace = true
 sysmod-widescreen.workspace = true
 

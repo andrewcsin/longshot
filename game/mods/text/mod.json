@@ -2,13 +2,16 @@
   "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "system/text",
   "name": "Text speed and size",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "How fast the letters of dialogue, Navi and signs appear, and how large they are drawn.",
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
   "permissions": ["hooks.unsafe"],
-  "sites": ["text.letterStep"],
+  "snapshot": { "speed": "f32", "size": "f32" },
   "system": { "enabled": "always" },
   "settings": [
     {

@@ -5,19 +5,9 @@ use site_table::rules::parse;
 const ANIM: u64 = 0x9000_0000;
 const WRAPPER: u64 = 0x9000_0100;
 
-/// The text mod's rules, as its rules.toml has them.
-const TEXT_RULES: &str = r#"format = 1
-[[rule]]
-site = "text.letterStep"
-when = { arg = "letters", ne = 0 }
-scale = "time"
-by = "snapshot.speed"
-
-[[rule]]
-site = "text.letterStep"
-when = [{ arg = "letters", ne = 0 }, { field = "[anim+0x28]+0x08:u64", ne = 0 }]
-keep = { fields = ["[anim+0x28]+0x28:f32", "[anim+0x28]+0x38:f32"], by = "snapshot.size" }
-"#;
+/// The text mod's rules, its rules.toml: what these tests hold them to is what its native handler did on the same
+/// written hits (the parity test the native mod had before it was removed).
+const TEXT_RULES: &str = include_str!("../../../../mods/text/rules.toml");
 
 fn layout() -> Layout {
     Layout::parse([("speed", "f32"), ("size", "f32")]).unwrap()

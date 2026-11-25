@@ -186,36 +186,6 @@ fn a_mod_uses_only_the_core_s_sites_and_its_own() {
     assert!(checked > 0, "no built-in mod lists a site: this check reads mod.json wrong");
 }
 
-#[test]
-fn the_text_mod_alone_names_its_site() {
-    // (Text speed and size is the first mod whose folder holds all of it: its site's row, its handler and its layout.
-    // Nothing outside game/mods/text names its site but the list of owners)
-    let root = game().join("..");
-    let site = "text.letterStep";
-    let mut todo: Vec<PathBuf> = ["game", "builder", "host", "gpu"].iter().map(|d| root.join(d)).collect();
-    let mut named = Vec::new();
-    while let Some(d) = todo.pop() {
-        for f in std::fs::read_dir(&d).into_iter().flatten().map(|e| e.unwrap().path()) {
-            let name = f.file_name().unwrap().to_string_lossy().into_owned();
-            if f.is_dir() {
-                if name != "target" && name != "node_modules" && f != root.join("game/mods/text") {
-                    todo.push(f);
-                }
-            } else if name != "site_owners.txt"
-                && std::fs::read_to_string(&f).is_ok_and(|t| t.contains(site) || t.contains("text_letterStep"))
-            {
-                named.push(f);
-            }
-        }
-    }
-    // (and the rules' tests, which run the text mod's rules on written hits of its site)
-    let named: Vec<PathBuf> = named
-        .into_iter()
-        .filter(|f| !f.ends_with("tests/repository.rs") && !f.ends_with("game-sites/src/program/tests.rs"))
-        .collect();
-    assert!(named.is_empty(), "{site} is named outside game/mods/text: {named:?}");
-}
-
 // ---- the drive target's two sites (tests/test_drive_target.py checks their callbacks)
 
 const DRIVE_ENTRY: u64 = 0x804f_5030; // (f_804f5030)

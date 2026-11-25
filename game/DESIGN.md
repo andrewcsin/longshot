@@ -41,7 +41,8 @@ the one format of every owner's sites (the core's `game/sites/sites.toml`, a pla
 the core's sites and its own. A build with no place for one of a mod's required sites leaves that mod out, and the
 loader holds it back with why (`game_sites::placed_in_build`); it never fails the build. Their callbacks are in its
 `src/hooks.rs` ([system mods](../docs/modding/system-mods.md#built-in-rust-mods)); Text speed and size
-(`game/mods/text`) holds all of its own (site, handler, layout) and is named nowhere else. `oot` keeps the guest
+(`game/mods/text`, TypeScript) holds all of its own (its site, and its `rules.toml` over it) and is named nowhere
+else. `oot` keeps the guest
 helpers more than one user shares and the core's sites.
 
 ## The crates
@@ -228,9 +229,11 @@ why:
 | `voice-language` | It answers an outcome site (`options.voiceWritten`), an engine callback installed at start on a worker thread that changes the game's outcome; outcome sites take no handler at run time, so no script can answer one | Outcome answers on serial outcome sites (hooks step c), if the site can be made serial; else it stays |
 | `cheats` | Its Atmosphere cheat VM writes the game's memory at once and in the VM's order (`memory_write_now`, a read seeing the run's own writes), reads the bases and the raw controller (`pad_hid`) and other mods' `cheats/*.txt`: none of it a script may do, and the VM runs every cheat's program each frame | Immediate memory writes, the bases and raw HID as public permissions; the VM's cost per frame measured in a script first |
 
-The others still Rust (Damage taken, Field of view, Skip title screen, Text speed and size, heart containers) wait for
-the hooks work: a damage rule, the camera API's FOV scale, an event with a string capture, rules on `text.letterStep`,
-a stat provider. Each moves to TypeScript when its hook lands, with a parity test, and its crate goes.
+The others still Rust (Damage taken, Field of view, Skip title screen, heart containers) wait for the hooks work: a
+damage rule, the camera API's FOV scale, an event with a string capture, a stat provider. Each moves to TypeScript when
+its hook lands, with a parity test, and its crate goes. Text speed and size went first: `rules.toml` on
+`text.letterStep` (a scale and a keep), its parity with the native handler on written hits in the commit before its
+crate went, and kept by game-sites' tests of the same file.
 
 **No back doors.** A system mod reaches the game only through `api` and the permissions it declares. When one needs
 something the API lacks, the API grows: a service method with its schema entry, so a script mod can do the same.

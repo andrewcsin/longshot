@@ -2991,7 +2991,6 @@ dependencies = [
  "sysmod-shadows",
  "sysmod-skip-title",
  "sysmod-sprint-walk",
- "sysmod-text",
  "sysmod-voice-language",
  "sysmod-widescreen",
  "thiserror 2.0.21",
@@ -5835,19 +5834,6 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sysmod-text"
-version = "0.1.0"
-dependencies = [
- "api",
- "game-sites",
- "guest",
- "host-sys",
- "oot",
- "site-table",
  "thiserror 2.0.21",
 ]
 

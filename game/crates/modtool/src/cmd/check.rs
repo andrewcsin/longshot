@@ -392,6 +392,13 @@ fn sites(m: &ModDir, report: &mut Report) {
         report.error("sites", Some(FILE), "not UTF-8 text");
         return;
     };
+    // (a built-in mod's sites are the game's own table, in the core's format, placed with the core's: not a player's)
+    if m.manifest.as_ref().is_ok_and(|man| man.id.starts_with("system/")) {
+        if let Err(e) = sites::parse_definitions(&text, FILE) {
+            report.error("sites", Some(FILE), e.to_string());
+        }
+        return;
+    }
     match sites::modsites::parse_mod_table(&text, FILE) {
         Ok(rows) => {
             let tier = sites::modsites::table_tier(&rows);

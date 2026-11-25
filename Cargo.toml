@@ -124,6 +124,9 @@ sysmod-widescreen = { path = "game/mods/widescreen" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 miniz_oxide = "0.8"
+# (mod shaders: a screen effect's GLSL to SPIR-V with glslang inside the builder, built from source and linked
+#  statically, so no player or author installs it; naga's GLSL reader takes no combined sampler2D, the template's picture)
+shaderc = { version = "=0.10.1", features = ["build-from-source"] }
 thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }

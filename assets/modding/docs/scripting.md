@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../../../docs/user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `7a4897af34a67fe2`).
+This guide describes API **0.1** (schema sha256 `b1281c83298a7d54`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -357,7 +357,7 @@ The loop is: edit, `Longshot.exe mod check --types` (and your editor's red marks
 | `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
 | `Longshot.exe mod publish [folder] ...` | Check, pack and the release's repo entry, signed ([publishing](publishing.md)) |
 
-Screen effects' shaders are compiled with glslang by hand ([glslang](tools.md#screen-effects-glslang)). The game's test
+Screen effects' shaders are compiled by `Longshot.exe mod shaders` ([shaders](tools.md#shaders)). The game's test
 mode runs the tests in the real game ([testing](testing.md#in-the-game)). Not in the builder's tools yet: a library's
 `mod.d.ts`, `types --game`, `sites port`, and the commands that drove a running game (`reload`, `restart`, `log`,
 `eval`; [what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).

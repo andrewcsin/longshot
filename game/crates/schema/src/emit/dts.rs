@@ -309,7 +309,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &format!("{ind}export type EffectParams = {{ readonly [name: string]: number | readonly number[] }};\n\n");
         o += &doc(
             &[
-                "What `gfx.effect` takes: the GLSL file in the mod's folder (compiled beside it with glslang),",
+                "What `gfx.effect` takes: the GLSL file in the mod's folder (compiled beside it by `Longshot.exe mod shaders`),",
                 "where it runs (`afterUpscale` when left out), and its params' first values (0 when left out).",
             ],
             ind,

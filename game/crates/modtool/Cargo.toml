@@ -22,6 +22,8 @@ getrandom.workspace = true
 build-assets.workspace = true
 game-files.workspace = true
 mod-format.workspace = true
+# (mod shaders: a screen effect's GLSL compiled to the SPIR-V the game checks)
+shaderc.workspace = true
 mod-store.workspace = true
 mods-stamp.workspace = true
 script.workspace = true

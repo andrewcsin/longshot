@@ -251,16 +251,20 @@ Result: `{"file", "size", "animations": [{"name", "frames", "bones"}]}`.
 
 Not in the builder's tools yet: the old `skeleton`, a model's skeleton exported from your game to animate against.
 
-### Screen effects: glslang
-
-A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file compiled beside it into a `.glsl.spv` with the pinned
-glslang (16.6.0); the builder has no command for it yet:
+### shaders
 
 ```sh
-glslangValidator -V -g -S frag --target-env vulkan1.0 -o effects/tone.glsl.spv effects/tone.glsl
+Longshot.exe mod shaders [folder] [--check]
 ```
 
-`-g` keeps the source in the SPIR-V: the game refuses a `.spv` made from another version of the `.glsl` beside it.
+A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file compiled beside it into a `.glsl.spv`. `shaders` compiles
+every `.glsl` in the mod's folder (outside dot folders, `node_modules` and `dist`) as a fragment shader into SPIR-V 1.0,
+with glslang built into the builder (nothing to install), and checks each against the effect template as the game
+does. An error names the file and line. The SPIR-V keeps the source: the game refuses a `.spv` made from
+another version of the `.glsl` beside it, so run `shaders` again after each edit. `--check` writes nothing and fails
+when a `.spv` is missing or is not what its `.glsl` compiles to now.
+
+Result: `{"files", "ok", "failed"}` (the `.glsl` files, `/`-separated, relative to the folder).
 
 ## publish
 
@@ -434,5 +438,4 @@ declares, granted on Accept too. A coding agent cannot answer the window. Exit 1
 ## What the builder's tools do not do yet
 
 The game binary's old `longshot mod` (and Node's `longshot-mod` before it) had commands the builder has not taken over:
-`lint` (part of `check`), `types --game`, `skeleton`, `shaders` ([glslang](#screen-effects-glslang)) and `sites
-port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.
+`lint` (part of `check`), `types --game`, `skeleton` and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.

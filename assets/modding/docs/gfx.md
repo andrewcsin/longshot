@@ -15,7 +15,7 @@ world layer: [World drawing](world.md).
 import gfx from "longshot/gfx";
 
 using tone = gfx.effect({
-  shader: "effects/tone.glsl",          // in the mod's folder, compiled beside it with glslang
+  shader: "effects/tone.glsl",          // in the mod's folder, compiled beside it by `Longshot.exe mod shaders`
   at: "afterUpscale",                   // or "beforeUpscale", "beforeHud"
   params: { amount: 0.6, tint: [1.07, 0.74, 0.43] },
 });
@@ -61,7 +61,7 @@ void main() {
   `for (int i = 0; i < 16; i++)` (`<`, `<=`, `>`, `>=` or `!=`; `++`, `--`, `+=` or `-=` a constant), whose counter the
   body leaves alone (`break` and `continue` are fine). At most 1,024 turns a loop, and 1,024 in all through loops inside
   each other, a function's loops counted where it is called. `while`, `do`, a float counter or a bound read from a param
-  is refused. No recursion (glslang refuses it already).
+  is refused. No recursion (the compiler refuses it already).
 - One `main`, as many functions of your own as you like, and every built-in function of GLSL.std.450 but `modf` and
   `frexp` with an `out` parameter (their struct-returning forms are fine).
 
@@ -70,18 +70,16 @@ says what broke the template, in words) and again in the renderer before any dri
 
 ## Compiling
 
-The builder has no command for it yet ([glslang](tools.md#screen-effects-glslang)): run the pinned **glslang 16.6.0**
-yourself (in a Longshot checkout `mise run setup` fetches it), once for each `.glsl`, writing a `.glsl.spv` beside it:
+`Longshot.exe mod shaders [folder]` compiles every `.glsl` in the mod's folder into a `.glsl.spv` beside it
+([shaders](tools.md#shaders)), with glslang built into the builder: nothing to install. A shader error is reported
+with its file and line, and a shader the effect template refuses is reported with the game's reason. `--check`
+compiles without writing and fails when a `.spv` is not what its `.glsl` compiles to now.
 
-```sh
-glslangValidator -V -g -S frag --target-env vulkan1.0 -o effects/tone.glsl.spv effects/tone.glsl
-```
-
-The `-g` keeps the GLSL
-inside the SPIR-V, and the game compares it with the `.glsl` beside it: **a `.spv` made from another version of its
+The SPIR-V keeps the GLSL
+inside it, and the game compares it with the `.glsl` beside it: **a `.spv` made from another version of its
 `.glsl` is refused**: compile it again. Ship both files. The game does not compile GLSL itself: the
 player's PC has no shader compiler, and the check of the SPIR-V is what protects it, whoever made the file. The portal
-will compile every shader again from its `.glsl` with the same glslang (spec 15.4).
+will compile every shader again from its `.glsl` with the same compiler (spec 15.4).
 
 ## Where it runs
 

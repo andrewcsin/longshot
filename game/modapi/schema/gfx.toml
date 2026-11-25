@@ -18,7 +18,7 @@ since = "0.1"
 permission = "gfx.shader"
 contexts = ["mod"]
 doc = """Runs one of the mod's shaders over the picture from the next frame on. `options.shader` is the GLSL file in the \
-mod's folder (`effects/tone.glsl`), compiled beside it with glslang (`effects/tone.glsl.spv`) and checked \
+mod's folder (`effects/tone.glsl`), compiled beside it by `Longshot.exe mod shaders` (`effects/tone.glsl.spv`) and checked \
 against the effect template (docs/modding/gfx.md); `options.at` is where it runs: `afterUpscale` (the default), \
 `beforeUpscale` or `beforeHud`; `options.params` sets the shader's params block by name (a number for a float, a list \
 of 2 to 4 for a vector; those left out are 0). The shader is refused with ArgumentError, saying why, when it breaks the \

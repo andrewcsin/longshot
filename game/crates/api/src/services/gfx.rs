@@ -4,7 +4,7 @@
 //! **Passes.** Every pass, a mod's GLSL effect or a system mod's CRT or colour-vision pass, is kept here and published
 //! whole to the renderer through [`PostSink`] (`longshot-game::post`) when anything changed, at the frame's end: by
 //! point, then load order, then the order made. An effect's shader is a `.glsl` of the mod's folder and the
-//! `.glsl.spv` glslang compiled beside it (docs/modding/gfx.md), checked by the renderer's template
+//! `.glsl.spv` compiled beside it by `Longshot.exe mod shaders` (docs/modding/gfx.md), checked by the renderer's template
 //! ([`PostSink::check`]) and held to the source it was compiled from; its params are set by name into its block.
 //!
 //! **The world layer.** A mod's shapes (lines, boxes, circles, billboards), checked and capped (2,000 shapes and 16,384
@@ -755,7 +755,7 @@ impl GfxApi for Services {
         }
         if !rel.ends_with(".glsl") || rel.len() < 5 {
             return Err(ApiError::argument(format!(
-                "{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv with glslang: docs/modding/gfx.md)"
+                "{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv by Longshot.exe mod shaders: docs/modding/gfx.md)"
             )));
         }
         let id = cx.mod_id.clone();
@@ -773,7 +773,7 @@ impl GfxApi for Services {
         let spv_rel = format!("{rel}.spv");
         let spv = self.mod_file(&id, &spv_rel, SPIRV_MAX_WORDS * 4).map_err(|why| {
             ApiError::argument(format!(
-                "{rel:.200}: not compiled ({why}): compile it with glslang into {spv_rel:.200} beside it (docs/modding/gfx.md)"
+                "{rel:.200}: not compiled ({why}): compile it with Longshot.exe mod shaders into {spv_rel:.200} beside it (docs/modding/gfx.md)"
             ))
         })?;
         if spv.len() % 4 != 0 {
@@ -785,17 +785,17 @@ impl GfxApi for Services {
             return Err(ApiError::not_available("gfx.effect (no renderer takes effects)"));
         };
         let info = post.check(&words).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
-        // (compiled from the .glsl as it is now: glslang's -g keeps the source in the module)
+        // (compiled from the .glsl as it is now: the compiler keeps the source in the module)
         let lf = |s: &str| s.replace("\r\n", "\n");
         let Some(kept) = &info.source else {
             return Err(ApiError::argument(format!(
-                "{rel:.200}: its .spv keeps no source: compile it with glslang's -g (docs/modding/gfx.md)"
+                "{rel:.200}: its .spv keeps no source: compile it with Longshot.exe mod shaders (docs/modding/gfx.md)"
             )));
         };
         let source = String::from_utf8_lossy(&glsl).into_owned();
         if lf(kept) != lf(&source) {
             return Err(ApiError::argument(format!(
-                "{rel:.200}: its .spv was compiled from another version of it: compile it again with glslang (docs/modding/gfx.md)"
+                "{rel:.200}: its .spv was compiled from another version of it: compile it again with Longshot.exe mod shaders (docs/modding/gfx.md)"
             )));
         }
         let mut block = vec![0; info.block_bytes];

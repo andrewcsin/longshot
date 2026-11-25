@@ -66,6 +66,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         on), reloaded on change; --eval lets mod eval run code in it (dev: the same)
     vendor [folder] [--condition NAME]  the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod
+    shaders [folder] [--check]          the screen effects' .glsl compiled to .glsl.spv beside them (--check: only
+                                        compare)
     anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
                                         a glTF's animations as an animation file the game reads
     publish [folder] [--git] [--url URL] [--repo DIR --key FILE [--name NAME]]
@@ -148,6 +150,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "allow" => cmd::allow::run(rest, cx, out),
         "vendor" => cmd::vendor::run(rest, cx, out),
         "pack" => cmd::pack::run(rest, cx, out),
+        "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),

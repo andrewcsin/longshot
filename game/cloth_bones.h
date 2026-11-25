@@ -1,50 +1,6 @@
-/* Native kernel for the bone loop of f_81ce6500 (main+0x1ce6500, "Mesh Bone Deform": hclNSBoneSpaceDeformer's bones from
-   triangles of particles; step 12, item 6 of the cloth plan).
-
-   The loop (0x81ce666c..0x81ce684c, set up at 0x81ce6624..0x81ce6668): count w8 = [x21+0x58] (none when < 1), x9 the
-   particles' positions [x19+0x18] (16 bytes a particle), x10 the records [x21+0x60] (64 bytes a bone), x13 = [x21+0x50]
-   the pairs (u16 output byte offset, u16 triangle byte offset; 4 bytes a bone), x11 = [x20+0x18] the output base,
-   x12 = [x19+0x30] the triangles (three u16 particle indices at x12 + the triangle offset), w13 = 0x007fffff (the largest
-   subnormal), C = q0 = [tab+0x160] (read at run time), T = lane 0 of q2 = [tab+0x60], d1 = 0; tab = [0x84ca4680].
-   Per bone (operand order as written; all four lanes of a 4S operation computed, so lane 3 counts for its value and flags;
-   rot(v) = (v1, v2, v0, v1), the EXT #4 + MOV d[1] pair; FMUL by element: the element's lane of the second operand):
-     P0, P1, P2  the triangle's three particles; R0 = rec+0, R2 = rec+0x20, R3 = rec+0x30 (rec+0x10 is not read)
-     cen = ((P0 + P1) + P2) * C;  e0 = P0 - cen;  e1 = P1 - cen
-     cr  = e0 * rot(e1) - e1 * rot(e0);  n = (cr1, cr2, cr0, 0)        (lane 3 of cen, e0, e1, cr: flags only, "junk")
-     e0' = (e0.xyz, 0), e1' = (e1.xyz, 0), v3' = (cen.xyz, T)
-     A = v3' R0.w + ((e0' R0.x + e1' R0.y) + n R0.z);  B = v3' R2.w + ((e0' R2.x + e1' R2.y) + n R2.z)
-     Q = B * rot(A) - A * rot(B);  c2 = (Q1, Q2, Q0, 0)
-     L1 = (BB0 + BB1) + BB2 (BB = B * B, all four lanes);  rs1 = L1 <= K ? 0 : E1 * FRSQRTS(L1, E1 * E1), E1 = FRSQRTE(L1)
-          (the estimate chain runs whatever the compare says: FCSEL)
-     L2 = CC2 + (CC0 + CC1) (CC = c2 * c2);  rs2 = L2 <= K ? 0 (a branch) : the chain
-     c3 = (r1, r2, r0, 0), r = rot(B) * c2 - B * rot(c2)
-     L3 = DD2 + (DD0 + DD1) (DD = c3 * c3);  rs3 = L3 <= K ? 0 (a branch) : the chain
-     tr = v3' R3.w + ((e0' R3.x + e1' R3.y) + n R3.z)
-     the 64 bytes at x11 + the pair's output offset: c3 * rs3, c2 * rs2, B * rs1 (each with word 3 zero), (tr.xyz, T)
-   K = 0x007fffff; "L <= K" is FCMP's ls (unordered: not ls). Every value from P's or the records goes through the lanes;
-   the registers the loop leaves are its last bone's (cloth_bones.cpp lists them).
-
-   Every bone is done, whatever its values, one of three ways, each the Arm's bits:
-   R  every operand and every result of every vector FADD / FSUB / FMUL (lanes 0-2 of the four junk steps' operands and
-      results; all four lanes of everything after) is zero or a normal of magnitude above 2^-126 and finite, and every
-      operand of a product is zero or at least 2^-63 in magnitude: then IEEE round-to-nearest gives the Arm's bits, FZ
-      flushes nothing (no subnormal operand; no result tiny before rounding: a nonzero product is at least 2^-126 and a
-      sum that is not is exact and subnormal, and a result of 2^-126 or below is excluded), no NaN or infinity arises,
-      and no flag but IXC (the gate's) is raised. (Wider than the other kernels' [2^-63, 2^63): no upper bound but
-      FLT_MAX, since every result is checked as well.)
-   W  the guest FPSR already holds IOC, OFC and UFC, every NaN read is the default NaN 0x7fc00000, and under FZ no value
-      (operands and results, products included) is a nonzero of magnitude at most 2^-126: IEEE's values, every NaN a vector
-      operation makes put as 0x7fc00000;
-   A  otherwise every lane by the Arm's operations (cloth_wlane.hpp, and FRSQRTE / FRSQRTS / FCMP below), with their flags.
-   The estimate chains (FRSQRTE, the FMUL E * E, FRSQRTS, the FMUL E * F) are the Arm's in every way: in R and W by the
-   proven fast forms where their conditions hold (a positive normal L: the table; FRSQRTS's (3 - L*S) / 2 rounded once
-   from binary64 when L*S is in [1/8, 8]; E * E and E * F zero or normal), otherwise by the Arm-exact operations; their
-   flags are always the Arm's. The junk lane's flags: none when its values are in R's class or the guest FPSR holds IOC,
-   OFC and UFC (under FZ the FCMP against the subnormal constant raises IDC every bone anyway), else its eight operations
-   by the Arm's. The hook's gate (RECOMP_FPX_OPEN: round to nearest, no DN, no AH, no traps, FZ either way, IXC already
-   set) is what all three assume. The hook declines a call whose stores meet anything it reads; then every load sees what
-   it would on the Arm, and the bones' stores in their order are the Arm's (two bones' outputs may overlap: the later one
-   wins, as there). */
+/* Mesh Bone Deform: bone frames from triangles of cloth particles, bit-exact against the game's routine (Havok's
+   bone-space deformer). What it computes: cloth-spec/bones/SPEC.md. This header is the interface; a candidate
+   cloth_bones.cpp implements it (INTERFACE.md). */
 #ifndef CLOTH_BONES_H
 #define CLOTH_BONES_H
 #include <stddef.h>
@@ -53,37 +9,63 @@
 extern "C" {
 #endif
 
-typedef struct ClothBones {
-    /* in */
-    const uint8_t *pos;     /* host address of the position slot plo (guest x9 + 16 plo) */
-    uint32_t plo;
-    const uint8_t *tri;     /* host address of guest x12 + tlo */
-    uint32_t tlo;
-    const uint8_t *pairs;   /* x13: n pairs (u16 output offset, u16 triangle offset) */
-    const uint8_t *rec;     /* x10: n records of 64 bytes */
-    uint8_t *out;           /* host address of guest x11 + olo */
-    uint32_t olo;
-    uint32_t n;             /* >= 1 */
-    uint32_t c[4];          /* q0 */
-    uint32_t t;             /* q2's lane 0 */
-    int fz;                 /* FPCR.FZ */
-    uint32_t fpsr_in;       /* the guest FPSR */
-    /* out */
-    uint32_t fpsr;          /* the flags the loop raises that fpsr_in lacks (IXC left out) */
-    uint32_t v[13][4];      /* the last bone's registers: v[k] is the guest's cloth_bones_reg(k) (v3..v7, v16..v23) */
-    uint32_t x16, x17;      /* the last triangle's third and second particle index */
-    uint32_t slow, wway;    /* (diagnostics) bones done lane by lane with the Arm's operations, by W */
-} ClothBones;
+/* What the loop leaves behind after its last bone (bone count - 1), handed back for the rest of the game's routine
+   (SPEC.md 6). Every field is the bit pattern of a binary32 value (or a 16-bit index, zero-extended). The vectors are
+   four lanes, lane 0 first; every lane counts. */
+typedef struct ClothBonesLast {
+    uint32_t origin[4];       /* the stored fourth column: (t.x, t.y, t.z, T) (SPEC.md 3, step 9) */
+    uint32_t unit_z[4];       /* Z * inv_len_z, all four lanes (step 10) */
+    uint32_t unit_y[4];       /* Y * inv_len_y, all four lanes */
+    uint32_t unit_x[4];       /* X * inv_len_x, all four lanes */
+    uint32_t axis_z[4];       /* Z, all four lanes (step 5) */
+    uint32_t axis_y[4];       /* Y, all four lanes (lane 3 is the +0 put there) (step 6) */
+    uint32_t axis_x[4];       /* X, all four lanes (lane 3 is the +0 put there) (step 7) */
+    uint32_t inv_len_z;       /* the three scale factors (step 8) */
+    uint32_t inv_len_y;
+    uint32_t inv_len_x;
+    uint32_t origin_coords[4];/* the last bone's record column 3, its 16 bytes as read */
+    uint32_t chain_a;         /* the two estimate-chain values of SPEC.md 6 */
+    uint32_t chain_b;
+    uint32_t tri_second;      /* the last bone's triangle: its second particle index (u16, zero-extended) */
+    uint32_t tri_third;       /* and its third */
+} ClothBonesLast;
 
-static inline int cloth_bones_reg(int k) { return k < 5 ? 3 + k : 11 + k; }
+/* One run of the loop. Every pointer is a host pointer to bytes laid out as the game keeps them (little-endian; floats
+   binary32; any alignment). The hook has checked that every range the loop reads or writes is mapped and that the
+   output meets nothing the loop reads. */
+typedef struct ClothBonesArgs {
+    const uint8_t *positions;  /* particle k's position (four floats, 16 bytes) at positions + 16 * (k - pos_first) */
+    uint32_t pos_first;        /* the lowest particle index any triangle the pairs name holds */
+    const uint8_t *triangles;  /* the triangle at byte offset o (three u16 particle indices, 6 bytes) is at
+                                  triangles + (o - tri_first) */
+    uint32_t tri_first;        /* the lowest triangle byte offset any pair holds */
+    const uint8_t *pairs;      /* count pairs of two u16: (output byte offset, triangle byte offset), 4 bytes each */
+    const uint8_t *records;    /* count records of 64 bytes: four columns of four floats; column 1 is never read */
+    uint8_t *out;              /* bone i's 64 bytes go to out + (its output byte offset - out_first) */
+    uint32_t out_first;        /* the lowest output byte offset any pair holds */
+    uint32_t count;            /* the number of bones, at least 1 */
+    uint32_t centre_weight[4]; /* C: four floats (bits) multiplying the corner sum (SPEC.md 3, step 1) */
+    uint32_t t;                /* T: one float (bits): the fourth lane of the frame's centre column and of the stored origin */
+    int fz;                    /* 1: flush-to-zero mode is on; 0: off (SPEC.md 2) */
+    uint32_t fpsr_in;          /* the float status flags already set when the loop starts (bits: CLOTH_BN_*) */
+    ClothBonesLast *last;      /* out: what the loop leaves after its last bone (SPEC.md 6) */
+} ClothBonesArgs;
 
-void cloth_bones_81ce6500(ClothBones *b);          /* SSE4.1 if built */
-void cloth_bones_81ce6500_scalar(ClothBones *b);   /* lane by lane, the Arm's operations */
+/* float status bits (the Arm's FPSR layout) */
+enum {
+    CLOTH_BN_IOC = 0x01u,   /* invalid operation */
+    CLOTH_BN_DZC = 0x02u,   /* divide by zero (the reciprocal square root estimate of a zero) */
+    CLOTH_BN_OFC = 0x04u,   /* overflow */
+    CLOTH_BN_UFC = 0x08u,   /* underflow */
+    CLOTH_BN_IXC = 0x10u,   /* inexact (always already set at a call: need not be reported) */
+    CLOTH_BN_IDC = 0x80u    /* input denormal (flush-to-zero mode only) */
+};
 
-/* (tests) the Arm's FRSQRTE / FRSQRTS / FCMP-ls, single precision, for any operands; the flags ORed into *fl (IXC not
-   tracked) */
-uint32_t cloth_bones_frsqrte(uint32_t a, int fz, uint32_t *fl);
-uint32_t cloth_bones_frsqrts(uint32_t a, uint32_t b, int fz, uint32_t *fl);
+/* Computes every bone in order, writes each bone's 64 bytes and *last, and returns the status bits the loop raises.
+   The hook ORs the return value into the status register: the return value R is correct when
+   (fpsr_in | R) == (fpsr_in | raised), so bits already set in fpsr_in, and IXC, may be left out. Writes nothing but the
+   bones' 64-byte outputs and *last. Called only with count >= 1; never declines. */
+uint32_t cloth_bones_81ce6500(const ClothBonesArgs *a);
 
 #ifdef __cplusplus
 }

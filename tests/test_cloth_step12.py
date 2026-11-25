@@ -3,24 +3,25 @@ loop (f_81ce6500, game/cloth_bones.cpp), and their sites' callbacks in game/oot_
 mode's cloth.skinEnd, cloth.bonesEnd). Nothing here is taken from the game: the values are made up, the test needs no
 image.
 
-- The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations), on random calls (the
-  four paths of Object Space Deform; lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd
-  values anywhere: NaNs quiet and signalling with payloads, infinities, subnormals, the edges of the classes; FZ on and off;
-  the guest FPSR with and without IOC/OFC/UFC): the same bytes stored, registers and flags. Object Space Deform against a
-  plain model written here (IEEE float operations in the routine's operand order) where every value is plain. Built four
-  ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on): one digest.
+- The kernels on random calls (the four formats of Object Space Deform; lane 3 plain, the game's (the default NaN, normal
+  and huge values) or garbage; odd values anywhere: NaNs quiet and signalling with payloads, infinities, subnormals, the
+  edges of the classes; FZ on and off; the status flags already set with and without IOC/OFC/UFC): no flag outside the
+  status bits, no store outside the slots (Mesh Bone Deform: lane 3 of each bone's first three columns zero). Object
+  Space Deform against a plain model written here (IEEE float operations in the routine's operand order) where every
+  value is plain. Built four ways (this CPU, x86-64-v2, x86-64 = the plain path only, -ffp-contract=on): one digest of
+  the bytes stored and the flags as the interface defines them, so the vector paths and the plain path agree.
 - The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: a call there declined
   for its address fails the test):
   - off: both answer 0 and write nothing;
-  - on: Object Space Deform's blocks (4, 3, 2 and 1 bones, a skipped type) answered with the kernel's stores, the registers
-    past the loop (x1, x10, x27, the paths' stream pointers, x3, each path's registers in the order of their last blocks,
-    NZCV of the last cmp), FPSR as it was, the pages marked; a block of another path first: declined, untouched; one
-    later: the blocks before it done and the loop's state at it; a store over the positions, another float mode, bones
-    past the window: declined. Mesh Bone Deform answered with the kernel's stores and registers, FPSR as it was; no
-    bones: x8 and NZCV alone; [x19+0x38] zero, a store over a triangle: declined, untouched;
+  - on: Object Space Deform's blocks (4, 3, 2 and 1 bones, an empty block) answered with the kernel's stores and no
+    register written, FPSR as it was, the pages marked; a block of 16-bit weights first: declined, untouched; one later:
+    the blocks before it done and, of the registers, only the loop's state at it (the format byte's address, the block,
+    the positions, the four 8-bit formats' record streams); a store over the positions, another float mode, bones past
+    the window: declined. Mesh Bone Deform answered with the kernel's stores and no register written, FPSR as it was; no
+    bones: answered, nothing written; [x19+0x38] zero, a store over a triangle: declined, untouched;
   - check: the lifted code (stood in for by the answer itself, or by a wrong one) runs and stays; the host's copy and
-    registers are compared with it at the loop's way out (its site's callback, set by hos_oot_cloth_init): an exact one
-    is compared, a byte off is a MISMATCH.
+    FPSR are compared with it at the loop's way out (its site's callback, set by hos_oot_cloth_init), not the registers
+    the lifted loop leaves: an exact copy is compared, a byte off or another FPSR is a MISMATCH.
 The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
 python -I -B tests/test_cloth_step12.py [--cc cc] [--cxx c++]
@@ -76,22 +77,25 @@ static uint32_t fpsr_in(void) { static const uint32_t F[] = {0x10u, 0x9fu, 0x080
 static void put(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void put16(uint8_t *p, uint32_t v) { const uint16_t h = (uint16_t)v; memcpy(p, &h, 2); }
 static uint32_t get16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 /* ---- Object Space Deform ---- */
 enum { NBONE = 24, NOUT = 40 };
-static uint8_t bones[64 * NBONE], pos[16 * 8], st[0x100], out[2][4096];
-static long skin_plain, skin_vec, skin_slow;
-static const int NV[5] = {0, 5, 9, 13, 16};
+static uint8_t bones[64 * NBONE], pos[16 * 8], st[0x100], out[4096];
+static long skin_plain, skin_blocks;
 /* the routine's vertex in plain IEEE floats, operand order as written */
-static void skin_model(int nb, const ClothSkinCall *k, int i, uint32_t r[4]) {
+static void skin_model(int nb, const ClothSkinParams *k, int i, uint32_t r[4]) {
     float p[4], w[4] = {0, 0, 0, 0}, M[4][4];
     for (int q = 0; q < 4; q++) {
-        const int32_t z = (int32_t)((uint32_t)k->v0h[q] | get16(pos + 8 * i + 2 * q) << 16);
-        p[q] = (float)z * bf((uint32_t)k->v0h[3] | get16(pos + 8 * i + 6) << 16);
+        const int32_t z = (int32_t)((uint32_t)k->pos_low[q] | get16(pos + 8 * i + 2 * q) << 16);
+        p[q] = (float)z * bf((uint32_t)k->pos_low[3] | get16(pos + 8 * i + 6) << 16);
     }
-    if (nb == 4) for (int q = 0; q < 4; q++) w[q] = (float)st[0xa0 + 4 * i + q] * bf(k->v1[q]);
-    if (nb == 3) { for (int q = 0; q < 3; q++) w[q] = (float)st[0x80 + 3 * i + q] * bf(k->v1[q]); w[3] = bf(k->v2w) * bf(k->v1[3]); }
-    if (nb == 2) for (int q = 0; q < 4; q++) w[q] = (float)st[0x60 + 2 * i + q] * bf(k->v1[q]);
+    if (nb == 4) for (int q = 0; q < 4; q++) w[q] = (float)st[0xa0 + 4 * i + q] * bf(k->weight_scale[q]);
+    if (nb == 3) {
+        for (int q = 0; q < 3; q++) w[q] = (float)st[0x80 + 3 * i + q] * bf(k->weight_scale[q]);
+        w[3] = bf(k->fourth_weight) * bf(k->weight_scale[3]);
+    }
+    if (nb == 2) for (int q = 0; q < 4; q++) w[q] = (float)st[0x60 + 2 * i + q] * bf(k->weight_scale[q]);
     for (int c = 0; c < 4; c++)
         for (int q = 0; q < 4; q++) {
             float acc = 0;
@@ -122,14 +126,14 @@ static void skin_trial(int plain) {
     for (int i = 0; i < 0x100; i++) st[i] = (uint8_t)rnd();
     for (int i = 0; i < 16; i++) put16(st + 2 * i, rnd() % NOUT);
     for (int i = 0; i < 16 * nb; i++) put16(st + 0x20 + 2 * i, rnd() % NBONE);
-    ClothSkinCall k;
+    ClothSkinParams k;
     memset(&k, 0, sizeof k);
-    for (int q = 0; q < 4; q++) k.v0h[q] = 0, k.v1[q] = 0x3b800000u;
-    k.v2w = 0x3f800000u, k.fz = (int)(rnd() & 1), k.fpsr_in = plain ? 0x10u : fpsr_in();
+    for (int q = 0; q < 4; q++) k.pos_low[q] = 0, k.weight_scale[q] = 0x3b800000u;
+    k.fourth_weight = 0x3f800000u, k.fz = (int)(rnd() & 1), k.fpsr_in = plain ? 0x10u : fpsr_in();
     if (!plain) {
-        if (rnd() % 6 == 0) for (int q = 0; q < 4; q++) k.v0h[q] = (uint16_t)rnd();
-        if (rnd() % 8 == 0) k.v1[rnd() % 4] = rnd() % 2 ? odd() : fb(unit() * 3.0f);
-        if (rnd() % 8 == 0) k.v2w = wval(2);
+        if (rnd() % 6 == 0) for (int q = 0; q < 4; q++) k.pos_low[q] = (uint16_t)rnd();
+        if (rnd() % 8 == 0) k.weight_scale[rnd() % 4] = rnd() % 2 ? odd() : fb(unit() * 3.0f);
+        if (rnd() % 8 == 0) k.fourth_weight = wval(2);
         for (int n = rnd() % 4; n > 0; n--) {
             if (rnd() % 2) put(bones + 4 * (rnd() % (16 * NBONE)), rnd() % 3 ? odd() : (rnd() & 0x80000000u) | (0x00700000u + (rnd() & 0x3fffffu)));
             else put16(pos + 8 * (rnd() % 16) + 6, odd() >> 16);
@@ -137,36 +141,32 @@ static void skin_trial(int plain) {
     }
     ClothSkinBlock b;
     memset(&b, 0, sizeof b);
-    b.nb = nb, b.pos = pos, b.st = st, b.bones = bones, b.blo = 0, b.olo = 0, b.base = rnd() % 8, b.stride = rnd() % 5 ? 16 : rnd() % 40;
-    ClothSkinCall k2 = k;
-    ClothSkinKeep e1, e2;
-    memset(&e1, 0, sizeof e1), memset(&e2, 0, sizeof e2);
-    memset(out[0], 0x5a, sizeof out[0]), memset(out[1], 0x5a, sizeof out[1]);
-    b.out = out[0];
-    const uint32_t f1 = cloth_skin_81db9a40(&k, &b, &e1);
-    b.out = out[1];
-    const uint32_t f2 = cloth_skin_81db9a40_scalar(&k2, &b, &e2);
-    CHECK(!memcmp(out[0], out[1], sizeof out[0]) && f1 == f2 && k2.slow == 16);
-    for (int v = 0; v < NV[nb]; v++) CHECK(!memcmp(e1.v[v], e2.v[v], 16));
-    CHECK(e1.off == e2.off && (nb != 4 || e1.bone2 == e2.bone2));
-    skin_vec += 16 - k.slow, skin_slow += k.slow;
-    if (plain) {   /* (every value plain: the IEEE model's bytes, stored in order) */
-        uint8_t want[sizeof out[0]];
+    b.influences = nb, b.positions = pos, b.record = st, b.bones = bones, b.bone_base = 0, b.out_base = 0;
+    b.first = rnd() % 8, b.stride = rnd() % 5 ? 16 : rnd() % 40;
+    ClothSkinLast last;
+    memset(&last, 0, sizeof last), memset(out, 0x5a, sizeof out);
+    b.out = out;
+    const uint32_t f = cloth_skin_81db9a40(&k, &b, &last);
+    CHECK(!(f & ~0x9fu));
+    if (plain) {   /* (every value plain: the IEEE model's bytes, stored in order, and no flag but IXC) */
+        uint8_t want[sizeof out];
         memset(want, 0x5a, sizeof want);
         for (int i = 0; i < 16; i++) {
             uint32_t r[4];
             skin_model(nb, &k, i, r);
-            memcpy(want + (uint32_t)(b.base + get16(st + 2 * i)) * b.stride, r, 16);
+            memcpy(want + (uint32_t)(b.first + get16(st + 2 * i)) * b.stride, r, 16);
         }
-        CHECK(!memcmp(want, out[0], sizeof want) && (k.slow == 0 || !KC_SIMD) && f1 == 0);
+        CHECK(!memcmp(want, out, sizeof want) && (f | 0x10u) == 0x10u);
         skin_plain++;
     }
-    dig(out[0], sizeof out[0]), dig(&e1, sizeof e1), dig(&f1, 4);
+    const uint32_t seen = k.fpsr_in | f | 0x10u;   /* (the flags as the interface defines them: IXC and those set may be left out) */
+    dig(out, sizeof out), dig(&seen, 4);
+    skin_blocks++;
 }
 
 /* ---- Mesh Bone Deform ---- */
 enum { BN = 20, BP = 40 };
-static uint8_t bpos[16 * BP], btri[6 * BN + 8], bpairs[4 * BN], brec[64 * BN], bout[2][64 * BN + 64];
+static uint8_t bpos[16 * BP], btri[6 * BN + 8], bpairs[4 * BN], brec[64 * BN], bout[64 * BN + 64];
 static void bones_trial(int plain) {
     const uint32_t n = 1 + rnd() % BN;
     const int wm = plain ? 0 : (int)(rnd() % 3);
@@ -185,27 +185,30 @@ static void bones_trial(int plain) {
             if (rnd() % 2) put(bpos + 4 * (rnd() % (4 * BP)), rnd() % 3 ? odd() : (rnd() & 0x80000000u) | (0x00700000u + (rnd() & 0x3fffffu)));
             else put(brec + 4 * (rnd() % (16 * n)), odd());
         }
-    ClothBones a, b;
+    ClothBonesLast last;
+    ClothBonesArgs a;
     memset(&a, 0, sizeof a);
-    a.pos = bpos, a.plo = 0, a.tri = btri, a.tlo = 0, a.pairs = bpairs, a.rec = brec, a.olo = 0, a.n = n;
-    for (int q = 0; q < 4; q++) a.c[q] = fb(0.3f);
+    a.positions = bpos, a.pos_first = 0, a.triangles = btri, a.tri_first = 0, a.pairs = bpairs, a.records = brec;
+    a.out_first = 0, a.count = n, a.last = &last;
+    for (int q = 0; q < 4; q++) a.centre_weight[q] = fb(0.3f);
     a.t = fb(1.0f), a.fz = (int)(rnd() & 1), a.fpsr_in = plain ? 0x10u : fpsr_in();
-    if (!plain && rnd() % 8 == 0) a.c[3] = wval(2);
-    b = a;
-    memset(bout[0], 0x5a, sizeof bout[0]), memset(bout[1], 0x5a, sizeof bout[1]);
-    a.out = bout[0], b.out = bout[1];
-    cloth_bones_81ce6500(&a);
-    cloth_bones_81ce6500_scalar(&b);
-    CHECK(!memcmp(bout[0], bout[1], sizeof bout[0]) && a.fpsr == b.fpsr && a.x16 == b.x16 && a.x17 == b.x17);
-    for (int k = 0; k < 13; k++) CHECK(!memcmp(a.v[k], b.v[k], 16));
-    dig(bout[0], sizeof bout[0]), dig(a.v, sizeof a.v), dig(&a.fpsr, 4);
+    if (!plain && rnd() % 8 == 0) a.centre_weight[3] = wval(2);
+    memset(bout, 0x5a, sizeof bout);
+    a.out = bout;
+    const uint32_t f = cloth_bones_81ce6500(&a);
+    CHECK(!(f & ~0x9fu));
+    for (uint32_t i = 0; i < n; i++)   /* (each bone's 64 bytes: lane 3 of its first three columns zero) */
+        CHECK(get32(bout + 64 * i + 0xc) == 0 && get32(bout + 64 * i + 0x1c) == 0 && get32(bout + 64 * i + 0x2c) == 0);
+    for (size_t i = 64 * n; i < sizeof bout; i++) CHECK(bout[i] == 0x5a);   /* (nothing past the last bone) */
+    const uint32_t seen = a.fpsr_in | f | 0x10u;
+    dig(bout, sizeof bout), dig(&seen, 4);
 }
 
 int main(int argc, char **argv) {
     const int trials = argc > 1 ? atoi(argv[1]) : 2000;
     for (trial = 0; trial < trials; trial++) skin_trial(trial % 4 == 0);
     for (trial = 0; trial < trials; trial++) bones_trial(trial % 4 == 0);
-    printf("simd %d\nskin %ld %ld %ld\ndigest %016llx\n", KC_SIMD, skin_plain, skin_vec, skin_slow, (unsigned long long)digest);
+    printf("simd %d\nskin %ld %ld\ndigest %016llx\n", KC_SIMD, skin_plain, skin_blocks, (unsigned long long)digest);
     return 0;
 }
 '''
@@ -276,17 +279,14 @@ static int ctx_eq(const Ctx *a, const Ctx *b) {
 static uint32_t rs = 7;
 static uint32_t rnd(void) { return rs = rs * 1664525u + 1013904223u; }
 
-/* Object Space Deform: six blocks (4, 3, 2, 1 bones, a skipped type, 4 bones again) */
+/* Object Space Deform: six blocks (4, 3, 2, 1 bones, an empty block, 4 bones again) */
 #undef OUT   /* (windows.h, which game/oot_cloth.c includes on Windows, defines a macro of this name) */
-enum { TYPES = 0x1000, TABLE = 0x1100, X20 = 0x1200, X21 = 0x1300, POS = 0x10000, BONES = 0x20000, OUT = 0x40000,
+enum { TYPES = 0x1000, X20 = 0x1200, X21 = 0x1300, POS = 0x10000, BONES = 0x20000, OUT = 0x40000,
        S4 = 0x80000, S3 = 0x90000, S2 = 0xa0000, S1 = 0xb0000, NBLK = 6, NBN = 12 };
 static const uint8_t TYPE[NBLK] = {0, 1, 2, 3, 0x9c, 0};
 static void skin_setup(void) {
     memset(window, 0, WINDOW), memset(marks, 0, sizeof marks);
     for (int t = 0; t < NBLK; t++) window[TYPES + t] = TYPE[t];
-    uint16_t tab[8];   /* (the four paths' entries from their code addresses, then entries of no path) */
-    for (int t = 0; t < 8; t++) tab[t] = (uint16_t)(t < 4 ? (skin_target[t] - 0x81dc0664u) / 4 : 0x200 + t);
-    memcpy(window + TABLE, tab, 16);
     put64(X20 + 0x18, G(OUT)), window[X20 + 0x24] = 16, put32(X21 + 0x100, 3);
     for (int b = 0; b < NBN; b++)
         for (int c = 0; c < 4; c++)
@@ -299,7 +299,7 @@ static void skin_setup(void) {
     const uint64_t S[4] = {S4, S3, S2, S1};
     for (int k = 0; k < 4; k++)
         for (int blk = 0; blk < 2; blk++) {
-            const int nb = 4 - k, step = (int)CLOTH_SKIN_STEP(nb);
+            const int nb = 4 - k, step = (int)CLOTH_SKIN_RECORD(nb);
             const uint64_t s = S[k] + (uint64_t)step * blk;
             for (int i = 0; i < 16; i++) put16(s + 2 * i, (uint32_t)(blk * 16 + i + 16 * k * 2));
             for (int i = 0; i < 16 * nb; i++) put16(s + 0x20 + 2 * i, rnd() % NBN);
@@ -310,49 +310,30 @@ static void skin_ctx(Ctx *c) {
     memset(c, 0, sizeof *c);
     for (int r = 0; r < 31; r++) c->x[r] = 0x1111111111111111ull * (uint64_t)(r % 15);
     for (int r = 0; r < 32; r++) c->vreg[r][0] = c->vreg[r][1] = 0x2222222222222222ull * (uint64_t)(r % 7);
-    c->x[0] = G(TABLE), c->x[1] = G(TYPES), c->x[10] = 0, c->x[9] = NBLK, c->x[27] = G(POS), c->x[20] = G(X20), c->x[21] = G(X21);
+    c->x[0] = 0, c->x[1] = G(TYPES), c->x[10] = 0, c->x[9] = NBLK, c->x[27] = G(POS), c->x[20] = G(X20), c->x[21] = G(X21);
     c->x[25] = G(BONES), c->x[14] = G(S4), c->x[13] = G(S3), c->x[12] = G(S2), c->x[11] = G(S1);
     c->vreg[0][0] = c->vreg[0][1] = 0;
     c->vreg[1][0] = c->vreg[1][1] = 0x3b8000003b800000ull;
     c->vreg[2][0] = c->vreg[2][1] = 0x3f8000003f800000ull;
     c->fpcr = 1u << 24, c->fpsr = 0x9f;
 }
-/* the stores and registers the blocks should leave, by the lane-by-lane kernel over a copy of the window */
-static void skin_want(const Ctx *c0, Ctx *w, uint8_t *mem) {
-    *w = *c0;
-    ClothSkinCall k;
+/* the stores the blocks should leave, by the kernel over a copy of the window */
+static void skin_want(uint8_t *mem) {
+    ClothSkinParams k;
     memset(&k, 0, sizeof k);
-    k.v1[0] = k.v1[1] = k.v1[2] = k.v1[3] = 0x3b800000u, k.v2w = 0x3f800000u, k.fz = 1, k.fpsr_in = 0x9f;
+    for (int q = 0; q < 4; q++) k.weight_scale[q] = 0x3b800000u;
+    k.fourth_weight = 0x3f800000u, k.fz = 1, k.fpsr_in = 0x9f;
     uint64_t S[4] = {S4, S3, S2, S1}, pos = POS;
-    ClothSkinKeep keep[4];
-    int last[4] = {-1, -1, -1, -1};
-    uint32_t fl = 0;
     for (int t = 0; t < NBLK; t++) {
-        if (TYPE[t] > 7) { w->x[3] = TYPE[t]; continue; }
+        if (TYPE[t] > 7) continue;
         const int p = TYPE[t], nb = 4 - p;
         ClothSkinBlock b;
-        b.nb = nb, b.pos = mem + pos, b.st = mem + S[p], b.bones = mem + BONES, b.blo = 0, b.out = mem + OUT, b.olo = 0;
-        b.base = 3, b.stride = 16;
-        fl |= cloth_skin_81db9a40_scalar(&k, &b, &keep[p]);
-        last[p] = t;
-        const uint32_t off = (uint32_t)(3 + get16_(mem + S[p] + 30)) * 16u;
-        if (nb >= 3) w->x[4] = 16, w->x[5] = 3;
-        else w->x[4] = 3;
-        if (nb == 2) w->x[5] = G(pos) + 0x80;
-        if (nb >= 2) w->x[6] = off, w->x[7] = G(OUT), w->x[19] = 16;
-        else w->x[5] = off, w->x[6] = G(OUT), w->x[7] = 16;
-        if (nb == 4) w->x[23] = G(BONES) + 64ull * get16_(mem + S[p] + 0x20 + 2 * 62);
-        static const uint32_t tail[4] = {0x1a0, 0x170, 0x140, 0x100};
-        w->x[3] = G(S[p]) + tail[p], S[p] += CLOTH_SKIN_STEP(nb), pos += 0x80;
+        ClothSkinLast last;
+        b.influences = nb, b.positions = mem + pos, b.record = mem + S[p], b.bones = mem + BONES, b.bone_base = 0;
+        b.out = mem + OUT, b.out_base = 0, b.first = 3, b.stride = 16;
+        cloth_skin_81db9a40(&k, &b, &last);
+        S[p] += CLOTH_SKIN_RECORD(nb), pos += 0x80;
     }
-    w->x[14] = G(S[0]), w->x[13] = G(S[1]), w->x[12] = G(S[2]), w->x[11] = G(S[3]);
-    w->x[1] = G(TYPES) + NBLK, w->x[10] = NBLK, w->x[27] = G(pos);
-    for (int t = 0; t < NBLK; t++)
-        for (int p = 0; p < 4; p++)
-            if (last[p] == t)
-                for (int v = 0; v < CLOTH_SKIN_NV(4 - p); v++) setq4(w, cloth_skin_reg(v), keep[p].v[v]);
-    w->n = 0, w->z = 1, w->c = 1, w->v = 0;   /* (FPSR as it was: the flags the kernel reports are not put in) */
-    (void)fl;
 }
 
 /* Mesh Bone Deform: five bones */
@@ -399,17 +380,18 @@ static void run_on(void) {
     skin_setup();
     uint8_t *mem = (uint8_t *)malloc(WINDOW);
     memcpy(mem, window, WINDOW);
-    skin_ctx(&c), skin_want(&c, &w, mem);
-    CHECK(hos_site_cloth_skin(&c) == 1 && !memcmp(mem, window, WINDOW) && ctx_eq(&c, &w) && marks[OUT >> 12]);
-    puts("PASS: on: Object Space Deform's six blocks (each path, a skipped type) with the lane-by-lane kernel's stores and the "
-         "registers past the loop, FPSR as it was, the pages marked");
+    skin_want(mem);
+    skin_ctx(&c), k = c;
+    CHECK(hos_site_cloth_skin(&c) == 1 && !memcmp(mem, window, WINDOW) && ctx_eq(&c, &k) && marks[OUT >> 12]);
+    puts("PASS: on: Object Space Deform's six blocks (each format, an empty block) with the kernel's stores and no register "
+         "written, FPSR as it was, the pages marked");
     skin_setup(), window[TYPES] = 5, memcpy(before, window, WINDOW);
     skin_ctx(&c), k = c;
     CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     skin_setup(), window[TYPES + 2] = 6;
-    skin_ctx(&c);
-    CHECK(hos_site_cloth_skin(&c) == 0 && c.x[1] == G(TYPES) + 2 && c.x[10] == 2 && c.x[27] == G(POS) + 0x100);
-    CHECK(c.x[14] == G(S4) + 0xe0 && c.x[13] == G(S3) + 0xb0 && c.x[12] == G(S2) && c.x[3] == G(S3) + 0x170);
+    skin_ctx(&c), w = c;
+    w.x[1] = G(TYPES) + 2, w.x[10] = 2, w.x[27] = G(POS) + 0x100, w.x[14] = G(S4) + 0xe0, w.x[13] = G(S3) + 0xb0;
+    CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &w));
     skin_setup(), put64(X20 + 0x18, G(POS) + 0x40), memcpy(before, window, WINDOW);
     skin_ctx(&c), k = c;
     CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
@@ -418,61 +400,80 @@ static void run_on(void) {
     CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     skin_ctx(&c), c.x[25] = G(WINDOW - 64), k = c;
     CHECK(hos_site_cloth_skin(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
-    puts("PASS: on: Object Space Deform declines a first block of another path, the stores over the positions, another "
-         "float mode and bones past the window (untouched), and stops at a later block of another path with the state at it");
-    bones_setup(), memcpy(before, window, WINDOW);
+    puts("PASS: on: Object Space Deform declines a first block of 16-bit weights, the stores over the positions, another "
+         "float mode and bones past the window (untouched), and stops at a later block of 16-bit weights with only the loop's "
+         "state at it written");
+    bones_setup(), memcpy(before, window, WINDOW), memcpy(mem, window, WINDOW);
+    {   /* (the kernel over a copy: what the callback should store) */
+        ClothBonesLast last;
+        ClothBonesArgs a;
+        a.positions = mem + BPOS, a.pos_first = 0, a.triangles = mem + BTRI, a.tri_first = 0, a.pairs = mem + BPAIR;
+        a.records = mem + BREC, a.out = mem + BOUT, a.out_first = 0, a.count = BNN, a.last = &last;
+        for (int q = 0; q < 4; q++) a.centre_weight[q] = fbits_(0.3f);
+        a.t = fbits_(1.0f), a.fz = 1, a.fpsr_in = 0x9f;
+        cloth_bones_81ce6500(&a);
+    }
     bones_ctx(&c), k = c;
-    CHECK(hos_site_cloth_bones(&c) == 1 && memcmp(before, window, WINDOW) && marks[BOUT >> 12] && c.fpsr == k.fpsr);
-    CHECK(c.x[8] == 0 && c.x[10] == G(BREC) + 64 * BNN && c.x[13] == 0x7fffff && c.x[14] == G(BPAIR) + 2 + 4 * BNN && c.x[15] == c.x[14]);
-    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
+    CHECK(hos_site_cloth_bones(&c) == 1 && memcmp(before, window, WINDOW) && !memcmp(mem, window, WINDOW) && marks[BOUT >> 12]);
+    CHECK(ctx_eq(&c, &k));
     for (int i = 0; i < BNN; i++) CHECK(*(uint32_t *)(window + BOUT + 64 * i + 0xc) == 0 && *(uint32_t *)(window + BOUT + 64 * i + 0x2c) == 0);
-    bones_setup(), put32(B21 + 0x58, 0);
+    bones_setup(), put32(B21 + 0x58, 0), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
-    CHECK(hos_site_cloth_bones(&c) == 1 && c.x[8] == 0 && c.n == 1 && c.z == 0 && c.c == 0 && c.v == 0);
+    CHECK(hos_site_cloth_bones(&c) == 1 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     bones_setup(), put32(B19 + 0x38, 0), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
     CHECK(hos_site_cloth_bones(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
     bones_setup(), put64(B20 + 0x18, G(BTRI) - 128), memcpy(before, window, WINDOW);
     bones_ctx(&c), k = c;
     CHECK(hos_site_cloth_bones(&c) == 0 && ctx_eq(&c, &k) && !memcmp(before, window, WINDOW));
-    puts("PASS: on: Mesh Bone Deform answered (64 bytes a bone, the zeroed words, x8..x15, NZCV, FPSR as it was); no bones: x8 "
-         "and NZCV; "
-         "[x19+0x38] zero and a store over a triangle declined, untouched");
+    puts("PASS: on: Mesh Bone Deform answered (the kernel's 64 bytes a bone, the zeroed words, no register written, FPSR as "
+         "it was); no bones: answered, nothing written; [x19+0x38] zero and a store over a triangle declined, untouched");
     free(mem);
 }
 
+/* (the lifted loop's registers at its way out: other than the hook's, which hands none back) */
+static void scramble(Ctx *c) {
+    for (int r = 3; r < 8; r++) c->x[r] ^= 0x5555;
+    for (int r = 4; r < 28; r++) c->vreg[r][0] ^= 0x1234, c->vreg[r][1] ^= 0x5678;
+    c->n ^= 1, c->z ^= 1;
+}
+
 static void run_check(void) {
-    for (int bad = 0; bad < 2; bad++) {
+    for (int bad = 0; bad < 3; bad++) {   /* (0 exact, 1 a byte off, 2 another FPSR) */
         skin_setup();
         Ctx c, w;
-        skin_ctx(&c);
+        skin_ctx(&c), w = c;
         uint8_t *mem = (uint8_t *)malloc(WINDOW);
         memcpy(mem, window, WINDOW);
-        skin_want(&c, &w, mem);
+        skin_want(mem);
         CHECK(hos_site_cloth_skin(&c) == 0);
         CHECK(hos_site_cloth_skin(&c) == 0);   /* (the lifted loop's next block: not asked again) */
-        memcpy(window, mem, WINDOW);          /* (the lifted loop, exact: the lane-by-lane kernel's) */
-        if (bad) window[OUT + 16 * 20 + 3] ^= 1;
+        memcpy(window, mem, WINDOW);          /* (the lifted loop, exact: the kernel's) */
+        scramble(&w);
+        if (bad == 1) window[OUT + 16 * 20 + 3] ^= 1;
+        if (bad == 2) w.fpsr |= 1u << 27;
         at_end("cloth.skinEnd", &w);
         cloth_flush();
         CHECK(cloth_total[K_SKIN][S_CHECKED] == 1 + bad && cloth_total[K_SKIN][S_MISMATCH] == bad);
         free(mem);
     }
-    for (int bad = 0; bad < 2; bad++) {
+    for (int bad = 0; bad < 3; bad++) {
         bones_setup();
         Ctx c, w;
         bones_ctx(&c), w = c;
         CHECK(hos_site_cloth_bones(&c) == 0);
         uint64_t n;
         CHECK(bones_answer(&w, NULL, &n) == 1);   /* (the lifted loop, exact) */
-        if (bad) window[BOUT + 64 * 2 + 5] ^= 1;
+        scramble(&w);
+        if (bad == 1) window[BOUT + 64 * 2 + 5] ^= 1;
+        if (bad == 2) w.fpsr |= 1u << 27;
         at_end("cloth.bonesEnd", &w);
         cloth_flush();
         CHECK(cloth_total[K_BONES][S_CHECKED] == 1 + bad && cloth_total[K_BONES][S_MISMATCH] == bad);
     }
     CHECK(logged_first == 1);
-    puts("PASS: check: both pieces' copies and registers compared with the lifted code at the loops' ways out: an exact one "
-         "passes, a byte off is a MISMATCH");
+    puts("PASS: check: both pieces' copies and FPSR compared with the lifted code at the loops' ways out, the registers the "
+         "lifted loop leaves not: an exact copy passes, a byte off or another FPSR is a MISMATCH");
 }
 
 int main(int argc, char **argv) {
@@ -514,9 +515,9 @@ def kernels(cxx, tmp, trials):
         out = dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
         digests[name] = out["digest"]
         s = out["skin"].split()
-        print("PASS: %s (%s): Object Space Deform's and Mesh Bone Deform's kernels, vector and lane by lane, the same on %d "
-              "trials each (Object Space Deform's vertices by the vector %s, lane by lane %s); the plain model the same on %s "
-              "blocks" % (name, "vector kernels" if out["simd"] == "1" else "lane by lane only", trials, s[1], s[2], s[0]))
+        print("PASS: %s (%s): Object Space Deform's and Mesh Bone Deform's kernels on %d trials each (no flag outside the "
+              "status bits, no store outside their slots); Object Space Deform the same as the plain model on %s of its %s "
+              "blocks" % (name, "vector paths" if out["simd"] == "1" else "the plain path only", trials, s[0], s[1]))
     if len(set(digests.values())) != 1:
         raise SystemExit("FAIL: the builds disagree: %s" % digests)
     print("PASS: every build gives the same bytes (%s)" % ", ".join(digests))

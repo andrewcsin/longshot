@@ -62,8 +62,8 @@ repository; `harness/` in each unwired piece's folder holds its files as referen
 | Verlet step (`verlet`) | loop in f_81c66a60 | yes | 490 | 0.50 to 0.96 |
 | Link pass (`link`) | loop in f_81c86720 | no | 359 | mean 0.98; one row 1.08 to 1.10 (42 links, clean lanes): time it again |
 | Bend links (`bend_link`) | loop in f_81c7d2e0 | no | 497 | 0.73 to 0.81 |
-| Skinning (`skin`) | blocks in f_81db9a40 | no | 547 | 0.75 to 0.88 (x86-64-v3) |
-| Bone deform (`bones`) | loop in f_81ce6500 | no | 637 | 0.96 to 1.00 |
+| Skinning (`skin`) | blocks in f_81db9a40 | yes | 549 | 0.75 to 0.88 (x86-64-v3) |
+| Bone deform (`bones`) | loop in f_81ce6500 | yes | 637 | 0.96 to 1.00 |
 | Capsule collision (`capsule`) | batches and singles in f_81b8c000 | no | 766 | 0.81 to 1.01 |
 | Sphere collision (`sphere`) | batches in f_81c1a240 | no | 561 | 0.18 to 0.45 against the table evaluator |
 

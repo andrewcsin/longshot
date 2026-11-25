@@ -1,323 +1,549 @@
-/* Native kernel for the block loop of f_81db9a40, Object Space Deform (see cloth_skin.h: what a block computes, the
-   ways R, W and A).
-
-   The four paths as the image has them (the registers each leaves are its last vertex's; operand order as written):
-     4 bones, 0x81dc0664 (loop 0x81dc0680, x14): x7 = x14 + 4i; d4 = [x27 + 8i]; x6 = x14 + 8i; d5 = [x7 + 0xa0]; x3 += 4;
-       idx b0..b3 = [x6 + 0x20..0x26] -> x7, x19, x23, x6 (bone pointers); w19 = [x20+0x24]; p in v4; w = ucvtf * v1 in v5;
-       v6 = b0c0 w0, v18 = b1c0 w1, v7 = b0c1 w0, v17 = b0c3 w0, v19 = b1c1 w1, v21 = b1c3 w1, v22 = b2c0 w2, v16 = b0c2 w0,
-       v20 = b1c2 w1, v23 = b2c1 w2, v25 = b2c3 w2, v24 = b2c2 w2, v27 = b3c3 w3; v6 += v18; v7 += v19; v17 += v21;
-       v16 += v20; v26 = b3c1 w3; v6 += v22; v7 += v23; v17 += v25; v18 = b3c0 w3; v16 += v24; v7 += v26; v17 += v27;
-       v6 += v18; v18 = [x6 + 0x20] (b3c2); w6 = out_i; x4++; v7 *= p.y; w6 += w5; v5 = v18 w3; w6 *= w19; v6 *= p.x;
-       v5 = v16 + v5; v6 = v6 + v17; v4 = v5 * p.z; v5 = v7 + v6; v4 = v4 + v5; str q4, [x7 = [x20+0x18], w6]; cmp x4, #16
-       -> leaves v4 out, v5 s2, v6 s1, v7 M1 p.y, v16 c2 over three bones, v17 M3, v18 b3c2, v19 b1c1 w1, v20 b1c2 w1,
-          v21 b1c3 w1, v22 b2c0 w2, v23 b2c1 w2, v24 b2c2 w2, v25 b2c3 w2, v26 b3c1 w3, v27 b3c3 w3; x4 = 16, x6 the offset,
-          x7 the base, x19 the stride, x23 = x25 + 64 b2. Tail: x3 = x14 + 0x1a0, x14 += 0xe0.
-     3 bones, 0x81dc0aec (loop 0x81dc0b04, x13): v16 = v2; three bytes by ucvtf s into v16's lanes 0-2; idx at x13 + 6i +
-       0x20.. (x6, x19, x7); v6 = v16 * v1; v5 = b0c0 w0, v18 = b1c0 w1, v7 = b0c1 w0, v17 = b0c3 w0, v19 = b1c1 w1,
-       v21 = b1c3 w1, v22 = b2c0 w2, v16 = b0c2 w0, v20 = b1c2 w1, v23 = b2c1 w2, v24 = b2c3 w2; v5 += v18; v18 = b2c2;
-       v7 += v19; v17 += v21; v16 += v20; v5 += v22; v6 = v18 w2; v7 += v23; v17 += v24; v5 *= p.x; v6 = v16 + v6;
-       v7 *= p.y; v5 = v5 + v17; v4 = v6 * p.z; v5 = v7 + v5; v4 = v4 + v5
-       -> leaves v4 out, v5 s2, v6 M2, v7 M1 p.y, v16 c2 over two bones, v17 M3, v18 b2c2, v19 b1c1 w1, v20 b1c2 w1,
-          v21 b1c3 w1, v22 b2c0 w2, v23 b2c1 w2, v24 b2c3 w2; x4 = 16, x6, x7, x19 as above. Tail: x3 = x13 + 0x170, x13 += 0xb0.
-     2 bones, 0x81dc07b8 (loop 0x81dc07cc, x12): x5 walks x27; idx at x12 + 4i + 0x20.. (x19, x7); p in v5; w in v4;
-       v6 = b0c0 w0, v18 = b1c0 w1, v7 = b0c1 w0, v17 = b0c3 w0, v19 = b1c1 w1, v20 = b1c3 w1, v16 = b0c2 w0; v6 += v18;
-       v18 = b1c2; v7 += v19; v17 += v20; v4 = v18 w1; v6 *= p.x; v7 *= p.y; v4 = v16 + v4; v6 = v17 + v6; v6 = v7 + v6;
-       v4 *= p.z; v4 = v4 + v6
-       -> leaves v4 out, v5 p, v6 s2, v7 M1 p.y, v16 b0c2 w0, v17 M3, v18 b1c2, v19 b1c1 w1, v20 b1c3 w1; x4 = [x21+0x100],
-          x5 = x27 + 0x80, x6, x7, x19 as above. Tail: x3 = x12 + 0x140, x12 += 0x80.
-     1 bone, 0x81dc0c24 (loop 0x81dc0c40, x11): idx at x11 + 2i + 0x20 (x6); v16 = c2, v7 = c3, v6 = c0, v5 = c1; v5 *= p.y;
-       v6 *= p.x; v4 = v16 * p.z; v6 = v7 + v6; v5 = v5 + v6; v4 = v4 + v5
-       -> leaves v4 out, v5 s2, v6 s1, v7 c3, v16 c2; x3 = 16, x4 = [x21+0x100], x5 the offset, x6 the base, x7 the stride.
-          Tail: x3 = x11 + 0x100, x11 += 0x40.
-   (The integer registers are the hook's; the kernel gives the vectors, the last vertex's bone 2 and store offset.) */
+/* Object-space skinning, one block of 16 vertices. SPEC.md formulas, bit-exact.
+   Fast path: SSE when every operand is in the plain class (SPEC.md 5), or SSE plus
+   default-NaN canonicalisation when the status flags are already raised. Otherwise
+   one Arm operation per lane (cw::arm_mul / cw::arm_add). */
 #include "cloth_skin.h"
 #include "cloth_common.hpp"
 #include "cloth_wlane.hpp"
+#include <string.h>
+#if KC_SIMD
+#include <emmintrin.h>
+#include <smmintrin.h>
+#endif
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
-using namespace kc;
+#if defined(__GNUC__)
+#define SKIN_NOINLINE __attribute__((noinline))
+#else
+#define SKIN_NOINLINE
+#endif
 
 namespace {
-inline uint32_t ld32u(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
-/* the vertex i's operands, as the paths read them */
-struct Vin {
-    uint32_t zi[4];          /* zip1's lanes (integers) */
-    uint32_t wb[4];          /* the weights' lanes before the scale: integers in lanes the path converts, v2w's bits */
-    int wconv[4];            /* 1: wb is an integer to convert; 0: bits as they are */
-    const uint8_t *col[4];   /* bone b's matrix (16-byte columns) */
-    uint32_t off;
-    uint32_t bone2;
+struct Col {
+    uint32_t u[4];
 };
 
-inline void read_vertex(const ClothSkinCall *k, const ClothSkinBlock *b, int i, Vin &v) {
-    const int nb = b->nb;
-    for (int q = 0; q < 4; q++) v.zi[q] = (uint32_t)k->v0h[q] | (uint32_t)ld16(b->pos + 8 * i + 2 * q) << 16;
-    const uint8_t *st = b->st;
-    for (int q = 0; q < 4; q++) v.wconv[q] = 1, v.wb[q] = 0;
-    if (nb == 4) for (int q = 0; q < 4; q++) v.wb[q] = st[0xa0 + 4 * i + q];
-    else if (nb == 3) {
-        for (int q = 0; q < 3; q++) v.wb[q] = st[0x80 + 3 * i + q];
-        v.wb[3] = k->v2w, v.wconv[3] = 0;
-    } else if (nb == 2) for (int q = 0; q < 4; q++) v.wb[q] = st[0x60 + 2 * i + q];
-    for (int j = 0; j < nb; j++) v.col[j] = b->bones + 64 * ((uint32_t)ld16(st + 0x20 + 2 * (nb * i + j)) - b->blo);
-    v.off = (uint32_t)(b->base + ld16(st + 2 * i)) * b->stride;
-    v.bone2 = nb == 4 ? ld16(st + 0x20 + 2 * (4 * i + 2)) : 0;
+static uint32_t bits_of_i(int32_t i) {
+    float f = (float)i;
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
 }
 
-inline uint32_t cvt_bits(uint32_t u) { return fb((float)(int32_t)u); }   /* SCVTF / UCVTF of a value < 2^31: RNE, IXC only */
-
-/* one vertex by the Arm's operations, lane by lane; its store made; its registers into keep when asked */
-void vertex_arm(ClothSkinCall *k, const ClothSkinBlock *b, int i, uint32_t &fl, ClothSkinKeep *keep) {
-    using namespace cw;
-    const uint32_t fz = k->fz ? 1u : 0u;
-    const int nb = b->nb;
-    Vin v;
-    read_vertex(k, b, i, v);
-    uint32_t p[4], w[4] = {0, 0, 0, 0}, sc[4];
-    for (int q = 0; q < 4; q++) sc[q] = cvt_bits(v.zi[q]);
-    for (int q = 0; q < 4; q++) p[q] = arm_mul(sc[q], v.zi[3], fz, fl);
-    if (nb > 1)
-        for (int q = 0; q < 4; q++) w[q] = arm_mul(v.wconv[q] ? cvt_bits(v.wb[q]) : v.wb[q], k->v1[q], fz, fl);
-    uint32_t col[4][4][4];   /* [bone][column][lane] */
-    for (int j = 0; j < nb; j++)
-        for (int c = 0; c < 4; c++)
-            for (int q = 0; q < 4; q++) col[j][c][q] = ld32u(v.col[j] + 16 * c + 4 * q);
-    uint32_t prod[4][4][4], M[4][4], part2[4];
-    for (int c = 0; c < 4; c++)
-        for (int q = 0; q < 4; q++) {
-            if (nb == 1) { M[c][q] = col[0][c][q]; continue; }
-            /* (the Arm's order of the products and sums does not change a value: each product and sum is its own
-               instruction; the flags are ORed, so the order of evaluation here does not matter either) */
-            uint32_t acc = prod[0][c][q] = arm_mul(col[0][c][q], w[0], fz, fl);
-            for (int j = 1; j < nb; j++) {
-                if (j == nb - 1 && c == 2) part2[q] = acc;
-                prod[j][c][q] = arm_mul(col[j][c][q], w[j], fz, fl);
-                acc = arm_add(acc, prod[j][c][q], fz, fl);
-            }
-            M[c][q] = acc;
-        }
-    uint32_t m0[4], m1[4], m2[4], s1[4], s2[4], out[4];
-    for (int q = 0; q < 4; q++) {
-        m1[q] = arm_mul(M[1][q], p[1], fz, fl);
-        m0[q] = arm_mul(M[0][q], p[0], fz, fl);
-        m2[q] = arm_mul(M[2][q], p[2], fz, fl);
-        s1[q] = nb >= 3 ? arm_add(m0[q], M[3][q], fz, fl) : arm_add(M[3][q], m0[q], fz, fl);
-        s2[q] = arm_add(m1[q], s1[q], fz, fl);
-        out[q] = arm_add(m2[q], s2[q], fz, fl);
-    }
-    memcpy(b->out + (v.off - b->olo), out, 16);
-    if (!keep) return;
-    keep->off = v.off, keep->bone2 = v.bone2;
-    auto put = [&](int slot, const uint32_t *x) { memcpy(keep->v[slot], x, 16); };
-    /* slots: 0 v4, 1 v5, 2 v6, 3 v7, 4 v16, 5 v17, ... 15 v27 */
-    put(0, out);
-    if (nb == 1) {
-        put(1, s2), put(2, s1), put(3, col[0][3]), put(4, col[0][2]);
-        return;
-    }
-    put(3, m1), put(5, M[3]), put(6, col[nb - 1][2]), put(7, prod[1][1]);
-    if (nb == 4) {
-        put(1, s2), put(2, s1), put(4, part2), put(8, prod[1][2]), put(9, prod[1][3]), put(10, prod[2][0]),
-            put(11, prod[2][1]), put(12, prod[2][2]), put(13, prod[2][3]), put(14, prod[3][1]), put(15, prod[3][3]);
-    } else if (nb == 3) {
-        put(1, s2), put(2, M[2]), put(4, part2), put(8, prod[1][2]), put(9, prod[1][3]), put(10, prod[2][0]),
-            put(11, prod[2][1]), put(12, prod[2][3]);
-    } else {
-        put(1, p), put(2, s2), put(4, prod[0][2]), put(8, prod[1][3]);
-    }
-}
-}  // namespace
-
-extern "C" void cloth_skin_scan(const ClothSkinBlock *b, uint32_t *blo, uint32_t *bhi, uint32_t *olo, uint32_t *ohi) {
-    const int nb = b->nb;
-    uint32_t lo = 0xffff, hi = 0, ol = 0xffffffffu, oh = 0;
-    for (int i = 0; i < 16 * nb; i++) {
-        const uint32_t x = ld16(b->st + 0x20 + 2 * i);
-        lo = x < lo ? x : lo, hi = x > hi ? x : hi;
-    }
-    for (int i = 0; i < 16; i++) {
-        const uint32_t o = (uint32_t)(b->base + ld16(b->st + 2 * i)) * b->stride;
-        ol = o < ol ? o : ol, oh = o > oh ? o : oh;
-    }
-    *blo = lo, *bhi = hi, *olo = ol, *ohi = oh;
+static const uint8_t *bone_at(const ClothSkinBlock *b, uint32_t idx) {
+    return b->bones + (size_t)(idx - b->bone_base) * 64u;
 }
 
-extern "C" uint32_t cloth_skin_81db9a40_scalar(ClothSkinCall *k, const ClothSkinBlock *b, ClothSkinKeep *keep) {
+static uint8_t *slot_at(const ClothSkinBlock *b, uint32_t num) {
+    uint32_t o = (b->first + num) * b->stride;
+    return b->out + (size_t)(o - b->out_base);
+}
+
+static void load_col(Col &c, const uint8_t *p) { memcpy(c.u, p, 16); }
+
+static void mul_col(Col &d, const Col &a, uint32_t s, uint32_t fz, uint32_t &fl) {
+    for (int l = 0; l < 4; l++) d.u[l] = cw::arm_mul(a.u[l], s, fz, fl);
+}
+
+static void add_col(Col &d, const Col &a, const Col &b, uint32_t fz, uint32_t &fl) {
+    for (int l = 0; l < 4; l++) d.u[l] = cw::arm_add(a.u[l], b.u[l], fz, fl);
+}
+
+static void copy_col(uint32_t dst[4], const Col &c) { memcpy(dst, c.u, 16); }
+
+/* Lane-by-lane reference for one vertex. Used for every vertex when the build has no
+   SSE4.1, and as the fallback when a vector result is not covered by SPEC.md 5. */
+template <int N>
+SKIN_NOINLINE static uint32_t vertex_exact(const ClothSkinParams *p, const ClothSkinBlock *b,
+                                            ClothSkinLast *last, int i) {
+    const uint32_t fz = p->fz ? 1u : 0u;
     uint32_t fl = 0;
-    for (int i = 0; i < 16; i++) vertex_arm(k, b, i, fl, i == 15 ? keep : nullptr);
-    k->slow += 16;
-    return fl & ~k->fpsr_in & ~(uint32_t)cw::IXC;
+    const uint8_t *rec = b->record;
+    uint32_t num = kc::ld16(rec + (size_t)(2 * i));
+    const uint8_t *idxp = rec + 32 + (size_t)(2 * (N * i));
+    const uint8_t *wp = rec + 32 + 32 * N + (size_t)((N >= 2 ? N : 0) * i);
+
+    uint16_t P[4];
+    memcpy(P, b->positions + (size_t)(8 * i), 8);
+    uint32_t cbits[4], pos[4];
+    uint32_t f = 0;
+    for (int q = 0; q < 4; q++) {
+        uint32_t z = ((uint32_t)P[q] << 16) | p->pos_low[q];
+        if (q == 3) f = z;
+        cbits[q] = bits_of_i((int32_t)z);
+    }
+    for (int q = 0; q < 4; q++) pos[q] = cw::arm_mul(cbits[q], f, fz, fl);
+
+    uint32_t w[4];
+    if (N >= 2) {
+        uint32_t r[4];
+        if (N == 3) {
+            r[0] = bits_of_i(wp[0]);
+            r[1] = bits_of_i(wp[1]);
+            r[2] = bits_of_i(wp[2]);
+            r[3] = p->fourth_weight;
+        } else {
+            for (int q = 0; q < 4; q++) r[q] = bits_of_i(wp[q]);
+        }
+        for (int q = 0; q < 4; q++) w[q] = cw::arm_mul(r[q], p->weight_scale[q], fz, fl);
+    }
+
+    Col B[4][4];
+    for (int k = 0; k < N; k++) {
+        uint32_t idx = kc::ld16(idxp + (size_t)(2 * k));
+        const uint8_t *bp = bone_at(b, idx);
+        for (int c = 0; c < 4; c++) load_col(B[k][c], bp + 16 * c);
+    }
+
+    Col T[4][4], M[4], head2;
+    if (N == 1) {
+        for (int c = 0; c < 4; c++) M[c] = B[0][c];
+    } else {
+        for (int k = 0; k < N; k++)
+            for (int c = 0; c < 4; c++) mul_col(T[k][c], B[k][c], w[k], fz, fl);
+        for (int c = 0; c < 4; c++) {
+            Col acc = T[0][c];
+            for (int k = 1; k < N; k++) {
+                Col nxt;
+                add_col(nxt, acc, T[k][c], fz, fl);
+                acc = nxt;
+            }
+            M[c] = acc;
+        }
+        if (N == 2) head2 = T[0][2];
+        if (N == 3) add_col(head2, T[0][2], T[1][2], fz, fl);
+        if (N == 4) {
+            Col s;
+            add_col(s, T[0][2], T[1][2], fz, fl);
+            add_col(head2, s, T[2][2], fz, fl);
+        }
+    }
+
+    Col y, x, z, xsum, xy, out;
+    for (int l = 0; l < 4; l++) y.u[l] = cw::arm_mul(M[1].u[l], pos[1], fz, fl);
+    for (int l = 0; l < 4; l++) x.u[l] = cw::arm_mul(M[0].u[l], pos[0], fz, fl);
+    for (int l = 0; l < 4; l++) z.u[l] = cw::arm_mul(M[2].u[l], pos[2], fz, fl);
+    if (N >= 3) add_col(xsum, x, M[3], fz, fl);
+    else add_col(xsum, M[3], x, fz, fl);
+    add_col(xy, y, xsum, fz, fl);
+    add_col(out, z, xy, fz, fl);
+
+    memcpy(slot_at(b, num), out.u, 16);
+
+    if (i == 15) {
+        copy_col(last->out, out);
+        copy_col(last->xy_sum, xy);
+        copy_col(last->blend3, M[3]);
+        if (N == 4 || N == 1) copy_col(last->x_sum, xsum);
+        if (N >= 2) copy_col(last->y_term, y);
+        if (N == 2) {
+            for (int l = 0; l < 4; l++) last->pos[l] = pos[l];
+        }
+        if (N == 3 || N == 1) copy_col(last->blend2, M[2]);
+        if (N >= 2) {
+            copy_col(last->blend2_head, head2);
+            copy_col(last->last_col2, B[N - 1][2]);
+            copy_col(last->term[1][1], T[1][1]);
+            copy_col(last->term[1][3], T[1][3]);
+        }
+        if (N >= 3) {
+            copy_col(last->term[1][2], T[1][2]);
+            copy_col(last->term[2][0], T[2][0]);
+            copy_col(last->term[2][1], T[2][1]);
+            copy_col(last->term[2][3], T[2][3]);
+        }
+        if (N == 4) {
+            copy_col(last->term[2][2], T[2][2]);
+            copy_col(last->term[3][1], T[3][1]);
+            copy_col(last->term[3][3], T[3][3]);
+        }
+    }
+    return fl;
 }
 
 #if KC_SIMD
-namespace {
-/* the class check (R) over values: unsigned max of |bits| and min of |bits| - 1 (a zero wraps) */
-struct Rc {
-    __m128i mx, mn;
-    inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1); }
-    inline void val(__m128 v) {
-        const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
-        mx = _mm_max_epu32(mx, a);
-        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
-    }
-    inline bool r() const {
-        const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
-        return _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi),
-                                               _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo))) == 0xffff;
-    }
-    /* under FZ: nothing of magnitude 0 < |v| <= 2^-126 */
-    inline bool not_tiny() const {
-        const __m128i t = _mm_set1_epi32(0x00800000);
-        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(mn, t), mn)) == 0xffff;
-    }
-};
-/* a NaN read that is not the default NaN */
-inline __m128i odd_nan(__m128 v) {
-    const __m128i b = _mm_castps_si128(v), a = _mm_and_si128(b, _mm_set1_epi32(0x7fffffff));
-    return _mm_andnot_si128(_mm_cmpeq_epi32(b, _mm_set1_epi32((int)cw::DEFAULT_NAN)), _mm_cmpgt_epi32(a, _mm_set1_epi32(0x7f800000)));
+
+[[maybe_unused]] static bool chk_fz_safe(const kc::Checks &ck) {
+    const __m128i lim = _mm_set1_epi32(0x00800000);
+    const __m128i ge = _mm_cmpeq_epi32(_mm_max_epu32(ck.mn, lim), ck.mn);
+    return _mm_movemask_epi8(ge) == 0xffff;
 }
-inline void st16(uint32_t *d, __m128 v) { _mm_storeu_ps((float *)(void *)d, v); }
 
-template <int NB>
-struct Vx {   /* one vertex's values on the vector path */
-    __m128 p, w, col[NB][4], prod[NB][4], M[4], part2, m0, m1, m2, s1, s2, out;
-};
-
-/* one vertex: 0 when neither R nor W holds (nothing stored), else its store made (and its registers kept when asked) */
-template <int NB>
-inline int vertex_vec(ClothSkinCall *k, const ClothSkinBlock *b, int i, __m128i v0h, __m128 v1, bool wfl, bool fz,
-                      bool cst_r, bool cst_w, ClothSkinKeep *keep) {
-    const uint8_t *st = b->st;
-    Vx<NB> x;
-    const __m128i zi = _mm_unpacklo_epi16(v0h, _mm_loadl_epi64((const __m128i *)(const void *)(b->pos + 8 * i)));
-    const __m128 sc = _mm_cvtepi32_ps(zi), f = _mm_castsi128_ps(_mm_shuffle_epi32(zi, 0xff));
-    x.p = _mm_mul_ps(sc, f);
-    Rc rc;
-    rc.reset();
-    rc.val(f), rc.val(x.p);
-    __m128i odd = odd_nan(f);
-    if constexpr (NB == 4) x.w = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)ld32u(st + 0xa0 + 4 * i)))), v1);
-    if constexpr (NB == 3) {
-        const __m128i bt = _mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)(st[0x80 + 3 * i] | st[0x81 + 3 * i] << 8 | st[0x82 + 3 * i] << 16)));
-        x.w = _mm_mul_ps(_mm_insert_ps(_mm_cvtepi32_ps(bt), _mm_castsi128_ps(_mm_cvtsi32_si128((int)k->v2w)), 0x30), v1);
-    }
-    if constexpr (NB == 2) x.w = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)ld32u(st + 0x60 + 2 * i)))), v1);
-    if constexpr (NB > 1) rc.val(x.w);
-    uint32_t bone2 = 0;
-    for (int j = 0; j < NB; j++) {
-        const uint32_t idx = ld16(st + 0x20 + 2 * (NB * i + j));
-        if (NB == 4 && j == 2) bone2 = idx;
-        const uint8_t *m = b->bones + 64 * (idx - b->blo);
+static bool bones_canon(const ClothSkinBlock *b, int i, int n) {
+    const uint8_t *idxp = b->record + 32 + (size_t)(2 * (n * i));
+    for (int k = 0; k < n; k++) {
+        uint32_t idx = kc::ld16(idxp + (size_t)(2 * k));
+        const uint8_t *bp = bone_at(b, idx);
         for (int c = 0; c < 4; c++) {
-            x.col[j][c] = ld4(m + 16 * c);
-            rc.val(x.col[j][c]);
-            odd = _mm_or_si128(odd, odd_nan(x.col[j][c]));
+            uint32_t lane[4];
+            memcpy(lane, bp + 16 * c, 16);
+            for (int l = 0; l < 4; l++)
+                if (!cw::canon_in(lane[l])) return false;
         }
     }
-    if constexpr (NB == 1) {
-        for (int c = 0; c < 4; c++) x.M[c] = x.col[0][c];
-    } else {
-        __m128 wl[NB];
-        wl[0] = KC_SPLAT(x.w, 0), wl[1] = KC_SPLAT(x.w, 1);
-        if constexpr (NB > 2) wl[2] = KC_SPLAT(x.w, 2);
-        if constexpr (NB > 3) wl[NB - 1] = KC_SPLAT(x.w, 3);
+    return true;
+}
+
+static __m128 maybe_canon(__m128 v, bool canon) { return canon ? cw::w_canon(v) : v; }
+
+static void st_last(uint32_t dst[4], __m128 v) { kc::st4u(dst, v); }
+
+template <int N, bool Save>
+static uint32_t vertex_simd(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last, int i,
+                            __m128 scale, __m128i plow, bool sc_r, bool sc_b2, bool flags_ready) {
+    const uint32_t fz = p->fz ? 1u : 0u;
+    (void)fz;
+    const uint8_t *rec = b->record;
+    uint32_t num = kc::ld16(rec + (size_t)(2 * i));
+    const uint8_t *idxp = rec + 32 + (size_t)(2 * (N * i));
+    const uint8_t *wp = rec + 32 + 32 * N;
+
+    __m128i p16 = _mm_loadl_epi64((const __m128i *)(const void *)(b->positions + (size_t)(8 * i)));
+    __m128i zi = _mm_or_si128(_mm_slli_epi32(_mm_cvtepu16_epi32(p16), 16), plow);
+    __m128 cf = _mm_cvtepi32_ps(zi);
+    uint32_t fbits = (uint32_t)_mm_extract_epi32(zi, 3);
+    __m128 pos = _mm_mul_ps(cf, _mm_castsi128_ps(_mm_set1_epi32((int)fbits)));
+
+    kc::Checks ck;
+    ck.reset();
+    bool f_r = kc::in_r_bits(fbits);
+    ck.add(pos);
+
+    __m128 wv = _mm_setzero_ps();
+    if (N >= 2) {
+        __m128 r;
+        if (N == 3) {
+            const uint8_t *w3 = wp + (size_t)(3 * i);
+            uint32_t bytes = (uint32_t)w3[0] | ((uint32_t)w3[1] << 8) | ((uint32_t)w3[2] << 16);
+            r = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)bytes)));
+            r = cw::with3(r, p->fourth_weight);
+        } else {
+            const uint8_t *w4 = wp + (size_t)((N == 4 ? 4 : 2) * i);
+            uint32_t bytes;
+            memcpy(&bytes, w4, 4);
+            r = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)bytes)));
+        }
+        wv = _mm_mul_ps(r, scale);
+        ck.add(wv);
+    }
+
+    __m128 M[4];
+    __m128 head2 = _mm_setzero_ps();
+    __m128 lastc2 = _mm_setzero_ps();
+    __m128 term_s[4][4];
+
+    for (int k = 0; k < N; k++) {
+        uint32_t idx = kc::ld16(idxp + (size_t)(2 * k));
+        const uint8_t *bp = bone_at(b, idx);
+        __m128 Bk[4];
         for (int c = 0; c < 4; c++) {
-            __m128 acc = x.prod[0][c] = _mm_mul_ps(x.col[0][c], wl[0]);
-            for (int j = 1; j < NB; j++) {
-                if (j == NB - 1 && c == 2) x.part2 = acc;
-                x.prod[j][c] = _mm_mul_ps(x.col[j][c], wl[j]);
-                acc = _mm_add_ps(acc, x.prod[j][c]);
-                rc.val(acc);
+            Bk[c] = kc::ld4(bp + 16 * c);
+            ck.add(Bk[c]);
+        }
+        if (N == 1) {
+            for (int c = 0; c < 4; c++) M[c] = Bk[c];
+        } else {
+            __m128 wk = k == 0 ? KC_SPLAT(wv, 0) : k == 1 ? KC_SPLAT(wv, 1) : k == 2 ? KC_SPLAT(wv, 2) : KC_SPLAT(wv, 3);
+            for (int c = 0; c < 4; c++) {
+                __m128 T = _mm_mul_ps(Bk[c], wk);
+                ck.add(T);
+                if (k == 0) M[c] = T;
+                else {
+                    M[c] = _mm_add_ps(M[c], T);
+                    ck.add(M[c]);
+                }
+                if (Save) term_s[k][c] = T;
             }
-            x.M[c] = acc;
+            if (Save && k == N - 2) head2 = M[2];
+        }
+        if (Save && N >= 2 && k == N - 1) lastc2 = Bk[2];
+    }
+
+    __m128 y = _mm_mul_ps(M[1], KC_SPLAT(pos, 1));
+    __m128 x = _mm_mul_ps(M[0], KC_SPLAT(pos, 0));
+    __m128 z = _mm_mul_ps(M[2], KC_SPLAT(pos, 2));
+    ck.add(y);
+    ck.add(x);
+    ck.add(z);
+    __m128 xsum = (N >= 3) ? _mm_add_ps(x, M[3]) : _mm_add_ps(M[3], x);
+    ck.add(xsum);
+    __m128 xy = _mm_add_ps(y, xsum);
+    ck.add(xy);
+    __m128 outv = _mm_add_ps(z, xy);
+    ck.add(outv);
+
+    const bool b1 = sc_r && f_r && ck.ok();
+    bool b2 = false;
+    if (!b1 && sc_b2 && flags_ready && cw::canon_in(fbits) && (!p->fz || (cw::fz_safe(fbits) && chk_fz_safe(ck))))
+        b2 = bones_canon(b, i, N);
+
+    if (!b1 && !b2) return vertex_exact<N>(p, b, last, i);
+
+    const bool canon = b2;
+    kc::st4(slot_at(b, num), maybe_canon(outv, canon));
+    if (Save) {
+        st_last(last->out, maybe_canon(outv, canon));
+        st_last(last->xy_sum, maybe_canon(xy, canon));
+        st_last(last->blend3, maybe_canon(M[3], canon && N != 1));
+        if (N == 1) st_last(last->blend3, M[3]);
+        if (N == 4 || N == 1) st_last(last->x_sum, maybe_canon(xsum, canon));
+        if (N >= 2) st_last(last->y_term, maybe_canon(y, canon));
+        if (N == 2) st_last(last->pos, maybe_canon(pos, canon));
+        if (N == 3) st_last(last->blend2, maybe_canon(M[2], canon));
+        if (N == 1) st_last(last->blend2, M[2]);
+        if (N >= 2) {
+            st_last(last->blend2_head, maybe_canon(head2, canon));
+            st_last(last->last_col2, lastc2);
+            st_last(last->term[1][1], maybe_canon(term_s[1][1], canon));
+            st_last(last->term[1][3], maybe_canon(term_s[1][3], canon));
+        }
+        if (N >= 3) {
+            st_last(last->term[1][2], maybe_canon(term_s[1][2], canon));
+            st_last(last->term[2][0], maybe_canon(term_s[2][0], canon));
+            st_last(last->term[2][1], maybe_canon(term_s[2][1], canon));
+            st_last(last->term[2][3], maybe_canon(term_s[2][3], canon));
+        }
+        if (N == 4) {
+            st_last(last->term[2][2], maybe_canon(term_s[2][2], canon));
+            st_last(last->term[3][1], maybe_canon(term_s[3][1], canon));
+            st_last(last->term[3][3], maybe_canon(term_s[3][3], canon));
         }
     }
-    x.m1 = _mm_mul_ps(x.M[1], KC_SPLAT(x.p, 1));
-    x.m0 = _mm_mul_ps(x.M[0], KC_SPLAT(x.p, 0));
-    x.m2 = _mm_mul_ps(x.M[2], KC_SPLAT(x.p, 2));
-    x.s1 = NB >= 3 ? _mm_add_ps(x.m0, x.M[3]) : _mm_add_ps(x.M[3], x.m0);
-    x.s2 = _mm_add_ps(x.m1, x.s1);
-    x.out = _mm_add_ps(x.m2, x.s2);
-    rc.val(x.s1), rc.val(x.s2), rc.val(x.out);
-    const uint32_t off = (uint32_t)(b->base + ld16(st + 2 * i)) * b->stride;
-    bool canon = false;
-    if (!(cst_r && rc.r())) {
-        /* W: the flags already set, no NaN read but the default one, and under FZ no tiny value: the products too */
-        if (!wfl || !cst_w || !_mm_testz_si128(odd, odd)) return 0;
-        if (fz) {
-            Rc t = rc;
-            if constexpr (NB > 1)
-                for (int c = 0; c < 4; c++)
-                    for (int j = 0; j < NB; j++) t.val(x.prod[j][c]);
-            t.val(x.m0), t.val(x.m1), t.val(x.m2), t.val(sc);
-            if (!t.not_tiny()) return 0;
-        }
-        canon = true;
-        k->wway++;
-    }
-    auto cn = [&](__m128 v) { return canon ? cw::w_canon(v) : v; };
-    st4(b->out + (off - b->olo), cn(x.out));
-    if (!keep) return 1;
-    keep->off = off, keep->bone2 = bone2;
-    st16(keep->v[0], cn(x.out));
-    if constexpr (NB == 1) {
-        st16(keep->v[1], cn(x.s2)), st16(keep->v[2], cn(x.s1)), st16(keep->v[3], x.col[0][3]), st16(keep->v[4], x.col[0][2]);
-        return 1;
-    } else {
-    st16(keep->v[3], cn(x.m1)), st16(keep->v[5], cn(x.M[3])), st16(keep->v[6], x.col[NB - 1][2]), st16(keep->v[7], cn(x.prod[1][1]));
-    if constexpr (NB == 4) {
-        st16(keep->v[1], cn(x.s2)), st16(keep->v[2], cn(x.s1)), st16(keep->v[4], cn(x.part2)), st16(keep->v[8], cn(x.prod[1][2]));
-        st16(keep->v[9], cn(x.prod[1][3])), st16(keep->v[10], cn(x.prod[2][0])), st16(keep->v[11], cn(x.prod[2][1]));
-        st16(keep->v[12], cn(x.prod[2][2])), st16(keep->v[13], cn(x.prod[2][3])), st16(keep->v[14], cn(x.prod[NB - 1][1]));
-        st16(keep->v[15], cn(x.prod[NB - 1][3]));
-    } else if constexpr (NB == 3) {
-        st16(keep->v[1], cn(x.s2)), st16(keep->v[2], cn(x.M[2])), st16(keep->v[4], cn(x.part2)), st16(keep->v[8], cn(x.prod[1][2]));
-        st16(keep->v[9], cn(x.prod[1][3])), st16(keep->v[10], cn(x.prod[2][0])), st16(keep->v[11], cn(x.prod[2][1]));
-        st16(keep->v[12], cn(x.prod[NB - 1][3]));
-    } else {
-        st16(keep->v[1], cn(x.p)), st16(keep->v[2], cn(x.s2)), st16(keep->v[4], cn(x.prod[0][2])), st16(keep->v[8], cn(x.prod[1][3]));
-    }
-    return 1;
-    }
+    return 0;
 }
 
-template <int NB>
-uint32_t block_vec(ClothSkinCall *k, const ClothSkinBlock *b, ClothSkinKeep *keep) {
-    const bool fz = k->fz != 0, wfl = (k->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
-    const __m128i v0h = _mm_loadl_epi64((const __m128i *)(const void *)k->v0h);
-    const __m128 v1 = ld4u(k->v1);
-    /* the call's constants as operands: v1 (every lane: the weights' factor) and, on the 3-bone path, v2's lane 3 */
-    Rc cr;
-    cr.reset();
-    __m128i odd = _mm_setzero_si128();
-    if constexpr (NB > 1) cr.val(v1), odd = odd_nan(v1);
-    if constexpr (NB == 3) {
-        const __m128 w3 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)k->v2w));
-        cr.val(w3), odd = _mm_or_si128(odd, odd_nan(w3));
+#if defined(__AVX2__)
+
+struct Chk8 {
+    __m256i mx, mn;
+    void reset() {
+        mx = _mm256_setzero_si256();
+        mn = _mm256_set1_epi32(-1);
     }
-    const bool cst_r = NB == 1 || cr.r(), cst_w = _mm_testz_si128(odd, odd) && (!fz || NB == 1 || cr.not_tiny());
-    uint32_t fl = 0;
-    for (int i = 0; i < 16; i++) {
-        ClothSkinKeep *kp = i == 15 ? keep : nullptr;
-        if (!vertex_vec<NB>(k, b, i, v0h, v1, wfl, fz, cst_r, cst_w, kp)) {
-            vertex_arm(k, b, i, fl, kp);
-            k->slow++;
+    void add256(__m256 v) {
+        const __m256i a = _mm256_and_si256(_mm256_castps_si256(v), _mm256_set1_epi32(0x7fffffff));
+        mx = _mm256_max_epu32(mx, a);
+        mn = _mm256_min_epu32(mn, _mm256_sub_epi32(a, _mm256_set1_epi32(1)));
+    }
+    void add128(__m128 v) { add256(_mm256_zextps128_ps256(v)); }
+    bool ok() const {
+        const __m256i hi = _mm256_set1_epi32(0x5effffff), lo = _mm256_set1_epi32(0x1fffffff);
+        const __m256i e = _mm256_and_si256(_mm256_cmpeq_epi32(_mm256_max_epu32(mx, hi), hi),
+                                            _mm256_cmpeq_epi32(_mm256_min_epu32(mn, lo), lo));
+        return (uint32_t)_mm256_movemask_epi8(e) == 0xffffffffu;
+    }
+    bool fz_ok() const {
+        const __m256i lim = _mm256_set1_epi32(0x00800000);
+        const __m256i ge = _mm256_cmpeq_epi32(_mm256_max_epu32(mn, lim), mn);
+        return (uint32_t)_mm256_movemask_epi8(ge) == 0xffffffffu;
+    }
+};
+
+template <int L>
+static __m256 bcast_lane(__m128 v) {
+    __m128 s = KC_SPLAT(v, L);
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(s), s, 1);
+}
+
+template <int N, bool Save>
+static uint32_t vertex_avx(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last, int i,
+                           __m128 scale, __m128i plow, bool sc_r, bool sc_b2, bool flags_ready) {
+    const uint8_t *rec = b->record;
+    uint32_t num = kc::ld16(rec + (size_t)(2 * i));
+    const uint8_t *idxp = rec + 32 + (size_t)(2 * (N * i));
+    const uint8_t *wp = rec + 32 + 32 * N;
+
+    __m128i p16 = _mm_loadl_epi64((const __m128i *)(const void *)(b->positions + (size_t)(8 * i)));
+    __m128i zi = _mm_or_si128(_mm_slli_epi32(_mm_cvtepu16_epi32(p16), 16), plow);
+    __m128 cf = _mm_cvtepi32_ps(zi);
+    uint32_t fbits = (uint32_t)_mm_extract_epi32(zi, 3);
+    __m128 pos = _mm_mul_ps(cf, _mm_castsi128_ps(_mm_shuffle_epi32(zi, 0xff)));
+
+    Chk8 ck;
+    ck.reset();
+    ck.add128(pos);
+    const bool f_r = kc::in_r_bits(fbits);
+
+    __m128 wv = _mm_setzero_ps();
+    if (N >= 2) {
+        __m128 r;
+        if (N == 3) {
+            const uint8_t *w3 = wp + (size_t)(3 * i);
+            uint32_t bytes = (uint32_t)w3[0] | ((uint32_t)w3[1] << 8) | ((uint32_t)w3[2] << 16);
+            r = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)bytes)));
+            r = cw::with3(r, p->fourth_weight);
+        } else {
+            const uint8_t *w4 = wp + (size_t)((N == 4 ? 4 : 2) * i);
+            uint32_t bytes;
+            memcpy(&bytes, w4, 4);
+            r = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)bytes)));
+        }
+        wv = _mm_mul_ps(r, scale);
+        ck.add128(wv);
+    }
+
+    __m256 M01 = _mm256_setzero_ps(), M23 = _mm256_setzero_ps();
+    __m128 head2 = _mm_setzero_ps(), lastc2 = _mm_setzero_ps();
+    __m128 tc[4][4];
+
+    for (int k = 0; k < N; k++) {
+        uint32_t idx = kc::ld16(idxp + (size_t)(2 * k));
+        const uint8_t *bp = bone_at(b, idx);
+        __m256 b01 = _mm256_loadu_ps((const float *)(const void *)bp);
+        __m256 b23 = _mm256_loadu_ps((const float *)(const void *)(bp + 32));
+        ck.add256(b01);
+        ck.add256(b23);
+        if (N == 1) {
+            M01 = b01;
+            M23 = b23;
+        } else {
+            __m256 wd = k == 0 ? bcast_lane<0>(wv) : k == 1 ? bcast_lane<1>(wv) : k == 2 ? bcast_lane<2>(wv) : bcast_lane<3>(wv);
+            __m256 t01 = _mm256_mul_ps(b01, wd);
+            __m256 t23 = _mm256_mul_ps(b23, wd);
+            ck.add256(t01);
+            ck.add256(t23);
+            if (k == 0) {
+                M01 = t01;
+                M23 = t23;
+            } else {
+                M01 = _mm256_add_ps(M01, t01);
+                M23 = _mm256_add_ps(M23, t23);
+                ck.add256(M01);
+                ck.add256(M23);
+            }
+            if (Save) {
+                tc[k][0] = _mm256_castps256_ps128(t01);
+                tc[k][1] = _mm256_extractf128_ps(t01, 1);
+                tc[k][2] = _mm256_castps256_ps128(t23);
+                tc[k][3] = _mm256_extractf128_ps(t23, 1);
+            }
+            if (Save && k == N - 2) head2 = _mm256_castps256_ps128(M23);
+        }
+        if (Save && N >= 2 && k == N - 1) lastc2 = _mm256_castps256_ps128(b23);
+    }
+
+    __m128 M0 = _mm256_castps256_ps128(M01);
+    __m128 M1 = _mm256_extractf128_ps(M01, 1);
+    (void)M0, (void)M1;
+    __m128 M2 = _mm256_castps256_ps128(M23);
+    __m128 M3 = _mm256_extractf128_ps(M23, 1);
+    __m128 ps0 = KC_SPLAT(pos, 0);
+    __m128 ps1 = KC_SPLAT(pos, 1);
+    __m256 yx = _mm256_mul_ps(M01, _mm256_insertf128_ps(_mm256_castps128_ps256(ps0), ps1, 1));
+    ck.add256(yx);
+    __m128 x = _mm256_castps256_ps128(yx);
+    __m128 y = _mm256_extractf128_ps(yx, 1);
+    __m128 z = _mm_mul_ps(M2, KC_SPLAT(pos, 2));
+    ck.add128(z);
+    __m128 xsum = (N >= 3) ? _mm_add_ps(x, M3) : _mm_add_ps(M3, x);
+    ck.add128(xsum);
+    __m128 xy = _mm_add_ps(y, xsum);
+    ck.add128(xy);
+    __m128 outv = _mm_add_ps(z, xy);
+    ck.add128(outv);
+
+    const bool b1 = sc_r && f_r && ck.ok();
+    bool b2 = false;
+    if (!b1 && sc_b2 && flags_ready && cw::canon_in(fbits) && (!p->fz || (cw::fz_safe(fbits) && ck.fz_ok())))
+        b2 = bones_canon(b, i, N);
+    if (!b1 && !b2) return vertex_exact<N>(p, b, last, i);
+
+    const bool canon = b2;
+    kc::st4(slot_at(b, num), maybe_canon(outv, canon));
+    if (Save) {
+        st_last(last->out, maybe_canon(outv, canon));
+        st_last(last->xy_sum, maybe_canon(xy, canon));
+        if (N == 1) st_last(last->blend3, M3);
+        else st_last(last->blend3, maybe_canon(M3, canon));
+        if (N == 4 || N == 1) st_last(last->x_sum, maybe_canon(xsum, canon));
+        if (N >= 2) st_last(last->y_term, maybe_canon(y, canon));
+        if (N == 2) st_last(last->pos, maybe_canon(pos, canon));
+        if (N == 3) st_last(last->blend2, maybe_canon(M2, canon));
+        if (N == 1) st_last(last->blend2, M2);
+        if (N >= 2) {
+            st_last(last->blend2_head, maybe_canon(head2, canon));
+            st_last(last->last_col2, lastc2);
+            st_last(last->term[1][1], maybe_canon(tc[1][1], canon));
+            st_last(last->term[1][3], maybe_canon(tc[1][3], canon));
+        }
+        if (N >= 3) {
+            st_last(last->term[1][2], maybe_canon(tc[1][2], canon));
+            st_last(last->term[2][0], maybe_canon(tc[2][0], canon));
+            st_last(last->term[2][1], maybe_canon(tc[2][1], canon));
+            st_last(last->term[2][3], maybe_canon(tc[2][3], canon));
+        }
+        if (N == 4) {
+            st_last(last->term[2][2], maybe_canon(tc[2][2], canon));
+            st_last(last->term[3][1], maybe_canon(tc[3][1], canon));
+            st_last(last->term[3][3], maybe_canon(tc[3][3], canon));
         }
     }
-    return fl & ~k->fpsr_in & ~(uint32_t)cw::IXC;
+    return 0;
 }
+
+#endif
+
+template <int N>
+static uint32_t run_simd(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last) {
+    bool sc_r = true, sc_c = true, sc_z = true;
+    if (N >= 2) {
+        for (int q = 0; q < 4; q++) {
+            uint32_t s = p->weight_scale[q];
+            sc_r = sc_r && kc::in_r_bits(s);
+            sc_c = sc_c && cw::canon_in(s);
+            sc_z = sc_z && cw::fz_safe(s);
+        }
+    }
+    if (N == 3) {
+        sc_r = sc_r && kc::in_r_bits(p->fourth_weight);
+        sc_c = sc_c && cw::canon_in(p->fourth_weight);
+        sc_z = sc_z && cw::fz_safe(p->fourth_weight);
+    }
+    const bool flags_ready = (p->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
+    const bool sc_b2 = sc_c && (!p->fz || sc_z);
+    __m128 scale = N >= 2 ? kc::ld4u(p->weight_scale) : _mm_setzero_ps();
+    __m128i plow = _mm_cvtepu16_epi32(_mm_loadl_epi64((const __m128i *)(const void *)p->pos_low));
+
+    uint32_t fl = 0;
+    for (int i = 0; i < 15; i++)
+#if defined(__AVX2__)
+        fl |= vertex_avx<N, false>(p, b, last, i, scale, plow, sc_r, sc_b2, flags_ready);
+    fl |= vertex_avx<N, true>(p, b, last, 15, scale, plow, sc_r, sc_b2, flags_ready);
+#else
+        fl |= vertex_simd<N, false>(p, b, last, i, scale, plow, sc_r, sc_b2, flags_ready);
+    fl |= vertex_simd<N, true>(p, b, last, 15, scale, plow, sc_r, sc_b2, flags_ready);
+#endif
+    return fl;
+}
+
+#endif
+
+template <int N>
+static uint32_t run_exact(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last) {
+    uint32_t fl = 0;
+    for (int i = 0; i < 16; i++) fl |= vertex_exact<N>(p, b, last, i);
+    return fl;
+}
+
+template <int N>
+static uint32_t run(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last) {
+#if KC_SIMD
+    return run_simd<N>(p, b, last);
+#else
+    return run_exact<N>(p, b, last);
+#endif
+}
+
 }  // namespace
 
-extern "C" uint32_t cloth_skin_81db9a40(ClothSkinCall *k, const ClothSkinBlock *b, ClothSkinKeep *keep) {
-    switch (b->nb) {
-    case 4: return block_vec<4>(k, b, keep);
-    case 3: return block_vec<3>(k, b, keep);
-    case 2: return block_vec<2>(k, b, keep);
-    default: return block_vec<1>(k, b, keep);
+uint32_t cloth_skin_81db9a40(const ClothSkinParams *p, const ClothSkinBlock *b, ClothSkinLast *last) {
+    switch (b->influences) {
+    case 4: return run<4>(p, b, last);
+    case 3: return run<3>(p, b, last);
+    case 2: return run<2>(p, b, last);
+    default: return run<1>(p, b, last);
     }
 }
-#else
-extern "C" uint32_t cloth_skin_81db9a40(ClothSkinCall *k, const ClothSkinBlock *b, ClothSkinKeep *keep) {
-    return cloth_skin_81db9a40_scalar(k, b, keep);
-}
-#endif

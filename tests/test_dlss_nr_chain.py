@@ -62,6 +62,7 @@ struct State {
 State& st() { return state; }
 std::mutex nr_controls_mutex;
 std::atomic<bool> nr_resources{false};
+struct { std::atomic<bool> requested{true}; } nr_metrics;   // (dlss_nr_publish's: the DLSS 5 row On)
 dlss_nr::Issue issue=dlss_nr::Issue::none;
 auto dlss_nr_issue() { return issue; }
 void nr_issue_set(dlss_nr::Issue v) { issue=v; }
@@ -104,7 +105,7 @@ void fresh() {
     state.nr_scaled=false;state.nr_hdr_active=false;state.nr_proxy_pipe=state.nr_proxy_set=state.nr_proxy_layout=0;
     state.nr_failed=false; state.nr_feature=1;state.nr_inputs=state.point=0;
     state.nr_last_check={}; state.nr_last_debug=0; state.nr_running=true; state.nr_scale={};
-    issue=dlss_nr::Issue::none; nr_resources=true;
+    issue=dlss_nr::Issue::none; nr_resources=true; nr_metrics.requested=true;
     checks=drops=allocations=dispatches=evaluations=composites=barriers=0;
     image_ok=pipeline_ok=evaluate_ok=true;
 }
@@ -122,8 +123,16 @@ int main() {
     // (Off: nothing prepared or dispatched; what was made is still let go, through neural_render's timer)
     fresh();nr_controls.requested=false;
     assert(!dlss_nr_chain(1,f,false,out));assert(!allocations&&!dispatches&&evaluations==1);
-    fresh();nr_controls.requested=false;nr_resources=false;
+    fresh();nr_controls.requested=false;nr_metrics.requested=false;nr_resources=false;
     assert(!dlss_nr_chain(1,f,false,out));assert(!allocations&&!dispatches&&!evaluations);
+    // (Off with nothing made: back before the lock, so a frame never waits behind NGX's start on another thread)
+    state.mu.lock(); assert(!dlss_nr_chain(1,f,false,out)); state.mu.unlock();
+    // (Off with RX_VK_DLSS_NR_DEBUG set: still Off, nothing made each frame; its views are of DLSS 5 On)
+    for (int view : {1,2,3,4,5}) {
+        fresh();nr_controls.requested=false;nr_metrics.requested=false;nr_controls.debug=view;
+        for (int n=0;n<10;++n) assert(!dlss_nr_chain(1,f,false,out));
+        assert(!allocations&&!dispatches&&!composites);
+    }
     // (no DLL: checked once a second, nothing made, nothing said in the picture)
     fresh();issue=dlss_nr::Issue::missing_runtime;
     for (int n=0;n<100;++n) assert(!dlss_nr_chain(1,f,false,out));

@@ -375,7 +375,7 @@ bool neural_render(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool& r
     if (requested != s.nr_requested) {
         s.nr_requested = requested;
         logf("vk: DLSS 5 Neural Rendering: menu %s; evaluated frames %llu", s.nr_requested ? "On" : "Off", (unsigned long long)s.nr_frames);
-        reset |= s.nr_running; // An unavailable request must not disturb SR history.
+        reset |= s.nr_running;   // (On or Off: the model's own history starts again; DLSS's is not touched)
     }
     if (!s.nr_requested) {
         const auto off_now = std::chrono::steady_clock::now();
@@ -518,17 +518,15 @@ bool neural_render(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool& r
     note_other_work();
     full_barrier(cmd);
     if (NVSDK_NGX_FAILED(r)) return refused("evaluation", r);
-    reset |= !s.nr_running; // Restart SR once when processed color replaces the original again.
+    reset |= !s.nr_running;   // (the model's first evaluation after a stop: its history starts again)
     s.nr_running = true;
     s.nr_last_eval = texture_frame_no();
     nr_metrics.evaluated_frame.store(s.nr_last_eval, std::memory_order_relaxed);
     s.nr_render_w = width, s.nr_render_h = height;
     g_nr_status = pending && !rebuild && !s.nr_rejected ? NR_PENDING : NR_ACTIVE;
-    if (dump_on()) {   // (opt-in same-frame input/output evidence, through the existing dump machinery)
-        Texture input, result;
-        input.image = s.color.image, input.format = s.color.format, input.width = width, input.height = height;
+    if (dump_on()) {   // (RX_VK_DUMP: the model's output, made with transfer use; its input is the chain's image, made without)
+        Texture result;
         result.image = s.nr_output.image, result.format = s.nr_output.format, result.width = width, result.height = height;
-        dump_image(cmd, &input, 0, 0, "dlss5_input");
         dump_image(cmd, &result, 0, 0, "dlss5_output");
     }
     if (++s.nr_frames == 1 || s.nr_frames % 600 == 0)
@@ -727,7 +725,7 @@ bool ngx_init() { std::lock_guard lock(st().mu); return ngx_init_locked(); }
 /// NVIDIA's DLSS 5 model, nvngx_dlssnr.dll: the first of the folders NGX searches for DLSS's runtime (runtime_dirs) that holds
 /// it as a file with something in it; empty when none does. Longshot neither ships nor downloads it: the player puts it
 /// there. NGX loads it itself (feature 18), only signed by NVIDIA: this says only whether it is there
-fs::path nr_runtime() {
+[[maybe_unused]] fs::path nr_runtime() {
 #ifdef _WIN32
     const fs::path game = game_dir();
     if (game.empty() || game.is_relative()) return {};
@@ -739,6 +737,14 @@ fs::path nr_runtime() {
 #endif
     return {};
 }
+#ifdef _WIN32
+/// nr_runtime once a run: the menu's rows and the check each second both take this answer (a DLL put in while the game
+/// runs counts at the next start), so no folder is read on the recording thread again
+const fs::path& nr_runtime_once() {
+    static const fs::path p = nr_runtime();
+    return p;
+}
+#endif
 
 // (with State::mu held) Why DLSS 5 cannot run now, Issue::none when it can: its model found, then NGX's answer
 dlss_nr::Issue nr_check_locked(bool refresh) {
@@ -746,7 +752,7 @@ dlss_nr::Issue nr_check_locked(bool refresh) {
     State& s = st();
     dlss_nr::Requirements requirements;
 #ifdef _WIN32
-    const fs::path runtime = nr_runtime();
+    const fs::path& runtime = nr_runtime_once();
     requirements.runtime = !runtime.empty();
 #elif defined(__linux__)
     static const bool experimental = env_switch("RX_VK_DLSS_NR_LINUX") > 0;
@@ -769,7 +775,6 @@ dlss_nr::Issue nr_check_locked(bool refresh) {
     default: break;
     }
     if (const Issue issue = dlss_nr::prerequisite(requirements); issue != Issue::none) return issue;
-    // Native HDR uses a bounded proxy and a residual composite after the upscaler.
     if (refresh || s.nr_version.empty()) {
         s.nr_version = "unknown";
 #ifdef _WIN32
@@ -1173,7 +1178,7 @@ dlss_nr::Issue dlss_nr_check(bool refresh) {
 bool dlss_nr_offered() {
 #ifdef _WIN32
     static const bool found = [] {   // (once a run: the menu asks at each drawing)
-        const fs::path p = nr_runtime();
+        const fs::path& p = nr_runtime_once();
         if (!p.empty())
             logf("vk: DLSS 5: NVIDIA's nvngx_dlssnr.dll found in %s: the Graphics tab's DLSS 5 rows show", shown(p.parent_path()).c_str());
         return !p.empty();
@@ -1197,11 +1202,13 @@ void dlss_nr_idle() {
 }
 // (no feature of DLSS's own is needed: the chain gives the upscaler's picture, depth and motion, whichever engine upscaled)
 bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, TemporalImage& result) {
+    // (Off with nothing of DLSS 5's made: no lock taken, so a frame never waits behind NGX's start on another thread)
+    if (!nr_metrics.requested.load(std::memory_order_relaxed) && !nr_resources.load(std::memory_order_relaxed)) return false;
     State& s=st();
     std::lock_guard lock(s.mu);
     { std::lock_guard controls(nr_controls_mutex); s.nr_controls=nr_controls; }
     const bool hdr_route = native_hdr;
-    if (!s.nr_controls.requested && !s.nr_controls.debug) {
+    if (!s.nr_controls.requested) {   // (Off, whatever RX_VK_DLSS_NR_DEBUG asks: its views are of DLSS 5 On)
         if (nr_resources.load(std::memory_order_relaxed)) { bool reset=f.reset; neural_render(cmd,1,1,reset); }
         return false;   // (Off: nothing prepared, made or dispatched; what was made is let go after two seconds)
     }

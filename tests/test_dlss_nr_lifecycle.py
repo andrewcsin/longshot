@@ -69,7 +69,7 @@ int main() {
     fresh(); supported = dlss_nr::Issue::missing_runtime;
     assert(step()); assert(drops == 1);
     for (int frame = 0; frame < 600; ++frame) assert(!step());
-    assert(checks > 5 && drops == 1); // Rechecking availability never destroys SR's history.
+    assert(checks > 5 && drops == 1); // Rechecking availability never restarts the model's history again.
     fresh(); state.nr_running = false; state.nr_feature = 0;
     supported = dlss_nr::Issue::missing_runtime;
     for (int frame = 0; frame < 600; ++frame) assert(!step());

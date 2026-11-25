@@ -9,6 +9,9 @@ The rule is written and frozen:
 `/home/daze/.local/share/longshot-dev/goal/resume-2026-11-23/SUITE-COMPARISON-RULE.md`. Read it before the first tick;
 this page is the shape of the comparison and the failures it exists to stop, not a second rule.
 
+The paths this page cites are machine-local, so a fresh clone has neither: `prrefresh-logs/` is git-ignored and lives in
+the checkout the run happened in, and `~/.local/share/longshot-dev/` is that PC's own state directory.
+
 ## 1. The unit is the failing-id set
 
 - **Failing set**: every id whose status is not `pass`; `TIMEOUT` is a failure. Compare exact strings, no

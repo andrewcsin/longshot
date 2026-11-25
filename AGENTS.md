@@ -61,7 +61,7 @@ everyone. This page is what an agent does on top.
 | Fixing a bug | the [fix-with-test skill](.claude/skills/fix-with-test/SKILL.md) |
 | Measuring a change or a switch against `main` | the [measure skill](.claude/skills/measure/SKILL.md) |
 | Benchmarking a stable release against `main` | the [release-benchmark skill](.claude/skills/release-benchmark/SKILL.md) |
-| Recording a result, routing forge work, or writing a run script | the [evidence-discipline](../Tooling/skills/evidence-discipline/SKILL.md), [forge-routing](../Tooling/skills/forge-routing/SKILL.md) and [shell-harness](../Tooling/skills/shell-harness/SKILL.md) skills |
+| Recording a result, routing forge work, or writing a run script | the [evidence-discipline](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/evidence-discipline/SKILL.md), [forge-routing](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/forge-routing/SKILL.md) and [shell-harness](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/shell-harness/SKILL.md) skills |
 | The same input on every run (a bug again, a fix checked along a route) | [replay a recording](docs/dev/developing.md#replay-a-recording): record once, replay through the queue, read the log's `input: playback over` line |
 | Changing the builder (the lift, hook sites, the compile, the caches) | [the builder](docs/dev/reference/builder.md), [the build](docs/dev/reference/build.md), [hook sites](docs/dev/reference/hooks.md) |
 | Changing the GPU replay | [architecture](docs/dev/reference/architecture.md) and its rules |
@@ -70,4 +70,4 @@ everyone. This page is what an agent does on top.
 | Posting a claim, finding, PR, blocker or finished task | the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) |
 | Testing on hardware you don't have | the Test Farm: `@Beanstalk <what to test, in words>` on the pull request, approved by a BigBean ([how it works](https://beanstalk.magicbean.dev/how)) |
 
-These three skills live in the Tooling repository; the row's links resolve when Tooling is a sibling checkout (`mise run setup`) and, on the web, once Tooling PR #34 has merged.
+These three skills live in the Tooling repository; the links above are Tooling's `main` branch on the forge, so they resolve from the web and from a local checkout alike once Tooling PR #34 has merged (a sibling `../Tooling` checkout, from `mise run setup`, holds the same files).

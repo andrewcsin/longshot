@@ -9,6 +9,9 @@ The job queue keeps ordinary work apart ([share a PC](../../../docs/dev/developi
 window is stricter. Between the first and last sample nothing else runs, and the count is only as good as its
 continuity.
 
+The paths this page cites are machine-local, so a fresh clone has neither: `prrefresh-logs/` is git-ignored and lives in
+the checkout the run happened in, and `~/.local/share/longshot-dev/` is that PC's own state directory.
+
 ## 1. Take the window
 
 - **One owner, one purpose, one ticket.** No second suite, no build, no game start, no `dev.py pack` beside it - not

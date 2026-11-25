@@ -235,12 +235,13 @@ export default {
   },
 
   "the menu's own question is drawn over everything and answered by index; a confirm has the old dialog's words": async (game: Game, assert: Assert) => {
+    // (the dialog's words come with the declarations: given before them)
+    game.menu.setText("debug_tools", DIALOG.title, "Enable Debug Tools?").setText("debug_tools", DIALOG.yes, "Enable Debug Tools");
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "", kind: "question", key: "@ask", label: "Restart Needed", opens: "", lo: 0, hi: 1 },
       { page: "graphics", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Debug tools can change your progress." },
     ]);
-    game.menu.setText("debug_tools", DIALOG.title, "Enable Debug Tools?").setText("debug_tools", DIALOG.yes, "Enable Debug Tools");
     game.menu.setRow("@ask", { shown: false });
     await game.frames(2);
     game.ui.change(input(game, "debug_tools"), true);

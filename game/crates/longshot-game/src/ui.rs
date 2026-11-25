@@ -717,7 +717,7 @@ mod tests {
         });
         let blk = block(t);
         let snap = &blk.snap;
-        assert_eq!((snap.version, snap.nnodes, snap.nsurfaces, snap.nmods), (11, 1, 1, 1));
+        assert_eq!((snap.version, snap.nnodes, snap.nsurfaces, snap.nmods), (12, 1, 1, 1));
         // SAFETY: the block's own captures, alive while it is.
         let c = unsafe { &*snap.captures };
         assert_eq!((snap.ncaptures, c.id, c.w, c.h, c.y), (1, 4, 64, 32, 0.5));

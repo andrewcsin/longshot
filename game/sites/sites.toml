@@ -870,23 +870,6 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:manager", "w21:u32:unit"]
 
-# Sprint (mods/sprint-walk).
-[[site]]
-name = "sprint.link"
-doc = "Link's movement update has loaded his input flags into x10 (x19 Link), before the sprint's start and keep tests"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:link", "x10:u64:flags"]
-
-[[site]]
-name = "sprint.stance"
-doc = "Link's stance and camera update has loaded his input flags' low byte into x8 (x19 Link), before it tests the dash bit"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:link", "w8:u8:flags"]
-
 # A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, oot::fixes::high_fps).
 [[site]]
 name = "jump.takeoffSpeed"

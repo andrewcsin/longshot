@@ -12,7 +12,7 @@ mod its input only with the row on, the setting is the mod's (sprint=, off by de
 controls out for it, the Controls page has Sprint's line and writes its pad_ line.
 What the game does with Sprint's input (the dash input while held or toggled, ended by Link's state, ZL, standing still
 or the host's reset, kept through a roll; A never added; in a conversation the left stick's press handed to the game as
-LS) is the sprint-walk system mod's (game/mods/sprint-walk's machine.rs and game/crates/oot's sysmods/sprint.rs, with
+LS) is the sprint-walk system mod's (game/mods/sprint-walk's machine.rs and its hooks.rs, with
 their tests), which replaced game/oot_sprint.c and the hook sites' callbacks in game/oot_sites.c.
 
 Physical review: compare ae8e78b0910d with the updated head using an Xbox controller and keyboard on Windows and a
@@ -21,6 +21,7 @@ capture menu screenshots before and after. Report the Linux build, applicable Ti
 any suite failures also present on the baseline. This fixture does not exercise physical L3 or either platform's input.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
+import json
 import re
 import subprocess
 import sys
@@ -244,8 +245,10 @@ class SprintTests(unittest.TestCase):
         rows = (ROOT / "game" / "mods" / "sprint-walk" / "src" / "settings.rs").read_text(encoding="utf-8")
         self.assertIn('pub const SPRINT: &str = "sprint";', rows, "the Sprint setting does not save as sprint=")
         self.assertIn("pub const SPRINT: u16 = 97;", rows, "the Sprint setting is not HOS_OPT_SPRINT's for input movies")
-        sprint_row = rows[rows.index("legacy_id: Some(legacy::SPRINT),"):]
-        self.assertIn("SettingValue::Bool(false)", sprint_row[:sprint_row.index("},")], "Sprint is not off by default")
+        manifest = json.loads((ROOT / "game" / "mods" / "sprint-walk" / "mod.json").read_text(encoding="utf-8"))
+        sprint_row = next(s for s in manifest["settings"] if s["id"] == "sprint")
+        self.assertEqual((sprint_row["type"], sprint_row.get("default")), ("toggle", False), "Sprint is not off by default")
+        self.assertEqual(sprint_row["native"]["legacyId"], 97)
         names = test_bound_keys.block(hid, "static const char *const bind_names[HOS_KEY_N]")
         menu_names = test_bound_keys.block(menu, "const char* const bind_names[HOS_KEY_N]")
         self.assertEqual(re.findall(r'"(\w+)"', names), re.findall(r'"(\w+)"', menu_names),
@@ -306,7 +309,7 @@ class SprintTests(unittest.TestCase):
 class SprintWiringTests(unittest.TestCase):
     """npad_states hands Sprint's input to game.h's hos_sprint_input (the sprint-walk system mod's: what it does with it,
     the dash input while held or toggled and ended by Link's state, is its own tests' (machine.rs) and
-    oot::sysmods::sprint's, which replaced game/oot_sprint.c and its fake-game check here)"""
+    the mod's hooks.rs's, which replaced game/oot_sprint.c and its fake-game check here)"""
 
     def test_wiring(self):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")

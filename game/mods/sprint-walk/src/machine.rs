@@ -26,7 +26,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use oot::sysmods::sprint::{StateKind, Stillness};
+use crate::hooks::{StateKind, Stillness};
 
 /// The left stick's press, as the game's buttons hold it (`host/nn_hid.c`'s `B_LS`).
 pub const BIT_LS: u64 = 1 << 4;

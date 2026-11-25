@@ -1,18 +1,19 @@
 //! The system mod `system/sprint-walk`: its manifest, its start and stop, and its rows' values published to the
 //! threads that read them.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::sync::atomic::Ordering;
 
 use api::journal::Live;
-use api::mods::Enabled;
 use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
 use api::{Manifest, Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::log;
-use crate::settings::{self, WALK_MODE, WALK_SPEED, WALK_SPEED_DEFAULT};
+use crate::settings::{WALK_MODE, WALK_SPEED, WALK_SPEED_DEFAULT};
 use crate::sites::{self, RUNNING, SPRINT, WALK};
 
 /// The mod's id.
@@ -47,6 +48,19 @@ impl SprintError {
     }
 }
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/sprint-walk/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
+/// The mod's manifest.
+#[must_use]
+pub fn manifest() -> Manifest {
+    MANIFEST.clone()
+}
+
 /// Sprint and walk, as a native system mod.
 pub struct SprintWalk {
     manifest: Manifest,
@@ -62,19 +76,7 @@ impl SprintWalk {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        SprintWalk {
-            manifest: Manifest {
-                id: Cow::Borrowed(ID),
-                name: Cow::Borrowed("Sprint and walk"),
-                version: Cow::Borrowed("1.0.0"),
-                permissions: Cow::Borrowed(&["hooks.unsafe"]),
-                sites: Cow::Borrowed(&SITES),
-                settings: Cow::Owned(settings::settings()),
-                enabled: Enabled::Always,
-                required: false,
-                legacy_switch: None,
-            },
-        }
+        SprintWalk { manifest: manifest() }
     }
 }
 
@@ -177,7 +179,7 @@ mod tests {
         assert_eq!(m.sites.as_ref(), ["sprint.link", "sprint.stance"]);
         let keys: Vec<&str> = m.settings.iter().map(|s| s.key.as_ref()).collect();
         assert_eq!(keys, ["walk_mode", "walk_speed", "sprint"]);
-        assert_eq!(m.enabled, Enabled::Always);
+        assert_eq!(m.enabled, api::mods::Enabled::Always);
     }
 
     #[test]

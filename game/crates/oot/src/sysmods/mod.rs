@@ -18,7 +18,6 @@
 //! |---|---|
 //! | Field of view (`host/oot_fov.c`) | [`fov`] |
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
-//! | Sprint and walk (`host/oot_sprint.c`) | [`sprint`] |
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
 //! | Cheats (`host/cheats.c`) | [`cheats`] |
 //! | Heart containers (`host/oot_heart_containers.c`) | [`hearts`] |
@@ -36,7 +35,6 @@ pub mod discord;
 pub mod fov;
 pub mod hearts;
 pub mod knobs;
-pub mod sprint;
 pub mod voice;
 pub mod widescreen;
 

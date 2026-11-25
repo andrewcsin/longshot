@@ -1,0 +1,22 @@
+# The hook sites the sprint-walk built-in mod (system/sprint-walk) owns: their definitions, in game/sites/sites.toml's format
+# (docs/dev/reference/hooks.md). The lifter gathers this file from the mod's folder beside the core's table
+# (builder/crates/sites Tables::definition_files); where each site is in a build is that build's
+# game/sites/<build id>/locations.toml, and its flag and slot a HOS_SITE line of game/sites.def.
+format = 2
+
+# Sprint (mods/sprint-walk).
+[[site]]
+name = "sprint.link"
+doc = "Link's movement update has loaded his input flags into x10 (x19 Link), before the sprint's start and keep tests"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:link", "x10:u64:flags"]
+
+[[site]]
+name = "sprint.stance"
+doc = "Link's stance and camera update has loaded his input flags' low byte into x8 (x19 Link), before it tests the dash bit"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:link", "w8:u8:flags"]

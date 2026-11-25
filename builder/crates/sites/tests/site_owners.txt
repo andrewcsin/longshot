@@ -109,8 +109,8 @@ frame.stepDivide	core
 frame.stepProbe	core
 frame.globalStepDivide	core
 preload.choice	core
-sprint.link	core
-sprint.stance	core
+sprint.link	system/sprint-walk
+sprint.stance	system/sprint-walk
 jump.takeoffSpeed	core
 jump.takeoffVelocity	core
 camera.lens	core

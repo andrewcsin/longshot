@@ -8,9 +8,10 @@
 //! - [`walk`]: the Walk key;
 //! - [`system_mod`]: the mod itself ([`ctor`]).
 //!
-//! It reaches the game through `oot::sysmods::sprint` and the API alone; its handlers come off the sites and its
+//! It reaches the game through its `hooks` (its own sites, `sites.toml`) and the API alone; its handlers come off the sites and its
 //! reads stop counting when it stops.
 
+pub mod hooks;
 pub mod log;
 pub mod machine;
 pub mod settings;

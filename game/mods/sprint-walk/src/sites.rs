@@ -1,5 +1,5 @@
 //! The sprint at its two hook sites (`host/oot_sprint.c`'s `hos_sprint_link` and `hos_sprint_stance`, over
-//! `oot::sysmods::sprint`), and the sprint and the Walk key as the host's controller reads reach them.
+//! `crate::hooks`), and the sprint and the Walk key as the host's controller reads reach them.
 //!
 //! Two places load Link's input flags: his movement update (`sprint.link`, for the sprint's start and keep tests) and
 //! his stance and camera update (`sprint.stance`). Right after each load the dash input is ORed in while the sprint
@@ -7,8 +7,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
+use crate::hooks as game;
 use game_sites::SiteCx;
-use oot::sysmods::sprint as game;
 
 use crate::log;
 use crate::machine::{InputRead, Sprint};

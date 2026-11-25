@@ -468,22 +468,6 @@ pub mod voice {
     pub const VOICE_OPTION: u32 = 0xa2dc_dc9d;
 }
 
-/// Discord's status: the flags it reads (by their MurmurHash3).
-pub mod discord {
-    /// `Sequence_CurrentBanc`: the map's name (String64). (also layout::state)
-    pub const CURRENT_MAP: u32 = 0x1d61_89da;
-    /// `Sequence_IsLoadingBanc` (Bool). (also layout::state)
-    pub const LOADING: u32 = 0xef2b_60c2;
-    /// `Sequence_IsChildhood` (Bool). (also layout::state)
-    pub const CHILD: u32 = 0xcea2_20d3;
-    /// `PlayerStatus.Life` (Int, quarter hearts). (also layout::player)
-    pub const LIFE: u32 = 0x31ab_5580;
-    /// `PlayerStatus.MaxLife` (Int). (also layout::player)
-    pub const MAX_LIFE: u32 = 0xfbe0_1da1;
-    /// `PlayerStatus.CurrentRupee` (Int). (also layout::player)
-    pub const RUPEES: u32 = 0xa779_21d7;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,7 +476,6 @@ mod tests {
     fn the_flag_hashes_are_their_names() {
         use crate::flags::hash;
         assert_eq!(hash(b"OptionData.VoiceLanguage"), voice::VOICE_OPTION);
-        assert_eq!(hash(b"PlayerStatus.Life"), discord::LIFE);
     }
 
     #[test]

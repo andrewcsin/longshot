@@ -97,13 +97,9 @@ def main():
     fixed = function(menu, "bool row_fixed(") + "".join(rows.get(v, {}).get("locked", "") for v in ("&opts.reflex", "&opts.antilag"))
     if "reflex_available()" in fixed or "antilag_available()" in fixed:
         raise SystemExit("row_fixed: Reflex or Anti-Lag 2 is fixed where it does not run, when row_shown hides it")
-    # every place that walks a tab's rows asks row_shown, so the keys, the pad, the mouse, the scrolling and the help all
-    # see the same rows; the selection comes back inside the tab when a row after it goes
-    for walk in ("int tab_row_count(int t) {", "int tab_row_to_global(int t, int local_idx) {"):
-        if "row_shown(i)" not in function(menu, walk):
-            raise SystemExit("%s does not skip the hidden rows" % walk.split("(")[0])
-    if "if (selected >= tab_count) selected = tab_count - 1;" not in function(menu, "void menu_tick() {"):
-        raise SystemExit("menu_tick: the selection is not brought back when rows after it are hidden")
+    # a hidden row is not declared shown: the menu system mod, which walks the rows, leaves it out (menu_decl_state)
+    if "out->shown = row_shown(to.index);" not in function(menu, "int menu_decl_state("):
+        raise SystemExit("menu_decl_state: a row's shown is not row_shown's")
     # the help: a row's own, then a line for the value chosen (Row::hint). The Upscaler's says why DLSS is not offered, and
     # DLSS's values ask for more Sharpness (it looks softer than the game's own)
     upscaler = function(menu, "const char* hn_upscaler(int v, int variant) {")
@@ -120,9 +116,6 @@ def main():
     resolution = function(menu, "const char* hn_resolution(int v, int variant) {")
     if resolution.count("Sharpness to around 80%") < 5 or "upscaler()" not in resolution:
         raise SystemExit("hn_resolution: DLSS's modes do not say to set Sharpness to around 80%, or not for the Upscaler shown")
-    measure = function(menu, "float measure_help(ui::Ctx& c, float width) {")
-    if "r.hint(v, k)" not in measure:
-        raise SystemExit("measure_help leaves the values' lines out: the help's room would jump as a value changes")
     for row, hint in (('"Upscaler", &opts.dlss', "hn_upscaler"), ('"DLSS model", &opts.dlss_model', "hn_dlss_model"), ('"Render resolution", &opts.resolution', "hn_resolution"),
                       ('"NVIDIA Reflex", &opts.reflex', "hn_reflex"), ('"Window scaling filter", &opts.upscale', "hn_filter")):
         entry = menu[menu.index(row):]

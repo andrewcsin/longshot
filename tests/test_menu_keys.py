@@ -4,11 +4,9 @@ went back instead of opening the debug tools, Motion or Controls.
 
 The mapping is compiled and run for each layout preset's A and B (host/nn_hid.c's defaults: Nintendo, Xbox / PC, Swap Face)
 and for bindings the menu cannot use. Then gpu/vk/vk_menu.cpp is checked for how menu_tick uses it: the pad's confirm and back
-are those positions (press[7], press[5]), RX_VK_MENU_SCRIPT's PADS/PADE/PADW/PADN go through the same mapping, and every page
-link answers to confirm (Enter, A, a click) and back (Esc, B): Motion, Controls, and the debug tools' rows on the Debug tab,
-whose Teleport and Inventory open the map list and the inventory, which go back to the tab. The prompts light the same buttons.
+are those positions (press[7], press[5]), and RX_VK_MENU_SCRIPT's PADS/PADE/PADW/PADN go through the same mapping (the
+pages and their links are the menu system mod's now, game/mods/menu, whose tests check them).
 The real keyboard polling block is also compiled to exercise both shortcut keys with queued presses and with polling.
-The Controls confirmation block and its rebind helper run against test bindings and the real toggle and save helpers.
 With it, menu_tick's Esc block, gpu/vk/vk_menu.h's real Options and the Menu shortcut row's names: out of the box (no
 options file, or one without menu_shortcut=) the shortcut is "Insert, F1 or Esc", and Esc opens a closed menu, as a PC
 game's pause menu, without that press also going back a page; open, the press is left to go back or close it. And
@@ -65,118 +63,12 @@ static void expect(int a, int b, int confirm, int back, int line) {
     }
 }
 // KEYBOARD_FIXTURE
-using enum mkwvk::menu_hit::CtlColumn;
-namespace menu_hit = mkwvk::menu_hit;
-constexpr int kControls = 6;
-static int top_rows() { return 2; }
-static unsigned reset_rows = 0b100001;
-static bool control_column_enabled(int row, int col) {
-    if (col == kCtlReset) return (reset_rows >> row) & 1;
-    if (col == kCtlToggle) return row != 2 && row != 3;
-    return true;
-}
-// CONTROL_NAVIGATION
-// CONFIRMATION_STATE
-static struct { int button; } controls[kControls] = {{HOS_SW_A}, {HOS_SW_B}};
-static bool keys_only(int) { return false; }
-// REAL_CONTROL_COLUMN_ENABLED
-static int blocked_reset_row = -1;
-// REBIND_CONTROL
-
-static bool answer_controls(bool back = false, bool confirm = false, bool select = false, int click = -1) {
-    [[maybe_unused]] bool press[18] = {};
-    press[5] = back;
-    press[7] = confirm;
-    press[4] = select;
-    bool changed = false;
-    const bool mouse = click >= 0, moved = false;
-    const float mx = click == 1 ? 30 : 10, my = 10;
-    MkwVkPointer ptr{};
-    menu_hit::Map hits;
-    if (mouse) {
-        hits.clear(0, 0, 40, 20);
-        hits.add(0, 0, 20, 20, menu_hit::kButton, 0);
-        hits.add(20, 0, 40, 20, menu_hit::kButton, 1);
-        ptr.pressed = HOS_MOUSE_LEFT;
-    }
-    // CONFIRMATION_BRANCH
-    return changed;
-}
-
-static void test_confirmations() {
-    host = &queue_host;
-    host->version = 44;
-    opts = Options{};
-    controls[2].button = HOS_KEY_SPRINT;
-    CHECK(!real_control_column_enabled(2, kCtlReset));
-    toggle_set(HOS_KEY_SPRINT, false);
-    CHECK(real_control_column_enabled(2, kCtlReset));
-    toggle_set(HOS_KEY_SPRINT, true);
-    CHECK(!real_control_column_enabled(2, kCtlReset));
-    CHECK(!real_control_column_enabled(0, kCtlReset));
-    toggle_set(HOS_SW_A, true);
-    CHECK(real_control_column_enabled(0, kCtlReset));
-    toggle_set(HOS_SW_A, false);
-    reset_rows = 0b11;
-    binding_a = 'T';
-    binding_b = 'X';
-    toggle_set(HOS_SW_A, true);
-    toggle_set(HOS_SW_B, true);
-    control_confirmation = {ControlAction::ResetRow, 0};
-    CHECK(!answer_controls());
-    CHECK(control_confirmation.action == ControlAction::ResetRow);
-    CHECK(answer_controls(false, true));   // Enter on the default Cancel.
-    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'T' && toggle_on(HOS_SW_A));
-    control_confirmation = {ControlAction::ResetRow, 0};
-    CHECK(answer_controls(false, false, true));
-    CHECK(control_confirmation.choice == 1 && binding_a == 'T');
-    CHECK(answer_controls(false, true));
-    CHECK(binding_a == 'E' && !toggle_on(HOS_SW_A) && binding_b == 'X' && toggle_on(HOS_SW_B));
-
-    binding_a = 'T';
-    binding_b = 'E';
-    toggle_set(HOS_SW_A, true);
-    control_confirmation = {ControlAction::ResetRow, 0};
-    CHECK(answer_controls(false, false, false, 1));
-    CHECK(blocked_reset_row == 0 && binding_a == 'T' && binding_b == 'E' && toggle_on(HOS_SW_A));
-
-    toggle_set(HOS_KEY_SPRINT, true);
-    control_confirmation = {ControlAction::ResetAll};
-    CHECK(answer_controls(false, false, false, 0));   // Click Cancel.
-    CHECK(binding_a == 'T' && binding_b == 'E' && toggle_on(HOS_SW_A) && toggle_on(HOS_KEY_SPRINT));
-    control_confirmation = {ControlAction::ResetAll};
-    CHECK(answer_controls(false, false, false, 1));
-    // (Sprint's Toggle back on, its default; the buttons' off)
-    CHECK(binding_a == 'E' && binding_b == 'V' && !opts.hold_toggle && host_sprint_toggle == 1 && opts.sprint_toggle == 1);
-
-    rebind_control(0, HOS_BIND_KEY, 0, 'V');
-    CHECK(control_confirmation.action == ControlAction::Rebind);
-    CHECK(control_confirmation.conflicts == (UINT64_C(1) << HOS_SW_B) && binding_a == 'E' && binding_b == 'V');
-    CHECK(answer_controls(false, false, true));   // Esc cancels even with Rebind selected.
-    CHECK(answer_controls(true));
-    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'E' && binding_b == 'V');
-    rebind_control(0, HOS_BIND_KEY, 0, 'V');
-    CHECK(answer_controls(false, false, false, 1));
-    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'V' && binding_b == 0);
-    std::puts("PASS: row reset, Reset All and conflict rebind obey the dialog's answer");
-}
-
 int main(int argc, char** argv) {
     CHECK(argc == 2);   // (the options file to write: in the test's own folder)
     ini_file = argv[1];
     test_keyboard();
     test_esc();
     test_saved();
-    CHECK(next_control_selection(3, kCtlToggle, 1) == 6);   // two disabled Toggle cells
-    CHECK(next_control_selection(6, kCtlToggle, -1) == 3);
-    CHECK(next_control_selection(2, kCtlReset, 1) == 7);    // four disabled Reset cells
-    CHECK(next_control_selection(7, kCtlReset, -1) == 2);
-    CHECK(next_control_selection(7, kCtlReset, 1) == 2);    // wrap in the same column
-    reset_rows = 1;
-    CHECK(next_control_selection(2, kCtlReset, 1) == 2);    // no other enabled cell
-    CHECK(next_control_selection(7, kCtlKeyboard, 1) == 8); // Reset to defaults still reachable
-    CHECK(next_control_selection(8, kCtlKeyboard, 1) == 0); // Layout preset still reachable
-    test_confirmations();
     expect(kEast, kSouth, kEast, kSouth, __LINE__);    // (Nintendo, the default: A right, B bottom)
     expect(kSouth, kEast, kSouth, kEast, __LINE__);    // (Xbox / PC)
     expect(kWest, kNorth, kWest, kNorth, __LINE__);    // (bound by hand elsewhere on the face)
@@ -314,13 +206,12 @@ static void test_keyboard() {
 // (menu_tick's Esc block, after the keys are read: what it reaches, stubbed)
 static std::atomic<bool> open_now;
 static int page, ask_sel, listening;
-static bool quick_debug, debug_warning, editing, tab_left, tab_right;
+[[maybe_unused]] static bool editing, tab_left, tab_right;
 namespace reshade_menu { static bool comparing() { return false; } }
 static constexpr int TAB_DEBUG = 1;
 static int cur_tab, tab_selected[2];
 [[maybe_unused]] static int warp_warning_action;
-static bool changed, tune_mode;   // (tune_mode: the compact bar, open; it opens when its key is held as the menu opens)
-static bool compact_key_held;     // (menu_tick's tune_down: Right Shift, or Right Ctrl, held)
+static bool changed, host_listening;
 static std::mutex options_save_mu;
 struct { unsigned w; } output_preview_target{};
 int output_preview_countdown;
@@ -349,14 +240,11 @@ static bool tick_key(const Options& o, int key, bool queued, bool open_before, b
     queued_key = queued ? key : 0;
     // KEY_POLL
     open_now = open_before;
-    page = 0, listening = 0, changed = false, tune_mode = false;
-    const bool tune_down = compact_key_held;
+    page = 0, listening = 0, changed = false;
     MkwVkPointer ptr{};
     auto later = [] {};
     // ESC_BLOCK
     CHECK(changed == (open_now.load() != open_before) && page == 0 && listening == 0);
-    // (a menu Esc opens is the full menu, or the compact bar with its key held, as with Insert and F1)
-    CHECK(tune_mode == (open_now.load() && !open_before && compact_key_held));
     (void)ask_sel;
     (void)tab_left;
     (void)cur_tab;
@@ -384,9 +272,6 @@ static void test_esc() {
             CHECK(esc(saved, queued, false, &back) == (mode == 2) && back == (mode != 2));
             CHECK(esc(saved, queued, true, &back) && back);
         }
-        compact_key_held = true;   // (the compact menu key held: Esc opens the compact bar, tick_key checks tune_mode)
-        CHECK(esc(fresh, queued, false, &back) && !back);
-        compact_key_held = false;
     }
     std::puts("PASS: out of the box, Esc opens the closed menu (Insert, F1 or Esc); Insert or F1 and F1 only leave it closed");
 }
@@ -428,6 +313,7 @@ static bool gpu_card_missing;
 static bool can_bind() { return host && host->binding; }
 static void logf(const char*, ...) {}
 static void apply_sprint_layout(bool) {}
+static bool menu_game_setting(const char*, int*) { return false; }   // (the Sprint system mod's row: none here)
 // (the game side, game/game.h: its settings, of which Sprint's is read here, and the options file's lines it keeps; the
 // keys it is handed as the file is read are noted)
 static int game_sprint;
@@ -552,7 +438,7 @@ def main():
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")
     # The shortcut fixture stops before the Controls confirmation's cleanup.
-    esc_block = tick[esc_at:tick.index("    if (control_confirmation.action", esc_at)]
+    esc_block = tick[esc_at:tick.index("    if (comparing) {", esc_at)]
     tx_at = menu.index("const char* tx_menu_shortcut(int v) {")
     tx = menu[tx_at:menu.index("\n}\n", tx_at) + 3]
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
@@ -578,8 +464,9 @@ def main():
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     toggle_option = (re.search(r"if \(id == HOS_OPT_HOLD_TOGGLE\) return opts.hold_toggle;", replay).group(0) + "\n" +
                      re.search(r"if \(id == HOS_OPT_SPRINT_TOGGLE\)\s*return [^;]+;", replay).group(0))
-    reset_start = tick.index("                        host->bind(HOS_BIND_PAD, -1, 0, 0);")
-    reset_controls = tick[reset_start:tick.index("\n                    }", reset_start)]
+    # (Reset to defaults, answered yes: bindings_reset_all's body, as the fixture's reset_controls)
+    reset_all = block(menu, "void bindings_reset_all() {")
+    reset_controls = reset_all[reset_all.index("{") + 1:reset_all.rindex("}")]
     keyboard = (KEYBOARD.replace("// OPTIONS", options.group(0)).replace("// TX_MENU_SHORTCUT", tx)
                 .replace("    // KEY_POLL", key_poll).replace("    // ESC_BLOCK", esc_block)
                 .replace("// INI_KEY", ini_key).replace("// BIND_NAMES", bind_names)
@@ -589,11 +476,7 @@ def main():
                 .replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
                 .replace("SAVED_VERSION", saved_version.group(1)).replace("ESC_FROM", esc_from.group(1)))
     fixture = (FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
-               .replace("// CONTROL_NAVIGATION", block(menu, "int next_control_selection("))
-               .replace("// CONFIRMATION_STATE", menu[menu.index("enum class ControlAction"):menu.index("bool control_column_enabled(")])
-               .replace("// REAL_CONTROL_COLUMN_ENABLED", block(menu, "bool control_column_enabled(").replace("control_column_enabled(", "real_control_column_enabled(", 1))
-               .replace("// REBIND_CONTROL", block(menu, "void rebind_control(int row,"))
-               .replace("// CONFIRMATION_BRANCH", block(tick, "else if (control_confirmation.action != ControlAction::None)").removeprefix("else ")))
+               )
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
         cpp.write_text(menu_model_prelude() + fixture.replace("// MODEL_MEMBER", menu_model_member()), encoding="utf-8")
@@ -604,30 +487,10 @@ def main():
 
     need(menu, r'\{TAB_CONTROLS, "Menu shortcut", &opts\.menu_shortcut, 0, 2, 1, tx_menu_shortcut,[^}]*nullptr, false, true\}',
          "the shortcut choice must be saved in Controls and exempt from presets")
-    need(block(menu, "bool control_column_enabled("),
-         r"if \(col == kCtlToggle\) return has_toggle\(controls\[row\]\.button\);",
-         "Plus and Minus must have disabled Toggle cells")
-    need(menu, r"const bool disabled = !control_column_enabled\(i, col\);",
-         "Controls cells must use the same enabled columns as keyboard navigation")
-    need(block(menu, "bool control_column_enabled("),
-         r"\(has_toggle\(button\) && toggle_on\(button\) != toggle_default\(button\)\) \|\| !host->binding_is_default\(button\)",
-         "a row at its binding defaults must be resettable when its Toggle differs from its default")
-    need(block(menu, "void draw_controls("), r"if \(!disabled\) hits.add\([^;]+kCtlCell",
-         "disabled Toggle and Reset cells must not appear in the hit map")
-    need(tick, r"const bool cell = hit.part == menu_hit::kCtlCell && control_column_enabled\(hit.index, hit.side\);",
-         "mouse hit handling must recheck already-rendered cells")
-    need(tick, r"next_control_selection\(csel, ccol, press\[1\] \? -1 : 1\)",
-         "vertical navigation must use the column-aware row selection")
-    need(tick, r"while \(!control_column_enabled\(i, ccol\)\);",
-         "keyboard navigation must skip Plus and Minus Toggle cells")
-    need(tick, r"if \(i == kControls\) control_confirmation = \{ControlAction::ResetAll\};",
-         "Reset to defaults must ask first")
-    need(tick, r"else if \(col == kCtlReset\) control_confirmation = \{ControlAction::ResetRow, i\};",
-         "Reset for a single row must ask first")
     # (Insert, F1 or Esc: Esc on a closed menu opens it, and that press does not also go back a page)
     need(tick, r"const bool esc_opens = opts\.menu_shortcut == 2 && press\[5\] && !open_now\.load\(\);\s*"
                r"if \(esc_opens\) press\[5\] = false;", "Esc does not open a closed menu with the Esc shortcut")
-    need(tick, r"\} else if \(press\[0\] \|\| press\[6\] \|\| esc_opens\) \{\s*quick_debug = false;\s*open_now = !open_now\.load\(\)",
+    need(tick, r"\} else if \(press\[0\] \|\| press\[6\] \|\| esc_opens\) \{\s*open_now = !open_now\.load\(\)",
          "the Esc shortcut's press does not open the menu")
     # (the pad: confirm and back from A's and B's bindings, every tick, not fixed positions)
     need(tick, r"menu_keys::confirm_back\(host->binding\(HOS_BIND_PAD, HOS_SW_A, 0\), host->binding\(HOS_BIND_PAD, HOS_SW_B, 0\)",
@@ -638,39 +501,7 @@ def main():
         raise SystemExit("FAIL: vk_menu.cpp: a fixed face button still confirms or goes back")
     need(tick, r'"PADS", "PADE", "PADW", "PADN".*?press\[5\] \|= p == pad_back, press\[7\] \|= p == pad_confirm',
          "RX_VK_MENU_SCRIPT's pad presses do not go through the same mapping")
-    need(tick, r"const bool can_clear_control = page == 1 && listening == 0 && control_confirmation\.action == ControlAction::None;",
-         "controller Clear must be limited to the idle Controls grid")
-    need(tick, r"press\[8\] \|= can_clear_control && pad\(pad_paste\);", "controller Clear must use the spare face button")
-    need(tick, r"press\[8\] \|= can_clear_control && p == pad_paste;", "scripted controller Clear must use the same mapping")
-    need(menu, r'\{ui::kClear, "Clear"\}', "the Controls footer must show the controller Clear prompt")
-    need(menu, r"c\.paste_dot = menu_keys::dot\(pad_paste\)", "the Clear glyph must use the mapped face button")
-    # (the page links on the tabs: confirm opens them)
-    need(tick, r"else if \(r\.cheat >= 0\) cheat_press\(r\.cheat, press, changed\)", "the debug tools' rows do not act on the Debug tab")
-    need(tick, r"press\[7\] && is_motion_row\(r\)\) cur_tab = TAB_MOTION", "Motion does not open on confirm")
-    need(tick, r"press\[7\] && !r\.value && can_bind\(\)\) page = 1", "Controls does not open on confirm")
-    need(tick, r"press\[5\] && cur_tab == TAB_MOTION\) cur_tab = TAB_CONTROLS", "back does not leave the Motion page")
-    # (a click on a link row is confirm)
-    need(tick, r"else if \(!d\.value\) press\[7\] = true;", "a click on a page row does not open it")
-    # (the debug tools, rows of the Debug tab: confirm on Teleport opens its list, on Inventory the editor; the list pages go
-    # back to the tab, which kept its selection; no page of their own any more)
-    cheats = menu[menu.index("void cheat_press(int i,"):menu.index("void menu_tick() {")]
-    need(cheats, r"press\[7\] && i == 8\) page = 3", "confirm on Teleport does not open the map list")
-    need(cheats, r"press\[7\] && i == 10\) page = 4", "confirm on Inventory does not open the editor")
-    if "page == 2" in tick or "page = 2" in tick:
-        raise SystemExit("FAIL: vk_menu.cpp: the debug tools' old page is still reached")
-    for page in ("4", "3"):
-        page_block = tick[tick.index("open_now.load() && page == %s" % page):]
-        need(page_block[:1500], r"if \(press\[5\]\) page = 0", "back from page %s does not return to the Debug tab" % page)
-    need(menu, r'\{TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true\}',
-         "the Debug tab has no Developer heading")
-    for name in ("Descriptor reuse", "Sampler cache", "Robust buffers", "ASTC as RGBA8"):
-        need(menu, r'\{TAB_DEBUG, "%s"' % name, name + " is not on the Debug tab")
-    need(tick, r"while \(heading_at\(selected\)\)", "the selection does not step over a heading")
-    # (the prompts: the buttons lit are the same ones, and the rows say what confirm does)
-    need(menu, r"c\.confirm_dot = menu_keys::dot\(pad_confirm\), c\.back_dot = menu_keys::dot\(pad_back\)",
-         "the prompts do not light A's and B's buttons")
-    need(menu, r'"Open list"', "the Teleport row's prompt does not say it opens the list")
-    print("PASS: A and B, Enter and Esc, and clicks open and leave every page")
+    print("PASS: A and B, Enter and Esc open, leave and close the menu")
 
 
 if __name__ == "__main__":

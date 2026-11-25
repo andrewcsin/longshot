@@ -1,6 +1,6 @@
 """The Insert menu's Vibration strength row (Controls): 25% to 200% in steps of 25, stopping at its ends.
 
-gpu/vk/vk_menu.cpp's row, set_row (the arrows, Enter and a click on the value) and the ini's snap to the row's steps are
+gpu/vk/vk_menu.cpp's row, set_row (a step the menu system mod asks for, menu_setting_set) and the ini's snap to the row's steps are
 compiled from the source with stubs and run: one step below 25% stays 25%, one above 200% stays 200%, however it is
 asked. Its line in the options file keeps the key it had as Rumble strength (rumble_strength=), and that row's Off (0)
 from an options file before the Vibration row is read as Vibration Off.  The option id the host reads it by (9, host/pad_sdl.c) is checked against the
@@ -96,7 +96,6 @@ namespace mr { constexpr int kMax = 8; }
 namespace i18n { inline void set_game_language(int) {} }
 void restart_values(int*) {}
 struct { void note(const int*) {} } restart_state;
-%(is_slider)s
 %(stops)s
 %(snap)s
 int monitor_pick; // Declared before the extracted ini_key() as well as set_row().
@@ -130,7 +129,7 @@ bool framegen_by_dlss_offered() { return true; }
 int dlss_fg_most() { return 0; }
 int framegen_capped(int framegen, int) { return framegen; }
 %(set_row)s
-/* (menu_tick's arrows: Left, Right, and Enter as Right; a click on the value's left or right half presses them) */
+/* (a step either way, as the menu system mod asks: menu_setting_set's set_row with its direction) */
 void arrow(Row& r, bool right) { %(arrow)s }
 int main() {
     Row r = {TAB_CONTROLS, "Vibration strength", &opts.rumble, %(lo)s, %(hi)s, %(step)s, nullptr, nullptr%(exempt)s};
@@ -190,19 +189,19 @@ def menu_fixture():
     old_off = "if (!has_vibration && opts.rumble <= 0) opts.vibration = 2, opts.rumble = 100;"
     if old_off not in load or load.index(old_off) > load.index("opts.rumble = rumble_step(opts.rumble);"):
         raise SystemExit("an options file's rumble_strength=0 (Off) is not read as Vibration Off")
-    arrow = re.search(r"\n\s*(set_row\(r, \*r\.value \+ \(press\[4\] \? r\.step : -r\.step\), press\[4\] \? 1 : -1\);)", menu)
+    # (the menu system mod steps a row by its step, renderer_setting_set: menu_decl_set's set_row with the direction)
+    arrow = re.search(r"\n\s*(set_row\(r, want, r\.value == &opts\.framegen \? 0 : want > \*r\.value \? 1 : -1\);)", menu)
     if not arrow:
         raise SystemExit("the arrows no longer step a row with set_row")
     return FIXTURE % {
         "options": re.search(r"struct Options \{.*?\n\};", header, re.S).group(0),
         "tabs": re.search(r"enum MenuTab \{.*?\};", menu, re.S).group(0),
         "row": re.search(r"struct Row \{.*?\n\};", menu, re.S).group(0),
-        "is_slider": one_line(menu, "bool is_slider"),
         "stops": one_line(menu, "bool stops_at_ends"),
         "snap": one_line(menu, "int rumble_step"),
         "ini_key": definition(menu, "const char* ini_key"),
         "set_row": definition(menu, "void set_row"),
-        "arrow": "bool press[5] = {false, false, false, !right, right}; " + arrow.group(1),
+        "arrow": "const int want = *r.value + (right ? r.step : -r.step); " + arrow.group(1),
         "exempt": ", nullptr, false, true" if exempt else "",   # (after the help: no hint, no restart)
         "lo": row.group(1), "hi": row.group(2), "step": row.group(3),
         "key": described.group(1), "stops_flag": "true" if ".stops_at_ends = true" in described.group(2) else "false",

@@ -83,8 +83,8 @@ int restart_slot[kRows] = {0, 1, 2};
 int mods_slot = -1;   // (the Mods tab's slot, which restart_values fills after the rows': no mods here)
 bool can_mods() { return false; }
 uint32_t hos_pad_raw();
-struct GameModsSnapshot { uint64_t changed; };   // (game/game.h's: restart_values reads its changed)
-struct { uint32_t (*pad_raw)(); const GameModsSnapshot* (*mods_snapshot)(int); } host_value{hos_pad_raw, nullptr}, *host = &host_value;
+// (MkwVkHost's: restart_values reads mods_state's changed number)
+struct { uint32_t (*pad_raw)(); void (*mods_state)(uint32_t*, uint64_t*); } host_value{hos_pad_raw, nullptr}, *host = &host_value;
 namespace mr = menu_restart;
 struct RestartState : mr::State {
     int noted = 0;
@@ -110,6 +110,7 @@ Out output_preview_target{};
 bool output_preview_from_field = false;
 int output_preview_countdown = 0, page = 0;
 int ask_sel = 0, preview_seconds = -1, listening = 0;
+bool host_listening = false;   // (the mods' UI binding a control: menu_tick's)
 std::atomic<bool> open_now{true};
 bool restart_ask() { int now[mr::kMax] = {}; restart_values(now); return restart_state.ask(now); }
 bool module_locked(const int*) { return false; }
@@ -188,7 +189,7 @@ uint32_t pad_raw_now = 0;
 void routed_tick() {
     const bool mine = true;
     bool pad_last = false, held[5] = {};
-    const int listening = 0;
+    [[maybe_unused]] const int listening = 0;
     std::fill(std::begin(press), std::end(press), false);
     @@PAD_POLL@@
     @@PAD_EDGE@@
@@ -820,14 +821,12 @@ def main():
          "menu_tick: the host is not told whether a field has the keyboard")
     # (while a field has the keyboard, its branch comes before every page's: no key does anything else)
     first = tick.index("if (open_now.load() && editing) {")
-    if first > tick.index("} else if (open_now.load() && page == 5) {"):
-        raise SystemExit("FAIL: menu_tick: a page's keys are read before the field's")
+    if first > tick.index("} else if (open_now.load()) {"):
+        raise SystemExit("FAIL: menu_tick: the menu's keys (the mods' UI's, menu_host_tick) are read before the field's")
     need(tick, r"edit_end\(false\);\s*// \(longshot: a text field being edited", "menu_tick: closing the menu does not end the edit")
     need(tick, r'!strcmp\(key, "TYPE"\)', "menu_tick: RX_VK_MENU_SCRIPT has no TYPE")
     need(tick, r"pad\(pad_paste\)", "menu_tick: a controller cannot paste")
     ui = (ROOT / "gpu/vk/vk_ui.h").read_text(encoding="utf-8")
-    for glyph, label in (("kUpDown", "Character"), ("kLeftRight", "Caret"), ("kAddChar", "Add"), ("kRemoveChar", "Remove")):
-        need(menu, r'\{ui::' + glyph + r', "' + label + r'"\}', "text field: missing " + label + " prompt")
     need(ui, r"pr.g == kAddChar && \*l == 'L'.*?pr.g == kRemoveChar && \*l == 'R'",
          "text field: Add and Remove do not show right and left shoulders")
     need(menu, r'\{TAB_GRAPHICS, "Custom output size", nullptr,', "vk_menu.cpp: no Custom output size row")

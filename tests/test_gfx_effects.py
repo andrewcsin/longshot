@@ -371,9 +371,10 @@ def check_wiring(c):
          names.index("game_post_report") - names.index("game_texture_replacement_free"),
          fns.index("game_post_report") - fns.index("game_texture_replacement_free"))
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
-    c.true("menu: a mod's page lists its screen effects, each with the player's switch (fx_player_set)",
-           "out.push_back({'f', i, k});" in menu and "fx_player_set(f.id," in menu)
-    c.true("menu: a mod's help gives its effects' GPU time beside its script's", "Its screen effects: %.2f ms of GPU time" in menu)
+    tab = (ROOT / "game/mods/mods-tab/src/main.tsx").read_text(encoding="utf-8")
+    c.true("Mods tab: a mod's page lists its screen effects, each with the player's switch (the renderer's fx_player_set)",
+           '<Section title="Screen effects">' in tab and 'edit("effect", {' in tab and "fx_player_set(" in menu)
+    c.true("Mods tab: an effect's help gives its GPU time", "ms of the GPU a frame." in tab)
     for src, header in (("fx.vert", "fx_vert_spv.h"), ("fx_load.comp", "fx_load_comp_spv.h"),
                         ("fx_store.comp", "fx_store_comp_spv.h"), ("fx_store.comp", "fx_store_rgba_comp_spv.h"),
                         ("fx_copy.frag", "fx_copy_frag_spv.h")):

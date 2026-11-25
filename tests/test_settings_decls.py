@@ -2,11 +2,11 @@
 (docs/dev/reference/settings-declarations.md).
 
 The menu as built (tests/menu_model_fixture.py: vk_menu.cpp's own rows and every module's, gpu/vk/menu/*.cpp, in the
-model's order, with no game) is made the declarations as gpu/vk/vk_menu.cpp's decl_build makes them: each tab and page
-(Teleport's and Inventory's after them), then each page's headings and rows, each row's key as the menu saves it and its
-kind, every one generic (decl_kind's rules: a debug tool's row a TOGGLE, CHOICE, BUTTON or LINK by its tool, Custom
-output size a TEXT row, the Controls row a LINK to its page, whose grid is a BINDING for each control and Reset to
-defaults; Teleport a BUTTON for each place, Inventory a TOGGLE or SLIDER for each item). That list is game/mods/menu/test/menu_rows.json, which the menu mod's own tests draw whole (every row and
+model's order, with no game) is made the declarations as gpu/vk/vk_menu.cpp's decl_build makes them: each tab and page,
+then each page's headings and rows, each row's key as the menu saves it and its kind, every one generic (decl_kind's
+rules: a module's row by its kind, Custom output size a TEXT row, the Controls row a LINK to its page, whose grid is a
+BINDING for each control and Reset to defaults). The Debug tools, their Teleport and Inventory are the cheats system
+mod's rows, declared by the game side at run time, not here. That list is game/mods/menu/test/menu_rows.json, which the menu mod's own tests draw whole (every row and
 heading, on every page, in this order: Longshot.exe mod test game/mods/menu, or cargo test -p modtool). So the menu's
 rows, the declarations and the mod are checked to be the same rows:
 
@@ -63,9 +63,6 @@ int main() {
 
 # (menu_model.h's Kind, in its order: the declaration's kind of each)
 KINDS = ["choice", "toggle", "slider", "button", "link", "heading", "line", "custom"]
-# (a debug tool's kind by its index, Row::cheat, as decl_kind makes it; the links' pages)
-CHEAT_KINDS = {0: "toggle", 1: "toggle", 7: "toggle", 4: "choice", 5: "choice", 6: "choice", 11: "choice", 8: "link", 10: "link"}
-CHEAT_OPENS = {8: "teleport", 10: "inventory"}
 
 
 def tabs(menu):
@@ -82,32 +79,17 @@ def rules_hold(menu):
     build = block(menu, "void decl_build(DeclList& l) {")
     kind = block(menu, "int decl_kind(const Row& r) {")
     for must in ("for (int t = 0; t <= TAB_PAGE; t++)", "for (int i : row_order(t))", 'r.value ? ini_key(r) :',
-                 '"@" + std::string(r.name)', "kTabIds[TAB_PAGE]", 'for (const char* page : {"teleport", "inventory"})',
+                 '"@" + std::string(r.name)', "kTabIds[TAB_PAGE]",
                  'heading(kTabIds[t], "bindings", "Controls")', 'std::string("bind_") + bind_names[controls[i].button]',
-                 'd.key = "@Reset to defaults"', 'std::string("teleport_") + std::to_string(s)',
-                 'std::string("@teleport:") + teleport_names[i]', 'std::string("inventory_") + std::to_string(s)',
-                 'std::string("@item:") + item_names[i]',
-                 "d.kind = item_kinds[i] ? MKWVK_SETTING_SLIDER : MKWVK_SETTING_TOGGLE;"):
+                 'd.key = "@Reset to defaults"'):
         if must not in build:
             raise SystemExit("vk_menu.cpp decl_build: %r is gone: this check no longer copies its rules" % must)
-    for must in ("case 0: case 1: case 7: return MKWVK_SETTING_TOGGLE;",
-                 "case 4: case 5: case 6: case 11: return MKWVK_SETTING_CHOICE;", "case 8: case 10: return MKWVK_SETTING_LINK;",
-                 "default: return MKWVK_SETTING_BUTTON;", "if (field_row(r)) return MKWVK_SETTING_TEXT;",
+    for must in ("if (field_row(r)) return MKWVK_SETTING_TEXT;",
                  "return r.value ? MKWVK_SETTING_CHOICE : MKWVK_SETTING_LINK;"):
         if must not in kind:
             raise SystemExit("vk_menu.cpp decl_kind: %r is gone" % must)
     fields = re.findall(r'\{"([^"]+)", &\w+, \w+\}', block(menu, "const FieldRow field_rows[] = {"))
     return fields
-
-
-def cheat_indices(menu):
-    """The Debug tools' panel's rows: {label: its tool's index, Row::cheat}"""
-    table = re.sub(r"//[^\n]*", "", block(menu, "Row rows[] = {"))
-    found = re.findall(r'\{\s*TAB_DEBUG\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*nullptr\s*,\s*0\s*,\s*0\s*,\s*0\s*,\s*nullptr\s*,'
-                       r'(?:\s*"(?:[^"\\]|\\.)*")+\s*,\s*nullptr\s*,\s*false\s*,\s*true\s*,\s*(\d+)\s*\}', table)
-    if len(found) != 12:
-        raise SystemExit("vk_menu.cpp: the Debug tools' 12 rows not as this check reads them: %s" % found)
-    return {name: int(i) for name, i in found}
 
 
 def controls_page(menu):
@@ -128,43 +110,15 @@ def controls_page(menu):
     return lines + ["controls_page\tbutton\t@Reset to defaults\tReset to defaults\t"]
 
 
-def teleport_page(menu):
-    names = re.findall(r'"([^"]+)"', block(menu, "constexpr const char* teleport_names[] = {"))
-    sections = re.findall(r'\{"([^"]+)", (\d+)\}', block(menu, "constexpr TeleportSection teleport_sections[] = {"))
-    lines = []
-    for s, (title, first) in enumerate(sections):
-        end = int(sections[s + 1][1]) if s + 1 < len(sections) else len(names)
-        lines.append("teleport\theading\tteleport_%d\t%s\t" % (s, title))
-        lines += ["teleport\tbutton\t@teleport:%s\t%s\t" % (n, n) for n in names[int(first):end]]
-    return lines
-
-
-def inventory_page():
-    src = (ROOT / "game" / "oot_cheat_items.h").read_text(encoding="utf-8")
-    lines, s = [], 0
-    for section, label, kind in re.findall(r'OOT_SECTION\("([^"]+)"\)|OOT_ITEM\("((?:[^"\\]|\\.)*)", "[^"]*", (\d)\)', src):
-        if section:
-            lines.append("inventory\theading\tinventory_%d\t%s\t" % (s, section))
-            s += 1
-        else:
-            label = label.replace('\\"', '"')
-            lines.append("inventory\t%s\t@item:%s\t%s\t" % ("slider" if kind != "0" else "toggle", label, label))
-    if not s:
-        raise SystemExit("game/oot_cheat_items.h: its sections not as this check reads them")
-    return lines
-
-
 def declarations(cxx):
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     pages, count = tabs(menu)
     fields = rules_hold(menu)
-    cheats = cheat_indices(menu)
     main = MAIN.replace("{PAGES}", "{" + ", ".join('"%s"' % p for p, _ in pages) + "}")
     with tempfile.TemporaryDirectory(prefix="settings-decls-") as tmp:
         exe = compile_menu(cxx, main, tmp)
         out = subprocess.run([str(exe)], check=True, capture_output=True, encoding="utf-8").stdout
     lines = ["\t%s\t%s\t%s\t" % ("tab" if i < count else "page", pid, label) for i, (pid, label) in enumerate(pages)]
-    lines += ["\tpage\tteleport\tTeleport\t", "\tpage\tinventory\tInventory\t"]
     diags = []
     for row in out.splitlines():
         cells = row.split("\t")
@@ -181,15 +135,12 @@ def declarations(cxx):
             name = key[1:]
             if name in fields:
                 k = "text"
-            elif name in cheats:
-                k = CHEAT_KINDS.get(cheats[name], "button")
-                opens = CHEAT_OPENS.get(cheats[name], "")
             elif page == "controls" and name == "Controls":
                 k, opens = "link", "controls_page"
         if k in ("line", "custom") and not key.startswith("@"):
             continue   # (a module's line or custom row: row_table leaves it out, logged)
         lines.append("%s\t%s\t%s\t%s\t%s" % (page, k, key, label, opens))
-    lines += controls_page(menu) + teleport_page(menu) + inventory_page()
+    lines += controls_page(menu)
     if diags:
         raise SystemExit("FAIL: the menu as built has diagnostics: %s" % diags)
     if any(line.split("\t")[1] == "custom" for line in lines):

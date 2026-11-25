@@ -156,9 +156,9 @@ def source_checks():
         raise SystemExit("gpu/vk/menu/volume.cpp: the Audio tab lost its Volume row (0 to 100%, steps of 5)")
     if not re.search(r'\.label = "Mute in background",.*?\.kind = menu::Kind::Toggle,\s*\.value = &opts\.mute_background,', rows, re.S):
         raise SystemExit("gpu/vk/menu/volume.cpp: the Audio tab lost its Mute in background row")
-    titles = re.search(r"tab_titles\[TAB_COUNT\] = \{([^}]*)\}", menu).group(1)
+    titles = re.search(r"kTabLabels\[TAB_PAGE \+ 1\] = \{([^}]*)\}", menu).group(1)
     if '"Audio"' not in titles:
-        raise SystemExit("vk_menu.cpp: the tab strip has no Audio title")
+        raise SystemExit("vk_menu.cpp: the tabs (kTabLabels, the menu mod's tab strip) have no Audio title")
     for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):
         users = []
         for folder in ("host", "gpu", "game"):

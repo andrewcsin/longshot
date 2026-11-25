@@ -200,10 +200,10 @@ def wiring():
     session = (ROOT / "gpu" / "vk" / "menu" / "session.cpp").read_text(encoding="utf-8")
     check('.key = "bug_report"' in module and session.count('menu::after("bug_report")') == 2 and
           session.index('"restart"') < session.index('"quit"'), "the row is not the one before Restart")
-    check(".on_activate = MENU_HOOK(bug_report_save)" in row and "r.setting->on_activate()" in menu[menu.index("void menu_tick() {"):],
-          "A or Enter on the row does not save the report")
-    check('.verb = "Save"' in row and menu.count("setting->verb ?") >= 2,
-          "a prompt (the menu's, or the compact bar's) does not say Save for the row")
+    check(".on_activate = MENU_HOOK(bug_report_save)" in row and "st->on_activate();" in menu[menu.index("void settings_decl_tick() {"):],
+          "a press of the row (the menu system mod's, by key) does not save the report")
+    check('.verb = "Save"' in row and "if (st && st->verb) d.verb = " in menu,
+          "the row's declaration (the menu system mod's prompt) does not say Save")
     save = menu[menu.index("void bug_report_save() {"):]
     save = save[:save.index("\n}\n")]
     for call in ("fill_here(in)", "device_report_text()", "changed_rows_text(in.pc_options)", "bug_report::start("):

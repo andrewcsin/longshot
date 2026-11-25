@@ -117,8 +117,9 @@ def sources():
         raise SystemExit("vk_menu.cpp: the Profile row does not show Docked and Handheld")
     if "(restart)" in menu:
         raise SystemExit("vk_menu.cpp: a value still says (restart) whatever runs: \"(after restart)\" is added while it differs")
-    if '"After restart"' not in menu or "Restart needed: " not in menu:
-        raise SystemExit("vk_menu.cpp: no After restart tag on a changed value, or no Restart needed line")
+    # (the tag on a changed value: its hint's last paragraph, which the menu system mod shows in the row's help)
+    if not re.search(r'if \(restart_changed\(r\)\) hint \+= [^;]*"Takes effect after a restart"', function(menu, "int menu_decl_state(")):
+        raise SystemExit("vk_menu.cpp: a changed value that takes a restart is not tagged in its hint (menu_decl_state)")
     if "restart_init();" not in function(menu, "void menu_init() {"):
         raise SystemExit("menu_init does not keep the start values")
     # (Auto (this PC) sets the Output resolution and the Profile once the device is known, after host/hos_main.c read them at
@@ -132,7 +133,7 @@ def sources():
     if "restart_state.note(" not in function(menu, "void set_row("):
         raise SystemExit("set_row does not tell the restart state of a change")
     tick = function(menu, "void menu_tick() {")
-    for need in ("restart_ask()", "choose_later(", "menu_hit::kButton", "PostMessageA(app_window(), WM_APP + 9", "save();",
+    for need in ("restart_ask()", "choose_later(", "PostMessageA(app_window(), WM_APP + 9", "save();",
                  "pipeline_cache_save(true)"):
         if need not in tick:
             raise SystemExit("menu_tick: the restart question lacks " + need)

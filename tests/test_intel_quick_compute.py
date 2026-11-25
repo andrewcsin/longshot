@@ -115,10 +115,10 @@ def main():
                       ("save();", "saved")):
         need(want in apply, "the weak laptop button does not set " + why)
     need(apply.index("apply_preset(1);") < apply.index("opts.resolution = "), "Minimum's 50% is set over the 33%")
-    tick = block(menu, "void menu_tick(")
-    # (#1633: a module's button: its press its on_activate, its cell its text, the Debug tab's layout drawing it)
-    need("r.setting->on_activate(), press[7] = false, changed = true;" in tick, "Enter on the weak laptop button does nothing")
-    rows = block(menu, "void draw_debug_rows(")
+    tick = block(menu, "void settings_decl_tick(")
+    # (#1633: a module's button: its press (the menu system mod's, by key) its on_activate, its text sent with its state)
+    need("st->on_activate();" in tick, "a press of the weak laptop button does nothing")
+    rows = block(menu, "int menu_decl_state(")   # (the button's text reaches the menu system mod with its state)
     need("r.setting->kind == menu::Kind::Action && r.setting->text" in rows and
          '.text = MENU_HOOK([](int) { return std::string(laptop_applied ? "Applied" : "Apply"); })' in laptop,
          "the weak laptop button is drawn without its value")

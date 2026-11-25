@@ -55,7 +55,7 @@ def actions(root_read=read):
     debug, travel = root_read("game/crates/oot/src/debug.rs"), root_read("game/crates/oot/src/travel.rs")
     manifest, data = json.loads(root_read("game/mods/cheats/mod.json")), json.loads(root_read("game/mods/cheats/debug.json"))
     labels = next((s.get("options", []) for s in manifest.get("settings", []) if s.get("id") == "teleport_to"), [])
-    ages = destinations(travel)
+    ages = bancs(travel)
     if len(ages) != len(labels):
         raise SystemExit("pipeline_tour: %d teleport names in the cheats mod, %d destinations" % (len(labels), len(ages)))
     items = [(i[1], 1 if i[2] == "amount" else 0) for s in data["items"] for i in s["items"]]

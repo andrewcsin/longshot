@@ -99,7 +99,6 @@ namespace mr { constexpr int kMax = 8; }
 namespace i18n { inline void set_game_language(int) {} }
 void restart_values(int*) {}
 struct { void note(const int*) {} } restart_state;
-%(is_slider)s
 %(stops)s
 %(ini_key)s
 bool can_mic() { return false; }
@@ -176,7 +175,8 @@ def rows(menu):
 def fixture(menu, header):
     row = re.search(r'\{TAB_CONTROLS, "Vibration", &opts\.vibration, (-?\d+), (\d+), (\d+), tx_vibration,', menu)
     check(row is not None, "the menu lost its Vibration row")
-    arrow = re.search(r"\n\s*(set_row\(r, \*r\.value \+ \(press\[4\] \? r\.step : -r\.step\), press\[4\] \? 1 : -1\);)", menu)
+    # (the menu system mod steps a row by its step, renderer_setting_set: menu_decl_set's set_row with the direction)
+    arrow = re.search(r"\n\s*(set_row\(r, want, r\.value == &opts\.framegen \? 0 : want > \*r\.value \? 1 : -1\);)", menu)
     check(arrow is not None, "the arrows no longer step a row with set_row")
     module = MODULE.read_text(encoding="utf-8")   # (the texts: the module's, #1633)
     texts = module[module.index("const char* tx_vibration(int v) {"):module.index("// (end of the vibration texts")]
@@ -184,11 +184,10 @@ def fixture(menu, header):
         "options": re.search(r"struct Options \{.*?\n\};", header, re.S).group(0),
         "tabs": re.search(r"enum MenuTab \{.*?\};", menu, re.S).group(0),
         "row": re.search(r"struct Row \{.*?\n\};", menu, re.S).group(0),
-        "is_slider": one_line(menu, "bool is_slider"),
         "stops": one_line(menu, "bool stops_at_ends"),
         "ini_key": definition(menu, "const char* ini_key"),
         "set_row": definition(menu, "void set_row"),
-        "arrow": "bool press[5] = {false, false, false, !right, right}; " + arrow.group(1),
+        "arrow": "const int want = *r.value + (right ? r.step : -r.step); " + arrow.group(1),
         "texts": texts,
         "lo": row.group(1), "hi": row.group(2), "step": row.group(3),
     }

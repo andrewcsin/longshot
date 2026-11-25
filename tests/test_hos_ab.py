@@ -372,8 +372,7 @@ def wiring_checks():
             fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    after = ["game_mods_snapshot", "game_mod_edit", "game_mod_setting_set", "game_mod_permission_set",
-             "game_mod_prompt_answer", "hos_cheat_info", "hos_cheat_set",
+    after = ["game_mod_keys", "game_mods_state",   # (version 63: what the Mods tab's seven became)
              "game_ui_snapshot", "game_ui_post",   # (version 52: the mods' UI, after the Mods tab's)
              "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
              "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default"]
@@ -385,8 +384,8 @@ def wiring_checks():
         fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
-            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
-                          r"    const struct GameModsSnapshot \*\(\*mods_snapshot\)\(", api, re.S) or \
+            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 63, longshot\) .*?\*/\n"
+                          r"    size_t \(\*mod_keys\)\(", api, re.S) or \
             ("int (*ab_value)(const char *name, int normal);\n"
              "    /* Version 41: request a live output preview. */\n"
              "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \

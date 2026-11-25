@@ -105,8 +105,8 @@ the same at every start, on every PC: a save keeps them, and a placement's check
 
 Each declaration returns its game name, to use in the next: an item placed by a pot's `Drop__DropActor`, a model given to
 an actor. The runtime takes your ids too: `items.grant(":Rupee7")` (`:` and an id: your own mod's), or
-`items.grant("local/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same. A flag is
-named by its game name only (`game.flags` and `flagChanged` do not take `:id` yet).
+`items.grant("local/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same, and so do
+`game.flags` and `flagChanged` for your [flags](#flags): `flags.get(":Seen")`.
 
 ## Actors
 
@@ -489,10 +489,13 @@ code and data can then name it as one of theirs, and your entry reads and writes
 import { flags, flagChanged } from "longshot/game";
 import log from "longshot/log";
 
-const OPENED = "M37444242.ChestOpened";   // (content.flag's result: your word and the id)
-flagChanged.on((e) => log.info(`opened: ${e.value}`), { flag: OPENED });
-flags.set(OPENED, 1);
+flagChanged.on((e) => log.info(`opened: ${e.value}`), { flag: ":ChestOpened" });   // e.flag: "M37444242.ChestOpened"
+flags.set(":ChestOpened", 1);
 ```
+
+Your script names your flag by its id, `":ChestOpened"` (another mod's: `"owner/name:ChestOpened"`), as it names your
+items; Longshot reads and writes the flag of that game name, your word and the id. `flagChanged` tells its game name
+(`e.flag`), whichever way the listener named it. A name with a `:` that is not a declaration's id is `UnknownNameError`.
 
 | `kind` | The game's list | `default` (when left out) | `game.flags` |
 |---|---|---|---|
@@ -659,4 +662,3 @@ Not in the game at all yet:
 - Saved flags of the kinds other than `bool64` (`save.flags`): a new item the game would remember by a flag of its own
   (`IsGet.<actor>`). A saved flag of those kinds moves the save's offsets, which needs a fix-up of the save's layout and
   a game run first. Your other flags are the session's.
-- `:id` for a flag in `game.flags` and `flagChanged`: name it by its game name.

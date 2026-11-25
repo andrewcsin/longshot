@@ -83,7 +83,7 @@ controller, and wait for the game to answer.
 | `await game.waitFor(event \| predicate, frames = 600, filter?)` | an event's next payload (`"actors.damaged"`, `"game.mapLoaded"`, `"game.textShown"`), or a predicate's first truthy value | the same, subscribed through the API |
 | `game.state()`, `game.player()`, `game.actors(query?)` | the fake game's state | `game.state()`, `player.state()`, `actors.list()` |
 | `game.give(item, count?)` | as `items.grant` would (your mod must hold `items.grant` there) | `items.grant` (the runner holds it) |
-| `game.setFlag(name, value)`, `game.flag(name)` | the fake game's flags (a name set is made) | `game.flags.set` / `get`: only a flag the game's list has (another name is `UnknownNameError`). A flag of your mod's own for a test to set is a [content flag](content.md#flags) |
+| `game.setFlag(name, value)`, `game.flag(name)` | the fake game's flags (a name set is made) | `game.flags.set` / `get`: only a flag the game's list has (another name is `UnknownNameError`). A flag of your mod's own for a test to set is a [content flag](content.md#flags), named `":Seen"` by its id in both |
 | `game.setPlayer({ life, rupees, position })` | Link's fields | `player.set`, `player.setPosition` |
 | `game.logs`, `game.faults` | your mod's log and faults | your mod's log and faults from its start (the test mode keeps the last 4000 lines) |
 | `await game.frames(n)`, `await game.start()` | steps the fake game | waits `n` frames; `start()` waits for play |

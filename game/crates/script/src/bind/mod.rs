@@ -513,18 +513,19 @@ fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
             let msg = format!("{what}: its filter ({}) names nothing: give one of its fields", fl.name);
             return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
         }
-        // (the service's own refusal: a name too long, one this build's flags lack, one flag more than it watches)
-        let refused = match &matcher {
+        // (the service's own refusal: a name too long, one this build's flags lack, one flag more than it watches;
+        // or the filter it keeps in place of the one given: a flag named by its id, as its game name)
+        let answer = match &matcher {
             Some(f) => {
                 let watched = watched_now(m, ei);
-                m.shared
-                    .full
-                    .with(|s| s.and_then(|s| m.shared.hooks.watch_refused(s, &m.id, ev.path, f, &watched).err()))
+                m.shared.full.with(|s| s.map(|s| m.shared.hooks.watch_refused(s, &m.id, ev.path, f, &watched)))
             }
             None => None,
         };
-        if let Some(e) = refused {
-            return Err(throw_api(m, &what, &e));
+        match answer {
+            Some(Err(e)) => return Err(throw_api(m, &what, &e)),
+            Some(Ok(Some(kept))) => matcher = Some(kept),
+            _ => {}
         }
     }
     let mut sub = plain_sub(SubKind::Event(ei), &args[0]);

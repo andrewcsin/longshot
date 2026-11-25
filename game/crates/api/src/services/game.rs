@@ -5,6 +5,7 @@
 //! Every read is bounded (oot's), made on the main thread at the acquire phase, and carries the frame it was made in.
 //! With no listener every watch is off and nothing of the game is read.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use game_sites::MainThread;
@@ -41,6 +42,30 @@ pub fn flag_hash(name: &str) -> u32 {
     oot::flags::hash(name.as_bytes())
 }
 
+/// A flag's name as a mod gives it to `game.flags` and `flagChanged`: a game name as it is, or one of a mod's content
+/// flags by its id, as the runtime takes a mod's content (`":Seen"` the calling mod's own, `"owner/name:Seen"` another
+/// mod's), as its game name: the mod's word, a dot and the id, as `content.flag` names it ([`content::plan::word`]).
+/// `None`: a name with a `:` that names no flag (no id after it, an id that is not a declaration's, no mod for `":id"`).
+#[must_use]
+pub fn flag_name<'a>(caller: &ModId, name: &'a str) -> Option<Cow<'a, str>> {
+    let Some((owner, id)) = name.split_once(':') else { return Some(Cow::Borrowed(name)) };
+    // (a mod's tests run as "tests:<id>", for that mod: its ":id" is the mod's, as `script::testing` names it)
+    let caller = caller.as_str().strip_prefix("tests:").unwrap_or(caller.as_str());
+    let owner = if owner.is_empty() { caller } else { owner };
+    (!owner.is_empty() && content::plan::id_ok(id)).then(|| Cow::Owned(format!("{}.{id}", content::plan::word(owner))))
+}
+
+/// The `UnknownNameError` of a name with a `:` that names no content flag.
+fn no_flag(name: &str) -> ApiError {
+    ApiError::new(
+        ErrorClass::UnknownName,
+        format!(
+            "no flag named {name:?} in this game build (\":id\" names one of your mod's content flags, \"<mod>:id\" \
+             another mod's)"
+        ),
+    )
+}
+
 /// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 fn flag_value(hash: u32) -> Result<Option<i64>, ()> {
     oot::watch::flag_value(hash).map_err(|_| ())
@@ -72,9 +97,37 @@ impl Services {
     }
 
     /// `on()` of `game.flagChanged` checked by the service (the script's host asks before it keeps the listener): a
-    /// name too long or empty, one this build lacks, or one flag more than the game watches, all mods together.
-    pub fn flag_watch_refused(&self, filter: &Value, watched: &[(ModId, Option<Value>)]) -> ApiResult<()> {
-        let Some(Value::String(name)) = filter.field("flag") else { return Ok(()) };
+    /// name too long or empty, one this build lacks, or one flag more than the game watches, all mods together. A flag
+    /// named by its id (`":Seen"`, [`flag_name`]) is kept as its game name: `Some` is the filter the host keeps in place
+    /// of the one given, so the event's flag (its game name) matches it.
+    pub fn flag_watch_refused(
+        &self,
+        id: &ModId,
+        filter: &Value,
+        watched: &[(ModId, Option<Value>)],
+    ) -> ApiResult<Option<Value>> {
+        let Some(Value::String(given)) = filter.field("flag") else { return Ok(None) };
+        if given.is_empty() || given.len() > FLAG_NAME {
+            return Err(ApiError::argument(format!(
+                "longshot/game flagChanged.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
+                given.len()
+            )));
+        }
+        let Some(name) = flag_name(id, given) else {
+            return Err(ApiError::unknown_name("flags", given));
+        };
+        let kept = match &name {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(n) => match filter {
+                Value::Record(f) => Some(Value::Record(
+                    f.iter()
+                        .map(|(k, v)| (k.clone(), if k == "flag" { Value::String(n.clone()) } else { v.clone() }))
+                        .collect(),
+                )),
+                _ => None,
+            },
+        };
+        let name: &str = &name;
         if name.is_empty() || name.len() > FLAG_NAME {
             return Err(ApiError::argument(format!(
                 "longshot/game flagChanged.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
@@ -101,7 +154,7 @@ impl Services {
                 oot::watch::FLAGS_MAX
             )));
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// The game's moments of this frame (after `dev.reloading` and `lifecycle.stopping`): the watches set from the
@@ -316,7 +369,8 @@ impl GameApi for Services {
 }
 
 impl GameFlagsApi for Services {
-    fn get(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<i64> {
+    fn get(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<i64> {
+        let name = &*flag_name(cx.mod_id, name).ok_or_else(|| no_flag(name))?;
         match flag_value(flag_hash(name)) {
             Ok(Some(v)) => Ok(v),
             Err(()) => Err(ApiError::new(
@@ -329,12 +383,13 @@ impl GameFlagsApi for Services {
         }
     }
 
-    fn has(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<bool> {
-        Ok(matches!(flag_value(flag_hash(name)), Ok(Some(_))))
+    fn has(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<bool> {
+        Ok(flag_name(cx.mod_id, name).is_some_and(|n| matches!(flag_value(flag_hash(&n)), Ok(Some(_)))))
     }
 
     fn set(&self, cx: &mut CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
-        self.flag_set(cx, name, value)
+        let name = flag_name(cx.mod_id, name).ok_or_else(|| no_flag(name))?;
+        self.flag_set(cx, &name, value)
     }
 }
 
@@ -368,5 +423,35 @@ impl PlayerApi for Services {
 
     fn set_age(&self, cx: &mut CallCx<'_>, age: &str, promise: Promise) -> ApiResult<()> {
         self.travel_age(cx, age, promise)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The FNV-1a 32 of `s`, written out here: what `content.flag` names a mod's flags by.
+    fn fnv32(s: &str) -> u32 {
+        s.bytes().fold(0x811c_9dc5, |h, c| (h ^ u32::from(c)).wrapping_mul(0x0100_0193))
+    }
+
+    #[test]
+    fn a_flag_is_named_by_its_game_name_or_a_mods_content_flag_by_its_id() {
+        let me = ModId::new("features/flags");
+        assert_eq!(flag_name(&me, "PlayerStatus.Life").as_deref(), Some("PlayerStatus.Life"));
+        assert!(matches!(flag_name(&me, "PlayerStatus.Life"), Some(Cow::Borrowed(_))), "a game name is not copied");
+        let own = format!("M{:08x}.Seen", fnv32("features/flags"));
+        assert_eq!(flag_name(&me, ":Seen").as_deref(), Some(own.as_str()), "\":Seen\": the mod's own, as content.flag");
+        let other = format!("M{:08x}.Seen", fnv32("other/mod"));
+        assert_eq!(flag_name(&me, "other/mod:Seen").as_deref(), Some(other.as_str()), "\"other/mod:Seen\": that mod's");
+        for bad in [":9Seen", ":", "a:b:c", ":A234567890123456789012345", ":Se-en"] {
+            assert_eq!(flag_name(&me, bad), None, "{bad:?} names no content flag");
+        }
+        assert_eq!(flag_name(&ModId::new(""), ":Seen"), None, "\":id\" with no mod");
+        assert_eq!(
+            flag_name(&ModId::new("tests:features/flags"), ":Seen").as_deref(),
+            Some(own.as_str()),
+            "a mod's tests name its flags as the mod does"
+        );
     }
 }

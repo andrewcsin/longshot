@@ -35,7 +35,7 @@ import { ACTOR_WRITES_PER_MOD, ANSWER_ACTORS, ANSWER_HOOKS_PER_MOD, ATTACH_PER_M
   PRICE_HANDLES, PRICES_PER_MOD, checkPrice, SCALE_HANDLES, SCALES_PER_MOD, BOTTLE_HANDLES, BOTTLES_PER_MOD,
   checkRule, capturedImage, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
-import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
+import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash, wordOf } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { ipcProblem } from "./fake-ipc.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
@@ -1261,6 +1261,9 @@ export class FakeGame {
       throw new Error("setFlag(name, value): a name (or its hash) and a whole number (a switch is 0 or 1)");
     if (!FLAG_KINDS.includes(kind))
       throw new Error(`setFlag: kind must be one of ${FLAG_KINDS.join(", ")}`);
+    if (this._flagName(name) === null)
+      throw new Error(`setFlag: "${name}" names no flag (":id" is one of the mod's content flags, "<mod>:id" another mod's)`);
+    name = this._flagName(name);   // (":Sung": the mod's content flag, by its game name, as game.flags takes it)
     this._flags.set(name, value);
     this._flagKinds.set(name, kind);
     return this;
@@ -1356,7 +1359,9 @@ export class FakeGame {
   flag(name) {
     if (Number.isInteger(name) && name >= 0 && name <= 0xffffffff)
       name = this._flagOfHash(name);
-    return this._flagExists(name) ? this._flagValue(name) : undefined;
+    else
+      name = this._flagName(name);   // (":Sung": the mod's content flag, by its game name, as game.flags takes it)
+    return name !== null && this._flagExists(name) ? this._flagValue(name) : undefined;
   }
 
   // ---- items: what the game does, scripted (each reported to the mod at the next frame, as the game's are) ----
@@ -2262,10 +2267,13 @@ export class FakeGame {
         const live = [...this._subscribers.values()].reduce((sum, n) => sum + n, 0);
         if (live >= SUBSCRIPTIONS)
           throw new ApiError("LimitError", `${memberName(a, ".on()")}: a mod may have ${SUBSCRIPTIONS} subscriptions at once`);
-        if (a === "game.flagChanged")
-          this._watchFlag(JSON.parse(b).flag);
+        let kept = null;
+        if (a === "game.flagChanged") {   // (a flag named ":id" kept as its game name: host/modapi/game_events.c)
+          kept = { ...JSON.parse(b) };
+          kept.flag = this._watchFlag(kept.flag);
+        }
         this._subscribers.set(a, (this._subscribers.get(a) ?? 0) + 1);
-        return "null";
+        return JSON.stringify({ value: kept });
       }
       if (op === "unsubscribe") {
         this._subscribers.set(a, Math.max(0, (this._subscribers.get(a) ?? 0) - 1));
@@ -2358,10 +2366,14 @@ export class FakeGame {
 
   // A flag a flagChanged listener names: checked as the host checks it at on() (its name's length, the flag in the
   // build's list, the watched flags of all mods together), and watched from the next frame
-  _watchFlag(name) {
+  _watchFlag(given) {
     const what = memberName("game.flagChanged", ".on()");
-    if (name.length < 1 || Buffer.byteLength(name) > FLAG_NAME)
+    if (given.length < 1 || Buffer.byteLength(given) > FLAG_NAME)
       throw new ApiError("ArgumentError", `${what}: a flag's name is 1 to ${FLAG_NAME} bytes`);
+    const name = this._flagName(given);
+    if (name === null)
+      throw new ApiError("UnknownNameError", `${what}: no flag named ${JSON.stringify(given)} (":id" names one of your `
+        + "mod's content flags, \"<mod>:id\" another mod's)", { list: "flags", value: given });
     if (!this._flags.has(name))
       throw new ApiError("UnknownNameError", `${what}: no flag named ${JSON.stringify(name)} in this game build`,
         { list: "flags", value: name });
@@ -2369,6 +2381,7 @@ export class FakeGame {
     if (!all.has(name) && all.size >= WATCHED_FLAGS)
       throw new ApiError("LimitError", `${what}: ${WATCHED_FLAGS} flags are watched already, all mods together`);
     this._flagWatch.set(name, (this._flagWatch.get(name) ?? 0) + 1);
+    return name;
   }
 
   _unwatchFlag(name) {
@@ -3458,6 +3471,20 @@ export class FakeGame {
   // content.*() from the mod's own script never reaches here (its context is "content"); the stage declares directly
   _contentDeclare(kind) {
     throw new ApiError("ContextError", `longshot/content ${kind}(): only the mod's content module declares content`);
+  }
+
+  // A flag's name as a mod gives it to game.flags and flagChanged (host/modapi/services_game.c modrt_flag_name): a game
+  // name as it is, or a content flag by its id, ":id" this mod's own and "owner/name:id" another's, as its game name (the
+  // mod's word, a dot, the id: host/mod_content.c mod_content_flag_ref); null when a name with a ":" names none
+  _flagName(name) {
+    const at = typeof name === "string" ? name.indexOf(":") : -1;
+    if (at < 0)
+      return name;
+    const mod = at === 0 ? this.manifest.id : name.slice(0, at);
+    const id = name.slice(at + 1);
+    if (!mod || Buffer.byteLength(mod) >= 160 || !/^[A-Za-z][A-Za-z0-9]{0,23}$/.test(id))
+      return null;
+    return wordOf(mod) + "." + id;
   }
 
   // A mod's content by its id, "owner/name:id" (":id": this mod's own), as its game name; any other text as it is

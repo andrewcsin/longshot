@@ -336,6 +336,13 @@ pub struct TrustArgs {
     /// tier it requires, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
+    /// The asker has shown the player its own prompt and the player accepted (a launcher's `mod allow --yes`): no
+    /// window. Never from the game; needs `sha256`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+    /// The content hash the player was shown (`details`' or `installed`'s): refused when the files are not it now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// The most permissions one `request_trust` names: every permission the schema has.

@@ -18,6 +18,10 @@
 //! mod's name and id, its version, where it came from, its content hash, its code hash and files, and its permissions:
 //! asked, granted already, granted on Accept. On Accept the files are read again under the profile's edit lock and the
 //! trust is written only if they are what the player was shown; on Decline nothing is written.
+//!
+//! A launcher that has shown the player its own prompt says so (`confirmed`, `mod allow --yes`, never the game's):
+//! no window, the same checks and the same writes, and only when the files are still the `sha256` it showed
+//! (`content_changed` otherwise).
 
 use std::path::Path;
 
@@ -39,8 +43,22 @@ struct Asked {
 }
 
 pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Result<Value, OpError> {
+    if args.confirmed && task.caller == crate::ops::Caller::Game {
+        return Err(OpError::refused("the game asks through the builder's window: it cannot say the player accepted"));
+    }
+    if args.confirmed && args.sha256.is_none() {
+        return Err(OpError::new("bad_args", "confirmed needs sha256: the content hash the player was shown"));
+    }
     let dir = profile::dir_of(cx)?;
     let asked = read(cx, &dir, &args.id)?;
+    if let Some(h) = &args.sha256
+        && *h != asked.info.content_hash
+    {
+        return Err(OpError::new(
+            "content_changed",
+            format!("{}: its files are not the ones shown ({h}): nothing was trusted", args.id),
+        ));
+    }
     let id = args.id.as_str();
     let trust = Trust::read(&dir)?;
     let code_hash = asked.info.code_hash();
@@ -60,7 +78,7 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
     task.check()?;
     let all_grant: Vec<String> = to_grant.iter().chain(&safe_grant).cloned().collect();
     let window = confirmation(&asked, code_hash.as_deref(), &unsafe_had, &all_grant);
-    if !(cx.confirm)(&window) {
+    if !args.confirmed && !(cx.confirm)(&window) {
         return Ok(json!({ "accepted": false }));
     }
     task.check()?;

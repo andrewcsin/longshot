@@ -19,7 +19,7 @@ use crate::out::Out;
 
 /// Runs `mod allow`.
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("allow", args, &[], &["--grant", "--mod"])?;
+    let a = Args::parse("allow", args, &["--yes"], &["--grant", "--permissions", "--mod", "--sha256"])?;
     let id = match a.at_most("allow", 1)?.first() {
         Some(id) => id.clone(),
         None => {
@@ -31,10 +31,21 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
                 .clone()
         }
     };
-    let permissions: Vec<String> = a.values("--grant").map(str::to_owned).collect();
-    let req = Request::new(0, "request_trust", serde_json::json!({ "id": id, "permissions": permissions }));
-    let r =
-        modhook::perform(Caller::Cli, &req, Op::RequestTrust(TrustArgs { id: id.clone(), permissions }), cx, &|_| {})?;
+    // (--permissions a,b and --grant a --grant b alike)
+    let permissions: Vec<String> = a
+        .values("--grant")
+        .chain(a.values("--permissions").flat_map(|v| v.split(',')))
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let confirmed = a.has("--yes");
+    let sha256 = a.value("--sha256").map(str::to_owned);
+    if confirmed && sha256.is_none() {
+        return Err(Error::Usage("mod allow <id> --yes --sha256 HASH: the content hash the player was shown".into()));
+    }
+    let args = TrustArgs { id: id.clone(), permissions, confirmed, sha256 };
+    let req = Request::new(0, "request_trust", serde_json::to_value(&args).unwrap_or_default());
+    let r = modhook::perform(Caller::Cli, &req, Op::RequestTrust(args), cx, &|_| {})?;
     out.line(if r["accepted"] == true {
         format!("{id}: trusted (the player accepted)")
     } else {
@@ -80,5 +91,28 @@ mod tests {
         assert_eq!(p.entry("me/code").expect("entry").granted(), ["storage"]);
         let (r, _) = b.run(&["allow", "me/nope"]);
         assert!(matches!(&r, Err(crate::Error::Op(e)) if e.code == "not_found"));
+    }
+
+    #[test]
+    fn yes_trusts_without_the_window_only_for_the_files_shown() {
+        let s = profile("allow-yes");
+        let mut b = FakeBuilder::new("allow-yes");
+        b.profile_dir = Some(s.path().to_path_buf());
+        // (the window would decline: --yes never asks it)
+        let (r, _) = b.run(&["allow", "me/code", "--yes"]);
+        assert!(matches!(r, Err(crate::Error::Usage(_))), "--yes needs --sha256");
+        let (r, _) = b.run(&["allow", "me/code", "--yes", "--sha256", &"0".repeat(64)]);
+        assert!(matches!(&r, Err(crate::Error::Op(e)) if e.code == "content_changed"));
+        let hash = crate::hash::of_dir(&s.path().join("mods/code")).expect("hash");
+        let (r, _) = b.run(&["allow", "me/code", "--yes", "--sha256", &hash, "--permissions", "nope.nothing"]);
+        assert!(matches!(&r, Err(crate::Error::Op(e)) if e.code == "bad_args"), "only permissions the schema has");
+        let (r, text) = b.run(&["allow", "me/code", "--yes", "--sha256", &hash, "--permissions", "storage"]);
+        assert!(r.is_ok(), "{text}");
+        assert!(b.asked.borrow().is_empty(), "no window");
+        let t = crate::profile::Trust::read(s.path()).expect("trust");
+        assert!(t.accepted("me/code").is_some());
+        assert_eq!(t.granted("me/code"), ["memory.read"]);
+        let p = crate::profile::Profile::read(s.path()).expect("profile");
+        assert_eq!(p.entry("me/code").expect("entry").granted(), ["storage"]);
     }
 }

@@ -284,3 +284,12 @@ fn request_trust_checks_the_games_permissions_before_asking() {
     assert!(b.asked.borrow().is_empty(), "nothing was shown");
     assert!(!s.path().join(TRUST_FILE).exists());
 }
+
+#[test]
+fn the_game_cannot_say_the_player_accepted() {
+    let s = profile("trust-confirmed-game");
+    let b = builder("trust-confirmed-game", &s);
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code", "confirmed": true, "sha256": "0".repeat(64)}));
+    assert_eq!(code(&r), "refused");
+    assert!(!s.path().join(crate::profile::TRUST_FILE).exists());
+}

@@ -163,6 +163,7 @@ void hos_free(void *p);   /* frees what the host allocated and handed the game (
    answered yes (the game then exits normally), 0 no channel, -1 not (host/builder_channel.c) */
 int bc_restart_to_apply(void);
 int bc_has_channel(void);   /* 1 when the game holds a channel to its builder (host/builder_channel.c) */
+int bc_take(long long *rd, long long *wr);   /* the claimed ends to their one owner (host/builder_channel.h) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
 /* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, defines it

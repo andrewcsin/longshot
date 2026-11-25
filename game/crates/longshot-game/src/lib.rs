@@ -9,8 +9,9 @@
 //!   are given of the host and the renderer;
 //! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
-//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits); [`rebuild`]: a restart
-//!   that goes through the builder (`game_restart_via_builder`);
+//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits); [`mods_store`]: its Get
+//!   mods page; [`builder_link`]: the channel to the builder that started the game, which the mod operations and a
+//!   restart through the builder (`game_restart_via_builder`, [`rebuild`]) go over;
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
@@ -25,6 +26,7 @@
 #![allow(unsafe_code)]
 
 pub mod broker;
+pub mod builder_link;
 pub mod cheats;
 pub mod control;
 pub mod control_mods;
@@ -37,6 +39,7 @@ pub mod layout;
 pub mod menu;
 pub mod mod_tests;
 pub mod mods_page;
+pub mod mods_store;
 pub mod mods_tab;
 pub mod modtool;
 pub mod net;
@@ -119,6 +122,10 @@ pub extern "C" fn game_init() -> c_int {
         options::preload(&path);
     }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
+    // (the builder's channel, held for the run: with it the Mods tab's switches and order are its set_mods)
+    if builder_link::start().is_some() {
+        loader.set_list_sink(Box::new(mods_store::set_mods));
+    }
     loader.scan();
     // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
     let saves = runtime::choose_saves(&loader);

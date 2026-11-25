@@ -150,6 +150,22 @@ void bc_close(bc_channel *c) {
 
 int bc_has_channel(void) { return bc_claimed == 1; }
 
+int bc_take(long long *rd, long long *wr) {
+    const int claimed = bc_claim();
+    bc_claimed = 0;
+    if (claimed != 1) return claimed;
+    *rd = bc_claimed_rd;
+    *wr = bc_claimed_wr;
+    bc_claimed_rd = bc_claimed_wr = -1;
+#ifndef _WIN32
+    {
+        struct sigaction old;
+        if (sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_DFL) signal(SIGPIPE, SIG_IGN);
+    }
+#endif
+    return 1;
+}
+
 int bc_restart_to_apply(void) {
     bc_channel c;
     char line[4096], want[40];

@@ -1,6 +1,6 @@
 //! A restart that needs a build: the Mods tab's changes include a mod whose code waits for one (a code mod turned on,
 //! its code accepted or changed: `api::loader::Loader::rebuild_needed`). The menu's Restart now then asks the builder
-//! that started the game, over its channel (`restart_to_apply`, host/builder_channel.h), to build it again and start it,
+//! that started the game, over its channel (`restart_to_apply`, [`crate::builder_link`]), to build it again and start it,
 //! and the game exits normally (`game_restart_via_builder`, asked by `host/hos_relaunch.c`). With no channel (the game
 //! was not started by a builder) the game starts itself again as before, and the Mods tab says the code waits for a
 //! restart from the builder. Switching a mod of patches built in behind a switch, a mod's own sites, files or scripts
@@ -14,12 +14,31 @@ pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bo
     !rebuild.is_empty() && ask()
 }
 
+/// `restart_to_apply` over the run's channel ([`crate::builder_link`]), else over the host's (a channel no client
+/// took): whether the builder said yes.
+fn ask_builder() -> bool {
+    match crate::builder_link::link() {
+        Some(l) => match l.call("restart_to_apply", serde_json::json!({})) {
+            Ok(_) => true,
+            Err(e) => {
+                host_sys::log::info(&format!("mods: the builder did not take the restart: {e}"));
+                false
+            }
+        },
+        None => host_sys::builder::restart_to_apply(),
+    }
+}
+
 /// 1 when the builder builds and starts the game again (the host then exits with 0), else 0 (the host starts the game
 /// again as before). The host's close of the window for a restart (`host/hos_relaunch.c`), any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_restart_via_builder() -> c_int {
-    let rebuild = crate::mods_page::latest(false).rebuild.clone();
-    let via = restart_via_builder(&rebuild, host_sys::builder::restart_to_apply);
+    let mut rebuild = crate::mods_page::latest(false).rebuild.clone();
+    // (a code mod installed, removed or trusted on the Get mods page: the builder builds it in)
+    if crate::mods_store::wants_build() {
+        rebuild.push("the Get mods page's changes".into());
+    }
+    let via = restart_via_builder(&rebuild, ask_builder);
     if via {
         host_sys::log::info(&format!(
             "mods: the restart needs a build ({}): the builder builds the game and starts it again",

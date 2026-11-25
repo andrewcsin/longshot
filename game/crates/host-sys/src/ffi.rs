@@ -128,6 +128,9 @@ unsafe extern "C" {
     pub fn bc_restart_to_apply() -> c_int;
     /// 1 when the game holds a channel to the builder that started it (host/builder_channel.c).
     pub fn bc_has_channel() -> c_int;
+    /// The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
+    /// -1 not a usable pair.
+    pub fn bc_take(rd: *mut i64, wr: *mut i64) -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 

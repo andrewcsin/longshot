@@ -133,6 +133,28 @@ guard) with the mod's id and name, its source, its content hash and its permissi
 trust, on Decline nothing. Every front end asks this way: the game, the launcher and the command line never record
 trust themselves, and `set_mods` never changes a mod's `granted` list or the trust file.
 
+## The game's side
+
+The game holds its channel for the whole run ([`builder_link`](../../../game/crates/longshot-game/src/builder_link.rs)):
+the host claims the ends at the start (`bc_claim`) and hands them to that one client (`bc_take`), which says `hello`
+and sends every op below, the builder's `restart_to_apply` included. It keeps the game's limits itself first, so a
+refusal is shown at once: only the ops marked "Game", never a URL, and `install`/`update` only of a release (`id`,
+`source`, `version`, `sha256`) a `search` or `details` answer listed.
+
+- **The Mods tab** sends `set_mods` for its switches and order (the loader's writer of the profile, with the channel),
+  and `request_trust` when the player accepts a mod's code warning: the builder's window asks, the game never records
+  trust.
+- **Get mods** ([`mods_store`](../../../game/crates/longshot-game/src/mods_store.rs)): the page's model, its view to
+  come on the mods' UI. `search` lists what the sources offer; install or update by the listed release; remove. On
+  `profile_changed` it asks again and offers Restart to apply: a build first (`restart_to_apply`) when `code_changed`
+  or a result's `code` says so. A refusal's text is its status. Icons are the builder's local files; the game fetches
+  nothing.
+- **Without a channel** (the game not started by the builder) Get mods is read only and nothing installs; the Mods
+  tab writes `profile.json` itself, as before.
+
+The builder sends `profile_changed` with `code_changed` when a mod op made the change, without it when it only saw the
+file change.
+
 ## What the game may not do
 
 The game is untrusted on its channel. Its requests are refused (`refused`) when they:

@@ -364,8 +364,9 @@ pub struct GameModsSnapshot {
     pub safe_start: c_int,
     /// How many mods on have code that waits for a build: a restart goes through the builder.
     pub nrebuild: c_int,
-    /// The game holds a channel to the builder that started it (`host_sys::builder::has_channel`): a restart can
-    /// build it. 0: such code waits until the game is started by the builder.
+    /// The game holds a channel to the builder that started it (`crate::builder_link`): a restart can build it, and
+    /// mods can be installed (`crate::mods_store`). 0: such code waits until the game is started by the builder, and mods
+    /// are read only.
     pub builder: c_int,
 }
 
@@ -761,7 +762,7 @@ impl Block {
             reload_why: arena.s(&source.reload.why),
             safe_start: c_int::from(safe_start_of(&source)),
             nrebuild: count(source.rebuild.len()),
-            builder: flag(host_sys::builder::has_channel()),
+            builder: flag(crate::builder_link::link().is_some()),
         };
         let mut snapshot = snapshot;
         let list = |n: usize| (count(n), n > 0);
@@ -830,6 +831,7 @@ pub extern "C" fn game_mods_snapshot(reading: c_int) -> *const GameModsSnapshot 
         TIMES_WANTED.store(true, Ordering::Relaxed);
     }
     let source = latest(reading != 0);
+    crate::mods_store::pump();
     let mut b = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     let fresh = b.now.as_ref().is_some_and(|n| Arc::ptr_eq(&n.source, &source));
     if !fresh {
@@ -915,6 +917,11 @@ pub unsafe extern "C" fn game_mod_edit(id: *const c_char, op: c_int) {
     }
     // SAFETY: the caller's contract.
     let Some(id) = (unsafe { text(id) }) else { return };
+    // (with a channel, the code's warning is the builder's to ask, in its own window: request_trust)
+    if op == 4 && crate::builder_link::link().is_some() {
+        crate::mods_store::with(|p| p.trust(crate::builder_link::link(), id));
+        return;
+    }
     if let (Some(t), Some(e)) = (tab(), edit_of(id, op)) {
         t.edit(e);
     }

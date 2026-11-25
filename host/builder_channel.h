@@ -123,3 +123,8 @@ void bc_close(bc_channel *c);
 int bc_restart_to_apply(void);
 /* Whether the game holds a channel to its builder (bc_claim took one, and no bc_open has used it yet) */
 int bc_has_channel(void);
+/* The claimed ends handed over to their one owner (the game side's client, game/crates/longshot-game/src/builder_link.rs,
+   which says hello and holds the channel for the run: the Mods tab's mod operations and restart_to_apply go through it):
+   1 with *rd and *wr set, 0 when the game has none (or they were taken), -1 when the variable was no usable pair. After
+   it, bc_open and bc_restart_to_apply have no channel. */
+int bc_take(long long *rd, long long *wr);

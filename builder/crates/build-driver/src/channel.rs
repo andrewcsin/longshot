@@ -83,7 +83,12 @@ pub enum Event {
         id: u64,
     },
     /// `profile.json` has changed since the builder last said anything.
-    ProfileChanged,
+    ProfileChanged {
+        /// A mod op's change touched a code mod (sites, ExeFS): the game offers Restart to apply. Left out when the
+        /// builder only saw the file change.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code_changed: Option<bool>,
+    },
 }
 
 /// Why an op failed: a stable `code` (`unknown_op`, `bad_args`, `refused`, `busy`, `cancelled`, `not_found`,
@@ -212,7 +217,7 @@ impl Shared {
         if *seen != now {
             *seen = now;
             drop(seen);
-            self.send_event(&Event::ProfileChanged);
+            self.send_event(&Event::ProfileChanged { code_changed: None });
         }
     }
 

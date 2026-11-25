@@ -1,0 +1,473 @@
+//! The game's side of its channel to the builder that started it (docs/dev/reference/mod-ops.md, host/builder_channel.h):
+//! one client holds the channel for the whole run. It says `hello`, then sends the mod operations the Mods tab asks for
+//! (`set_mods`, `sources`, `search`, `details`, `installed`, `check_updates`, `install`, `update`, `remove`,
+//! `request_trust`, `resolve`) and the builder's own `restart_to_apply`, each `{"id", "op", "args"}`; a reader thread
+//! matches each answer to its request by id and keeps the events (`progress`, `done`, `profile_changed`) for the page
+//! to take.
+//!
+//! The builder checks everything the game sends (the game is untrusted on its channel), and the game holds itself to
+//! the same rules first, so a refusal is the player's to see at once and not a round trip: no op outside the game's
+//! list, never a URL or a source of its own, and an `install` or `update` only of a release (id, source, version,
+//! sha256) a `search` or `details` answer listed. Without a channel ([`link`] is `None`: the game was not started by a
+//! builder) nothing can be installed, and the Mods tab writes the profile itself, as before.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// The protocol's version (`build_driver::channel::VERSION`).
+pub const VERSION: u64 = 1;
+/// The most bytes of a line either way (`build_driver::channel::LINE_MAX`): a longer answer closes the channel.
+pub const LINE_MAX: usize = 1 << 20;
+/// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
+pub const GAME_OPS: [&str; 13] = [
+    "set_mods",
+    "sources",
+    "search",
+    "details",
+    "installed",
+    "check_updates",
+    "install",
+    "update",
+    "remove",
+    "request_trust",
+    "resolve",
+    "restart_to_apply",
+    "cancel",
+];
+/// How long a blocking call ([`Link::call`]) waits for its answer.
+const CALL_WAIT: Duration = Duration::from_secs(30);
+
+/// Why a request was not answered with a result: the builder's code and sentence, or the game's own refusal before
+/// sending (`refused`, `read_only`, `closed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The stable code (mod-ops.md's errors, or `read_only` / `closed` here).
+    pub code: String,
+    /// The sentence the player is shown.
+    pub text: String,
+}
+
+impl Refusal {
+    fn new(code: &str, text: impl Into<String>) -> Self {
+        Self { code: code.into(), text: text.into() }
+    }
+
+    /// The refusal of an op that changes the mods when the game has no channel to a builder.
+    #[must_use]
+    pub fn read_only() -> Self {
+        Self::new(
+            "read_only",
+            "Mods can be installed, updated and removed only when Longshot starts the game: start it from Longshot",
+        )
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.text, self.code)
+    }
+}
+
+/// An answer to one request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// The request's id.
+    pub id: u64,
+    /// Its op.
+    pub op: String,
+    /// The result, or why not.
+    pub result: Result<Value, Refusal>,
+}
+
+/// A release the game may install: what a `search` or `details` answer listed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Release {
+    /// The mod's id.
+    pub id: String,
+    /// The source it is from, as the builder named it.
+    pub source: String,
+    /// Its version.
+    pub version: String,
+    /// Its content hash.
+    pub sha256: String,
+}
+
+impl Release {
+    /// The `install` / `update` arguments for it.
+    #[must_use]
+    pub fn args(&self) -> Value {
+        json!({"id": self.id, "source": self.source, "version": self.version, "sha256": self.sha256})
+    }
+}
+
+/// What the reader thread keeps for the page.
+#[derive(Default)]
+struct State {
+    /// Each request waiting: its op.
+    pending: HashMap<u64, String>,
+    answers: VecDeque<Answer>,
+    /// A long request's last progress: its text and how far (0 to 1).
+    progress: HashMap<u64, (String, f64)>,
+    /// `profile_changed` came, and whether any said a code mod changed.
+    profile_changed: Option<bool>,
+    releases: HashSet<Release>,
+    /// Requests a [`Link::call`] waits for: their answers are its, not [`Link::take_answers`]'.
+    calls: HashSet<u64>,
+    closed: bool,
+}
+
+struct Shared {
+    writer: Mutex<Box<dyn Write + Send>>,
+    state: Mutex<State>,
+    answered: Condvar,
+    next_id: Mutex<u64>,
+}
+
+/// The client of the builder's channel. Cheap to clone; any thread.
+#[derive(Clone)]
+pub struct Link {
+    shared: Arc<Shared>,
+    /// The ops the builder serves (its `hello`).
+    ops: Arc<Vec<String>>,
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link").field("ops", &self.ops).finish_non_exhaustive()
+    }
+}
+
+/// One line, at most [`LINE_MAX`] bytes: `None` at the end of the stream, an error, or a line too long.
+fn read_line(r: &mut impl BufRead) -> Option<String> {
+    let mut buf = Vec::new();
+    let n = r.by_ref().take(LINE_MAX as u64 + 2).read_until(b'\n', &mut buf).ok()?;
+    if n == 0 || (buf.last() != Some(&b'\n') && buf.len() > LINE_MAX) {
+        return None;
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    String::from_utf8(buf).ok()
+}
+
+impl Link {
+    /// The channel over `reader` (the builder's answers) and `writer` (the game's requests): `hello` sent and
+    /// answered, then a thread of its own reads the rest. Why not, when the builder does not answer `hello` with this
+    /// protocol's version.
+    pub fn connect(reader: impl Read + Send + 'static, writer: impl Write + Send + 'static) -> Result<Link, String> {
+        let mut reader = BufReader::new(reader);
+        let mut writer: Box<dyn Write + Send> = Box::new(writer);
+        let hello = json!({"id": 1, "op": "hello", "v": VERSION}).to_string() + "\n";
+        writer.write_all(hello.as_bytes()).and_then(|()| writer.flush()).map_err(|e| format!("hello: {e}"))?;
+        let ops = loop {
+            let line = read_line(&mut reader).ok_or("the builder closed the channel before answering hello")?;
+            let v: Value = serde_json::from_str(&line).map_err(|_| "the builder's answer to hello is no JSON")?;
+            if v.get("event").is_some() {
+                continue;
+            }
+            if v["id"] != 1 || v["ok"] != true || v["result"]["v"] != VERSION {
+                return Err(format!("the builder did not take hello: {line}"));
+            }
+            break v["result"]["ops"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+                .unwrap_or_default();
+        };
+        let shared = Arc::new(Shared {
+            writer: Mutex::new(writer),
+            state: Mutex::new(State::default()),
+            answered: Condvar::new(),
+            next_id: Mutex::new(1),
+        });
+        let s = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("builder-link".into())
+            .spawn(move || {
+                while let Some(line) = read_line(&mut reader) {
+                    s.take(&line);
+                }
+                s.close();
+            })
+            .map_err(|e| format!("its reader thread: {e}"))?;
+        Ok(Link { shared, ops: Arc::new(ops) })
+    }
+
+    /// Whether the builder serves `op` (its `hello` named it).
+    #[must_use]
+    pub fn serves(&self, op: &str) -> bool {
+        self.ops.iter().any(|o| o == op)
+    }
+
+    /// Whether the channel is closed (the builder ended, or a line was too long).
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.shared.lock().closed
+    }
+
+    /// Sends `op` with `args` (an object): its id, or the game's own refusal ([`check`]), `unknown_op` for an op the
+    /// builder did not name, `closed` when the channel is.
+    pub fn request(&self, op: &str, args: Value) -> Result<u64, Refusal> {
+        {
+            let st = self.shared.lock();
+            check(op, &args, &st.releases)?;
+            if st.closed {
+                return Err(Refusal::new("closed", "the builder's channel is closed"));
+            }
+        }
+        if !self.serves(op) {
+            return Err(Refusal::new("mod_tooling_missing", format!("this builder does not serve {op}")));
+        }
+        let id = {
+            let mut n = self.shared.next_id.lock().unwrap_or_else(PoisonError::into_inner);
+            *n += 1;
+            *n
+        };
+        let line = json!({"id": id, "op": op, "args": args}).to_string() + "\n";
+        if line.len() > LINE_MAX {
+            return Err(Refusal::new("bad_args", format!("{op}'s arguments are too long")));
+        }
+        self.shared.lock().pending.insert(id, op.to_owned());
+        let sent = {
+            let mut w = self.shared.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            w.write_all(line.as_bytes()).and_then(|()| w.flush())
+        };
+        if sent.is_err() {
+            self.shared.lock().pending.remove(&id);
+            self.shared.close();
+            return Err(Refusal::new("closed", "the builder's channel is closed"));
+        }
+        Ok(id)
+    }
+
+    /// Sends `op` and waits for its answer (at most half a minute): for the builder's own `restart_to_apply`.
+    pub fn call(&self, op: &str, args: Value) -> Result<Value, Refusal> {
+        let id = self.request(op, args)?;
+        let mut st = self.shared.lock();
+        st.calls.insert(id);
+        let deadline = std::time::Instant::now() + CALL_WAIT;
+        loop {
+            if let Some(at) = st.answers.iter().position(|a| a.id == id) {
+                st.calls.remove(&id);
+                return st.answers.remove(at).map_or_else(|| Err(Refusal::new("failed", "lost")), |a| a.result);
+            }
+            if st.closed {
+                st.calls.remove(&id);
+                return Err(Refusal::new("closed", "the builder's channel is closed"));
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                st.pending.remove(&id);
+                st.calls.remove(&id);
+                return Err(Refusal::new("failed", format!("the builder did not answer {op}")));
+            }
+            st = self.shared.answered.wait_timeout(st, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// The answers that came since the last call, in their order.
+    #[must_use]
+    pub fn take_answers(&self) -> Vec<Answer> {
+        let mut st = self.shared.lock();
+        let (calls, rest): (VecDeque<Answer>, VecDeque<Answer>) =
+            std::mem::take(&mut st.answers).into_iter().partition(|a| st.calls.contains(&a.id));
+        st.answers = calls;
+        rest.into()
+    }
+
+    /// `Some` when `profile_changed` came since the last call: whether any of them said a code mod changed.
+    #[must_use]
+    pub fn take_profile_changed(&self) -> Option<bool> {
+        self.shared.lock().profile_changed.take()
+    }
+
+    /// The last progress of request `id`: its text and how far (0 to 1).
+    #[must_use]
+    pub fn progress(&self, id: u64) -> Option<(String, f64)> {
+        self.shared.lock().progress.get(&id).cloned()
+    }
+
+    /// Whether `id` waits for its answer.
+    #[must_use]
+    pub fn pending(&self, id: u64) -> bool {
+        self.shared.lock().pending.contains_key(&id)
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn close(&self) {
+        let mut st = self.lock();
+        st.closed = true;
+        // (each request waiting is answered: the page stops waiting)
+        let ids: Vec<(u64, String)> = st.pending.drain().collect();
+        for (id, op) in ids {
+            st.answers.push_back(Answer {
+                id,
+                op,
+                result: Err(Refusal::new("closed", "the builder's channel closed")),
+            });
+        }
+        drop(st);
+        self.answered.notify_all();
+    }
+
+    /// One line from the builder: an answer to a request waiting, or an event. Anything else is left out (the
+    /// builder's lines are data from another program).
+    fn take(&self, line: &str) {
+        let Ok(Value::Object(v)) = serde_json::from_str::<Value>(line) else { return };
+        let mut st = self.lock();
+        if let Some(event) = v.get("event").and_then(Value::as_str) {
+            let id = v.get("id").and_then(Value::as_u64);
+            match (event, id) {
+                ("progress", Some(id)) if st.pending.contains_key(&id) => {
+                    let text = v.get("text").and_then(Value::as_str).unwrap_or_default().chars().take(200).collect();
+                    let fraction = v.get("fraction").and_then(Value::as_f64).or_else(|| {
+                        let (d, t) = (v.get("done")?.as_f64()?, v.get("total")?.as_f64()?);
+                        (t > 0.0).then(|| d / t)
+                    });
+                    st.progress.insert(id, (text, fraction.unwrap_or(0.0).clamp(0.0, 1.0)));
+                }
+                ("profile_changed", _) => {
+                    let code = v.get("code_changed").and_then(Value::as_bool).unwrap_or(false);
+                    st.profile_changed = Some(st.profile_changed.unwrap_or(false) || code);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(id) = v.get("id").and_then(Value::as_u64) else { return };
+        let Some(op) = st.pending.remove(&id) else { return };
+        st.progress.remove(&id);
+        let result = if v.get("ok") == Some(&Value::Bool(true)) {
+            let r = v.get("result").cloned().unwrap_or(Value::Null);
+            learn(&mut st.releases, &op, &r);
+            Ok(r)
+        } else {
+            let s =
+                |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().chars().take(400).collect::<String>();
+            Err(Refusal { code: s("code"), text: s("text") })
+        };
+        st.answers.push_back(Answer { id, op, result });
+        drop(st);
+        self.answered.notify_all();
+    }
+}
+
+/// The releases a `search` (`mods[].latest`) or `details` (`versions[]`) answer lists: what the game may install.
+fn learn(releases: &mut HashSet<Release>, op: &str, r: &Value) {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let mut add = |id: Option<String>, source: Option<String>, v: &Value| {
+        if let (Some(id), Some(source), Some(version), Some(sha256)) = (id, source, s(v, "version"), s(v, "sha256")) {
+            releases.insert(Release { id, source, version, sha256 });
+        }
+    };
+    match op {
+        "search" => {
+            for m in r.get("mods").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(latest) = m.get("latest") {
+                    add(s(m, "id"), s(m, "source"), latest);
+                }
+            }
+        }
+        "details" => {
+            for v in r.get("versions").and_then(Value::as_array).into_iter().flatten() {
+                add(s(r, "id"), s(r, "source"), v);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The game's own rules for what it sends (mod-ops.md, "What the game may not do"): `refused` with why.
+pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), Refusal> {
+    let refused = |why: String| Err(Refusal::new("refused", why));
+    if !GAME_OPS.contains(&op) {
+        return refused(format!("the game does not send {op}"));
+    }
+    let Some(a) = args.as_object() else { return refused(format!("{op}'s arguments are not an object")) };
+    let urlish = |v: &Value| v.as_str().is_some_and(|s| s.contains("://") || s.starts_with("git@"));
+    match op {
+        "install" | "update" => {
+            let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_owned);
+            let (Some(id), Some(source), Some(version), Some(sha256)) =
+                (s("id"), s("source"), s("version"), s("sha256"))
+            else {
+                return refused(format!("{op} names the release whole: id, source, version and sha256"));
+            };
+            if a.len() != 4 {
+                return refused(format!("{op} takes id, source, version and sha256 alone"));
+            }
+            if !releases.contains(&Release { id: id.clone(), source, version: version.clone(), sha256 }) {
+                return refused(format!("{id} {version} is no release the builder listed"));
+            }
+        }
+        "remove" if a.keys().any(|k| k != "id") => return refused("remove takes the mod's id alone".into()),
+        "set_mods" if a.keys().any(|k| k != "mods") => return refused("set_mods takes mods alone".into()),
+        "search" | "details" if a.get("source").is_some_and(urlish) => {
+            return refused(format!("{op} names a source the builder has, never a URL"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+static LINK: OnceLock<Option<Link>> = OnceLock::new();
+
+/// The run's channel to its builder, opened once (`game_init`): the ends the host claimed at the start, `hello` said.
+/// `None` when the game has none, or it could not be used (said in the log).
+pub fn start() -> Option<&'static Link> {
+    LINK.get_or_init(|| {
+        let (rd, wr) = host_sys::builder::take_ends()?;
+        let opened = ends(rd, wr).and_then(|(r, w)| Link::connect(r, w));
+        match opened {
+            Ok(l) => {
+                host_sys::log::info(&format!("mods: the builder's channel is open ({} ops)", l.ops.len()));
+                Some(l)
+            }
+            Err(why) => {
+                host_sys::log::info(&format!("mods: the builder's channel cannot be used ({why}): mods are read only"));
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// The run's channel, `None` when it has none or [`start`] did not run.
+#[must_use]
+pub fn link() -> Option<&'static Link> {
+    LINK.get().and_then(Option::as_ref)
+}
+
+/// The host's ends as files, the caller's from now on.
+#[cfg(unix)]
+fn ends(rd: i64, wr: i64) -> Result<(std::fs::File, std::fs::File), String> {
+    use std::os::fd::FromRawFd as _;
+    let (Ok(rd), Ok(wr)) = (i32::try_from(rd), i32::try_from(wr)) else { return Err("not descriptors".into()) };
+    // SAFETY: the host handed both descriptors over (bc_take) and keeps no copy: each is owned by one File from now.
+    Ok(unsafe { (std::fs::File::from_raw_fd(rd), std::fs::File::from_raw_fd(wr)) })
+}
+
+/// The host's ends as files, the caller's from now on.
+#[cfg(windows)]
+fn ends(rd: i64, wr: i64) -> Result<(std::fs::File, std::fs::File), String> {
+    use std::os::windows::io::{FromRawHandle as _, RawHandle};
+    let handle = |h: i64| -> Result<RawHandle, String> {
+        isize::try_from(h).map(|h| h as RawHandle).map_err(|_| "not handles".to_string())
+    };
+    let (rd, wr) = (handle(rd)?, handle(wr)?);
+    // SAFETY: the host handed both handles over (bc_take) and keeps no copy: each is owned by one File from now.
+    Ok(unsafe { (std::fs::File::from_raw_handle(rd), std::fs::File::from_raw_handle(wr)) })
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
+mod tests;

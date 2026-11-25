@@ -946,6 +946,24 @@ pub mod builder {
         }
     }
 
+    /// The channel's ends, handed over once to their one owner (`longshot-game`'s `builder_link`, which says hello and
+    /// holds the channel for the run): the read end and the write end, a descriptor (Linux) or a handle value
+    /// (Windows), the caller's to close. `None` when the game has no channel, or they were taken. After it,
+    /// [`has_channel`] is `false` and [`restart_to_apply`] has no channel: the owner asks.
+    #[must_use]
+    pub fn take_ends() -> Option<(i64, i64)> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let (mut rd, mut wr) = (-1i64, -1i64);
+            // SAFETY: two valid out-pointers; the host writes both only when it returns 1.
+            (unsafe { crate::ffi::bc_take(&raw mut rd, &raw mut wr) } == 1).then_some((rd, wr))
+        }
+        #[cfg(feature = "fake")]
+        {
+            None
+        }
+    }
+
     /// Asks the builder to build the game again and start it (`restart_to_apply`), the game to exit normally after:
     /// `true` when the builder said yes. `false` with no channel (the game was not started by a builder, or another
     /// call took it) or when the builder did not answer yes. Blocks until the answer; once a run.

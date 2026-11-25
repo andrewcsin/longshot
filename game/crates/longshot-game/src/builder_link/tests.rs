@@ -1,0 +1,135 @@
+use std::io::BufReader;
+
+use super::testing::{all_ops, linked, wait};
+use super::*;
+
+#[test]
+fn requests_are_matched_to_their_answers_by_id_and_events_are_kept() {
+    let (link, mut b) = linked(&all_ops());
+    let search = link.request("search", json!({"text": "grass"})).unwrap();
+    let installed = link.request("installed", json!({})).unwrap();
+    assert_ne!(search, installed);
+    let (s, i) = (b.next(), b.next());
+    assert_eq!(s, json!({"id": search, "op": "search", "args": {"text": "grass"}}));
+    assert_eq!(i["op"], "installed");
+    // (answered out of order, with a progress and the builder's events between)
+    b.say(&json!({"event": "progress", "id": search, "fraction": 0.5, "text": "the repo"}));
+    assert_eq!(wait(|| link.progress(search)), ("the repo".to_owned(), 0.5));
+    b.say(&json!({"id": installed, "ok": true, "result": []}));
+    b.say(&json!({"event": "done", "id": search}));
+    b.say(&json!({"event": "profile_changed", "code_changed": true}));
+    b.say(&json!({"id": search, "ok": false, "code": "network", "text": "the repo did not answer"}));
+    b.say(&json!({"id": 999, "ok": true, "result": "nobody asked"}));
+    let mut got = Vec::new();
+    wait(|| {
+        got.extend(link.take_answers());
+        (got.len() >= 2).then_some(())
+    });
+    assert_eq!(got[0], Answer { id: installed, op: "installed".into(), result: Ok(json!([])) });
+    assert_eq!(got[1].id, search);
+    assert_eq!(got[1].result, Err(Refusal { code: "network".into(), text: "the repo did not answer".into() }));
+    assert_eq!(link.take_profile_changed(), Some(true), "code_changed kept");
+    assert_eq!(link.take_profile_changed(), None);
+    assert!(!link.pending(search) && link.progress(search).is_none());
+}
+
+#[test]
+fn an_install_is_only_of_a_release_the_builder_listed() {
+    let (link, mut b) = linked(&all_ops());
+    let release = json!({"id": "owner.grass", "source": "https://example.invalid/longshot-repo.json",
+                         "version": "1.2.0", "sha256": "ab".repeat(32)});
+    let refused = link.request("install", release.clone()).unwrap_err();
+    assert_eq!(refused.code, "refused", "not listed yet: {refused}");
+
+    let s = link.request("search", json!({})).unwrap();
+    b.next();
+    b.say(&json!({"id": s, "ok": true, "result": {"total": 1, "page": 0, "mods": [
+        {"id": "owner.grass", "name": "Grass", "source": "https://example.invalid/longshot-repo.json",
+         "latest": {"version": "1.2.0", "api": 55, "sha256": "ab".repeat(32)}}]}}));
+    wait(|| (!link.take_answers().is_empty()).then_some(()));
+    let id = link.request("install", release.clone()).expect("listed now");
+    assert_eq!(b.next(), json!({"id": id, "op": "install", "args": release}));
+
+    let mut other = release.clone();
+    other["sha256"] = json!("cd".repeat(32));
+    assert_eq!(link.request("install", other).unwrap_err().code, "refused", "another hash");
+    let mut more = release;
+    more["url"] = json!("https://elsewhere.invalid/x.lsmod");
+    assert_eq!(link.request("update", more).unwrap_err().code, "refused", "a URL of the game's own");
+}
+
+#[test]
+fn the_games_own_rules_refuse_before_anything_is_sent() {
+    let none = HashSet::new();
+    for (op, args) in [
+        ("source_add", json!({"url": "https://example.invalid/r.json"})),
+        ("store_gc", json!({})),
+        ("import", json!({"path": "/x"})),
+        ("remove", json!({"id": "a", "all_profiles": true})),
+        ("set_mods", json!({"mods": [], "granted": ["unsafe"]})),
+        ("search", json!({"source": "https://example.invalid/r.json"})),
+        ("install", json!({"id": "a"})),
+        ("search", json!([])),
+    ] {
+        let r = check(op, &args, &none).unwrap_err();
+        assert_eq!(r.code, "refused", "{op} {args}");
+    }
+    assert!(check("set_mods", &json!({"mods": [{"id": "a", "on": false}]}), &none).is_ok());
+    assert!(check("request_trust", &json!({"id": "a"}), &none).is_ok());
+    assert!(check("search", &json!({"source": "Longshot's repo"}), &none).is_ok());
+}
+
+#[test]
+fn a_refused_op_is_the_players_to_see_and_a_closed_channel_answers_what_waits() {
+    let (link, mut b) = linked(&["hello", "set_mods", "remove"]);
+    assert_eq!(link.request("search", json!({})).unwrap_err().code, "mod_tooling_missing");
+    let r = link.request("remove", json!({"id": "owner.grass"})).unwrap();
+    b.next();
+    b.say(&json!({"id": r, "ok": false, "code": "refused", "text": "owner.grass is a system mod"}));
+    let a = wait(|| link.take_answers().pop());
+    assert_eq!(a.result.unwrap_err().text, "owner.grass is a system mod");
+    let waiting = link.request("set_mods", json!({"mods": []})).unwrap();
+    drop(b);
+    let a = wait(|| link.take_answers().pop());
+    assert_eq!((a.id, a.result.unwrap_err().code.as_str()), (waiting, "closed"));
+    assert!(link.closed());
+    assert_eq!(link.request("set_mods", json!({"mods": []})).unwrap_err().code, "closed");
+}
+
+#[test]
+fn a_call_waits_for_its_own_answer() {
+    let (link, mut b) = linked(&all_ops());
+    let other = link.request("installed", json!({})).unwrap();
+    let builder = std::thread::spawn(move || {
+        b.next();
+        let call = b.next();
+        assert_eq!(call["op"], "restart_to_apply");
+        b.say(&json!({"id": other, "ok": true, "result": []}));
+        b.say(&json!({"id": call["id"], "ok": true, "result": {}}));
+        b
+    });
+    assert_eq!(link.call("restart_to_apply", json!({})), Ok(json!({})));
+    let _b = builder.join().unwrap();
+    let left = link.take_answers();
+    assert_eq!(left.iter().map(|a| a.id).collect::<Vec<_>>(), [other], "the page's answer is left for the page");
+}
+
+#[test]
+fn a_builder_that_does_not_take_hello_is_no_channel() {
+    let (game_rd, mut builder_wr) = std::io::pipe().unwrap();
+    let (builder_rd, game_wr) = std::io::pipe().unwrap();
+    let t = std::thread::spawn(move || {
+        let mut r = BufReader::new(builder_rd);
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        writeln!(builder_wr, "{}", json!({"id": 1, "ok": false, "code": "refused", "text": "version 2"})).unwrap();
+    });
+    assert!(Link::connect(game_rd, game_wr).is_err());
+    t.join().unwrap();
+}
+
+#[test]
+fn without_a_channel_the_mods_are_read_only() {
+    assert!(link().is_none(), "the tests' host has no channel");
+    assert_eq!(Refusal::read_only().code, "read_only");
+}

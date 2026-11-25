@@ -184,7 +184,9 @@ pub fn serve(
                 crate::channel::Event::Progress { id, fraction, text }
             }
             modtool::ops::Event::Done { id } => crate::channel::Event::Done { id },
-            modtool::ops::Event::ProfileChanged { .. } => crate::channel::Event::ProfileChanged,
+            modtool::ops::Event::ProfileChanged { code_changed } => {
+                crate::channel::Event::ProfileChanged { code_changed: Some(code_changed) }
+            }
         });
     };
     with_modtool(cx, |m| modtool::modhook::serve(&request, m, &events))

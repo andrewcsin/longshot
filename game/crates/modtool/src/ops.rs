@@ -66,6 +66,27 @@ pub enum Op {
     StoreGc(GcArgs),
 }
 
+/// The ops the builder's channel hands this crate (`build_driver::modhook::serve`; what `hello` lists beside the
+/// builder's own): every [`Op`] but `set_mods`, which the builder answers itself.
+pub const HOOK_OPS: &[&str] = &[
+    "sources",
+    "source_add",
+    "source_remove",
+    "source_order",
+    "search",
+    "details",
+    "installed",
+    "check_updates",
+    "install",
+    "update",
+    "remove",
+    "request_trust",
+    "resolve",
+    "add_file",
+    "import",
+    "store_gc",
+];
+
 /// `set_mods`' arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

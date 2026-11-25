@@ -17,8 +17,59 @@ pub struct ReadStage;
 /// of its `profile.json`: a mod's `exefs/` only under the permission `exefs` with its code accepted in the profile's
 /// `trust.json` as it is now, else the mod is off (`game_files::code_mods::exefs_mods`). Each mod left out goes to
 /// `log`, with why. None without a profile.
-pub fn manifest_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<patches::Mod> {
-    game_files::code_mods::exefs_mods(profile, log)
+pub fn manifest_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Result<Vec<patches::Mod>> {
+    let mut mods = game_files::code_mods::exefs_mods(profile, log);
+    // (the profile's source mods, read through the mod store's records in the builder's cache: `--cache`'s)
+    if let Some(p) = profile {
+        crate::modhook::note_profile(p);
+        let cache = crate::layout::cache_root(crate::env_os);
+        source_mods_whole(&cache, p, log)?;
+        mods.extend(modtool::profile::store_code_mods(&cache, p, log));
+    }
+    Ok(mods)
+}
+
+/// Every source mod the profile has on, whole in the store at `cache`: one a cleared cache lost fetched again by its
+/// hash from its source (`modtool::service::ensure_on_mods`). One that cannot be (offline, its source gone or no
+/// longer listing that release) stops the build with `mod_unavailable`, naming it and its source: the player turns it
+/// off, or builds again once it can be fetched. The profile is not changed.
+pub fn source_mods_whole(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
+    if modtool::profile::missing_source_mods(cache, profile).is_empty() {
+        return Ok(());
+    }
+    let play = |_: modtool::PlayRequest| std::process::ExitCode::FAILURE;
+    let confirm = |_: &modtool::Confirmation| false;
+    let cx = modtool::BuilderCx {
+        profile_dir: Some(profile.to_path_buf()),
+        game_input: None,
+        version_dir: None,
+        cache_dir: cache.to_path_buf(),
+        output: modtool::OutputMode::Text,
+        play: &play,
+        confirm: &confirm,
+    };
+    let env =
+        modtool::service::Env { cx: &cx, net: modtool::net::system(&cx), id: 0, events: &|_| {}, cancelled: &|| false };
+    match modtool::service::ensure_on_mods(&env) {
+        Ok(fetched) => {
+            for id in fetched {
+                log(format!("mods: {id}: not in the cache whole: fetched again from its source by its hash"));
+            }
+            Ok(())
+        }
+        Err(u) => Err(Error::player("mod_unavailable", unavailable_text(&u))),
+    }
+}
+
+/// What the player reads when a mod the profile has on cannot be had.
+pub fn unavailable_text(u: &modtool::service::Unavailable) -> String {
+    let from = u.source.as_deref().map_or_else(|| "no source you added offers it".to_owned(), |s| format!("from {s}"));
+    format!(
+        "The mod {} {} is on in this profile, but its files are not on this PC and could not be fetched again ({from}: \
+         {}). Connect to the internet and build again, or turn the mod off (the Mods tab, or \
+         `Longshot.exe mod remove {}`).",
+        u.id, u.version, u.why.text, u.id
+    )
 }
 
 impl GameFiles for ReadStage {
@@ -51,7 +102,7 @@ impl GameFiles for ReadStage {
                 r.warn("mod_needs_import", mod_layout::import_text(&mods, &old));
             }
         }
-        let mods = manifest_mods(profile, &mut |l| r.log(l));
+        let mods = manifest_mods(profile, &mut |l| r.log(l))?;
         let mut files = patches::collect(&main, &mods, &mut |l| r.log(l))?;
         if !files.is_empty() {
             crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
@@ -323,6 +374,7 @@ mod tests {
             .as_bytes(),
         );
         let got: Vec<(String, bool)> = manifest_mods(Some(&d), &mut |_| {})
+            .unwrap()
             .into_iter()
             .map(|(n, p, on)| {
                 assert!(p.starts_with(d.join("mods")));
@@ -330,7 +382,7 @@ mod tests {
             })
             .collect();
         assert_eq!(got, [("x/two".to_string(), true), ("x/one".to_string(), false)], "the list's order and switches");
-        assert!(manifest_mods(None, &mut |_| {}).is_empty(), "no profile: none");
+        assert!(manifest_mods(None, &mut |_| {}).unwrap().is_empty(), "no profile: none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

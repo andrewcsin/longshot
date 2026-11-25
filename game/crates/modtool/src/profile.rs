@@ -56,7 +56,7 @@ pub const TRUST_FILE: &str = "trust.json";
 /// The folder of the player's own mods.
 pub const MODS_DIR: &str = "mods";
 /// The edit lock's file.
-pub const LOCK_FILE: &str = ".longshot-edit.lock";
+pub const LOCK_FILE: &str = launcher_profile::EDIT_LOCK;
 /// The format of `profile.json` this module reads and writes.
 pub const VERSION: u64 = 1;
 /// The most bytes of a `profile.json` (a thousand mods are about 60 KB).
@@ -165,36 +165,18 @@ fn read_file(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
 
 // ---- the edit lock
 
-/// The profile's edit lock, held until dropped.
-#[derive(Debug)]
-pub struct EditGuard {
-    path: PathBuf,
-}
-
-impl Drop for EditGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
+/// The profile's edit lock, held until dropped: #2286's (`launcher_profile`), the one every program that writes a
+/// profile takes.
+pub use launcher_profile::EditGuard;
 
 /// Takes the profile's edit lock (`<profile>/.longshot-edit.lock`), which every program that writes the profile holds
-/// while it reads, changes and writes it: the launcher, the builder, these tools.
-///
-/// TODO(#2286): this must become `launcher_profile::edit_lock(profile)`, #2286's lock (its file holds the holder's
-/// pid, and it has a rule for a lock its holder left behind). Until that crate is in this tree, a minimal stand-in of
-/// the same file: made only when it is not there (create-new), this process's id written in it, removed when the
-/// guard drops. A lock already there is [`ProfileError::Locked`] at once: no wait, and no stale rule (a lock left by
-/// a killed program stays until it is deleted; #2286's rule takes that over).
+/// while it reads, changes and writes it: the launcher, the builder, these tools. It waits a moment for another edit
+/// to finish (`launcher_profile::EDIT_WAIT`), then is [`ProfileError::Locked`].
 pub fn edit_lock(profile: &Path) -> Result<EditGuard> {
-    let path = profile.join(LOCK_FILE);
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut f) => {
-            let _ = writeln!(f, "{}", std::process::id());
-            Ok(EditGuard { path })
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ProfileError::Locked(path)),
-        Err(e) => Err(ProfileError::io(path, e)),
-    }
+    launcher_profile::edit_lock(profile).map_err(|e| match e {
+        launcher_profile::LockError::Busy => ProfileError::Locked(profile.join(LOCK_FILE)),
+        launcher_profile::LockError::Io(e) => ProfileError::io(profile.join(LOCK_FILE), e),
+    })
 }
 
 /// The profile at `dir` read, changed by `f` and written back (only when `f` changed it), all under its edit lock.
@@ -843,8 +825,14 @@ pub struct SourcePin {
 /// store's clean-up must be given those too, or it would take what they pin.
 #[must_use]
 pub fn known_profiles(cx: &BuilderCx<'_>) -> Vec<PathBuf> {
-    let Some(dir) = cx.profile_dir.clone() else { return Vec::new() };
-    let mut out = vec![dir.clone()];
+    cx.profile_dir.as_deref().map(profiles_beside).unwrap_or_default()
+}
+
+/// The profile at `dir` and the folders beside it that hold a `profile.json`: [`known_profiles`]' rule, for a caller
+/// with a profile's folder and no context (the builder's storage budget).
+#[must_use]
+pub fn profiles_beside(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.to_path_buf()];
     if let Some(parent) = dir.parent()
         && let Ok(entries) = std::fs::read_dir(parent)
     {
@@ -875,6 +863,101 @@ pub fn source_pins(dirs: &[PathBuf]) -> Result<Vec<SourcePin>> {
 #[must_use]
 pub fn names_text(names: &[String]) -> String {
     if names.is_empty() { "none".into() } else { names.join(", ") }
+}
+
+// ---- the build's code mods from the store
+
+/// The profile's source mods that are on and that the store at `cache` does not hold whole (a cleared cache, a blob
+/// gone, another content hash under the version): `(id, version, hash)`, in the profile's order. A profile that
+/// cannot be read has none.
+#[must_use]
+pub fn missing_source_mods(cache: &Path, profile: &Path) -> Vec<(String, String, String)> {
+    let Ok(p) = Profile::read(profile) else { return Vec::new() };
+    let store = Store::in_cache(cache);
+    p.mods()
+        .iter()
+        .filter(|e| e.on())
+        .filter_map(|e| match e.pin() {
+            Some(Pin::Source { version, hash }) => Some((e.id(), version, hash)),
+            _ => None,
+        })
+        .filter(|(id, version, hash)| !matches!(store.check_pin(id, version, hash), Ok(PinState::Ready(_))))
+        .collect()
+}
+
+/// The profile's source mods that bring ExeFS code, for the build (`build_driver::read::manifest_mods`, beside the
+/// manual mods `game_files::code_mods` finds in the profile's `mods/`): each `(id, its folder, taken)`. A store
+/// release is read through its record, so its code files (`mod.json`, `sites.toml`, `exefs/`) are put in a folder of
+/// their own under `<cache>/mods/code/<content hash>/` for the patch reader, once. Taken when it is on and its code is
+/// accepted in the profile's trust file as it is now; a mod without the permission `exefs`, or not in the store whole
+/// (a cleared cache: `mod install` fetches it again), is left out, said to `log`.
+pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)) -> Vec<(String, PathBuf, bool)> {
+    let Ok(p) = Profile::read(profile) else { return Vec::new() };
+    let trust = Trust::read(profile).ok();
+    let store = Store::in_cache(cache);
+    let mut out = Vec::new();
+    for e in p.mods() {
+        let Some(Pin::Source { version, hash }) = e.pin() else { continue };
+        let id = e.id();
+        let files = match store.check_pin(&id, &version, &hash) {
+            Ok(PinState::Ready(record)) => match RecordFiles::new(record, store.blobs().clone()) {
+                Ok(r) => Files::Store(Box::new(r)),
+                Err(err) => {
+                    log(format!("exefs: {id} {version}: not read from the mod store ({err})"));
+                    continue;
+                }
+            },
+            _ => {
+                log(format!("exefs: {id} {version}: not in the mod store whole (mod install fetches it again)"));
+                continue;
+            }
+        };
+        let Ok(info) = inspect(&files) else {
+            log(format!("exefs: {id} {version}: its mod.json or code files cannot be read"));
+            continue;
+        };
+        if !info.code.iter().any(|(p, _)| p.starts_with("exefs/")) {
+            continue;
+        }
+        if !info.manifest.lists("exefs") {
+            log(format!(
+                "exefs: {id}: its exefs patches are not applied: its mod.json does not ask for the permission exefs"
+            ));
+            continue;
+        }
+        let code_hash = info.code_hash();
+        let taken = code_hash.is_some() && trust.as_ref().and_then(|t| t.accepted(&id)) == code_hash;
+        if !taken {
+            log(format!(
+                "exefs: {id}: its exefs patches are not applied: the player has not accepted its code as it is now"
+            ));
+        }
+        let dir = cache.join("mods").join("code").join(&info.content_hash);
+        if !dir.join("mod.json").is_file() {
+            let manifest = files.read("mod.json", MANIFEST_MAX);
+            let written = manifest.and_then(|m| {
+                let tmp = build_core::fsx::temporary(&dir);
+                let put = |rel: &str, bytes: &[u8]| -> Result<()> {
+                    let path = tmp.join(rel);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| ProfileError::io(parent, e))?;
+                    }
+                    std::fs::write(&path, bytes).map_err(|e| ProfileError::io(&path, e))
+                };
+                put("mod.json", &m)?;
+                for (rel, bytes) in &info.code {
+                    put(rel, bytes)?;
+                }
+                build_core::fsx::rename(&tmp, &dir).map_err(|e| ProfileError::io(&dir, e))
+            });
+            if let Err(err) = written {
+                log(format!("exefs: {id}: its code files could not be put for the build ({err})"));
+                continue;
+            }
+        }
+        out.push((id, dir, e.on() && taken));
+    }
+    out
 }
 
 #[cfg(test)]

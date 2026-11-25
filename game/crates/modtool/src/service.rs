@@ -724,6 +724,38 @@ pub fn ensure(env: &Env<'_, '_>, id: &str, version: &str, hash: &str) -> Result<
     into_store(env, id, &o.source, r).map(|_| ())
 }
 
+/// A mod a build needs that could not be had: its id and version, the source it is from (`None`: no configured
+/// source offers it), and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unavailable {
+    /// The mod's id.
+    pub id: String,
+    /// The version the profile pins.
+    pub version: String,
+    /// Its source, as the sources list names it.
+    pub source: Option<String>,
+    /// Why it could not be fetched.
+    pub why: OpError,
+}
+
+/// Before a build: every source mod the profile has on that the store does not hold whole (a cleared cache, a blob
+/// gone) fetched again by its hash from its source ([`ensure`]). The mods fetched, or the first that could not be
+/// (offline, its source gone or no longer listing that release): the build stops on it, and nothing in the profile
+/// changes.
+pub fn ensure_on_mods(env: &Env<'_, '_>) -> Result<Vec<String>, Unavailable> {
+    let Ok(dir) = env.profile_dir() else { return Ok(Vec::new()) };
+    let mut fetched = Vec::new();
+    for (id, version, hash) in profile::missing_source_mods(&env.cx.cache_dir, &dir) {
+        if let Err(why) = ensure(env, &id, &version, &hash) {
+            let record = env.store().record(&id, &version).ok().flatten().map(|r| r.source.url);
+            let source = record.or_else(|| find(env, &id, None).ok().map(|o| o.source.spec()));
+            return Err(Unavailable { id, version, source, why });
+        }
+        fetched.push(id);
+    }
+    Ok(fetched)
+}
+
 fn remove(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let dirs = if a.all_profiles { profile::known_profiles(env.cx) } else { vec![env.profile_dir()?] };
     let mut removed = Vec::new();

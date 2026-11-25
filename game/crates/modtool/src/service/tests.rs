@@ -500,3 +500,64 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
     let m = api::manifest::parse(&std::fs::read(made).unwrap(), api::manifest::Reader::Player).unwrap();
     assert_eq!(m.permissions, ["exefs"]);
 }
+
+#[test]
+fn a_build_fetches_a_cleared_mod_again_or_stops_naming_it() {
+    let w = World::new("ensure-on");
+    let files = mod_files("a/hud", "1.0.0", "");
+    let url = "https://cdn.example/hud.lsmod";
+    w.net.serve(url, lsmod(&borrowed(&files)));
+    let src = "https://site.example/longshot-repo.json";
+    let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&files), url)]}]);
+    w.serve_repo(src, 1, &mods);
+    w.add(src);
+    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None }));
+    let ensure_on = || {
+        let net: Rc<dyn crate::net::Net> = w.net.clone();
+        w.b.with(|cx| super::ensure_on_mods(&Env { cx, net, id: 1, events: &|_| {}, cancelled: &|| false }))
+    };
+    assert_eq!(ensure_on(), Ok(vec![]), "all there: nothing fetched");
+    // (the cache cleared: fetched again by its hash)
+    std::fs::remove_file(w.store().record_path("a/hud", "1.0.0").unwrap()).unwrap();
+    assert_eq!(ensure_on(), Ok(vec!["a/hud".to_owned()]));
+    assert!(matches!(w.store().check_pin("a/hud", "1.0.0", &hash(&files)), Ok(mod_store::PinState::Ready(_))));
+    // (cleared again, and its release file gone from the net: the build stops on it, naming it and its source)
+    std::fs::remove_file(w.store().record_path("a/hud", "1.0.0").unwrap()).unwrap();
+    w.net.files.lock().unwrap().remove(url);
+    let e = ensure_on().unwrap_err();
+    assert_eq!((e.id.as_str(), e.version.as_str(), e.source.as_deref()), ("a/hud", "1.0.0", Some(src)));
+    assert_eq!(e.why.code, "network");
+    assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&files) }), "kept");
+    // (a mod that is off is not fetched)
+    crate::profile::edit(w.b.profile_dir.as_ref().unwrap(), |p| {
+        p.entry_mut("a/hud").unwrap().set_on(false);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(ensure_on(), Ok(vec![]));
+}
+
+#[test]
+fn the_build_reads_code_mods_from_a_cache_and_profile_of_its_own() {
+    // (a non-default cache and profile: the paths given, never the default layout's)
+    let w = World::new("code-own");
+    let mut files = mod_files("a/code", "1.0.0", "");
+    files[1].1 = br#"{"id": "a/code", "name": "a/code", "version": "1.0.0", "permissions": ["exefs"]}"#.to_vec();
+    files.push(("exefs/0123.ips".to_owned(), b"PATCHEOF".to_vec()));
+    files.sort();
+    let url = "https://cdn.example/code.lsmod";
+    w.net.serve(url, lsmod(&borrowed(&files)));
+    let src = "https://site.example/longshot-repo.json";
+    w.serve_repo(src, 1, &json!([{"id": "a/code", "releases": [release("1.0.0", &hash(&files), url)]}]));
+    w.add(src);
+    w.cli(Op::Install(Pick { id: "a/code".into(), source: None, version: None, sha256: None }));
+    let profile = w.b.profile_dir.clone().unwrap();
+    let mut log = Vec::new();
+    let got = crate::profile::store_code_mods(w.b.cache.path(), &profile, &mut |l| log.push(l));
+    assert_eq!(got.len(), 1, "{log:?}");
+    assert_eq!(got[0].0, "a/code");
+    assert!(got[0].1.starts_with(w.b.cache.path()), "under the cache given");
+    assert!(got[0].1.join("exefs/0123.ips").is_file() && got[0].1.join("mod.json").is_file());
+    assert!(!got[0].2, "not taken: its code not accepted");
+    assert!(crate::profile::missing_source_mods(w.b.cache.path(), &profile).is_empty());
+}

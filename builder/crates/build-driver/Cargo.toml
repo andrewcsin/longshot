@@ -14,6 +14,9 @@ game-files.workspace = true
 image.workspace = true
 launcher-profile.workspace = true
 lift.workspace = true
+# (mod: the Mod API's tools and its channel ops, modhook.rs; the store of source mods in the storage budget)
+mod-store.workspace = true
+modtool.workspace = true
 # (the record's "mods": the stamp the game checks its build against)
 mods-stamp.workspace = true
 # (play::mods_stamp: a launcher profile's code mods, the Mod API's layer over launcher-profile)

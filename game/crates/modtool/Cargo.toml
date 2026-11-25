@@ -12,6 +12,8 @@ api.workspace = true
 base64.workspace = true
 build-core.workspace = true
 content.workspace = true
+# (the profile's edit lock: #2286's, the one every program that writes a profile takes)
+launcher-profile.workspace = true
 ed25519-dalek.workspace = true
 mod-format.workspace = true
 mod-store.workspace = true

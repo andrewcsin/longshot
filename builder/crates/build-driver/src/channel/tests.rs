@@ -137,7 +137,7 @@ fn the_first_request_is_hello_and_every_other_is_typed_and_checked() {
 }
 
 #[test]
-fn the_stub_hook_says_the_mod_tooling_is_missing() {
+fn the_mod_apis_hook_reads_the_games_ops() {
     let (d, cfg) = profile("stub");
     let (server_in, mut to) = std::io::pipe().unwrap();
     let (from, server_out) = std::io::pipe().unwrap();
@@ -151,7 +151,8 @@ fn the_stub_hook_says_the_mod_tooling_is_missing() {
     let r: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         (r["id"].as_u64(), r["ok"].as_bool(), r["code"].as_str()),
-        (Some(2), Some(false), Some("mod_tooling_missing"))
+        (Some(2), Some(false), Some("bad_args")),
+        "install without its id"
     );
     drop(to);
     t.join().unwrap();
@@ -324,7 +325,7 @@ fn a_game_process_says_hello_over_the_ends_it_inherits() {
     let heard = std::fs::read_to_string(&out).unwrap();
     let lines: Vec<Value> = heard.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines[0]["result"]["v"], 1);
-    assert_eq!(lines[1]["code"], "mod_tooling_missing");
+    assert_eq!(lines[1]["code"], "unknown_op");
     std::fs::remove_dir_all(d).unwrap();
 }
 

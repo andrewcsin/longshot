@@ -113,7 +113,7 @@ const USAGE: &str =
        longshot-builder info [--profile <dir>]
                             (this builder's version and capabilities, the profile and its game folder)
        longshot-builder mod [--profile <dir>] [--output ..] [--cache <folder>] <command> [its arguments]
-                            (the mod tools: built in by the Mod API's crate; without them it says so and exits 125)
+                            (the mod tools, the Mod API's modtool crate: `mod help` lists them)
        longshot-builder --version
 Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
 --builder-exe <file> (the builder longshot_version.txt names: a launcher's), and every command that builds or plays

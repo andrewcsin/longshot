@@ -51,6 +51,10 @@ struct FxOutputImage {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
 };
+/// The format of the nits the HDR pass hands the output effects while the game presents so (vk_framegen.cpp framegen_hdr):
+/// RGBA32F while a running effect of the nits stage asks for full floats (nitsFormat) on a GPU that is not small, else
+/// RGBA16F
+VkFormat fx_output_nits_format(int present);
 /// Whether any output effect runs at that stage while the game presents so (a relaxed load first: false at once with none).
 /// Asked for the SDR picture while the game presents Native HDR, it marks the effects without `hdr` bypassed, saying why
 bool fx_output_any(int stage, int present);

@@ -331,7 +331,7 @@ typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_P
 /* An output effect's pass (GAME_PASS_OUTPUT_FX, at GAME_PASS_PRESENT: gfx.outputEffect, MkwVkHost version 58): the image it
    draws, what it samples at each binding, and the params the renderer writes into its block each frame */
 enum { GAME_OUT_SIZE_OUTPUT = 0, GAME_OUT_SIZE_SCALE = 1, GAME_OUT_SIZE_LINES = 2 };
-enum { GAME_OUT_RGBA16F = 0, GAME_OUT_RGBA8 = 1 };
+enum { GAME_OUT_RGBA16F = 0, GAME_OUT_RGBA8 = 1, GAME_OUT_RGBA32F = 2 };
 enum { GAME_OUT_FROM_PREVIOUS = 0, GAME_OUT_FROM_PICTURE = 1, GAME_OUT_FROM_STEP = 2 };
 /* SourceSize, OutputSize, FinalViewportSize (vec4: width, height, 1/width, 1/height), hdr, paperWhite, peakNits,
    worldDrawn (float; version 59) */
@@ -356,7 +356,7 @@ typedef struct {
     float scale;                 /* SCALE: a share of the output each side */
     uint32_t lines;              /* LINES: its height, as wide as the output's aspect makes it */
     float max_scale;             /* LINES: at most this share of the output's height (0: no cap) */
-    uint32_t format;             /* GAME_OUT_RGBA16F, GAME_OUT_RGBA8 (not the last pass's: the stage's) */
+    uint32_t format;             /* GAME_OUT_RGBA16F, _RGBA8, _RGBA32F (62) (not the last pass's: the stage's) */
     uint32_t ninputs;
     GameOutInput inputs[GAME_OUT_INPUTS];   /* binding i samples inputs[i] */
     uint32_t nfills;
@@ -377,7 +377,8 @@ typedef struct {
     const char *owner;           /* the mod whose pass it is */
     /* GAME_PASS_OUTPUT_FX (MkwVkHost version 58): one entry a pass, listed together in their order under the effect's id */
     uint32_t step, steps;        /* this pass's index in its effect, and how many it has */
-    uint32_t hdr;                /* the effect takes linear nits while the game presents HDR (0: the SDR picture only) */
+    uint32_t hdr;                /* the effect takes linear nits while the game presents HDR (0: the SDR picture only; 1 in
+                                    half floats, 2 in full floats where the GPU is not small: version 62) */
     uint32_t when;               /* GAME_OUT_ALWAYS, _WORLD, _NO_WORLD (version 59) */
     float split;                 /* the before/after line, 0 to 1 of the width, the effect right of it; below 0 none (61) */
     const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's images; else NULL */

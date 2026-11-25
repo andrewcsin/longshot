@@ -48,6 +48,7 @@
 #include "shaders/fg_synth_comp_spv.h"
 #include "shaders/hdr_encode_comp_spv.h"
 #include "shaders/hdr_nits_comp_spv.h"   // (the HDR pass to linear nits, for the output effects that take them)
+#include "shaders/hdr_nits32_comp_spv.h"   // (the same in full floats, for those that ask for them: nitsFormat)
 #include "shaders/hdr_pq_comp_spv.h"     // (and their nits to HDR10 after them)
 #include "vk_effects.h"   // (the mods' output effects: fx_output_any, fx_output_run)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -148,9 +149,10 @@ struct HdrState {   // (longshot) the HDR10 pass (framegen_hdr)
     uint32_t w = 0, h = 0;
     // (the output effects that take nits: the picture graded into linear nits first, then their image encoded to HDR10)
     bool nits_tried = false;
-    Pipe nits_pipe, pq_pipe;
+    Pipe nits_pipe, nits32_pipe, pq_pipe;
     Img nits;
     uint32_t nits_w = 0, nits_h = 0;
+    VkFormat nits_format = VK_FORMAT_UNDEFINED;
 } hdr;
 
 int64_t now_ns() {
@@ -1226,25 +1228,29 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             hdr.nits_tried = true;
             const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             if (!make_pipe(hdr.nits_pipe, BUILTIN_SPV_ARGS(HDR_NITS_COMP_SPV), {S, I}, 48) ||
+                !make_pipe(hdr.nits32_pipe, BUILTIN_SPV_ARGS(HDR_NITS32_COMP_SPV), {S, I}, 48) ||
                 !make_pipe(hdr.pq_pipe, BUILTIN_SPV_ARGS(HDR_PQ_COMP_SPV), {S, I}, 0))
                 logf("vk: HDR: the passes in nits could not be made: the output effects that take nits are not drawn");
         }
-        if (hdr.nits_pipe.pipe && hdr.pq_pipe.pipe && (hdr.nits_w != dw || hdr.nits_h != dh)) {
+        // (half floats, or full ones while an effect asks for them on a GPU that is not small: only then this image's size doubles)
+        const VkFormat nf = fx_output_nits_format(fx_present(pq));
+        if (hdr.nits_pipe.pipe && hdr.pq_pipe.pipe && (hdr.nits_w != dw || hdr.nits_h != dh || hdr.nits_format != nf)) {
             {
                 std::lock_guard qk(dev.present_mu);
                 device_wait_idle_locked();
             }
             drop_img(hdr.nits);
             hdr.nits_w = hdr.nits_h = 0;
-            if (make_img(hdr.nits, dw, dh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
-                hdr.nits_w = dw, hdr.nits_h = dh;
+            if (make_img(hdr.nits, dw, dh, nf, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                hdr.nits_w = dw, hdr.nits_h = dh, hdr.nits_format = nf;
                 to_general(cmd, hdr.nits.image);
             } else {
                 drop_img(hdr.nits);
             }
         }
         if (hdr.nits_w == dw && hdr.nits_h == dh && hdr.nits.view) {
-            pass(cmd, hdr.nits_pipe, {{src, scale.linear}, {hdr.nits.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
+            const Pipe& np = hdr.nits_format == VK_FORMAT_R32G32B32A32_SFLOAT ? hdr.nits32_pipe : hdr.nits_pipe;
+            pass(cmd, np, {{src, scale.linear}, {hdr.nits.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
             FxOutputImage o;
             const VkImageView light = fx_output_run(cmd, fx_frame(MKWVK_FX_STAGE_NITS, pq), hdr.nits.view, dw, dh, dw, dh, &o)
                                           ? o.view : hdr.nits.view;

@@ -43,6 +43,8 @@ pub struct OutputSpec {
     pub passes: Vec<PassSpec>,
     /// It takes linear nits while the game presents HDR.
     pub hdr: bool,
+    /// Its nits in full floats (`nitsFormat: "rgba32f"`).
+    pub nits32: bool,
     /// Its place among the output effects.
     pub order: i32,
     /// When it is drawn, by the frame's world.
@@ -120,8 +122,13 @@ fn input_of(at: &str, pass: usize, v: &J) -> ApiResult<StepInput> {
 pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
     let o = options
         .as_object()
-        .ok_or_else(|| ApiError::argument("options is an object { passes, hdr?, order?, when? }"))?;
-    keys_only(o, "options", &["passes", "hdr", "order", "when"])?;
+        .ok_or_else(|| ApiError::argument("options is an object { passes, hdr?, nitsFormat?, order?, when? }"))?;
+    keys_only(o, "options", &["passes", "hdr", "nitsFormat", "order", "when"])?;
+    let nits32 = match o.get("nitsFormat").map(J::as_str) {
+        None | Some(Some("rgba16f")) => false,
+        Some(Some("rgba32f")) => true,
+        _ => return Err(ApiError::argument("options.nitsFormat is \"rgba16f\" or \"rgba32f\"")),
+    };
     let list = o
         .get("passes")
         .and_then(J::as_array)
@@ -171,12 +178,13 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
         let format = match po.get("format").map(J::as_str) {
             None | Some(Some("rgba16f")) => StepFormat::Rgba16f,
             Some(Some("rgba8")) if !last => StepFormat::Rgba8,
-            Some(Some("rgba8")) => {
+            Some(Some("rgba32f")) if !last => StepFormat::Rgba32f,
+            Some(Some("rgba8" | "rgba32f")) => {
                 return Err(ApiError::argument(format!(
                     "{at}.format: the last pass draws the output, in the stage's format"
                 )));
             }
-            _ => return Err(ApiError::argument(format!("{at}.format is \"rgba16f\" or \"rgba8\""))),
+            _ => return Err(ApiError::argument(format!("{at}.format is \"rgba16f\", \"rgba8\" or \"rgba32f\""))),
         };
         let inputs = match po.get("inputs") {
             None => {
@@ -192,7 +200,10 @@ pub fn spec_of(options: &J) -> ApiResult<OutputSpec> {
         };
         passes.push(PassSpec { shader, size, format, inputs, params: po.get("params").cloned() });
     }
-    Ok(OutputSpec { passes, hdr, order, when })
+    if nits32 && !hdr {
+        return Err(ApiError::argument("options.nitsFormat is for an effect that takes nits (hdr: true)"));
+    }
+    Ok(OutputSpec { passes, hdr, nits32, order, when })
 }
 
 /// The params of a pass's shader the renderer fills, by their names, with their offsets; an ArgumentError for one of
@@ -276,7 +287,12 @@ mod tests {
             { "shader": "b.glsl", "inputs": [{ "filter": "nearest", "edge": "black" }, { "from": "picture" }, { "from": 0 }] },
         ], "order": -10 }))
         .unwrap();
-        assert_eq!((s.hdr, s.order, s.when, s.passes.len()), (false, -10, OutputWhen::Always, 2));
+        assert_eq!((s.hdr, s.nits32, s.order, s.when, s.passes.len()), (false, false, -10, OutputWhen::Always, 2));
+        let f = spec_of(&json!({ "passes": [{ "shader": "a.glsl", "format": "rgba32f" }, { "shader": "b.glsl" }],
+            "hdr": true, "nitsFormat": "rgba32f" }))
+        .unwrap();
+        assert!(f.nits32 && f.passes[0].format == StepFormat::Rgba32f);
+        assert!(spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "nitsFormat": "rgba32f" })).is_err(), "nits need hdr");
         let w = spec_of(&json!({ "passes": [{ "shader": "a.glsl" }], "when": "noWorld" })).unwrap();
         assert_eq!(w.when, OutputWhen::NoWorld);
         assert_eq!(s.passes[0].size, StepSize::Lines { lines: 240, max_scale: 0.5 });

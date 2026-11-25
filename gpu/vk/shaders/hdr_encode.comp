@@ -21,7 +21,9 @@
 // hdr_pq.comp encodes their image after them.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
-#ifdef HDR_NITS
+#if defined(HDR_NITS32)
+layout(binding = 1, rgba32f) uniform writeonly image2D dst;   // (full floats: an output effect asked for them, nitsFormat)
+#elif defined(HDR_NITS)
 layout(binding = 1, rgba16f) uniform writeonly image2D dst;
 #else
 layout(binding = 1, rgb10_a2) uniform writeonly image2D dst;

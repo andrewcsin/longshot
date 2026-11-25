@@ -1,4 +1,4 @@
-// hdr_encode.comp sha256 d17d5d83d615e2cb19594902801be24d1b99aeb04ba29213a4248b99844a5791 (glslangValidator -V --target-env vulkan1.2 --vn HDR_ENCODE_COMP_SPV)
+// hdr_encode.comp sha256 9cfb70df0546a8f5bdf322e948e5dfed1608484ddba08742d1fbe9a22f7c919d (glslangValidator -V --target-env vulkan1.2 --vn HDR_ENCODE_COMP_SPV)
 //
 	// 1116.6.0
 	 #pragma once

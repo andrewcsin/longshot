@@ -4,11 +4,12 @@ without the game.
 The old passes are tests/fixtures/output_fx_parity (the renderer's crt_*.comp, colour_vision.frag and hdr_encode.comp with
 the correction fused in, as they were); the new ones are what ships: game/mods/crt/effects/*.glsl.spv,
 game/mods/colour-vision/effects/correct.glsl.spv, gpu/vk/shaders/fx.vert, hdr_encode.comp's HDR_NITS variant and
-hdr_pq.comp. tests/output_fx_parity_gpu.cpp draws each case both ways, as the renderer records them, over synthetic
+hdr_pq.comp, hdr_encode.comp's HDR_NITS32 variant. tests/output_fx_parity_gpu.cpp draws each case both ways, as the renderer records them, over synthetic
 pictures: every CRT filter at each lines setting at 720p and 1080p, a picture larger and one smaller than the window;
 each colour vision mode on the SDR picture (the same size, and scaled), in Expanded HDR at 100% and 150% contrast and in
 Native HDR. Each output may differ from the old by one step at most (8-bit, or a 10-bit PQ code): the passes run in
-other pipeline stages (fragment, not compute) and the nits go through an RGBA16F image between them.
+other pipeline stages (fragment, not compute); the colour vision mod's nits go through RGBA32F images (nitsFormat), as on a GPU
+that is not small.
 
 Needs glslangValidator, a Vulkan 1.3 device, loader and headers: run_vulkan_fixtures.py runs it on lavapipe.
 
@@ -55,7 +56,7 @@ def main():
         shutil.copy(ROOT / "game/mods/colour-vision/effects/correct.glsl.spv", t / "new_cv.spv")
         glslang(SHADERS / "clear.vert", "clear_vert.spv")
         glslang(SHADERS / "fx.vert", "fx_vert.spv")
-        glslang(SHADERS / "hdr_encode.comp", "hdr_nits.spv", "-DHDR_NITS")
+        glslang(SHADERS / "hdr_encode.comp", "hdr_nits32.spv", "-DHDR_NITS", "-DHDR_NITS32")
         glslang(SHADERS / "hdr_pq.comp", "hdr_pq.spv")
         exe = t / "parity.exe"
         loader = [str(Path(os.environ.get("WINDIR", "C:/Windows")) / "System32/vulkan-1.dll")] if sys.platform == "win32" else ["-lvulkan"]

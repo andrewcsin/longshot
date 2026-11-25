@@ -83,6 +83,8 @@ struct Effect {
     when: OutputWhen,
     /// An output effect's before/after line (`setSplit`).
     split: Option<f32>,
+    /// Its nits in full floats (`nitsFormat`).
+    nits32: bool,
 }
 
 /// One pass of an effect: its shader, its params, and (an output effect's) its image and inputs.
@@ -516,7 +518,11 @@ impl Services {
                         json!({
                             "shader": st.path,
                             "size": size_json(st.size),
-                            "format": match st.format { StepFormat::Rgba16f => "rgba16f", StepFormat::Rgba8 => "rgba8" },
+                            "format": match st.format {
+                                StepFormat::Rgba16f => "rgba16f",
+                                StepFormat::Rgba8 => "rgba8",
+                                StepFormat::Rgba32f => "rgba32f",
+                            },
                             "inputs": inputs,
                             "params": params_json(&st.info, &st.block),
                             "fills": fills,
@@ -525,6 +531,7 @@ impl Services {
                     .collect();
                 v["passes"] = json!(passes);
                 v["hdr"] = json!(e.hdr);
+                v["nitsFormat"] = json!(if e.nits32 { "rgba32f" } else { "rgba16f" });
                 v["order"] = json!(e.order);
                 v["when"] = json!(e.when.name());
                 v["split"] = json!(e.split.map(f64::from));
@@ -671,6 +678,7 @@ impl Services {
                         hdr: e.hdr,
                         when: e.when,
                         split: e.split,
+                        nits32: e.nits32,
                     },
                 ));
             }
@@ -807,7 +815,7 @@ impl GfxApi for Services {
             inputs: vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }],
             fills: Vec::new(),
         };
-        let h = self.effect_insert(main, &id, point, vec![step], (0, false, OutputWhen::Always))?;
+        let h = self.effect_insert(main, &id, point, vec![step], (0, false, OutputWhen::Always, false))?;
         host_sys::log::info(&format!(
             "mod runtime: {id}: effect {}: {rel} at {} ({nparams} params, {words} bytes of SPIR-V)",
             h.id,
@@ -920,7 +928,7 @@ impl Services {
         id: &ModId,
         point: EffectPoint,
         steps: Vec<Step>,
-        (order, hdr, when): (i32, bool, OutputWhen),
+        (order, hdr, when, nits32): (i32, bool, OutputWhen, bool),
     ) -> ApiResult<Handle> {
         let what = format!("a screen effect ({})", steps.first().map_or("", |s| s.path.as_str()));
         let h = {
@@ -928,7 +936,8 @@ impl Services {
             g.made += 1;
             let made = g.made;
             let live = LiveKey::default();
-            let e = Effect { point, enabled: true, made, revision: 0, live, steps, order, hdr, when, split: None };
+            let e =
+                Effect { point, enabled: true, made, revision: 0, live, steps, order, hdr, when, split: None, nits32 };
             let h = g.effects.insert(id, e).ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h
@@ -985,7 +994,8 @@ impl Services {
         }
         let n = steps.len();
         let first = steps[0].path.clone();
-        let h = self.effect_insert(main, id, EffectPoint::Output, steps, (spec.order, spec.hdr, spec.when))?;
+        let h =
+            self.effect_insert(main, id, EffectPoint::Output, steps, (spec.order, spec.hdr, spec.when, spec.nits32))?;
         host_sys::log::info(&format!(
             "mod runtime: {id}: output effect {}: {n} passes from {first:.200} (order {}, {}, drawn {})",
             h.id,

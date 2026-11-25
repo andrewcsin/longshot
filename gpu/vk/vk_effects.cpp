@@ -63,7 +63,7 @@ struct OutStep {                      // (one pass of an output effect)
     GameOutStep out{};
     uint32_t push_bytes = 0;
     uint8_t params[MKWVK_FX_PARAM_BYTES]{};
-    VkPipeline pipe[2]{};             // [0 RGBA16F, 1 RGBA8]: by the format of the image it draws
+    VkPipeline pipe[3]{};             // [0 RGBA16F, 1 RGBA8, 2 RGBA32F]: by the format of the image it draws (GAME_OUT_*)
     Img img;                          // (its own image; the last pass draws the stage's)
 };
 
@@ -110,7 +110,8 @@ struct State {
     VkPipelineLayout olayout = VK_NULL_HANDLE;
     Img img[2][2];                    // [0 the render size, 1 the output size][ping, pong]
     Img out[2][2];                    // (the output effects' stages: [SDR RGBA8, nits RGBA16F][ping, pong], at the output size)
-    VkPipeline copy[2]{};             // (a split's left side, fx_copy.frag: [RGBA16F, RGBA8])
+    VkPipeline copy[3]{};             // (a split's left side, fx_copy.frag: [RGBA16F, RGBA8, RGBA32F])
+    bool told_small = false;          // (full-float nits refused on a small or integrated GPU: said once)
     std::unordered_map<uint64_t, VkImageView> views;   // (the pictures' views, by image and format)
     uint64_t views_gen = 0;
     VkQueryPool pool = VK_NULL_HANDLE;
@@ -170,6 +171,12 @@ bool make_compute(State& s, const BuiltinSpv& spv, bool flag, VkPipeline& pipe) 
 }
 
 VkPipeline graphics(State& s, VkShaderModule frag, VkPipelineLayout layout, VkFormat format);   // (below)
+
+/// An output effect image's format by its GAME_OUT_* (RGBA16F, RGBA8, RGBA32F)
+VkFormat out_format(int f) {
+    return f == GAME_OUT_RGBA8 ? VK_FORMAT_R8G8B8A8_UNORM : f == GAME_OUT_RGBA32F ? VK_FORMAT_R32G32B32A32_SFLOAT
+                                                                                 : VK_FORMAT_R16G16B16A16_SFLOAT;
+}
 
 /// What every effect shares, once: the layouts, the vertex stage, the copies, the samplers, the timestamps. False (and
 /// never tried again) when the device lacks what they need
@@ -259,10 +266,9 @@ bool make_shared(State& s) {
         VkShaderModule m{};
         IntelDriverGate gate;
         if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return s.made = false;
-        s.copy[0] = graphics(s, m, s.olayout, VK_FORMAT_R16G16B16A16_SFLOAT);
-        s.copy[1] = graphics(s, m, s.olayout, VK_FORMAT_R8G8B8A8_UNORM);
+        for (int f = 0; f < 3; f++) s.copy[f] = graphics(s, m, s.olayout, out_format(f));
         vkDestroyShaderModule(dev.device, m, nullptr);
-        if (!s.copy[0] || !s.copy[1]) return s.made = false;
+        if (!s.copy[0] || !s.copy[1] || !s.copy[2]) return s.made = false;
     }
     if (const char* v = getenv("RX_VK_FX_BUDGET_US"); v && atoi(v) > 0) s.budget_us = (uint32_t)atoi(v);
     s.made = true, s.make_failed = false;
@@ -350,9 +356,12 @@ bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
         st.out = t.out, st.push_bytes = t.push_bytes;
         std::memcpy(st.params, t.params, sizeof st.params);
         const bool last = k + 1 == steps.size();
-        for (int f = 0; f < 2; f++) {
-            const bool want = last ? (f == 1 || ef.hdr) : (int)(t.out.format == GAME_OUT_RGBA8) == f;
-            if (want && !(st.pipe[f] = graphics(s, frag, s.olayout, f ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT))) {
+        for (int f = 0; f < 3; f++) {
+            // (the last pass: RGBA8 for the SDR picture, and the nits formats an effect that takes them may draw: full floats'
+            // falls back to half floats on a small GPU)
+            const bool want = last ? f == GAME_OUT_RGBA8 || (ef.hdr && f == GAME_OUT_RGBA16F) || (ef.hdr == 2 && f == GAME_OUT_RGBA32F)
+                                   : (int)t.out.format == f;
+            if (want && !(st.pipe[f] = graphics(s, frag, s.olayout, out_format(f)))) {
                 vkDestroyShaderModule(dev.device, frag, nullptr);
                 ef.steps.push_back(st);   // (its pipelines let go with the effect)
                 return ef.why = "the driver did not make a pass's pipeline", false;
@@ -752,6 +761,36 @@ constexpr const char* kNativeWhy = "the game presents its own HDR (Native HDR): 
 
 } // namespace
 
+namespace {
+
+/// Whether this GPU keeps nits in full floats: not on a small card (the textures' low-VRAM rule, device_policy.h
+/// small_vram_textures) nor an integrated GPU, where they take half floats, said once
+bool full_floats_here(State& s) {
+    const bool small = dev.policy.small_vram_textures || dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    if (small && !s.told_small) {
+        s.told_small = true;
+        logf("vk: screen effects: a small or integrated GPU: output effects' nits are kept in half floats, not full ones");
+    }
+    return !small;
+}
+
+/// The nits stage's format (GAME_OUT_*): full floats while a running effect of it asks for them and the GPU is not small
+int nits_format(State& s, int present) {
+    for (const Effect& ef : s.fx)
+        if (ef.e.point == MKWVK_FX_OUTPUT && ef.hdr == 2 && runs(s, ef) && in_stage(ef, MKWVK_FX_STAGE_NITS, present))
+            return full_floats_here(s) ? GAME_OUT_RGBA32F : GAME_OUT_RGBA16F;
+    return GAME_OUT_RGBA16F;
+}
+
+} // namespace
+
+VkFormat fx_output_nits_format(int present) {
+    if (!any_out.load(std::memory_order_relaxed)) return VK_FORMAT_R16G16B16A16_SFLOAT;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return out_format(nits_format(s, present));
+}
+
 bool fx_output_any(int stage, int present) {
     if (!any_out.load(std::memory_order_relaxed)) return false;
     State& s = st();
@@ -778,7 +817,8 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
             run.push_back(&ef);
     if (run.empty() || !s.made) return false;
     const int c = f.stage == MKWVK_FX_STAGE_NITS ? 1 : 0;
-    const VkFormat stage_format = c ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    const int stage_fi = c ? nits_format(s, f.present) : GAME_OUT_RGBA8;
+    const VkFormat stage_format = out_format(stage_fi);
     // (the images: the stage's two at the output size, and each pass's own but the last's. A size changed: the GPU waited
     // for first, under the present queue's lock, as the window's scaling does: frame generation's display thread may still
     // read the old ones)
@@ -790,8 +830,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
     for (Effect* ef : run)
         for (size_t k = 0; k + 1 < ef->steps.size(); k++) {
             const fx_list::StepSize z = fx_list::step_size(ef->steps[k].out, false, dw, dh);
-            resize |= stale(ef->steps[k].img, z.w, z.h,
-                            ef->steps[k].out.format == GAME_OUT_RGBA8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT);
+            resize |= stale(ef->steps[k].img, z.w, z.h, out_format((int)ef->steps[k].out.format));
         }
     if (resize) {
         {
@@ -819,7 +858,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
         for (size_t k = 0; !why && k + 1 < ef->steps.size(); k++) {
             OutStep& st = ef->steps[k];
             const fx_list::StepSize z = fx_list::step_size(st.out, false, dw, dh);
-            if (!make_image(cmd, s, st.img, z.w, z.h, st.out.format == GAME_OUT_RGBA8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT))
+            if (!make_image(cmd, s, st.img, z.w, z.h, out_format((int)st.out.format)))
                 why = "no room for its images";
         }
     for (Effect* ef : run) note_drawable(*ef, why);
@@ -842,7 +881,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
             OutStep& st = ef->steps[k];
             const bool last = k + 1 == ef->steps.size();
             const View target = last ? View{s.out[c][at].view, dw, dh} : View{st.img.view, st.img.w, st.img.h};
-            const int fi = last ? (c ? 0 : 1) : st.out.format == GAME_OUT_RGBA8 ? 1 : 0;
+            const int fi = last ? stage_fi : (int)st.out.format;
             VkDescriptorImageInfo ii[GAME_OUT_INPUTS]{};
             VkWriteDescriptorSet wr[GAME_OUT_INPUTS]{};
             View first{};

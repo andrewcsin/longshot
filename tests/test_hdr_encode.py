@@ -241,6 +241,7 @@ args = a.parse_args()
 # that take them, and their nits encoded to PQ after them)
 HEADERS = (("hdr_encode_comp_spv.h", "hdr_encode.comp", "HDR_ENCODE_COMP_SPV", []),
            ("hdr_nits_comp_spv.h", "hdr_encode.comp", "HDR_NITS_COMP_SPV", ["-DHDR_NITS"]),
+           ("hdr_nits32_comp_spv.h", "hdr_encode.comp", "HDR_NITS32_COMP_SPV", ["-DHDR_NITS", "-DHDR_NITS32"]),
            ("hdr_pq_comp_spv.h", "hdr_pq.comp", "HDR_PQ_COMP_SPV", []))
 for name, comp, vn, defines in HEADERS:
     first = (SHADERS / name).read_text().splitlines()[0]

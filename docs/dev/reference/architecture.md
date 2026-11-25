@@ -742,7 +742,9 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    presents, `wide_sides_tick`'s `world_now`, MkwVkHost version 59): the `worldDrawn` param, and an effect's `when`
    (`GAME_OUT_WORLD`, `GAME_OUT_NO_WORLD`) leaves it out of the frames without or with it. An effect's split (`GamePass.split`, version 61,
    `Effect.setSplit`) draws its last pass right of the line only, and left of it the picture it was given, through
-   `fx_copy.frag` in the same rendering: a live before/after for `longshot/ui`'s `Compare`, at no extra pass.
+   `fx_copy.frag` in the same rendering: a live before/after for `longshot/ui`'s `Compare`, at no extra pass. An effect's nits are RGBA16F, or RGBA32F (`GamePass.hdr`
+   2, version 62: `hdr_encode.comp`'s `HDR_NITS32`, the stage's images) while one that asks for them runs on a GPU that is
+   not small (`device_policy.h` `small_vram_textures`, or integrated: half floats there, logged once).
 8. **The renderer's state is one option.** `gfx.renderer()` reads `rx_option(HOS_OPT_RENDER_STATE)` (an HDR10 swapchain,
    `present_native_pq`, `menu_is_open()`, as bits) and `HOS_OPT_MEMORY_TIER` through `longshot-game::post`'s sink, when a
    mod calls it: nothing is pushed to the game side.

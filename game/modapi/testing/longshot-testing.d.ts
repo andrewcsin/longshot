@@ -500,6 +500,7 @@ declare module "longshot/testing" {
      *  its first pass's), whether it takes nits in HDR, its order, and when it is drawn by the frame's world. */
     readonly passes?: readonly FakeOutputPass[];
     readonly hdr?: boolean;
+    readonly nitsFormat?: "rgba16f" | "rgba32f";
     readonly order?: number;
     readonly when?: "always" | "world" | "noWorld";
     /** Its before/after line (Effect.setSplit), a share of the width; null: none. */
@@ -511,7 +512,7 @@ declare module "longshot/testing" {
     readonly shader: string;
     /** Its image's size as the mod gave it (`{ scale }`, `{ lines, maxScale? }`), null for the output's. */
     readonly size: { readonly scale: number } | { readonly lines: number; readonly maxScale?: number } | null;
-    readonly format: "rgba16f" | "rgba8";
+    readonly format: "rgba16f" | "rgba8" | "rgba32f";
     /** What it samples at each binding. */
     readonly inputs: readonly { readonly from: "previous" | "picture" | number; readonly filter: "linear" | "nearest"; readonly edge: "clamp" | "black" }[];
     readonly params: { readonly [name: string]: readonly number[] };

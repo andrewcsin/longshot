@@ -31,8 +31,9 @@ export interface OutputPass {
   readonly shader: string;
   /** Its image's size: left out, the output's. The last pass draws the output itself and takes none. */
   readonly size?: OutputSize;
-  /** Its image's format: `"rgba16f"` (the default) or `"rgba8"` (8 bits a channel, 0 to 1). Not the last pass's. */
-  readonly format?: "rgba16f" | "rgba8";
+  /** Its image's format: `"rgba16f"` (the default), `"rgba8"` (8 bits a channel, 0 to 1) or `"rgba32f"` (full floats,
+   *  twice the memory: for a chain that passes small differences of large nits on). Not the last pass's. */
+  readonly format?: "rgba16f" | "rgba8" | "rgba32f";
   /** What it samples at bindings 0 to 3, in order: left out, `[{ from: "previous" }]`. */
   readonly inputs?: readonly OutputInput[];
   /** Its params' first values, by name (0 when left out). */
@@ -45,6 +46,9 @@ export interface OutputEffectOptions {
   /** Whether it takes linear light in nits while the game presents HDR (`true`); left out or `false`, it runs on the
    *  SDR picture before the HDR expansion, and not while the game presents its own HDR. */
   readonly hdr?: boolean;
+  /** With `hdr`, the format of the nits it is given and its last pass draws: `"rgba16f"` (the default) or `"rgba32f"`
+   *  (full floats, allocated only while it runs; half floats on a small or integrated GPU). */
+  readonly nitsFormat?: "rgba16f" | "rgba32f";
   /** Its place among the output effects: lower first, then the mods' load order (-100 to 100, 0 when left out). */
   readonly order?: number;
   /** When it is drawn, by the frame's world: `"always"` (the default), `"world"` (only in frames that drew the game's

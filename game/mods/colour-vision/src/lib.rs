@@ -55,6 +55,8 @@ pub fn options(mode: u32) -> serde_json::Value {
     json!({
         "passes": [{ "shader": "effects/correct.glsl", "params": { "mode": mode } }],
         "hdr": true,
+        // (full floats: the correction takes small differences of large nits, which half floats lose in dark channels)
+        "nitsFormat": "rgba32f",
         "order": ORDER,
     })
 }
@@ -174,6 +176,7 @@ mod tests {
         assert_eq!(o["passes"][0]["params"]["mode"], 2);
         assert_eq!(o["hdr"], true, "corrected in nits while the game presents HDR, Native included");
         assert_eq!(o["order"], ORDER);
+        assert_eq!(o["nitsFormat"], "rgba32f", "the nits in full floats, for PQ-code parity with the old pass");
     }
 
     // (after the CRT filter's, sysmod-crt's ORDER -10: it recolours what the CRT made)

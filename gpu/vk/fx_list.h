@@ -55,7 +55,7 @@ inline const char* step_why(const GamePass& q, uint32_t k, size_t words_cap) {
     if (!q.spirv || !q.spirv_words) return "a pass has no SPIR-V";
     if (q.spirv_words > words_cap) return "a pass's SPIR-V is larger than a shader may be";
     if (q.block_len > MKWVK_FX_PARAM_BYTES || (q.block_len && !q.block)) return "a pass's params block is larger than 128 bytes";
-    if (o->size > GAME_OUT_SIZE_LINES || o->format > GAME_OUT_RGBA8) return "a pass asks for an image the renderer does not know";
+    if (o->size > GAME_OUT_SIZE_LINES || o->format > GAME_OUT_RGBA32F) return "a pass asks for an image the renderer does not know";
     if (o->size == GAME_OUT_SIZE_SCALE && !(o->scale > 0.0f && o->scale <= 4.0f)) return "a pass's image is out of scale";
     if (o->size == GAME_OUT_SIZE_LINES && (!o->lines || o->lines > 4320 || !(o->max_scale >= 0.0f && o->max_scale <= 1.0f)))
         return "a pass's image has lines out of range";
@@ -85,7 +85,7 @@ inline std::vector<Taken> take(const GamePassList* l, size_t words_cap) {
             t.e.revision = p.revision;
             t.e.point = MKWVK_FX_OUTPUT;
             t.e.on = p.enabled != 0;
-            t.hdr = p.hdr != 0;
+            t.hdr = (int)std::min(p.hdr, 2u);   // (1 nits in half floats, 2 in full floats)
             t.when = p.when <= GAME_OUT_NO_WORLD ? (int)p.when : GAME_OUT_ALWAYS;
             t.split = p.split >= 0.0f && p.split <= 1.0f ? p.split : -1.0f;
             if (p.owner) {

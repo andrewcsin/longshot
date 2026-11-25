@@ -103,6 +103,9 @@ pub struct PostPass {
     /// An output effect's before/after line, a share of the width (`Effect.setSplit`): the picture as given left of
     /// it, the effect right of it. `None`: the effect over all of it.
     pub split: Option<f32>,
+    /// An output effect's nits in full floats while the game presents HDR (`nitsFormat: "rgba32f"`): the picture it is
+    /// given and its last pass's image (half floats on a small or integrated GPU).
+    pub nits32: bool,
 }
 
 /// When an output effect is drawn, by the frame's world (`gfx.outputEffect`'s `when`).
@@ -173,6 +176,8 @@ pub enum StepFormat {
     Rgba16f,
     /// 8 bits a channel, 0 to 1: the SDR picture's own precision, a quarter of the memory.
     Rgba8,
+    /// Full floats, twice a half float's memory: light whose small differences of large values a later pass needs.
+    Rgba32f,
 }
 
 /// What a pass samples at one binding.

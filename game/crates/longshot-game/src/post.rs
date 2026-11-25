@@ -88,6 +88,7 @@ impl GameOutStep {
         o.format = match st.format {
             StepFormat::Rgba16f => 0,
             StepFormat::Rgba8 => 1,
+            StepFormat::Rgba32f => 2,
         };
         for (d, i) in o.inputs.iter_mut().zip(&st.inputs) {
             let (from, step) = match i.from {
@@ -182,7 +183,7 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
             owner: owner.as_ptr(),
             step: 0,
             steps: 0,
-            hdr: u32::from(p.hdr),
+            hdr: if p.hdr { 1 + u32::from(p.nits32) } else { 0 },
             when: match p.when {
                 OutputWhen::Always => 0,
                 OutputWhen::World => 1,
@@ -351,6 +352,7 @@ mod tests {
             hdr: false,
             when: OutputWhen::Always,
             split: None,
+            nits32: false,
         }
     }
 

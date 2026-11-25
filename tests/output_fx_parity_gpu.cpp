@@ -75,7 +75,9 @@ void end(VkCommandBuffer cmd) {
     vkFreeCommandBuffers(dev, pool, 1, &cmd);
 }
 
-uint32_t texel_bytes(VkFormat f) { return f == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4; }
+uint32_t texel_bytes(VkFormat f) {
+    return f == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 : f == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+}
 
 Image image(uint32_t w, uint32_t h, VkFormat f) {
     Image im;
@@ -476,10 +478,12 @@ void cv_hdr_case(bool native, float contrast, int mode) {
         {0, 0, 1, 1}, 200.0f, 1000.0f, 0.6f, native ? 1.0f : 0.0f, contrast, 1.0f, (float)mode, 0.0f};
     Image a = image(w, h, VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     compute("old_hdr.spv", {{&src, scale_linear}, {&a, VK_NULL_HANDLE}}, &pc, 48, w, h);
-    Image nits = image(w, h, VK_FORMAT_R16G16B16A16_SFLOAT), fixed = image(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    // (the colour vision mod asks for its nits in full floats, nitsFormat: the HDR pass's HDR_NITS32 variant and RGBA32F
+    // images, as on a GPU that is not small)
+    Image nits = image(w, h, VK_FORMAT_R32G32B32A32_SFLOAT), fixed = image(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
     Image b = image(w, h, VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     pc.colour_vision = 0.0f;   // (pad0 now)
-    compute("hdr_nits.spv", {{&src, scale_linear}, {&nits, VK_NULL_HANDLE}}, &pc, 48, w, h);
+    compute("hdr_nits32.spv", {{&src, scale_linear}, {&nits, VK_NULL_HANDLE}}, &pc, 48, w, h);
     struct { float output[4]; float hdr, mode; } np{};
     size4(np.output, w, h), np.hdr = 1.0f, np.mode = (float)mode;
     fragment("fx_vert.spv", "new_cv.spv", {{&nits, linear_clamp}}, &np, 24, fixed);

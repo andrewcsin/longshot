@@ -129,7 +129,8 @@ crt.info();                // { at: "output", ... }
   or `"black"` (opaque black outside). A shader that samples a binding its pass's `inputs` do not give is refused.
 - **A pass draws its own image**, `size` `{ scale }` (a share of the output's on each side, at most 4) or `{ lines,
   maxScale? }` (that many lines, at most `maxScale` of the output's height, rounded down; as wide as the output's aspect
-  makes them, rounded), `format` `"rgba16f"` (the default) or `"rgba8"`. Left out, the output's size. The **last pass
+  makes them, rounded), `format` `"rgba16f"` (the default), `"rgba8"` or `"rgba32f"` (full floats, twice the memory:
+  for a chain that hands small differences of large nits from one pass to the next). Left out, the output's size. The **last pass
   draws the output itself**: it takes neither.
 - **The renderer fills some params itself**, each frame, when the shader's block has them by these names:
   `SourceSize`, `OutputSize` and `FinalViewportSize` (`vec4`: width, height, 1/width, 1/height of the pass's first
@@ -145,7 +146,10 @@ crt.info();                // { at: "output", ... }
   values a CRT or a libretro shader expects; decode to light yourself where you mix light). With `hdr: true`, **while
   the game presents HDR** (the Insert menu's HDR on), the passes see **linear light in nits, Rec. 2020 primaries**
   (SDR white at `paperWhite`), after Longshot's SDR-to-HDR expansion or the game's own HDR decoded, and their output is
-  encoded to HDR10 after them. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
+  encoded to HDR10 after them. Those nits are half floats; `nitsFormat: "rgba32f"` asks for full floats (the picture it
+  is given and its last pass's image), allocated only while it runs, where an effect computes small differences of
+  large values (Colour vision's dark channels of saturated colours lost up to 190 PQ codes in half floats). A small or
+  integrated GPU (the renderer's low-VRAM rule) keeps them in half floats, and the log says so once. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
   SDR picture is expanded, and **not at all while the game presents its own HDR** (Native HDR): `info().state` is
   `unsupported` and `reason` says so.
 - **A live before/after**: `effect.setSplit(0.5)` shows the picture as it was given to the effect left of half the
@@ -202,7 +206,8 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
 them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
 (`game.gfx.info(effect.id)` reads it as the mod's handle would). An output effect's (`at: "output"`) also has `passes` (each `{ shader, size,
-format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `order`, `when` and `split`.
+format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `nitsFormat`, `order`, `when` and
+`split`.
 
 ## For contributors
 

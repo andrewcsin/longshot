@@ -57,11 +57,13 @@ pub mod items;
 pub mod longshot;
 pub mod memory;
 pub mod models;
+pub mod mods_host;
 pub mod native;
 pub mod net;
 pub mod ogg;
 pub mod reload;
 pub mod rules;
+pub mod settings_host;
 pub mod shared;
 mod slots;
 mod store;
@@ -140,6 +142,8 @@ pub struct Services {
     rules: RefCell<rules::RulesService>,
     actors: RefCell<actors::ActorsService>,
     world: RefCell<world::WorldService>,
+    settings_host: RefCell<settings_host::SettingsHostService>,
+    mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
     hooks: RefCell<hooks::HooksService>,
     hosts: RefCell<host::Hosts>,
@@ -170,6 +174,14 @@ pub struct Services {
     /// Preview features a fake game has ([`Services::set_previews_on`]).
     previews_on: RefCell<Vec<String>>,
     disk: Arc<dyn Disk>,
+}
+
+impl Services {
+    /// Whether a running mod holds `permission` (a system module's step reads nothing while none does).
+    pub(crate) fn held_by_any(&self, permission: &str) -> bool {
+        let perms = self.perms.borrow();
+        self.running.borrow().keys().any(|id| perms.has(id.as_str(), permission))
+    }
 }
 
 impl Services {
@@ -207,6 +219,8 @@ impl Services {
             rules: RefCell::default(),
             actors: RefCell::default(),
             world: RefCell::default(),
+            settings_host: RefCell::default(),
+            mods_host: RefCell::default(),
             memory: RefCell::default(),
             hooks: RefCell::default(),
             hosts: RefCell::default(),

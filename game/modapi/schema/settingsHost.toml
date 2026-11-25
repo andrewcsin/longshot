@@ -1,0 +1,216 @@
+# The module "longshot/settings-host": the Insert menu's settings as the renderer declares them, for the system mod that
+# draws the menu (game/mods/menu, TypeScript). Game side: api::services::settings_host over host_sys::renderer_settings
+# (the renderer's eight members, docs/dev/reference/settings-declarations.md); the fake game: modtool testing_game::menu. System only:
+# its permission, settings.host, is refused for a player's mod. Data only: the mod draws everything.
+
+[namespace]
+name = "settingsHost"
+module = "longshot/settings-host"
+since = "0.1"
+doc = """The Insert menu's settings as the renderer declares them: its tabs, pages, headings and rows in the menu's order \
+(`decls`), each row's state now (`rows`), the texts of its values (`texts`), and the player's changes made as the menu's \
+own keys make them (`set`, `press`, `putText`, `bind`). For Longshot's own menu (the system mod `system/menu`), which \
+draws all of it with `longshot/ui`: every text comes in the menu's language. Needs `settings.host`, which only \
+Longshot's own system mods may hold. Each asynchronous call's Promise carries its `call` number and settles at the next \
+acquire phase."""
+ts_types = """
+/** What a declaration is (docs/dev/reference/settings-declarations.md). */
+export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
+  | "line" | "binding";
+/** One declaration of the renderer's: a tab, a page, a heading or a row, in the menu's order. */
+export interface SettingsHostDecl {
+  /** A tab's or page's id, a heading's section, a row's options-file key, or `@` and its English label. */
+  readonly key: string;
+  /** Its tab or page. */
+  readonly page: string;
+  /** Its section, by its heading's key (`""`: the page's top). */
+  readonly section: string;
+  readonly kind: SettingsHostKind;
+  /** In the menu's language. */
+  readonly label: string;
+  /** The row's help line, its tooltip. */
+  readonly help: string;
+  readonly lo: number;
+  readonly hi: number;
+  readonly step: number;
+  /** A fresh options file's value. */
+  readonly default: number;
+  /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
+  readonly choices: readonly string[];
+  /** The page a link opens. */
+  readonly opens: string;
+  /** What a button's press does; on a choice, the press beside it acting on the value chosen. */
+  readonly verb: string;
+  /** The question asked before a press acts or a toggle turns on (`""` none). */
+  readonly confirm: string;
+  readonly flags: {
+    readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
+    readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
+  };
+}
+/** A row as it is now. */
+export interface SettingsHostRow {
+  readonly value: number;
+  readonly shown: boolean;
+  /** Fixed on this PC. */
+  readonly fixed: boolean;
+  /** Its value's text (a binding's: its inputs' names, tab-separated). */
+  readonly text: string;
+  readonly hint: string;
+  /** Why it is locked (`""`: it is not). */
+  readonly locked: string;
+}
+/** A control's inputs, each the input's name in the menu's language (`""` none). */
+export interface SettingsHostBinding {
+  readonly pad: readonly [string, string] | null;
+  readonly keys: readonly [string, string];
+  readonly toggle: string | null;
+  readonly isDefault: boolean;
+  /** The gamepad's inputs it can take. */
+  readonly inputs: readonly { readonly code: number; readonly name: string }[];
+}
+"""
+
+[[function]]
+name = "state"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """Whether the renderer answers (`channel`; false: no renderer, or one too old to declare its settings, and `why` \
+says so in a sentence to show), the calls it takes now (`ops`), the declarations' generation (it moves on when they \
+change: built, or the menu's language changed) and whether the Insert menu is open."""
+returns = { type = "value", doc = "`{ channel, why, ops, generation, menuOpen }`." }
+ts = "state(): { channel: boolean; why: string | null; ops: string[]; generation: number; menuOpen: boolean }"
+
+[[function]]
+name = "decls"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """Every declaration, in the menu's order: each tab and page first, then every page's headings and rows \
+(docs/dev/reference/settings-declarations.md, A declaration). Read again when `state().generation` moves on."""
+returns = { type = "value", doc = "`{ generation, decls }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, flags }`." }
+ts = "decls(): { generation: number; decls: SettingsHostDecl[] }"
+
+[[function]]
+name = "rows"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """The rows of `keys` as they are now, in the same order: each its value, whether it is shown, fixed on this PC, \
+its value's text, its hint and why it is locked (`""` for none), or null for a key the renderer has no row of."""
+params = [{ name = "keys", type = "value", doc = "The rows' keys (at most 4096)." }]
+returns = { type = "value", doc = "One state or null for each key." }
+ts = "rows(keys: readonly string[]): (SettingsHostRow | null)[]"
+throws = ["SettingsHostError"]
+
+[[function]]
+name = "texts"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """The texts of a row's values, in the menu's language (a list whose texts the renderer makes: sizes, monitors, \
+audio devices, a slider's own texts such as Native and Auto); `""` for a value with none."""
+params = [
+  { name = "key", type = "string", doc = "The row's key." },
+  { name = "values", type = "value", doc = "The values (at most 4096)." },
+]
+returns = { type = "value", doc = "One text for each value." }
+ts = "texts(key: string, values: readonly number[]): string[]"
+throws = ["SettingsHostError"]
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """A row set to a value as the menu's arrows set it (the Quality preset made Custom, a restart noted, saved). \
+Settles true; rejects with SettingsHostError `unknown_row` (no such row), `fixed` (fixed on this PC), `off_step` (no \
+step reaches the value) or `closed` (no renderer)."""
+params = [
+  { name = "key", type = "string", doc = "The row's key." },
+  { name = "value", type = "int", doc = "Its new value." },
+]
+returns = { type = "bool", async = true, doc = "True once set." }
+ts = "set(key: string, value: number): Promise<boolean> & { readonly call: number }"
+
+[[function]]
+name = "press"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """A button's press (a link opens nothing: the mod shows its page), made at the menu's next tick as its Enter \
+makes it. A row with a `confirm` is asked by the mod first. Rejects with `unknown_row` when the renderer took no press \
+of that key, `closed` with no renderer."""
+params = [{ name = "key", type = "string", doc = "The row's key." }]
+returns = { type = "bool", async = true, doc = "True once taken." }
+ts = "press(key: string): Promise<boolean> & { readonly call: number }"
+
+[[function]]
+name = "putText"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """A text row's text, applied at the menu's next tick as its Enter applies it. Rejects with `unknown_row` when \
+the renderer took none, `closed` with no renderer."""
+params = [
+  { name = "key", type = "string", doc = "The row's key." },
+  { name = "text", type = "string", doc = "Its text (at most 4096 bytes)." },
+]
+returns = { type = "bool", async = true, doc = "True once taken." }
+ts = "putText(key: string, text: string): Promise<boolean> & { readonly call: number }"
+
+[[function]]
+name = "binding"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """A control's inputs (a `BINDING` row): its gamepad's two (null for a control of the keys alone), its two keys \
+and its toggle (null: none), each the input's name in the menu's language, whether they are its defaults, and the \
+gamepad's inputs it can take (`{ code, name }`, from the row's `lo` to its `hi`). Null for a key that is no binding."""
+params = [{ name = "key", type = "string", doc = "The binding's key (`bind_jump`)." }]
+returns = { type = "value", doc = "`{ pad, keys, toggle, isDefault, inputs }`, or null." }
+ts = "binding(key: string): SettingsHostBinding | null"
+
+[[function]]
+name = "bindQuestion"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """The question to ask before an input is bound (`F7 is used by Jump.`), or `""` when no other control uses it: \
+an input another control uses is never taken silently. Slots: 0 and 1 the gamepad's, 2 and 3 the keys, 4 the toggle."""
+params = [
+  { name = "key", type = "string", doc = "The binding's key." },
+  { name = "slot", type = "int", doc = "The slot, 0 to 4." },
+  { name = "input", type = "value", doc = "A gamepad's input by its code, a key by its name (`F7`), the toggle 0 or 1, null for none." },
+]
+returns = { type = "string", doc = "The question, or `\"\"`." }
+ts = "bindQuestion(key: string, slot: number, input: number | string | null): string"
+throws = ["SettingsHostError"]
+
+[[function]]
+name = "bind"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """Binds one input of a control. With `swap` false an input another control uses is refused (SettingsHostError \
+`taken`: ask `bindQuestion` first); with `swap` true each control that used it gets the slot's old input in its place \
+(the player's Swap). Rejects as `set` does too."""
+params = [
+  { name = "key", type = "string", doc = "The binding's key." },
+  { name = "slot", type = "int", doc = "The slot, 0 to 4." },
+  { name = "input", type = "value", doc = "As `bindQuestion`'s." },
+  { name = "swap", type = "bool", doc = "The player chose Swap." },
+]
+returns = { type = "bool", async = true, doc = "True once bound." }
+ts = "bind(key: string, slot: number, input: number | string | null, swap: boolean): Promise<boolean> & { readonly call: number }"
+
+[[event]]
+name = "changed"
+since = "0.1"
+permission = "settings.host"
+phase = "acquire"
+order = 24
+payload = "SettingsHostChanged"
+doc = """The declarations' generation moved on (built, the menu's language changed) or the Insert menu opened or closed: \
+read `decls` again when the generation is new. Delivered at the acquire phase, only to mods holding `settings.host`."""

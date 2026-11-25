@@ -467,6 +467,42 @@ pub struct Drawn {
     pub models: bool,
 }
 
+/// One cheat a folder brings, as the Mods tab lists it (the cheats system mod's list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatLine {
+    /// Its name.
+    pub name: String,
+    /// The folder of the mod that brings it.
+    pub folder: String,
+    /// Why it is not supported (`""` it is).
+    pub note: String,
+    /// 0 a heading, 1 a data cheat (switched), 2 a master code, 3 not supported.
+    pub kind: u8,
+    /// It runs.
+    pub on: bool,
+}
+
+/// The Mods tab's side of the game (`longshot-game`): the loader's snapshot, its edits, the map's reload, the
+/// restart, the cheats; for `longshot/mods-host`.
+pub trait ModsTabHost: Send + Sync {
+    /// The newest snapshot of the tab (`reading`: it is open, its rows built again each frame while it is).
+    fn snapshot(&self, reading: bool) -> Arc<crate::loader::TabSnapshot>;
+    /// The game holds a channel to Longshot Builder.
+    fn builder(&self) -> bool;
+    /// The Safe start: 0 none, 1 set for the game (`HOS_NO_MODS`), 2 the builder's for this start.
+    fn safe_start(&self) -> u8;
+    /// An edit queued for the loader's next acquire phase.
+    fn edit(&self, e: crate::loader::Edit);
+    /// The map reloaded (the list's Reload the map): whether it was asked.
+    fn reload_map(&self) -> bool;
+    /// Everything saved and the game started again now (the menu's Restart).
+    fn restart(&self);
+    /// The cheats the folders bring, in the list's order.
+    fn cheats(&self) -> Vec<CheatLine>;
+    /// A data cheat switched, at the cheats mod's next frame.
+    fn cheat_set(&self, index: usize, on: bool);
+}
+
 /// The host's parts the services use, each optional.
 #[derive(Clone, Default)]
 pub struct Hosts {
@@ -494,6 +530,8 @@ pub struct Hosts {
     pub icons: Option<Arc<dyn ItemIcons>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).
     pub drawn: Drawn,
+    /// The Mods tab, for `longshot/mods-host`.
+    pub mods_tab: Option<Arc<dyn ModsTabHost>>,
 }
 
 impl super::Services {

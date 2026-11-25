@@ -1345,7 +1345,11 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         match res {
             Err(e) => Err(throw_api(m, &what, &e)),
             Ok(_) if f.is_async => match (&promise, &frame_state.promise_refused) {
-                (Some((p, _)), _) => Ok(p.clone()),
+                // (its `call` number: the Promise's own, read-only, as a log or a later answer names the call)
+                #[allow(clippy::cast_precision_loss)]
+                (Some((p, id)), _) => {
+                    cx.define(p, "call", cx.float64(*id as f64), JS_PROP_ENUMERABLE).map(|()| p.clone())
+                }
                 (None, Some(why)) => Err(throw_error(m, ErrorClass::Limit, &format!("{what}: {why}"), &[])),
                 (None, None) => Err(throw_error(
                     m,

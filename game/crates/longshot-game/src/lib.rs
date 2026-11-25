@@ -38,6 +38,7 @@ pub mod inspect;
 pub mod layout;
 pub mod menu;
 pub mod mod_tests;
+pub mod mods_host;
 pub mod mods_page;
 pub mod mods_store;
 pub mod mods_tab;

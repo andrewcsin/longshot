@@ -324,7 +324,7 @@ mod tests {
     fn the_error_spec_lists_every_class_with_its_fields() {
         let s = error_spec("LongshotError", &|c| if c == ErrorClass::Permission { &["permission"] } else { &[] });
         assert!(s.starts_with("LongshotError|ArgumentError:|ContextError:|PermissionError:permission|"));
-        assert!(s.ends_with("|HostError:"));
+        assert!(s.ends_with("|HostError:|SettingsHostError:|ModsHostError:"));
         assert_eq!(s.matches('|').count(), ErrorClass::ALL.len());
     }
 }

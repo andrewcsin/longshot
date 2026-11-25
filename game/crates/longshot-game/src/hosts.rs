@@ -164,6 +164,7 @@ pub fn hosts() -> Hosts {
         ui: Some(Arc::new(crate::ui::Sink)),
         icons: Some(Arc::new(crate::textures::ItemIcons)),
         drawn: drawn(),
+        mods_tab: Some(Arc::new(crate::mods_host::Game)),
     }
 }
 

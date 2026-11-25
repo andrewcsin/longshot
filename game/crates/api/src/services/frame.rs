@@ -16,7 +16,7 @@ impl Services {
     /// One phase of the game's frame (the acquire phase, once a game frame on the main thread): every service's step
     /// and every event, in the events' order (`frame` 0, `storage.save.loaded` 1, `update` 2, the items' and actors'
     /// 3 to 11, `settings.changed` 12, `permissions.changed` 13, the actions' and the pointer's 14 to 16, the game's
-    /// moments 19 to 23), the filters at their points, the together step (calls between mods, their events and
+    /// moments 19 to 23, the system modules' 24 to 26), the filters at their points, the together step (calls between mods, their events and
     /// registries, the network's and the workers' deliveries), the writes asked this frame, and the frame's end (the
     /// rules' tables, the world's answers,
     /// the placed sounds, the passes and the world layer published). `dt`: the frame's seconds. The loader's own
@@ -72,6 +72,9 @@ impl Services {
         }
         self.input_step(main, scripts);
         self.game_events_step(main, scripts);
+        // (the system modules' events: the Insert menu's settings, the Mods tab; orders 24 to 26)
+        self.settings_host_step(main, scripts);
+        self.mods_host_step(main, scripts);
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         self.together_step(main, scripts);
         // (each mod's requestFlush once, in load order, after the together step)
@@ -261,6 +264,12 @@ impl ApiServices for Services {
         self
     }
     fn thumbnail(&self) -> &dyn bindings::ThumbnailApi {
+        self
+    }
+    fn settings_host(&self) -> &dyn bindings::SettingsHostApi {
+        self
+    }
+    fn mods_host(&self) -> &dyn bindings::ModsHostApi {
         self
     }
 }

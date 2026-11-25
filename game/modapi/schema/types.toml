@@ -280,6 +280,31 @@ fields = [
 ]
 
 [[record]]
+name = "SettingsHostChanged"
+since = "0.1"
+doc = "What `settingsHost.changed` carries: the declarations' generation and whether the Insert menu is open."
+fields = [
+  { name = "generation", type = "int", doc = "The declarations' generation now (`state().generation`)." },
+  { name = "menuOpen", type = "bool", doc = "The Insert menu is open." },
+]
+
+[[record]]
+name = "ModsHostProfileChanged"
+since = "0.1"
+doc = "What `modsHost.profileChanged` carries."
+fields = [
+  { name = "codeChanged", type = "bool", doc = "The mods whose code waits for a build changed (`tab().rebuild`)." },
+]
+
+[[record]]
+name = "ModsHostStateChanged"
+since = "0.1"
+doc = "What `modsHost.stateChanged` carries."
+fields = [
+  { name = "channel", type = "bool", doc = "The tab can be changed now (`state().channel`)." },
+]
+
+[[record]]
 name = "PermissionChanged"
 since = "0.1"
 doc = "What `permissions.changed` carries: a permission of the mod's the player granted or took back."

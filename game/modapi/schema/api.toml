@@ -19,7 +19,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
-              "files", "lifecycle", "capture"]
+              "files", "lifecycle", "capture", "settingsHost", "modsHost"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -212,6 +212,16 @@ doc = """Scripted components (the actor kit): a mod's own behaviour, attached to
 or `attach()` for the game's), run from the actors' events and the frame's snapshot at the rate the component asks, \
 each actor with a state of its own. JavaScript Longshot ships, over `longshot/actors` and `longshot/game`."""
 
+[[module]]
+name = "longshot/settings-host"
+doc = """The Insert menu's settings as the renderer declares them, and the player's changes to them: for Longshot's own \
+menu, a system mod (`settings.host`, which a player's mod cannot hold)."""
+
+[[module]]
+name = "longshot/mods-host"
+doc = """The Mods tab's data and edits: for Longshot's own Mods tab, a system mod (`mods.host`, which a player's mod \
+cannot hold)."""
+
 # ---- where script runs ----
 
 [[context]]
@@ -360,6 +370,24 @@ name = "HostError"
 doc = """Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth \
 reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or \
 time looks like, and which a mod cannot catch.)"""
+
+[[error]]
+name = "SettingsHostError"
+doc = """A change of the Insert menu's settings was refused (`longshot/settings-host`): `code` says why, `text` in a \
+sentence to show the player."""
+fields = [
+  { name = "code", type = "string", doc = "`unknown_row`, `fixed`, `off_step`, `taken` (an input another control uses: ask first) or `closed` (no renderer)." },
+  { name = "text", type = "string", doc = "Why, in a sentence to show." },
+]
+
+[[error]]
+name = "ModsHostError"
+doc = """An edit of the Mods tab was refused (`longshot/mods-host`): `code` says why, `text` in a sentence to show the \
+player."""
+fields = [
+  { name = "code", type = "string", doc = "`read_only` (the tab cannot be changed now: `state().why`), `closed` (no tab: the game has no loader), `unknown_mod`, `refused` or `bad_edit`." },
+  { name = "text", type = "string", doc = "Why, in a sentence to show." },
+]
 
 # ---- structured values ----
 # A `value` parameter or result that is not log's parts (storage's values). The bindings check its JSON text against
@@ -706,3 +734,19 @@ since = "0.1"
 host = "api::loader (a manifest mod's exefs/ is its code: hashed with its sites.toml, held until accepted and built) and the builder's game_files::code_mods (applied at the build only with this permission)"
 # (spec 12.4, 8.4.) A manifest mod's exefs/ patches, applied at the build when its code is accepted (assets/modding/
 # docs/unsafe.md); of the unsafe tier, so its grant is the trust file's (api::loader::trust).
+
+[[permission]]
+name = "settings.host"
+risk = "high"
+told = "Can change every setting of the Insert menu"
+since = "0.1"
+system = true
+
+[[permission]]
+name = "mods.host"
+risk = "high"
+told = "Can switch your mods on and off, change their settings and permissions, and restart the game"
+since = "0.1"
+system = true
+# (System only, as mods.inspect is: the loader refuses both for a player's mod. Added last, so no permission's number
+# moved.)

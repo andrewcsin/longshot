@@ -41,11 +41,15 @@ pub enum ErrorClass {
     NotFound = 15,
     /// Longshot broke its own promise: a bug in Longshot.
     Host = 16,
+    /// A change of the Insert menu's settings was refused (`longshot/settings-host`).
+    SettingsHost = 17,
+    /// An edit of the Mods tab was refused (`longshot/mods-host`).
+    ModsHost = 18,
 }
 
 impl ErrorClass {
     /// Every class, in code order.
-    pub const ALL: [ErrorClass; 16] = [
+    pub const ALL: [ErrorClass; 18] = [
         ErrorClass::Argument,
         ErrorClass::Context,
         ErrorClass::Permission,
@@ -62,6 +66,8 @@ impl ErrorClass {
         ErrorClass::Limit,
         ErrorClass::NotFound,
         ErrorClass::Host,
+        ErrorClass::SettingsHost,
+        ErrorClass::ModsHost,
     ];
 
     /// The class's name as a script sees it (`ArgumentError`).
@@ -84,6 +90,8 @@ impl ErrorClass {
             ErrorClass::Limit => "LimitError",
             ErrorClass::NotFound => "NotFoundError",
             ErrorClass::Host => "HostError",
+            ErrorClass::SettingsHost => "SettingsHostError",
+            ErrorClass::ModsHost => "ModsHostError",
         }
     }
 
@@ -189,6 +197,20 @@ impl ApiError {
     /// `failed`, `timeout`, `limit`, `not-text`, `unavailable`).
     pub fn net(url: &str, reason: &str, message: impl Into<String>) -> Self {
         Self::new(ErrorClass::Net, message).with_field(0, url).with_field(1, reason)
+    }
+}
+
+impl ApiError {
+    /// A `SettingsHostError`: `code` why, `text` in a sentence to show.
+    pub fn settings_host(code: &str, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self::new(ErrorClass::SettingsHost, text.clone()).with_field(0, code).with_field(1, text)
+    }
+
+    /// A `ModsHostError`: `code` why, `text` in a sentence to show.
+    pub fn mods_host(code: &str, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self::new(ErrorClass::ModsHost, text.clone()).with_field(0, code).with_field(1, text)
     }
 }
 

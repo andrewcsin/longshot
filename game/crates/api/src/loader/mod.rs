@@ -56,7 +56,7 @@ use crate::watch::{Due, Mode, Reason, Watch};
 pub use hot::LayersHost;
 use list::{ListMod, ModsList};
 use resolve::{ListEntry, OffReason, Resolution};
-pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
+pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot};
 
 /// The most bytes of a `mod.json` (`MODRT_MANIFEST_MAX`).
 pub const MANIFEST_MAX: usize = crate::json::MAX;

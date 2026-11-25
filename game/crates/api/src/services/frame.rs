@@ -53,6 +53,7 @@ impl Services {
         // the frame event)
         self.capture_frame();
         self.ui_frame_begin(main, scripts);
+        self.ui2_frame_begin(main, scripts);
         self.fire_all(main, scripts, EventId::GameFrame, &f);
         self.text_shown_step(main, scripts);
         for ev in self.loaded_events(main) {
@@ -79,6 +80,7 @@ impl Services {
         self.together_step(main, scripts);
         // (each mod's requestFlush once, in load order, after the together step)
         self.ui_update_end(main, scripts);
+        self.ui2_update_end(main, scripts);
         // (after everything a mod's code ran this frame: the writes, in the order asked; then the journal's undos
         // asked. What an export, an event's listener or a flush asked to write is made in the same frame, as the C's
         // on_update had it)
@@ -100,6 +102,7 @@ impl Services {
         self.gfx_step(main);
         // (a new snapshot of the mods' UI when anything changed)
         self.ui_frame_end(main);
+        self.ui2_frame_end(main);
         scripts.frame_end(main);
     }
 }

@@ -72,6 +72,7 @@ mod store;
 pub mod time;
 pub mod together;
 pub mod ui;
+pub mod ui2;
 pub mod world;
 pub mod writes;
 
@@ -163,6 +164,8 @@ pub struct Services {
     net: RefCell<net::NetService>,
     /// The mods' UI.
     pub(crate) ui: RefCell<ui::UiService>,
+    /// UI2 (the next channel, `LONGSHOT_UI2`).
+    pub(crate) ui2: RefCell<ui2::Ui2Service>,
     /// The inspector's view and asks.
     pub(crate) inspect: RefCell<inspect::InspectState>,
     /// The mods' last lines (shared with the workers' services and the engine).
@@ -238,6 +241,7 @@ impl Services {
             capture: RefCell::default(),
             net: RefCell::default(),
             ui: RefCell::default(),
+            ui2: RefCell::default(),
             inspect: RefCell::default(),
             log_rings: inspect::LogRings::default(),
             start: RefCell::default(),

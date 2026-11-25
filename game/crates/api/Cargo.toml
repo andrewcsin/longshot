@@ -20,6 +20,8 @@ mod-store = { workspace = true, optional = true }
 profile-mods = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 lewton = { workspace = true, optional = true }
+# (UI2's checks, styles and text measure on the main thread: game/DESIGN.md, "The mods' UI in Rust")
+game-ui = { workspace = true, optional = true }
 serde_json.workspace = true
 # (a mod's snapshot's layout and its rules: the manifest's reader needs it without the runtime)
 site-table.workspace = true
@@ -40,6 +42,7 @@ runtime = [
     "dep:profile-mods",
     "dep:serde",
     "dep:lewton",
+    "dep:game-ui",
 ]
 
 [build-dependencies]

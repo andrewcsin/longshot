@@ -712,6 +712,8 @@ pub struct Hosts {
     pub in_place: Option<Arc<dyn InPlace>>,
     /// Where the mods' UI goes.
     pub ui: Option<Arc<dyn UiSink>>,
+    /// Where UI2 goes (none: `LONGSHOT_UI2` off, `longshot/ui/next` not available).
+    pub ui2: Option<Arc<dyn super::ui2::Ui2Sink>>,
     /// The game's item icons, for `<Icon item>`.
     pub icons: Option<Arc<dyn ItemIcons>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).

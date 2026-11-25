@@ -115,6 +115,7 @@ dependencies = [
  "content",
  "game-files",
  "game-sites",
+ "game-ui",
  "guest",
  "host-sys",
  "jsonschema",

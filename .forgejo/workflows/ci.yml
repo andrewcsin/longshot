@@ -336,13 +336,44 @@ jobs:
         run: >-
           cargo run --locked -q -p longshot-builder --
           dev tools install "$RUNNER_TEMP/win-tools" --system windows-x64 --only cpm --cache "$RUNNER_TEMP/tools-cache"
+      # (ccache over the -fsyntax-only compiles, as the tests job's: read by every run, written only by a push to main,
+      # keyed by llvm-mingw's version and the host's sources, the nearest older entry restored. The work folder in the checkout and
+      # CCACHE_BASEDIR the checkout, so every path in a command is the same each run; the compiler checked by
+      # llvm-mingw's name, not its unpacked file's time)
+      - name: Compiler cache
+        id: ccache
+        env:
+          LLVM: ${{ steps.versions.outputs.llvm }}
+        run: |
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CCACHE_MAXSIZE=300M"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_COMPILERCHECK=string:$LLVM"
+          } >> "$GITHUB_ENV"
+          echo "prefix=ccache-host-windows-$LLVM-" >> "$GITHUB_OUTPUT"
+          echo "key=ccache-host-windows-$LLVM-${{ hashFiles('host/**', 'game/**', 'tools.lock') }}" >> "$GITHUB_OUTPUT"
+      - id: ccache-restore
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}
+          restore-keys: ${{ steps.ccache.outputs.prefix }}
       - name: The host's C, for Windows
         env:
           RX_TARGET: windows
           RX_MARCH: x86-64-v3
-        run: >-
-          RX_CPM="$RUNNER_TEMP/win-tools/tools/cpm" python3 -I scripts/check_host_compile.py
-          --work "$RUNNER_TEMP/host-windows" --jobs "$(nproc)"
+        run: |
+          ccache -z > /dev/null
+          RX_CPM="$RUNNER_TEMP/win-tools/tools/cpm" python3 -I scripts/check_host_compile.py \
+            --work "$GITHUB_WORKSPACE/.host-windows" --jobs "$(nproc)" --launcher ccache
+          ccache --show-stats
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.key }}
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.llvm-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

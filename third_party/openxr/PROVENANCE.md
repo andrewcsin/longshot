@@ -5,8 +5,10 @@ Khronos' OpenXR API headers, `openxr.h`, `openxr_platform.h` and `openxr_platfor
 Each says `SPDX-License-Identifier: Apache-2.0 OR MIT`, Copyright 2017-2026 The Khronos Group Inc.
 `Apache-2.0.txt` is the first licence's text as <https://www.apache.org/licenses/LICENSE-2.0> has it.
 
-The three headers are unmodified (git blob ids: `openxr.h` da41ddd77db24cb0fafc0b2d9a2461fcc2e582c2, `openxr_platform.h`
-9de27ad14a934fe7a751416d2312b84e9b163e7c, `openxr_platform_defines.h` 79c5b2cfc2ff09d8afec806965c84ca27c5f090f).
+Longshot has not edited the three headers, which have LF line endings. They have not been compared with upstream's files:
+the copy they come from does not name its tag or commit, and 1.1.65 is what `openxr.h` says of itself. Their git blob ids,
+to compare with: `openxr.h` da41ddd77db24cb0fafc0b2d9a2461fcc2e582c2, `openxr_platform.h`
+9de27ad14a934fe7a751416d2312b84e9b163e7c, `openxr_platform_defines.h` 79c5b2cfc2ff09d8afec806965c84ca27c5f090f.
 Nothing else of the SDK is here: `gpu/vk/vk_headset.cpp` compiles against them for their types and loads the OpenXR loader
 (`openxr_loader.dll`, `libopenxr_loader.so.1`) by name at run time.
 

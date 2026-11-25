@@ -27,11 +27,18 @@ export default {
     // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
     // then is in that copy, never told, so the places are checked after it)
     await game.frames(1);
+    // (in the game a lasting place is checked once: it is checked again only once a save from before the check is
+    // loaded, its flag 0 there. The load gives the bomb again itself, as the grant was not saved: the second check
+    // then finds the key known, and gives nothing more)
+    game.saveGame(0);
     game.checkPlace(A);
     await game.frames(2);
+    game.loadSlot(0);
+    await game.frames(2);
+    const before = gifts(game).length;
     game.checkPlace(A);
     await game.frames(2);
-    assert.equal(gifts(game).length, 1);
+    assert.equal(gifts(game).length, before);
     assert.ok(game.logs.some((l) => l.text === `already given for test-field/${A}`));
   },
 
@@ -60,7 +67,10 @@ export default {
     game.loadSlot(0);   // (the save does not have the bomb)
     await game.frames(2);
     assert.equal(gifts(game).length, 2, "given again");
-    game.saveGame(0).loadSlot(0);
+    // (the save is seen at the next frame's poll, before the load: in the game a load never comes in the save's frame)
+    game.saveGame(0);
+    await game.frames(1);
+    game.loadSlot(0);
     await game.frames(2);
     assert.equal(gifts(game).length, 2, "in the save now");
   },

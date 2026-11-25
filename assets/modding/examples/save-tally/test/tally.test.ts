@@ -1,15 +1,14 @@
 // Save Tally's tests against the fake game: its storage through the game's save moments (saveGame, loadSlot,
-// reload, copySlot, deleteSlot, toTitle; save.loaded fires for the loads) and a restart (a new FakeGame given storageSnapshot()). The flag names are
+// reload, copySlot, deleteSlot, toTitle; save.loaded fires for the loads) and a restart (game.fresh(): the game
+// started again, its disk kept). The flag names are
 // made up; in the fake game a flag exists once a test sets it.
 
-import type { Tests } from "@longshot/mod-tools";
-// (the class itself, to make a second game: by its path in this checkout, which runs with no npm install)
-import { FakeGame } from "../../../packages/mod-tools/lib/index.js";
+import type { FakeGame, Tests } from "@longshot/mod-tools";
 
 const FIRST = "example.first-goal";
 const SECOND = "example.second-goal";
 const allZero = (game: FakeGame) => game.setFlag(FIRST, 0).setFlag(SECOND, 0).setFlag("example.third-goal", 0);
-const restart = (game: FakeGame) => new FakeGame({ modDir: game.modDir, manifest: game.manifest, storage: game.storageSnapshot() });
+const restart = (game: FakeGame) => game.fresh();
 
 export default {
   "remembers when a goal was first done, and the save keeps it": async (game, assert) => {
@@ -58,6 +57,8 @@ export default {
     allZero(game).setFlag(FIRST, 1).enterMap("test-room");
     await game.frames(1);
     game.toTitle();
+    // (the title screen is seen at the next frame, when the stores leave the playthrough)
+    await game.frames(1);
     assert.deepEqual(game.storedData("save"), {});
   },
 

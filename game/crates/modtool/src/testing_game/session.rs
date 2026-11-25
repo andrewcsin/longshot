@@ -75,6 +75,37 @@ pub struct Game {
     pub net: super::net::Net,
     /// What the fake renderer was given of the world layer.
     pub drawn: Arc<super::gfx::FakeWorld>,
+    /// The game's disk (the mods' stores in memory).
+    pub disk: Arc<TestDisk>,
+    /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
+    pub restart_wanted: bool,
+    /// The mod's log lines before the last restart (a restarted game's log starts empty).
+    pub log_from: usize,
+    /// The save notes of saves and loads a test made before the mod started, told the stores once it has.
+    pub notes_waiting: Vec<api::storage::Note>,
+}
+
+impl Game {
+    /// The game started again for the same mod (`game.fresh()`), as a player's next session: a new world on the
+    /// title screen, every permission granted again, the mod to start again. What the game keeps between sessions
+    /// stays: its disk (the mods' stores).
+    pub fn restart(&mut self) {
+        // (the clock goes on from now: the game's next session, not a day later)
+        let now = host_sys::time::now_ns();
+        self.world = World::new();
+        host_sys::fake::set_now(now);
+        self.notes_waiting.clear();
+        self.grants = default_grants(&self.manifest);
+        self.settings_waiting.clear();
+        self.dev = false;
+        self.dt = None;
+        self.removed.clear();
+        self.input = super::input::Input::default();
+        self.camera = super::camera::Camera::default();
+        self.net = super::net::Net::default();
+        self.restart_wanted = true;
+        self.log_from = self.rings.lines(&api::ModId::new(self.id.as_str()), 0).len();
+    }
 }
 
 /// The runner's report of one test: its JSON (runner.js's result, with `total`, the tests the filter keeps).
@@ -158,6 +189,10 @@ impl Session {
             content: None,
             net: super::net::Net::default(),
             drawn,
+            disk: Arc::clone(&disk),
+            restart_wanted: false,
+            log_from: 0,
+            notes_waiting: Vec::new(),
         };
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
     }
@@ -204,9 +239,30 @@ impl Session {
                     Ok(()) => serde_json::json!({ "ok": true }),
                     Err(why) => serde_json::json!({ "ok": false, "error": why }),
                 };
+                if outcome.is_ok() {
+                    let notes = self.services.storage.borrow().notes();
+                    for n in std::mem::take(&mut self.game.borrow_mut().notes_waiting) {
+                        notes.note(n);
+                    }
+                }
                 self.game.borrow_mut().started = Some(outcome);
                 self.echo(&id, echo);
                 self.step("start", &info.to_string());
+                continue;
+            }
+            if std::mem::take(&mut self.game.borrow_mut().restart_wanted) {
+                let running = {
+                    let g = self.game.borrow();
+                    matches!(g.started, Some(Ok(()))) && g.stopped.is_none()
+                };
+                if running {
+                    self.stop_mod("the game restarted");
+                }
+                let mut g = self.game.borrow_mut();
+                g.started = None;
+                g.stopped = None;
+                g.stop_wanted = false;
+                g.log_from = self.rings.lines(&ModId::new(g.id.as_str()), 0).len();
                 continue;
             }
             if std::mem::take(&mut self.game.borrow_mut().stop_wanted) {

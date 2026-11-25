@@ -65,6 +65,139 @@ fn f32_of(v: Option<&J>, or: f32) -> f32 {
     v.and_then(J::as_f64).map_or(or, |f| f as f32)
 }
 
+/// A save slot's store file of the mod's, on the fake game's disk (`<user>/modstore/save/default/slot_NN/`).
+fn slot_path(g: &Game, slot: i64) -> std::path::PathBuf {
+    super::disk::TestDisk::user()
+        .join("modstore")
+        .join("save")
+        .join("default")
+        .join(format!("slot_{slot:02}"))
+        .join(api::storage::file_name(&g.id))
+}
+
+fn slot_file(g: &Game, slot: i64) -> Option<J> {
+    use api::disk::Disk;
+    let b = g.disk.read(&slot_path(g, slot), 64 << 20).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// `seedStorage(scope, data, { dataVersion, modVersion, slot })`: a store's file on the disk, as an earlier run (or
+/// another version of the mod) left it.
+fn seed_storage(g: &Game, a: &J) -> Result<J, String> {
+    use api::disk::Disk;
+    let scope = a["scope"].as_str().unwrap_or("");
+    let o = &a["options"];
+    let slot = o["slot"].as_i64();
+    let root = super::disk::TestDisk::user().join("modstore");
+    let file = api::storage::file_name(&g.id);
+    let path = match scope {
+        "global" => root.join("global").join(file),
+        "profile" => root.join("profile").join("default").join(file),
+        "save" => slot_path(g, slot.ok_or("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it")?),
+        _ => return Err(format!("seedStorage: no scope {scope:?} (global, profile, save)")),
+    };
+    let version = o["modVersion"].as_str().map_or_else(|| g.manifest.version.to_string(), str::to_owned);
+    let data: serde_json::Map<String, J> = a["data"].as_object().cloned().unwrap_or_default();
+    let mut text = format!(
+        "{{\"format\":1,\"mod\":{},\"modVersion\":{},\"scope\":{},{}\"dataVersion\":{},\"data\":{{\n",
+        json!(g.id),
+        json!(version),
+        json!(scope),
+        slot.filter(|_| scope == "save").map_or(String::new(), |n| format!("\"slot\":{n},")),
+        o["dataVersion"].as_i64().unwrap_or(0)
+    );
+    let mut keys: Vec<&String> = data.keys().collect();
+    keys.sort();
+    let lines: Vec<String> = keys.iter().map(|k| format!("{}:{}", json!(k), data[*k])).collect();
+    text.push_str(&lines.join(",\n"));
+    text.push_str("\n}}\n");
+    if !(path.parent().is_some_and(|d| g.disk.make_dirs(d)) && g.disk.write_atomic(&path, text.as_bytes())) {
+        return Err("seedStorage: the file could not be written".into());
+    }
+    Ok(J::Null)
+}
+
+/// The game's save moments: its save written, a slot loaded (or the last one again), a slot deleted or copied. The
+/// game's flags go with the slot's save (World), the items' watch is told as the game's own save and load sites tell
+/// it, and the mods' stores hear the notes the game's file system sends, acted on now, as the next frame would.
+fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Result<J, String> {
+    use api::storage::Note;
+    let slot_arg = |k: &str| -> Result<i32, String> {
+        a[k].as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|n| (0..api::storage::SLOTS).contains(n))
+            .ok_or_else(|| format!("{op}: a save slot, 0 to {}", api::storage::SLOTS - 1))
+    };
+    // (before the mod started, the notes wait for its start: in the game the mods start before the player saves or
+    // loads, so their stores hear every note)
+    let mut said = Vec::new();
+    match op {
+        "saveGame" => {
+            let slot = match a["slot"].as_i64() {
+                None => g.world.slot.unwrap_or(0),
+                Some(_) => slot_arg("slot")?,
+            };
+            g.world.save_slot(slot);
+            // (the save request, as the game's save.request site notes it)
+            oot::items::note_save();
+            oot::watch::note_save();
+            said.push(Note::Request);
+            said.push(Note::Written(slot));
+        }
+        "loadSlot" | "reload" => {
+            let slot = if op == "reload" {
+                g.world.slot.ok_or("reload: no slot is loaded (loadSlot or saveGame first)")?
+            } else {
+                slot_arg("slot")?
+            };
+            g.world.load_slot(slot);
+            if let Some(site) = game_sites::SiteId::by_name("save.load") {
+                game_sites::chain::fake_hit(site, &mut host_sys::Ctx::zeroed());
+            }
+            said.push(Note::Read(slot));
+        }
+        "deleteSlot" => {
+            let slot = slot_arg("slot")?;
+            g.world.delete_slot(slot);
+            said.push(Note::Deleted(slot));
+        }
+        _ => {
+            let (from, to) = (slot_arg("from")?, slot_arg("to")?);
+            g.world.copy_slot(from, to);
+            s.storage.borrow().wait_written(5_000_000_000);
+            // (the game copies the slot's files: the mods' stores of it are files of the slot's too)
+            copy_store(g, i64::from(from), i64::from(to));
+        }
+    }
+    if g.started.is_none() {
+        g.notes_waiting.extend(said);
+        return Ok(J::Null);
+    }
+    let notes = s.storage.borrow().notes();
+    for n in said {
+        notes.note(n);
+    }
+    let on_title = oot::state::read().map(|st| st.mode == oot::state::Mode::Title);
+    s.storage.borrow_mut().frame(main, host_sys::time::now_ns(), on_title, &mut s.journal.borrow_mut());
+    Ok(J::Null)
+}
+
+fn copy_store(g: &Game, from: i64, to: i64) {
+    use api::disk::Disk;
+    let (src, dst) = (slot_path(g, from), slot_path(g, to));
+    match g.disk.read(&src, 64 << 20) {
+        Ok(b) => {
+            // (the copy names its own slot)
+            let text = String::from_utf8_lossy(&b).replacen(&format!("\"slot\":{from},"), &format!("\"slot\":{to},"), 1);
+            let b = text.into_bytes();
+            let _ = dst.parent().is_some_and(|d| g.disk.make_dirs(d)) && g.disk.write_atomic(&dst, &b);
+        }
+        Err(_) => {
+            let _ = g.disk.remove_file(&dst);
+        }
+    }
+}
+
 /// A lift state by the schema's name (`LiftState`).
 fn lift_of(name: &str) -> Option<oot::actors::Lift> {
     use oot::actors::Lift as L;
@@ -350,6 +483,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "netTake" => Ok(g.net.take()),
+        "fresh" => {
+            g.restart();
+            Ok(J::Null)
+        }
         "gfxShapes" => Ok(services.map_or(J::Array(Vec::new()), |s| s.world_shapes_of(&ModId::new(g.id.as_str())))),
         "gfxItems" => Ok(g.drawn.items()),
         "netPush" => super::net::Net::push(a).map(|()| J::Null),
@@ -469,16 +606,25 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "gameReads" => Ok(g.input.game_reads()),
         "presses" => Ok(J::Array(g.input.presses.clone())),
         "rumbles" => Ok(J::Array(g.input.rumbles.clone())),
+        "saveGame" | "loadSlot" | "reload" | "deleteSlot" | "copySlot" => {
+            let (Some(s), Some(main)) = (services, main) else { return Err(format!("{op}: before the game runs")) };
+            saves(g, s, main, op, a)
+        }
+        "saveSlot" => Ok(main.and_then(|m| services.and_then(|s| s.storage.borrow().slot(m))).map_or(J::Null, |n| json!(n))),
+        "seedStorage" => seed_storage(g, a),
         "storedData" => {
-            // (what the mod's store holds now; a save slot's committed data needs the game's saves, not faked yet)
+            // (what the mod's store holds now; with a slot, what the slot's file on the disk holds)
             let scope = match a["scope"].as_str() {
                 Some("global") => api::storage::Scope::Global,
                 Some("profile") => api::storage::Scope::Profile,
                 Some("save") => api::storage::Scope::Save,
                 _ => return Err("storedData(scope): \"global\", \"profile\" or \"save\"".into()),
             };
-            if !a["slot"].is_null() {
-                return Err("storedData(scope, slot): a save slot's data is not in the fake game yet".into());
+            if let Some(slot) = a["slot"].as_i64() {
+                if let Some(s) = services {
+                    s.storage.borrow().wait_written(5_000_000_000);
+                }
+                return Ok(slot_file(g, slot).and_then(|f| f.get("data").cloned()).unwrap_or(J::Null));
             }
             let (Some(s), Some(main)) = (services, main) else { return Ok(J::Null) };
             let st = s.storage.borrow();
@@ -520,6 +666,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Array(
                 lines
                     .into_iter()
+                    .skip(g.log_from)
                     .map(|l| {
                         let level = match l.level {
                             api::services::LogLevel::Debug => "debug",

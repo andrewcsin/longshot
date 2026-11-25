@@ -617,6 +617,7 @@
         message: at < 0 ? t : t.slice(at + 2), stack: "" });
     });
     let faultsTold = 0;   // (the faults a frames() call threw already: a strict game throws each new one once)
+    let strict = true;    // (a lenient game, game.fresh({ strict: false }), throws none: the game's own rules act)
     const input = Object.freeze({
       setPad(pad) { call("setPad", pad ?? {}); return self(); },
       holdKey(name) { call("holdKey", name); return self(); },
@@ -641,6 +642,16 @@
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
       get ui() { return ui; },
+      /** The game started again for this mod (a new session: a new world, every permission granted, the mod
+       *  started again at the next frames(); the disk and its stores kept). { strict: false }: a fault fails no
+       *  frames(), the game's own rules act on it. The same game, for chaining. */
+      fresh({ strict: s = true } = {}) {
+        call("fresh");
+        strict = !!s;
+        faultsTold = 0;
+        stoppedByTest = false;
+        return self();
+      },
       async start() {
         let s = status();
         if (!s.started) {
@@ -661,7 +672,7 @@
         for (let i = 0; i < count; i++) {
           await runner.framesLater(1);
           const all = faults();
-          if (all.length > faultsTold) {
+          if (strict && all.length > faultsTold) {
             const f = all[faultsTold];
             faultsTold = all.length;
             const err = new Error(`the mod threw in ${f.where} at frame ${f.frame}: ${f.name}: ${f.message}`);
@@ -738,6 +749,31 @@
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       get net() { return net; },
+      saveGame(slot) {
+        call("saveGame", { slot: slot ?? null });
+        return self();
+      },
+      loadSlot(slot) {
+        call("loadSlot", { slot });
+        return self();
+      },
+      reload() {
+        call("reload", {});
+        return self();
+      },
+      deleteSlot(slot) {
+        call("deleteSlot", { slot });
+        return self();
+      },
+      copySlot(from, to) {
+        call("copySlot", { from, to });
+        return self();
+      },
+      get saveSlot() { return call("saveSlot"); },
+      seedStorage(scope, data, options = {}) {
+        call("seedStorage", { scope, data, options });
+        return self();
+      },
       get gfx() {
         return {
           world: {

@@ -135,6 +135,14 @@ impl Net {
             }
             t => return Err(format!("net: no such answer \"{t}\"")),
         };
+        // (a message over the limit is never delivered: the broker stops the socket, 1009, in its words)
+        if e.kind == EventKind::Data && e.data.len() > api::services::net::MESSAGE_MAX {
+            let mut stop = event(EventKind::Closed, conn, NetResult::Limit);
+            stop.code = 1009;
+            stop.reason = Some("a message larger than the limit".into());
+            engine::push(stop);
+            return Ok(());
+        }
         engine::push(e);
         Ok(())
     }

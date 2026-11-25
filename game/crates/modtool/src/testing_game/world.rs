@@ -88,7 +88,7 @@ pub enum FlagValue {
 }
 
 /// One of GameDataMgr's containers, as the fake game made it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Container {
     kind: FlagKind,
     head: u64,
@@ -99,6 +99,15 @@ struct Container {
     count: u32,
     /// Each flag's entry, by its hash.
     index: HashMap<u32, u32>,
+}
+
+/// A save slot's copy of the game's flags (what the game's save file holds of them): their memory, and the fake
+/// game's own records of them.
+#[derive(Debug, Clone)]
+struct Saved {
+    mem: Vec<(u64, Vec<u8>)>,
+    containers: Vec<Container>,
+    bool64_used: u32,
 }
 
 /// The fake game's records.
@@ -128,6 +137,10 @@ pub struct World {
     pub actor_writes: Vec<serde_json::Value>,
     /// Scratch for the pouch's site calls (the name's pointer, a name).
     cell: u64,
+    /// Each save slot's flags, as the game saved them.
+    saves: HashMap<i32, Saved>,
+    /// The slot the playthrough is in.
+    pub slot: Option<i32>,
     /// The pickups a test made, added at the game's next update: each its item, count and reason.
     pickups: Vec<(String, i32, oot::items::Reason)>,
 }
@@ -252,6 +265,8 @@ impl World {
             bool64_used: 0,
             cell: 0,
             pickups: Vec::new(),
+            saves: HashMap::new(),
+            slot: None,
         };
         // (every hook site of the game's build placed, so a feature is here when the fake game has what it reads)
         host_sys::fake::set_build("fake", oot::layout::queries::BUILD);
@@ -567,6 +582,56 @@ impl World {
     // ---- the state ----
 
     /// The map set (`""`: none).
+    /// The game's flags now, as a save keeps them.
+    fn saved(&self) -> Saved {
+        let mut ranges = Vec::new();
+        for c in &self.containers {
+            let stride = c.kind.container().stride;
+            ranges.push((c.entries, u64::from(FLAGS) * stride));
+            ranges.push((c.table, u64::from(SLOTS) * lf::SLOT_SIZE));
+            ranges.push((c.head + lf::HEADER_COUNT.offset(), 4));
+            if c.texts != 0 {
+                ranges.push((c.texts, u64::from(FLAGS) * TEXT));
+            }
+        }
+        ranges.push((self.bool64, u64::from(BOOL64) * lf::BOOL64_STRIDE));
+        let mem = ranges.into_iter().map(|(at, n)| (at, host_sys::fake::read(at, n as usize))).collect();
+        Saved { mem, containers: self.containers.clone(), bool64_used: self.bool64_used }
+    }
+
+    /// The game saved to `slot`: its flags as they are now are that slot's.
+    pub fn save_slot(&mut self, slot: i32) {
+        let s = self.saved();
+        self.saves.insert(slot, s);
+        self.slot = Some(slot);
+    }
+
+    /// The game loaded `slot`: its flags are the slot's save's (a slot never saved keeps them as they are, a new
+    /// playthrough's). `false` when the slot has no save.
+    pub fn load_slot(&mut self, slot: i32) -> bool {
+        self.slot = Some(slot);
+        let Some(s) = self.saves.get(&slot).cloned() else { return false };
+        for (at, bytes) in &s.mem {
+            host_sys::fake::write(*at, bytes);
+        }
+        self.containers = s.containers;
+        self.bool64_used = s.bool64_used;
+        true
+    }
+
+    /// A slot's save copied to another.
+    pub fn copy_slot(&mut self, from: i32, to: i32) {
+        match self.saves.get(&from).cloned() {
+            Some(s) => self.saves.insert(to, s),
+            None => self.saves.remove(&to),
+        };
+    }
+
+    /// A slot's save deleted.
+    pub fn delete_slot(&mut self, slot: i32) {
+        self.saves.remove(&slot);
+    }
+
     pub fn set_map(&mut self, map: &str) {
         self.set_flag_hash(ls::FLAG_CURRENT_BANC, &FlagValue::Text(map.to_owned()));
     }

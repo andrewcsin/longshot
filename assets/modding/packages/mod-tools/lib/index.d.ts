@@ -923,6 +923,10 @@ export declare class FakeGame {
   seedStorage(scope: StorageScope, data: { [key: string]: Value },
     options?: { dataVersion?: number; modVersion?: string; slot?: number }): this;
   storageSnapshot(): StorageSnapshot;
+  /** (`Longshot.exe mod test`) The game started again for this mod, as a player's next session: a new world on the
+   *  title screen, every permission granted again, the mod started again at the next frames(); the disk and the
+   *  mods' stores kept. `strict: false`: a fault fails no frames(), the game's own rules act on it. The same game. */
+  fresh(options?: { strict?: boolean }): this;
   /**
    * Runs another mod in this game, from its folder (relative to this mod's), before the first frame: mods run in load
    * order, each after the mods it depends on, sharing the game (map, Link, flags). Returns that mod's own game: its

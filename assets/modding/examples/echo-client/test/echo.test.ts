@@ -82,17 +82,19 @@ export default {
     assert.match(texts(game)[0], /^could not connect \(.*own network.*net\.lan\)/);
   },
 
-  "a line over 1 MiB is a LimitError: not sent, and the socket stays open": async (game, assert) => {
-    const server = echo(game);
-    game.enterMap("x".repeat(1 << 20));
-    // (the network answers at the frames after: the socket opens at the frame after the connect, and a line sent is
-    // heard back two frames after it is sent, as the game's network engine delivers at each frame's poll)
-    await game.frames(2);
+  "a line over 1 MiB from the server is never delivered: the socket closes (1009), and it connects again": async (game, assert) => {
+    // (in the game a map's name is a flag of at most 63 bytes, so this mod never sends a line near 1 MiB: the limit is
+    // met from the other side, a server's message over it. The game's network engine does not deliver it: it stops the
+    // socket with 1009, and the mod hears the close, with the engine's reason)
+    const server = game.net.server(ORIGIN).on("connect", (s) => {
+      s.protocol = "lines";
+      s.on("message", () => s.send("x".repeat((1 << 20) + 1)));
+    });
     game.enterMap("test-field");
-    await game.frames(2);
-    assert.match(texts(game)[1], /^not sent: .*1048576/);
+    await game.frames(4);
     assert.deepEqual(server.sockets[0].messages.map((m) => m.text), ["map test-field"]);
-    assert.equal(texts(game).at(-1), "echo: map test-field");
+    assert.ok(!texts(game).some((t) => t.startsWith("echo:")), "the long line never arrives");
+    assert.match(texts(game).at(-1)!, /^closed \(1009: a message larger than the limit\): again in 60 frames$/);
   },
 
   "when the mod stops, the server hears it go (1001)": async (game, assert) => {

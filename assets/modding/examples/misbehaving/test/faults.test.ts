@@ -5,13 +5,11 @@
 // the first tests see each fault's name. The last ones need the game's own rule (a mod that faults 3 times in a minute
 // is stopped), so they make a lenient game for the same mod.
 
-import type { Tests } from "@longshot/mod-tools";
-// (the class itself, to make a second game: by its path in this checkout, which runs with no npm install)
-import { FakeGame } from "../../../packages/mod-tools/lib/index.js";
+import type { FakeGame, Tests } from "@longshot/mod-tools";
 
-/** Runs body with a lenient fake game (strict: false) for this mod, and stops it afterwards. */
+/** Runs body with the game started again as a lenient one (strict: false) for this mod, and stops it afterwards. */
 async function lenient(game: FakeGame, body: (g: FakeGame) => Promise<void>) {
-  const g = new FakeGame({ modDir: game.modDir, manifest: game.manifest, strict: false });
+  const g = game.fresh({ strict: false });
   try {
     await body(g);
   } finally {

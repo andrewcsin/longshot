@@ -252,6 +252,30 @@ fn the_snapshot_composes_the_mounts_and_slots() {
 }
 
 #[test]
+fn a_slot_fill_left_out_of_the_drawing_is_told_hidden() {
+    let (main, mut s, id) = setup(&["ui.hud"]);
+    // (nothing drawn yet: it cannot be told)
+    assert!(!s.ui_slot_hidden(&id));
+    let sink = Arc::new(Sink::default());
+    s.set_hosts(Hosts { ui: Some(sink.clone() as Arc<dyn UiSink>), ..Hosts::default() });
+    // a fill of the mod's own slot "extra", while its HUD holds no such slot (the menu on another tab)
+    commit(
+        &s,
+        &main,
+        &id,
+        r#"[["create",1,"Hud",{"region":"top"}],["create",2,"Row",null],["insert",1,2,0],["mount",1,"hud"],
+            ["create",10,"Badge",null],["mount",10,"slot",{"mod":"system/uitest","name":"extra"}]]"#,
+    )
+    .unwrap();
+    s.ui_frame_end(&main);
+    assert!(s.ui_slot_hidden(&id));
+    // the slot shown (its tab chosen): the fill is drawn
+    commit(&s, &main, &id, r#"[["slot",2,"extra"]]"#).unwrap();
+    s.ui_frame_end(&main);
+    assert!(!s.ui_slot_hidden(&id));
+}
+
+#[test]
 fn a_closed_window_is_hidden_and_its_events_dropped() {
     let (main, mut s, id) = setup(&["ui.window"]);
     let sink = Arc::new(Sink::default());

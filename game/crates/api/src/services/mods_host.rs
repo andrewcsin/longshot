@@ -345,6 +345,13 @@ impl Services {
         }
     }
 
+    /// Whether a holder of `mods.host` may show its tab: its roots in slots are not all left out of the drawing (the
+    /// menu on another tab than the Mods tab).
+    fn mods_tab_shown(&self) -> bool {
+        let perms = self.perms.borrow();
+        self.running.borrow().keys().any(|id| perms.has(id.as_str(), "mods.host") && !self.ui_slot_hidden(id))
+    }
+
     /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds
     /// `mods.host`: the snapshot moved on, its channel, the start's order or switches, the code waiting for a build.
     pub(crate) fn mods_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
@@ -352,8 +359,11 @@ impl Services {
             return;
         }
         let Some(host) = self.mods_tab_host() else { return };
-        // (the tab is read while the Insert menu is open, as the old drawing read it: closed, only a channel's change)
-        let open = host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0;
+        // (the tab is read while it is shown: the Insert menu open, a holder's root in the menu's slot for it not left
+        // out of the drawing, as the old drawing read it while its tab was drawn. Else nothing is built a frame and nothing fires but a
+        // channel's change: the Mods tab's data is built when it is first shown, not when the menu opens on another
+        // tab, nor at every frame of a menu showing another)
+        let open = host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0 && self.mods_tab_shown();
         let channel_now = read_only_why(Some(&host)).is_none();
         if !open && self.mods_host.get_mut().channel == Some(channel_now) {
             return;
@@ -361,7 +371,9 @@ impl Services {
         let snap = host.snapshot(open);
         let channel = channel_now;
         let st = self.mods_host.get_mut();
-        let moved = st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap)) || st.channel != Some(channel);
+        // (moved: its content, not only a new snapshot: the loader builds one at every frame the tab is read, and a
+        // stateChanged a frame had the tab read and drawn again at every frame, 2 ms of its script each)
+        let moved = st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
         let code = snap.rebuild != st.rebuild;
         let profile = st.seen.is_some() && (snap.changed != st.changed || code);
         st.changed = snap.changed;

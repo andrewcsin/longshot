@@ -126,6 +126,9 @@ pub struct UiService {
     layout_serial: u64,
     /// The last snapshot built.
     last: Option<Arc<Snapshot>>,
+    /// The mods whose slot fillers the last snapshot built left out: their slots' owners have a UI, and no tree of theirs
+    /// holds the slot now (the menu shows another tab than the Mods tab system/mods-tab fills). `Services::ui_slot_hidden`
+    slot_hidden: HashSet<ModId>,
     /// Snapshots built and their nodes, for the inspector.
     pub(crate) snapshots: u64,
     told_dropped: u64,
@@ -631,6 +634,14 @@ impl Services {
         changed
     }
 
+    /// Whether the last snapshot built left out every root mod `id` mounted into a slot, though the slot's owner has a
+    /// UI: no tree of the owner holds the slot now (the menu shows another tab than its Mods tab, whose body is the slot
+    /// `system/mods-tab` fills). Such a mod need not build what it draws there. False when it cannot be told: no
+    /// snapshot built yet, an owner with no UI, a filler shown.
+    pub(crate) fn ui_slot_hidden(&self, id: &ModId) -> bool {
+        self.ui.borrow().slot_hidden.contains(id)
+    }
+
     /// One snapshot of every running mod's UI, composed (`layout_changed`: its trees, props or mounts changed, else
     /// only World points moved).
     fn ui_build(&self, layout_changed: bool) -> Snapshot {
@@ -665,6 +676,7 @@ impl Services {
             images: HashMap::new(),
             emitted: HashSet::new(),
             emitting: HashSet::new(),
+            filled: HashSet::new(),
             deep: false,
             order: Vec::new(),
         };
@@ -700,7 +712,21 @@ impl Services {
             ));
         }
         let deep = b.deep;
+        let hidden: HashSet<ModId> = b
+            .order
+            .iter()
+            .filter(|id| !b.filled.contains(*id))
+            .filter(|id| {
+                b.uis[*id].mounts.iter().flatten().any(|m| {
+                    m.surface == Surf::Slot
+                        && !m.closed
+                        && m.owner.as_deref().is_some_and(|o| b.index.keys().any(|k| k.as_str() == o))
+                })
+            })
+            .cloned()
+            .collect();
         let mut snap = b.snap;
+        g.slot_hidden = hidden;
         // (the thumbnails asked of the picture, until the renderer answers: longshot/capture)
         snap.captures = self.capture_asks();
         g.told_deep |= deep;
@@ -761,6 +787,8 @@ struct Build<'a> {
     emitted: HashSet<(u16, usize)>,
     /// The mounts being emitted (a slot inside one that it would fill is not filled again).
     emitting: HashSet<(u16, usize)>,
+    /// The mods a root of which filled a slot.
+    filled: HashSet<ModId>,
     deep: bool,
     order: Vec<ModId>,
 }
@@ -903,6 +931,7 @@ impl Build<'_> {
                     self.emitting.remove(&(fix, k));
                     if let Some(k) = got {
                         link(&mut self.snap, k);
+                        self.filled.insert(fid.clone());
                     }
                 }
             }

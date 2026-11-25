@@ -375,6 +375,8 @@ pub struct ModBundle {
     pub permissions: Vec<String>,
     /// Whether it changes code (hook sites, ExeFS patches): a change of it needs a build.
     pub code: bool,
+    /// The API's minor number it was made for (`None`: not said).
+    pub api_minor: Option<u32>,
     /// Its content hash.
     pub sha256: String,
     /// Its files' bytes together.
@@ -409,6 +411,7 @@ impl ModBundle {
             name: m.name.clone(),
             version: m.version.to_string(),
             api: m.api.map_or(0, |(major, _)| major),
+            api_minor: m.api.map(|(_, minor)| minor),
             permissions: m.permissions.clone(),
             code,
             sha256,
@@ -424,6 +427,7 @@ impl ModBundle {
         Release {
             version: self.version.clone(),
             api: self.api,
+            api_minor: self.api_minor,
             sha256: self.sha256.clone(),
             size,
             permissions: self.permissions.clone(),

@@ -94,8 +94,11 @@ pub struct RepoMod {
 pub struct Release {
     /// Its version, `1.2.0`.
     pub version: String,
-    /// The API version it was written for.
+    /// The API version it was written for: its major number (`mod.json`'s `"api": "0.1"` is 0).
     pub api: u32,
+    /// The API version's minor number, when the release says it (a 0.x API's minor decides what fits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_minor: Option<u32>,
     /// Our content hash of its shipped files.
     pub sha256: String,
     /// Its files' bytes together.
@@ -302,6 +305,22 @@ pub fn verify(bytes: &[u8], sig: &[u8], key: &str) -> Result<(), RepoError> {
         .map_err(|_| RepoError::Signature("the signature does not match the index and the repo's key".into()))
 }
 
+/// Whether a release fits this game's API (`api::bindings::API_VERSION`), by the loader's rule: the same major, and
+/// a minor no newer (for a 0.x API, the same minor). `None` when it cannot be told: a 0.x API and a release that
+/// gives no minor.
+#[must_use]
+pub fn fits(r: &Release) -> Option<bool> {
+    let (major, minor) = (u32::from(api::bindings::API_VERSION_MAJOR), u32::from(api::bindings::API_VERSION_MINOR));
+    if r.api != major {
+        return Some(false);
+    }
+    match (major, r.api_minor) {
+        (0, None) => None,
+        (0, Some(m)) => Some(m == minor),
+        (_, m) => Some(m.is_none_or(|m| m <= minor)),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -372,3 +391,4 @@ pub(crate) mod tests {
         assert!(matches!(check_key(&file, &pk), Err(RepoError::KeyChanged { .. })));
     }
 }
+

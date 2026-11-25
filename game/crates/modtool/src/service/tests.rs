@@ -645,3 +645,29 @@ fn install_plans_and_brings_its_dependencies() {
     let d = w.cli(Op::Details(DetailsArgs { id: "a/app".into(), source: None }));
     assert_eq!(d["versions"][0]["dependencies"], json!(["a/lib>=1.1.0", "?a/extra"]));
 }
+
+#[test]
+fn each_release_says_whether_it_fits_this_game() {
+    let w = World::new("fits");
+    let (major, minor) = (api::bindings::API_VERSION_MAJOR, api::bindings::API_VERSION_MINOR);
+    let rel = |v: &str, api: u32, minor: Option<u16>, h: char| {
+        let mut r = release(v, &h.to_string().repeat(64), "https://cdn.example/x.lsmod");
+        r["api"] = json!(api);
+        if let Some(m) = minor {
+            r["api_minor"] = json!(m);
+        }
+        r
+    };
+    let mods = json!([
+        {"id": "a/fits", "releases": [rel("1.0.0", major.into(), Some(minor), '1')]},
+        {"id": "a/old", "releases": [rel("1.0.0", u32::from(major) + 1, Some(0), '2')]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let r = w.cli(Op::Search(SearchArgs { fits: true, ..SearchArgs::default() }));
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["mods"][0]["id"], "a/fits");
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/old".into(), source: None }));
+    assert_eq!((d["fits"].as_bool(), d["versions"][0]["fits"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(d["game_api"], api::bindings::API_VERSION);
+}

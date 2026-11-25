@@ -189,6 +189,9 @@ pub struct SearchArgs {
     /// Mods of the unsafe tier too (left out by default).
     #[serde(default, rename = "unsafe")]
     pub include_unsafe: bool,
+    /// Only mods whose newest release fits this game's API.
+    #[serde(default)]
+    pub fits: bool,
 }
 
 /// `details`' arguments.

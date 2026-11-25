@@ -357,6 +357,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         .filter(|o| only.as_deref().is_none_or(|u| o.source.spec() == u))
         .filter(|o| a.tags.iter().all(|t| o.m.tags.iter().any(|x| x.eq_ignore_ascii_case(t))))
         .filter(|o| a.include_unsafe || !sources::newest(&o.m, &o.source).is_some_and(crate::tier::is_unsafe))
+        .filter(|o| !a.fits || sources::newest(&o.m, &o.source).and_then(repo::fits) == Some(true))
         .filter_map(|o| {
             let r = if a.text.trim().is_empty() { 1 } else { relevance(&o.m, &a.text) };
             (r > 0).then_some((r, o))
@@ -393,6 +394,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256})),
                 "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
                 "replaces_game_files": latest.is_some_and(|r| r.replaces_game_files),
+                "fits": latest.and_then(repo::fits),
                 "installed": have, "clash": o.clash,
             })
         })
@@ -472,7 +474,7 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             .map(|r| {
                 json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size,
                    "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease,
-                   "dependencies": r.dependencies,
+                   "dependencies": r.dependencies, "api_minor": r.api_minor, "fits": repo::fits(r),
                    "risk": crate::tier::of(r).0, "unsafe": crate::tier::is_unsafe(r),
                    "replaces_game_files": r.replaces_game_files})
             })
@@ -487,6 +489,8 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         "vendored": vendored, "versions": versions, "clash": o.clash,
         "risk": newest.map(|r| crate::tier::of(r).0), "unsafe": newest.is_some_and(crate::tier::is_unsafe),
         "replaces_game_files": newest.is_some_and(|r| r.replaces_game_files),
+        "fits": newest.and_then(repo::fits),
+        "game_api": api::bindings::API_VERSION,
     }))
 }
 

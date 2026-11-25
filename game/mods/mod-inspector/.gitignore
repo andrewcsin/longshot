@@ -1,5 +1,8 @@
-# Nothing is built: the game build installs src/ (nx2/system_mods.py) and the game
-# compiles it as it loads it, with no Node.
+# Packages from mod pack, npm's folder, and the API's types (mod types writes them again).
+*.lsmod
 node_modules/
-# The mod's own types from mod.json's "requires" (an older tool wrote them here).
-longshot-env.d.ts
+types/longshot.d.ts
+types/longshot-testing.d.ts
+types/longshot-env.d.ts
+# Never commit anything made from the game (docs/modding/tools.md).
+*.skeleton.gltf

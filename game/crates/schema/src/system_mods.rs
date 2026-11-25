@@ -14,8 +14,8 @@ use crate::sha256::Sha256;
 
 /// What a system mod's folder holds at its top that is not shipped (its tests, its tools' files, the types
 /// the old mod tools wrote for its type check); anything hidden is left out at every level.
-const LEFT_OUT_TOP: [&str; 6] =
-    ["test", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "longshot-env.d.ts"];
+const LEFT_OUT_TOP: [&str; 7] =
+    ["test", "types", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "longshot-env.d.ts"];
 /// A shipped file's bytes, at most.
 const FILE_MAX: u64 = 4 << 20;
 

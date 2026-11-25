@@ -1,5 +1,9 @@
-# Nothing is built: the game build installs src/ and the game compiles it as it loads it. mod.d.ts (its exports'
-# declarations) is committed: schema-gen includes it in @longshot/api.
+# Packages from mod pack, npm's folder, and the API's types (mod types writes them again).
+*.lsmod
 node_modules/
-# The mod's own types from mod.json's "requires" (an older tool wrote them here).
-longshot-env.d.ts
+types/longshot.d.ts
+types/longshot-testing.d.ts
+types/longshot-env.d.ts
+# Never commit anything made from the game (docs/modding/tools.md).
+*.skeleton.gltf
+# mod.d.ts (its exports' declarations) is committed: schema-gen puts it into @longshot/api.

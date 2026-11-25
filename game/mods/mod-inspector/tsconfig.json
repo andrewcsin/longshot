@@ -1,20 +1,21 @@
 {
-  // As the TypeScript examples' (assets/modding/examples/heart-log): tsc only checks (noEmit); the game compiles src/
-  // as it loads it (oxc; no erasableSyntaxOnly: enums and namespaces compile too). A system mod is checked against the
-  // checkout's own declarations: @longshot/api's longshot.d.ts and the test API's longshot-testing.d.ts are included.
+  // TypeScript 7's tsgo only checks (noEmit): the game compiles src/ itself as it loads it, one file at a time, as ES
+  // modules at ES2023. The API's types are in types/, written by `Longshot.exe mod types` (again after a Longshot
+  // update); `Longshot.exe mod check --types` runs tsgo with this file.
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023"],
-    "module": "NodeNext",
+    "module": "ESNext",
     "moduleDetection": "force",
-    "moduleResolution": "NodeNext",
+    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "jsx": "react-jsx",
+    "jsxImportSource": "longshot/ui",
     "types": [],
     "strict": true,
-    "noUncheckedIndexedAccess": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["src", "test", "longshot-env.d.ts", "../../../assets/modding/packages/api/longshot.d.ts",
-    "../../modapi/testing/longshot-testing.d.ts"]
+  "include": ["src", "test", "types"]
 }

@@ -163,10 +163,9 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
-- Its types are its `mod.d.ts` beside `mod.json` (committed; written by hand, as the builder's tools do not make a
-  library's yet), and `schema-gen` (game/tools/schema-gen) puts them into the API's `longshot.d.ts`: a dependent's
+- Its types are its `mod.d.ts` beside `mod.json` (committed; written by `Longshot.exe mod types --lib`), and `schema-gen` (game/tools/schema-gen) puts them into the API's `longshot.d.ts`: a dependent's
   `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no path. A change of its exports is
-  a change of its `mod.d.ts`, then `cargo run -p schema-gen`.
+  a `Longshot.exe mod types --lib`, then `cargo run -p schema-gen`.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
 
@@ -367,12 +366,13 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 ## Making a system mod
 
-1. Put it in `game/mods/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
-   `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `longshot.d.ts` and
-   `longshot-testing.d.ts`, nothing installed), and `test/`. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.json`'s
-   `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`,
-   `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`; so the trust table's hash
-   covers the sources the game runs.
+1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.json` with
+   `"id": "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
+   `mod init` writes them, the API's types in `types/` (written by `Longshot.exe mod types`, not committed), and
+   `test/`. There is no `package.json`: nothing needs npm. `src/` is what ships and what the game runs (it compiles it
+   as it loads it): `mod.json`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
+   `node_modules/`, `package.json`, `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with
+   `.`; so the trust table's hash covers the sources the game runs.
 2. Test it with `Longshot.exe mod test` in its folder. The fake game trusts a mod as a system mod by its folder
    (`game/mods/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out

@@ -207,8 +207,10 @@ function Head({ cx, title, children }: { cx: Cx; title: string; children?: UiNod
 
 /** A mod's setting as its input: a toggle, a choice, a slider, a number or a text (a color's too), a keybind. */
 function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSetting }) {
-  const props = { label: s.label, ...focusOf(cx, `@setting:${s.id}`, s.help ?? ""), disabled: !s.editable || !cx.writable };
   const set = (value: unknown) => edit("setting", { id: modId, key: s.id, value });
+  // (Delete on it: its default)
+  const props = { label: s.label, ...focusOf(cx, `@setting:${s.id}`, s.help ?? ""), disabled: !s.editable || !cx.writable,
+    onReset: () => set(null) };
   switch (s.type) {
     case "toggle":
       return <Toggle {...props} value={s.value === true} onChange={set} />;
@@ -227,8 +229,14 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
         maxLength={s.maxLength === null ? undefined : Math.min(Math.max(s.maxLength, 1), 4096)} onSubmit={set} />;
     case "keybind": {
       const v = s.value as { key?: string | null; pad?: string | null } | null;
-      return <Keybind {...props} value={v?.key ?? ""}
-        onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />;
+      // (its key, and its gamepad button: a pad Keybind takes the next button pressed)
+      return (
+        <Row>
+          <Keybind {...props} value={v?.key ?? ""} onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />
+          <Keybind label={s.label} focusKey={`@setting:${s.id}:pad`} pad disabled={props.disabled} value={v?.pad ?? ""}
+            onChange={(pad) => set({ key: v?.key ?? null, pad: pad === "" ? null : pad })} />
+        </Row>
+      );
     }
     default:
       return null;
@@ -323,14 +331,16 @@ function KeybindsPage({ cx }: { cx: Cx }) {
           const label = `${nameOf(tab, k.modId)}: ${k.label}`;
           const color = k.clashes.length ? "danger" : "muted";
           if (k.setting) {
-            // (a mod's keybind setting: rebound here, its key; its pad's kept)
+            // (a mod's keybind setting: rebound here, its key and its gamepad button)
             return (
               <Row key={`${k.modId}:${k.action}`}>
                 <Keybind label={label} {...focusOf(cx, `@keybind:${i}`, k.clashes.length ? "It shares a key." : "")}
                   value={k.key ?? ""} disabled={!cx.writable}
                   onChange={(key) => edit("setting", { id: rowIdOf(tab, k.modId), key: k.action,
                     value: { key: key === "" ? null : key, pad: k.pad } })} />
-                {k.pad ? <Text color={color}>{k.pad}</Text> : null}
+                <Keybind label={label} focusKey={`@keybind:${i}:pad`} pad value={k.pad ?? ""} disabled={!cx.writable}
+                  onChange={(pad) => edit("setting", { id: rowIdOf(tab, k.modId), key: k.action,
+                    value: { key: k.key, pad: pad === "" ? null : pad } })} />
               </Row>
             );
           }

@@ -105,9 +105,9 @@ pub struct UiEvent {
 /// An event kind's name as the reconciler gets it.
 #[must_use]
 pub fn event_name(kind: u8) -> &'static str {
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 15] = [
         "", "press", "change", "submit", "focus", "blur", "close", "layout", "occluded", "move", "resize", "pointer",
-        "open",
+        "open", "", "reset",
     ];
     NAMES.get(usize::from(kind)).copied().unwrap_or("")
 }
@@ -842,6 +842,35 @@ impl Build<'_> {
         for c in u.children(i) {
             if let Some(k) = self.emit(mid, c, at, depth + 1) {
                 link(&mut self.snap, k);
+            }
+        }
+        if n.ty == Element::ModPage
+            && let Some(of) = p.str(S::Key).cloned()
+            && self.grants.get(mid).is_some_and(|g| g.allows(Surf::Settings))
+        {
+            // (another mod's settings page in its place: that mod's mounted SettingsPage root, its nodes its own)
+            let fid = ModId::new(Arc::clone(&of));
+            if fid != *mid
+                && let (Some(f), Some(&fix)) = (uis.get(&fid), self.index.get(&fid))
+            {
+                let page = f
+                    .mounts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, m)| m.as_ref().map(|m| (k, m)))
+                    .find(|(_, m)| m.surface == Surf::Settings && !m.closed)
+                    .map(|(k, m)| (k, m.node));
+                if let Some((k, node)) = page
+                    && !self.emitting.contains(&(fix, k))
+                    && !self.emitted.contains(&(fix, node))
+                {
+                    self.emitting.insert((fix, k));
+                    let got = self.emit(&fid, node, at, depth + 1);
+                    self.emitting.remove(&(fix, k));
+                    if let Some(k) = got {
+                        link(&mut self.snap, k);
+                    }
+                }
             }
         }
         if let Some(slot) = n.slot.clone() {

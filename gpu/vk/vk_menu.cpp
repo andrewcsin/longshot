@@ -3894,11 +3894,16 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
 }
 /// The hosted body's keys (menu_tick, the menu open): true when one was used. Back that the tree does not take is left in
 /// press[5], for the menu to close
-bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel) {
+bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel, uint32_t pad_press, int mx, int my,
+                    uint32_t clicks) {
     bool used = false;
     if (host_listening) {   // (a Keybind waits for its key: the first one pressed, Esc or ten seconds to give up)
         if (press[5] || mods_now_ns() > host_listen_end || !modui_settings_keybind()) {
             host_listening = false, mods_settings_note = nullptr, press[5] = false;
+            return true;
+        }
+        if (modui_settings_keybind_pad()) {   // (12: a pad Keybind: the next gamepad button, by its Switch name)
+            if (const char* name = modui_pad_button_name(pad_press)) modui_settings_keybind_set(name), host_listening = false, mods_settings_note = nullptr;
             return true;
         }
         for (int vk = 0x08; vk <= 0xFE && host->take_key_press; vk++) {
@@ -3915,10 +3920,13 @@ bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel) {
         }
         return true;
     }
+    if (press[8] && modui_settings_reset()) press[8] = false, used = true;   // (12: Delete, an input's default asked for)
+    if ((mx >= 0 || clicks) && modui_settings_pointer(mx, my, clicks & HOS_MOUSE_LEFT)) used = true;   // (12: the mouse)
+    if ((clicks & HOS_MOUSE_RIGHT) && modui_settings_back()) used = true;
     if (press[1] || press[2] || press[3] || press[4] || press[5]) mods_settings_note = nullptr;
     if (press[7] && modui_settings_keybind()) {   // (Enter on a Keybind: the next key is its)
         host_listening = true, host_listen_end = mods_now_ns() + 10000000000LL;
-        mods_settings_note = "Press a key for it (Esc: no change).";
+        mods_settings_note = modui_settings_keybind_pad() ? "Press a button for it (Esc: no change)." : "Press a key for it (Esc: no change).";
         return true;
     }
     if (press[7] && !strcmp(modui_settings_focus_key(), "@close")) {   // (the page's Resume: the menu closes, as Back does)
@@ -7632,7 +7640,8 @@ void menu_tick() {
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load() && page == 5) {   // (longshot) the restart question: Later (the default) or Restart now
         if (menu_hosted()) {   // (the menu mod draws it: its keys are the tree's, its answer comes as decl_answer; Back is Later)
-            if (menu_host_tick(press, tab_left, tab_right, ptr.wheel)) changed = true;
+            if (menu_host_tick(press, tab_left, tab_right, ptr.wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
+                changed = true;
             for (int k : {1, 2, 3, 4, 7}) press[k] = false;
             tab_left = tab_right = false;
             if (press[5] && decl_answer < 0) decl_answer = 0;
@@ -7929,7 +7938,8 @@ void menu_tick() {
             if (pending) pending = nullptr;
             cur_tab = TAB_GRAPHICS;   // (no page of the menu's own is open under it: Back closes the menu)
             const int wheel = ptr.wheel;   // (the page's scroll alone: it changes no value)
-            if (menu_host_tick(press, tab_left, tab_right, wheel)) changed = true;
+            if (menu_host_tick(press, tab_left, tab_right, wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
+                changed = true;
             for (int k : {1, 2, 3, 4, 7}) press[k] = false;
             tab_left = tab_right = false;
         }

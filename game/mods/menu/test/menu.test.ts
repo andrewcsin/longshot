@@ -13,9 +13,9 @@ type Assert = any;
 
 const ASK = 1 << 25;
 
-// (each row's input kind as the menu draws it, when every row has the fake renderer's state: a slider whose texts are
-//  its numbers is a Slider; with no texts at all, a Choice of its numbers)
-const INPUT: Record<string, string> = { toggle: "Toggle", choice: "Choice", slider: "Choice", button: "Button",
+// (each row's input kind as the menu draws it, when every row has the fake renderer's state: a slider is a Slider, with
+//  its own value texts when they are not its numbers)
+const INPUT: Record<string, string> = { toggle: "Toggle", choice: "Choice", slider: "Slider", button: "Button",
   link: "Button", text: "TextInput" };
 
 /** The menu's every declaration, each row given a range its kind has. */
@@ -154,7 +154,7 @@ export default {
     assert.equal(fov.type, "Slider", "its texts are its numbers and a unit");
     assert.equal(fov.props.unit, "°");
     assert.equal(fov.props.value, 90);
-    assert.equal(input(game, "scale").type, "Choice", "texts of its own: a Choice of them");
+    assert.equal(input(game, "scale").type, "Slider", "texts of its own: a Slider showing them");
     assert.deepEqual(input(game, "scale").props.options, ["Auto", "50%", "100%"]);
   },
 

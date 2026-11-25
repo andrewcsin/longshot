@@ -16,7 +16,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 11  /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 12  /* (12: Compare, ModPage, MKWVK_UI_WANT_RESET and MKWVK_UI_EVENT_RESET, the
+                                          MULTILINE, COMMIT_ON_RELEASE, PAD and PASS_INPUT flags, a Slider's options, a
+                                          Window's dock in text_align; 2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
@@ -43,6 +45,8 @@ enum {
     MKWVK_UI_TEXT, MKWVK_UI_IMAGE, MKWVK_UI_ICON, MKWVK_UI_BADGE, MKWVK_UI_PROGRESS, MKWVK_UI_BUTTON_PROMPT, MKWVK_UI_CANVAS,
     MKWVK_UI_BUTTON, MKWVK_UI_TOGGLE, MKWVK_UI_CHOICE, MKWVK_UI_SLIDER, MKWVK_UI_TEXT_INPUT, MKWVK_UI_KEYBIND, MKWVK_UI_LIST,
     MKWVK_UI_HUD, MKWVK_UI_WINDOW, MKWVK_UI_SETTINGS_PAGE, MKWVK_UI_WORLD, MKWVK_UI_DEBUG_PAGE,
+    MKWVK_UI_COMPARE,   /* (12) two children over each other, a before and after split: value the divider (0..1) */
+    MKWVK_UI_MOD_PAGE,  /* (12) another mod's settings page in its place: its children are that mod's nodes */
     MKWVK_UI_TYPE_COUNT
 };
 
@@ -88,12 +92,16 @@ enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTI
 enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT = 4, MKWVK_UI_WANT_FOCUS = 8,
        MKWVK_UI_WANT_BLUR = 16, MKWVK_UI_WANT_CLOSE = 32, MKWVK_UI_WANT_LAYOUT = 64, MKWVK_UI_WANT_MOVE = 128,
        MKWVK_UI_WANT_RESIZE = 256, MKWVK_UI_WANT_POINTER = 512,
-       MKWVK_UI_WANT_OPEN = 1024 };
+       MKWVK_UI_WANT_OPEN = 1024, MKWVK_UI_WANT_RESET = 2048 };
 /* MkwVkUiNode.flags */
 enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OUTLINE = 4, MKWVK_UI_FLAG_WRAP = 8,
        MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
        MKWVK_UI_FLAG_HAS_WRAP = 256, MKWVK_UI_FLAG_HAS_GAP = 512, MKWVK_UI_FLAG_HAS_PADDING = 1024,
        MKWVK_UI_FLAG_SLOT = 2048, /* a declared slot: the roots of the mods that fill it are its last children */
+       MKWVK_UI_FLAG_MULTILINE = 8192,          /* (12) a TextInput of several lines */
+       MKWVK_UI_FLAG_COMMIT_ON_RELEASE = 16384, /* (12) a Slider set once its drag ends */
+       MKWVK_UI_FLAG_PAD = 32768,               /* (12) a Keybind that takes a gamepad's button (its Switch name) */
+       MKWVK_UI_FLAG_PASS_INPUT = 65536,        /* (12) a Window that leaves the game its input and its picture undimmed */
        MKWVK_UI_FLAG_FOLLOW_END = 4096 /* a Scroll's or a List's follow="end": kept at its end while it is at its end (the
                                           renderer's modui::follow_offset); a renderer without it ignores it */ };
 
@@ -160,11 +168,12 @@ typedef struct MkwVkUiNode {
     const char *text;         /* Text's text, TextInput's and Keybind's value ("" none); text_len its bytes */
     uint32_t text_len;
     const char *label, *title, *placeholder, *help, *unit, *focus_key, *key, *src;   /* NULL when not given */
-    const char *const *options;   /* Choice: noptions strings */
+    const char *const *options;   /* Choice: noptions strings; (12) Slider: its own value texts, one a step from min */
     int32_t noptions;
     uint8_t fit;              /* Image: MKWVK_UI_FIT_* (its tint: color and rgb) */
     uint8_t icon;             /* Icon: MKWVK_UI_ICON_* */
-    uint8_t text_align;       /* (9) Text: its lines across its box, MKWVK_UI_ALIGN_START..END (DEFAULT: the start) */
+    uint8_t text_align;       /* (9) Text: its lines across its box, MKWVK_UI_ALIGN_START..END (DEFAULT: the start);
+                                 (12) Window: its dock, 0 none, 1 top, 2 bottom, 3 left, 4 right */
     uint8_t pad_;
     int32_t image;            /* Image: an index into MkwVkUiSnapshot.images; -1 none */
     const MkwVkUiDrawList *draw;   /* Canvas: its draw list, NULL none (nothing drawn) */
@@ -263,7 +272,9 @@ typedef struct MkwVkUiSnapshot {
    opens it and the mod hears it (onOpen); CLOSE on an open one, as on a window, closes it (onClose) */
 enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
        MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_MOVE, MKWVK_UI_EVENT_RESIZE,
-       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_OPEN, MKWVK_UI_EVENT_CAPTURED, MKWVK_UI_EVENT_COUNT };
+       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_OPEN, MKWVK_UI_EVENT_CAPTURED,
+       MKWVK_UI_EVENT_RESET,   /* (12) Delete on an input: its default asked for (MKWVK_UI_WANT_RESET) */
+       MKWVK_UI_EVENT_COUNT };
 enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE,
        MKWVK_UI_VALUE_POINT, MKWVK_UI_VALUE_POINTER, MKWVK_UI_VALUE_PIXELS };
 typedef struct MkwVkUiEvent {

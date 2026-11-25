@@ -105,6 +105,20 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
   index), `Slider` (`value`, `min`, `max`, `step`, `unit`), `TextInput` (`value`, `placeholder`, `maxLength`,
   `onSubmit`; the text being typed shows at once), `Keybind` (`value`: a key's name such as `"F6"`). Each takes
   `label`, `disabled`, `help` (shown in the menu's help box; in a fullscreen window's status bar), `focusKey`, `autoFocus`, `onFocus`, `onBlur`.
+  Each also takes `onReset`: Delete on it, the player asks for its default (the mod sets it). A `Slider` takes `options`,
+  its own value texts, one for each step from `min` (`"Native"`, `"Auto"`), shown in its number's place, and
+  `commitOnRelease` for a heavy setting (set once a drag ends; the arrows still step it). A `TextInput` with
+  `multiline` is drawn wrapped, as tall as its lines. A `Keybind` with `pad` takes a gamepad's button, by the game's
+  name of the Switch button the player's bindings put it on (`"a"`, `"zl"`, `"dpadUp"`); without it, a key.
+- **Compare** (`value` 0 to 1, `onChange`): a before and after split. Its two children (an `Image` of a thumbnail, any
+  element) are drawn over each other, the first left of a divider and the second right of it; the player drags the
+  divider (a click on it, or Left and Right while it has the focus), and `onChange` says where. For an effect's look
+  before and after, a picture's two versions.
+- **ModPage** (`of`: a mod's id): that mod's own settings page drawn in its place, its events that mod's. Longshot's Mods
+  tab uses it for a mod that draws its own page.
+- **Window** also takes `dock` (`"top"`, `"bottom"`, `"left"`, `"right"`: at that edge of the screen, centred along it)
+  and `passInput`: while it is open the game keeps its input (the keys and the controller) and its picture undimmed, and
+  only the window's own clicks are its: a strip of controls over the live game.
 - **Button**: `onPress`, its label as children.
 - **List**: `items`, `keyOf(item, index)`, `render(item, index)`, `selected`, `onPress(item, index)` (an item
   chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show, each

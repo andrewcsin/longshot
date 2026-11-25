@@ -832,7 +832,11 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         dl->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(x1, ty + 1.5f * s), sel ? ui::rgba(36, 24, 8, 80) : ui::rgba(255, 255, 255, 40), 1.5f * s);
         dl->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(xv, ty + 1.5f * s), done, 1.5f * s);
         ui::diamond(d.k, ImVec2(xv, ty), 4.5f * s, done);
-        const std::string t = number_text(n.value, n.unit);
+        // (12: its own value texts, one a step from min, in its number's place)
+        const double stepv = n.step > 0 ? n.step : 1;
+        const long at_step = std::lround((n.value - n.min) / stepv);
+        const std::string t = n.noptions > 0 && at_step >= 0 && at_step < n.noptions && n.options[at_step]
+                                  ? std::string(n.options[at_step]) : number_text(n.value, n.unit);
         cell_text(d, Rect{v.x, v.y - 3 * s, v.w, v.h}, t.c_str(), sel, disabled, true, 24 * s);
         const ImU32 arrow = sel ? ui::kGoldInk : ui::kDim;
         ui::triangle(d.k, ImVec2(v.x + in + 11 * s, v.y + v.h * 0.5f), 9 * s, 0, arrow);
@@ -854,6 +858,8 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         dl->PushClipRect(ImVec2(x0 - 3 * s, v.y), ImVec2(x0 + room + 3 * s, v.y + v.h), true);
         if (t.empty() && !typing) {
             if (n.placeholder) dl->AddText(d.k.f.body, p, ImVec2(x0, ui::mid_top(d.k.f.body, p, mid)), sel ? ui::kGoldInk : ui::kDim, n.placeholder);
+        } else if ((n.flags & MKWVK_UI_FLAG_MULTILINE) && !typing) {   // (12: its lines wrapped in its box, from its top)
+            dl->AddText(f, p, ImVec2(x0, v.y + 8 * s), sel ? ui::kGoldInk : ui::kInk, t.c_str(), t.c_str() + t.size(), room);
         } else {
             const float cx = typing ? f->CalcTextSizeA(p, FLT_MAX, 0, t.c_str(), t.c_str() + std::min(at, t.size())).x : 0;
             const float shift = std::max(0.0f, cx - room);
@@ -969,6 +975,22 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         if (n.flags & MKWVK_UI_FLAG_FOLLOW_END)   // (where it was laid out, and its end then: the next frame's follow_offset)
             scroll_px[key] = L.offset, follow_most[key] = modui::scroll_most(L);
         break;
+    case MKWVK_UI_COMPARE: {   // (12) before (its first child) left of the divider, after (its second) right of it
+        const float k = (float)std::clamp(n.value, 0.0, 1.0);
+        const float xd = r.x + r.w * k;
+        int c = n.first;
+        for (int i = 0; c >= 0 && i < 2; i++, c = snap->nodes[c].next) {
+            const ImVec2 ca = i == 0 ? ImVec2(r.x, r.y) : ImVec2(xd, r.y), cb = i == 0 ? ImVec2(xd, b.y) : b;
+            dl->PushClipRect(ca, cb, true);
+            draw_node(d, c, ink, bare);
+            dl->PopClipRect();
+        }
+        const bool sel = is_focused(d, key, -1);
+        dl->AddLine(ImVec2(xd, r.y), ImVec2(xd, b.y), sel ? ui::kGoldHi : ui::kInkBright, 3 * s);
+        ui::diamond(d.k, ImVec2(xd, r.y + r.h * 0.5f), 7 * s, sel ? ui::kGoldHi : ui::kInkBright);
+        if (n.events & MKWVK_UI_WANT_CHANGE) focusable(d, key, -1, n, r, r.x, r.x + r.w);   // (the divider: a slider of 0..1)
+        break;
+    }
     case MKWVK_UI_WORLD:   // (a container: its children are the label drawn over its point, never nothing)
     default:               // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
         if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
@@ -1161,9 +1183,20 @@ bool adjust(const Focusable& f, int dir) {
         if ((dir > 0) != (n.value != 0) && wants(f.key, MKWVK_UI_WANT_CHANGE))
             post(f.key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_BOOL, dir > 0);
         return true;
+    case MKWVK_UI_COMPARE: {   // (12) the divider a tenth across
+        const double now = n.value;
+        const double v = std::clamp(now + dir * 0.1, 0.0, 1.0);
+        if (v != now) change_number(f.key, v);
+        return true;
+    }
     default:
         return false;
     }
+}
+
+/// (12) Delete on the focused input: its default asked for (onReset)
+static void reset_input(const Focusable& f) {
+    if (wants(f.key, MKWVK_UI_WANT_RESET)) post(f.key, MKWVK_UI_EVENT_RESET);
 }
 
 void activate(const Focusable& f) {
@@ -1315,7 +1348,12 @@ void post_rects(bool menu_open) {
 }  // namespace
 
 bool modui_captures_input() { return captures.load(std::memory_order_relaxed); }
-bool modui_window_focused() { return snap && !focus_win.empty(); }
+/// (12) The focused window leaves the game its input (passInput): its clicks are its own, the keys and the controller the game's
+static bool focus_passes_input() {
+    const MkwVkUiSurface* s = focus_win.empty() ? nullptr : window_surface(focus_win);
+    return s && s->root >= 0 && (snap->nodes[s->root].flags & MKWVK_UI_FLAG_PASS_INPUT);
+}
+bool modui_window_focused() { return snap && !focus_win.empty() && !focus_passes_input(); }
 bool modui_owns_text() { return text_owned.load(std::memory_order_relaxed); }
 
 bool modui_shown() {
@@ -1479,9 +1517,12 @@ void modui_tick() {
         for (int vk : win_keys)
             if (modui::mod_key_closes(vk)) (void)key(vk);
     }
-    const bool k_up = key(VK_UP), k_down = key(VK_DOWN), k_left = key(VK_LEFT), k_right = key(VK_RIGHT);
-    bool k_enter = key(VK_RETURN), k_esc = key(VK_ESCAPE);
-    const bool k_tab = key(VK_TAB);
+    // (12: a passInput window takes no key and no button: they stay the game's; its clicks are its own, below)
+    const bool pass = focus_passes_input() && !editing && !listening;
+    const bool k_up = !pass && key(VK_UP), k_down = !pass && key(VK_DOWN), k_left = !pass && key(VK_LEFT),
+               k_right = !pass && key(VK_RIGHT);
+    bool k_enter = !pass && key(VK_RETURN), k_esc = !pass && key(VK_ESCAPE);
+    const bool k_tab = !pass && key(VK_TAB);
     // (the keyboard's state as the system has it: only while a window of the game's is the one in front, or a key held in
     // another program would read as the game's)
     HWND fg = GetForegroundWindow();   // (a window of this process in front: the menu's own test, vk_menu.cpp)
@@ -1495,7 +1536,7 @@ void modui_tick() {
     const bool shift = held(VK_SHIFT);
     // the controller: its D-pad, and the buttons A and B are bound to (as the menu), the shoulders between windows
     static uint32_t pad_held = 0;
-    const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
+    const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = pass ? 0 : raw & ~pad_held;
     pad_held = raw;
     int confirm = menu_keys::kSouth, back = menu_keys::kEast;
     if (host->binding) menu_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
@@ -1532,6 +1573,15 @@ void modui_tick() {
             listening = false;
             return;
         }
+        const int ln = node_of(edit_key);
+        if (ln >= 0 && (snap->nodes[ln].flags & MKWVK_UI_FLAG_PAD)) {   // (12: a gamepad's button, by its Switch name)
+            if (const char* name = modui_pad_button_name(press)) {
+                const std::string t = name;
+                if (wants(edit_key, MKWVK_UI_WANT_CHANGE)) post(edit_key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &t);
+                listening = false;
+            }
+            return;
+        }
         for (int vk = 0x08; vk <= 0xFE; vk++) {
             if (vk == VK_ESCAPE || vk == 0x70 /* F1: the menu's */ || vk == 0x2D /* Insert: the menu's */) continue;
             const char* name = key_name(vk);
@@ -1558,7 +1608,9 @@ void modui_tick() {
                 if (moved || ptr.pressed) focus_to(f);
                 if (ptr.pressed & HOS_MOUSE_LEFT) {
                     const int node = node_of(f.key);
-                    if (node >= 0 && f.type == MKWVK_UI_SLIDER && f.t1 > f.t0 && mx >= f.t0 - 8 && mx <= f.t1 + 8) {
+                    if (node >= 0 && f.type == MKWVK_UI_COMPARE && f.t1 > f.t0) {   // (12: the divider to the click)
+                        change_number(f.key, std::clamp((mx - f.t0) / (f.t1 - f.t0), 0.0f, 1.0f));
+                    } else if (node >= 0 && f.type == MKWVK_UI_SLIDER && f.t1 > f.t0 && mx >= f.t0 - 8 && mx <= f.t1 + 8) {
                         const MkwVkUiNode& n = snap->nodes[node];
                         const double hi = n.max > n.min ? n.max : n.min + 1, step = n.step > 0 ? n.step : 0;
                         double v = n.min + (hi - n.min) * std::clamp((mx - f.t0) / (f.t1 - f.t0), 0.0f, 1.0f);
@@ -1854,8 +1906,17 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         // when it opened, never its place in the order, so a click does not move it)
         const auto slot = cascade_slot.find(wk);
         const modui::WindowFrame cascade = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
-        const float x = wp.moved ? wp.x : (sf->placed & MKWVK_UI_PLACED_X) ? sf->x : cascade.frame.x;
-        const float y = wp.moved ? wp.y : (sf->placed & MKWVK_UI_PLACED_Y) ? sf->y : cascade.frame.y;
+        float x = wp.moved ? wp.x : (sf->placed & MKWVK_UI_PLACED_X) ? sf->x : cascade.frame.x;
+        float y = wp.moved ? wp.y : (sf->placed & MKWVK_UI_PLACED_Y) ? sf->y : cascade.frame.y;
+        if (!full && !wp.moved && root.type == MKWVK_UI_WINDOW && root.text_align) {   // (12: docked at an edge, centred along it)
+            const float fw = w, fh = body_h + modui::kTitleBar;
+            switch (root.text_align) {
+            case 1: x = scr.v.x + (scr.v.w - fw) * 0.5f, y = scr.v.y; break;
+            case 2: x = scr.v.x + (scr.v.w - fw) * 0.5f, y = scr.v.y + scr.v.h - fh; break;
+            case 3: x = scr.v.x, y = scr.v.y + (scr.v.h - fh) * 0.5f; break;
+            default: x = scr.v.x + scr.v.w - fw, y = scr.v.y + (scr.v.h - fh) * 0.5f; break;
+            }
+        }
         const modui::WindowFrame vf = full ? modui::window_frame_full(scr.v, status_h)
                                            : modui::window_frame_at(scr.v, x, y, w, body_h, sf->resizable != 0);
         const Rect frame = vf.frame, body = vf.body;
@@ -2110,6 +2171,62 @@ const char* modui_settings_help() {
     const int cur = focused_index();
     const int node = cur >= 0 ? node_of(focusables[(size_t)cur].key) : -1;
     return node >= 0 && snap->nodes[node].help ? snap->nodes[node].help : "";
+}
+
+bool modui_settings_reset() {
+    if (!snap || !settings_focused || focusables.empty()) return false;
+    const int cur = focused_index();
+    if (cur < 0 || !wants(focusables[(size_t)cur].key, MKWVK_UI_WANT_RESET)) return false;
+    reset_input(focusables[(size_t)cur]);
+    return true;
+}
+
+bool modui_settings_keybind_pad() {
+    if (!modui_settings_keybind()) return false;
+    const int node = node_of(focusables[(size_t)focused_index()].key);
+    return node >= 0 && (snap->nodes[node].flags & MKWVK_UI_FLAG_PAD);
+}
+
+const char* modui_pad_button_name(uint32_t pressed) {
+    // (the Switch button the player's own binding puts on a gamepad input pressed: the game's PadButton names)
+    static const char* const names[HOS_SW_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus",
+                                                "dpadLeft", "dpadUp", "dpadRight", "dpadDown"};
+    if (!pressed || !host || !host->binding) return nullptr;
+    for (int sw = 0; sw < HOS_SW_N; sw++)
+        for (int slot = 0; slot < 2; slot++) {
+            const int p = host->binding(HOS_BIND_PAD, sw, slot);
+            if (p >= 0 && p < 32 && (pressed >> p & 1)) return names[sw];
+        }
+    return nullptr;
+}
+
+bool modui_settings_pointer(int mx, int my, uint32_t pressed) {
+    if (!snap || !settings_focused || mx < 0) return false;
+    auto inside = [&](const Rect& r) { return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h; };
+    for (const Focusable& f : focusables) {
+        if (!inside(f.hit)) continue;
+        static int last_x = -1, last_y = -1;
+        const bool moved = mx != last_x || my != last_y;
+        last_x = mx, last_y = my;
+        if (moved || pressed) focus_to(f);
+        if (!(pressed & HOS_MOUSE_LEFT)) return pressed != 0;
+        const int node = node_of(f.key);
+        if (node >= 0 && f.type == MKWVK_UI_COMPARE && f.t1 > f.t0) {
+            change_number(f.key, std::clamp((mx - f.t0) / (f.t1 - f.t0), 0.0f, 1.0f));
+        } else if (node >= 0 && f.type == MKWVK_UI_SLIDER && f.t1 > f.t0 && mx >= f.t0 - 8 && mx <= f.t1 + 8) {
+            const MkwVkUiNode& n = snap->nodes[node];
+            const double hi = n.max > n.min ? n.max : n.min + 1, step = n.step > 0 ? n.step : 0;
+            double v = n.min + (hi - n.min) * std::clamp((mx - f.t0) / (f.t1 - f.t0), 0.0f, 1.0f);
+            if (step > 0) v = n.min + std::round((v - n.min) / step) * step;
+            change_number(f.key, std::clamp(v, n.min, hi));
+        } else if (f.type == MKWVK_UI_CHOICE) {
+            adjust(f, mx < f.r.x + f.r.w * 0.775f ? -1 : 1);
+        } else if (f.type != MKWVK_UI_TEXT_INPUT && f.type != MKWVK_UI_KEYBIND) {
+            activate(f);
+        }
+        return true;
+    }
+    return false;
 }
 
 const char* modui_settings_focus_key() {

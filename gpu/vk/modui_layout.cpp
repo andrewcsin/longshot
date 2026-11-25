@@ -234,8 +234,13 @@ void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h
     case MKWVK_UI_DIVIDER: cw = ch = kDividerT + 2 * kDividerMargin; break;
     case MKWVK_UI_TOGGLE: case MKWVK_UI_CHOICE: case MKWVK_UI_SLIDER: case MKWVK_UI_TEXT_INPUT: case MKWVK_UI_KEYBIND:
         cw = unlimited(iw) ? kInputW : iw, ch = kRowH;
+        if (n.type == MKWVK_UI_TEXT_INPUT && (n.flags & MKWVK_UI_FLAG_MULTILINE)) {   // (12: as tall as its lines, wrapped)
+            float tw = 0, th = 0;
+            measure_text(m_, n.text ? n.text : "", n.text_len, kTextBody, false, std::max(1.0f, cw * 0.55f), &tw, &th);
+            ch = std::max(kRowH, th + 16);
+        }
         break;
-    case MKWVK_UI_STACK:
+    case MKWVK_UI_STACK: case MKWVK_UI_COMPARE:
         for (int c = n.first; c >= 0; c = s_.nodes[c].next) {
             float a = 0, b = 0;
             measure(c, iw, ih, &a, &b);
@@ -327,6 +332,9 @@ void Layout::place(int node, Rect r, Rect clip) {
     Rect in{r.x + pad[3], r.y + pad[0], std::max(0.0f, r.w - pad[1] - pad[3]), std::max(0.0f, r.h - pad[0] - pad[2])};
     const float gap = gap_of(n);
     switch (n.type) {
+    case MKWVK_UI_COMPARE:   // (12) both children over the whole box: each drawn on its side of the divider
+        for (int c = n.first; c >= 0; c = s_.nodes[c].next) place(c, in, clip);
+        return;
     case MKWVK_UI_STACK: {
         const int al = n.align == MKWVK_UI_ALIGN_DEFAULT ? (int)MKWVK_UI_ALIGN_START : (int)n.align;
         for (int c = n.first; c >= 0; c = s_.nodes[c].next) {

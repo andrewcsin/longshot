@@ -1064,7 +1064,8 @@
   // ---- the frame: events in, one batch out ----
 
   const HANDLER_OF = { press: "onPress", change: "onChange", submit: "onSubmit", focus: "onFocus", blur: "onBlur",
-    close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer", open: "onOpen" };
+    close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer", open: "onOpen",
+    reset: "onReset" };
 
   /** The host's events of the last frame: [[nodeId, eventName, payload], ...], each to the handler it holds */
   function onEvents(list) {
@@ -1288,7 +1289,7 @@
   const E = {};
   for (const name of ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tab", "Section", "Text", "Image",
     "Icon", "Badge", "Progress", "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "Hud",
-    "Window", "SettingsPage", "DebugPage"])
+    "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
     E[name] = hostElement(name);
   const HostTabs = hostElement("Tabs"), HostList = hostElement("List"), HostCanvas = hostElement("Canvas"),
     HostButtonPrompt = hostElement("ButtonPrompt"), HostWorld = hostElement("World");
@@ -1757,6 +1758,7 @@
     Button: E.Button, Toggle: E.Toggle, Choice: E.Choice, Slider: E.Slider, TextInput: E.TextInput,
     Keybind: E.Keybind, List, SettingRow,
     Hud: E.Hud, Window: E.Window, SettingsPage: E.SettingsPage, DebugPage: E.DebugPage, World, Slot,
+    Compare: E.Compare, ModPage: E.ModPage,
     hideGameHud, project,
   };
   const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };

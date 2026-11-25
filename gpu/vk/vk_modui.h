@@ -47,6 +47,16 @@ bool modui_settings_back();
 bool modui_settings_tab(int dir);
 /// The help of that page's focused control ("" none): the menu's help box shows it
 const char* modui_settings_help();
+/// (12) Delete on that page's focused input: its default asked for (an onReset). False when it takes none
+bool modui_settings_reset();
+/// (12) That page's focused control is a Keybind that takes a gamepad's button (pad)
+bool modui_settings_keybind_pad();
+/// (12) The game's name of the Switch button a gamepad input pressed now is bound to ("a", "zl", "dpadUp"; the player's
+/// own bindings), nullptr for none: what a pad Keybind takes. pressed: HOS_PAD_* bits
+const char* modui_pad_button_name(uint32_t pressed);
+/// (12) The mouse on that page (the menu's pixels, as its own rows'): over a control focuses it, a click activates it,
+/// a Slider's track or a Compare's box sets it. True when it took it
+bool modui_settings_pointer(int mx, int my, uint32_t pressed);
 /// That page's focused control's focusKey ("" none): the host's own keys, "@close" (Enter closes the menu)
 const char* modui_settings_focus_key();
 /// That page's focused control is a Keybind: the menu waits for a key to bind (vk_menu.cpp menu_host_tick), then

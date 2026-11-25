@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 /// `MKWVK_UI_SNAPSHOT_VERSION`: the layout of the block the renderer reads.
-pub const SNAPSHOT_VERSION: u32 = 11;
+pub const SNAPSHOT_VERSION: u32 = 12;
 
 /// `MKWVK_UI_ALIGN_*`: a container's children across its axis (and a HUD root's anchor, a Text's lines).
 pub mod align {
@@ -82,6 +82,8 @@ pub mod want {
     pub const POINTER: u32 = 512;
     /// `onOpen`.
     pub const OPEN: u32 = 1024;
+    /// `onReset` (12).
+    pub const RESET: u32 = 2048;
 }
 
 /// `MKWVK_UI_FLAG_*`: a node's switches.
@@ -112,6 +114,14 @@ pub mod flag {
     pub const SLOT: u32 = 2048;
     /// `follow="end"`: kept at its end while it is at its end.
     pub const FOLLOW_END: u32 = 4096;
+    /// (12) A TextInput's `multiline`.
+    pub const MULTILINE: u32 = 8192;
+    /// (12) A Slider's `commitOnRelease`.
+    pub const COMMIT_ON_RELEASE: u32 = 16384;
+    /// (12) A Keybind's `pad`.
+    pub const PAD: u32 = 32768;
+    /// (12) A Window's `passInput`.
+    pub const PASS_INPUT: u32 = 65536;
 }
 
 /// `MKWVK_UI_IMAGE_*`: an image's state as a snapshot shows it.
@@ -194,8 +204,10 @@ pub mod event {
     pub const OPEN: u8 = 12;
     /// (11) The host's own: a thumbnail of the picture, its pixels or none (`longshot/capture`); never a mod's event.
     pub const CAPTURED: u8 = 13;
+    /// (12) Delete on an input: its default asked for (`onReset`).
+    pub const RESET: u8 = 14;
     /// One past the last.
-    pub const COUNT: u8 = 14;
+    pub const COUNT: u8 = 15;
 }
 
 /// `MKWVK_UI_VALUE_*`: what an event's value is.

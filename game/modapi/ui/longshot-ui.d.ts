@@ -69,6 +69,8 @@ declare module "longshot/ui" {
   /** What every input takes: focus is the game's (controller, keyboard, mouse), a mod only hints. */
   export interface InputProps {
     disabled?: boolean;
+    /** Delete (or the controller's clear) on it: the player asks for its default. */
+    onReset?: () => void;
     /** Shown while it has the focus (1 KiB): in the menu's help box by a window, in a fullscreen window's status bar. */
     help?: string;
     focusKey?: string;
@@ -276,6 +278,10 @@ declare module "longshot/ui" {
     max?: number;
     step?: number;
     unit?: string;
+    /** Its own value texts, one for each step from min ("Native", "Auto"): shown in its value's place (at most 64). */
+    options?: readonly string[];
+    /** A heavy setting: onChange once a drag ends (the arrows still change it a step at a time). */
+    commitOnRelease?: boolean;
     onChange?: (value: number) => void;
   }
   export function Slider(props: SliderProps): UiNode;
@@ -288,12 +294,16 @@ declare module "longshot/ui" {
     onChange?: (text: string) => void;
     /** Enter, or the controller's confirm. */
     onSubmit?: (text: string) => void;
+    /** Several lines: drawn wrapped, its box as tall as they are; a new line is typed with Shift+Enter in a window. */
+    multiline?: boolean;
   }
   export function TextInput(props: TextInputProps): UiNode;
   export interface KeybindProps extends LayoutProps, InputProps {
     label?: string;
-    /** A key's name: "F6", "A", "Num1". */
+    /** A key's name: "F6", "A", "Num1"; with pad, a gamepad button's ("A", "L", "ZR", "DpadUp"). */
     value: string;
+    /** It takes a gamepad's button, not a key: the next button pressed while it waits. */
+    pad?: boolean;
     onChange?: (key: string) => void;
   }
   export function Keybind(props: KeybindProps): UiNode;
@@ -351,6 +361,11 @@ declare module "longshot/ui" {
   export interface WindowProps extends BoxProps, ChildrenProps {
     /** Unique among the mod's windows: 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':', '-'. */
     id: string;
+    /** Docked at the screen's edge ("top", "bottom", "left", "right"; default "none"): drawn there, across it. */
+    dock?: "none" | "top" | "bottom" | "left" | "right";
+    /** The game keeps its input and its picture undimmed while it is open: a strip over the live game (the menu's
+     *  tune bar). Its own controls take the mouse; the keys and the controller go to the game. */
+    passInput?: boolean;
     /** In the title bar the game draws, beside the mod's name. */
     title?: string;
     width?: number;
@@ -385,6 +400,20 @@ declare module "longshot/ui" {
   export function Window(props: WindowProps): UiNode;
   /** The mod's page in the Mods tab (permission ui.settings). */
   export function SettingsPage(props: BoxProps & ChildrenProps & { justify?: Justify }): UiNode;
+  export interface CompareProps extends LayoutProps {
+    /** Where the divider is, 0 (all "after") to 1 (all "before"): 0.5 for the middle. */
+    value: number;
+    /** The player dragged the divider (the mouse, or Left and Right while it has the focus). */
+    onChange?: (value: number) => void;
+    /** Exactly two: before (left of the divider), then after (right). An Image of a thumbnail, or any element. */
+    children?: UiNode;
+  }
+  /** A before and after split: its two children over each other, each shown on its side of a divider the player drags
+   *  (an effect's look before and after, a picture's two versions). */
+  export function Compare(props: CompareProps): UiNode;
+  /** Another mod's settings page (its SettingsPage), drawn in this element's place with its own events: the Mods tab's
+   *  page of a mod that draws its own (needs ui.settings; system mods only use it so far). */
+  export function ModPage(props: LayoutProps & { of: string }): UiNode;
   export interface DebugPageProps extends BoxProps, ChildrenProps {
     /** In the title bar the game draws, beside the mod's name. */
     title?: string;

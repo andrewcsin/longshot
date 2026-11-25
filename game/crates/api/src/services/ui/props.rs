@@ -46,10 +46,14 @@ pub enum Element {
     SettingsPage,
     World,
     DebugPage,
+    /// (12) Two children shown as a before and after split, a divider between them the player drags.
+    Compare,
+    /// (12) Another mod's settings page, drawn in this tree's place (its nodes are that mod's, as a slot's fillers).
+    ModPage,
 }
 
 /// Every element, in the order of its number.
-pub const ELEMENTS: [Element; 29] = {
+pub const ELEMENTS: [Element; 31] = {
     use Element as E;
     [
         E::Row,
@@ -81,6 +85,8 @@ pub const ELEMENTS: [Element; 29] = {
         E::SettingsPage,
         E::World,
         E::DebugPage,
+        E::Compare,
+        E::ModPage,
     ]
 };
 
@@ -119,6 +125,8 @@ impl Element {
             E::SettingsPage => "SettingsPage",
             E::World => "World",
             E::DebugPage => "DebugPage",
+            E::Compare => "Compare",
+            E::ModPage => "ModPage",
         }
     }
 
@@ -165,9 +173,9 @@ const CONTAINERS: u32 = e(El::Row)
     | e(El::List);
 const INPUTS: u32 =
     e(El::Button) | e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::TextInput) | e(El::Keybind) | e(El::List);
-const ELEMENTS_MASK: u32 = ((1u32 << 30) - 1) & !1 & !SURFACES;
+const ELEMENTS_MASK: u32 = u32::MAX & !1 & !SURFACES;
 /// The elements that hold children: the containers, the surfaces, and Button and Badge (their label).
-const PARENTS: u32 = CONTAINERS | SURFACES | e(El::Button) | e(El::Badge);
+const PARENTS: u32 = CONTAINERS | SURFACES | e(El::Button) | e(El::Badge) | e(El::Compare);
 
 /// The strings a node's props hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,9 +292,16 @@ pub enum P {
     OnOpen,
     Follow,
     Item,
+    Multiline,
+    CommitOnRelease,
+    Pad,
+    PassInput,
+    Dock,
+    OnReset,
+    Of,
 }
 
-const P_COUNT: usize = 63;
+const P_COUNT: usize = 70;
 
 struct Prop {
     name: &'static str,
@@ -403,13 +418,14 @@ static PROPS: [Prop; P_COUNT] = [
         -1e9,
         1e9,
         &[],
-        e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::Progress) | e(El::TextInput) | e(El::Keybind),
+        e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::Progress) | e(El::TextInput) | e(El::Keybind) | e(El::Compare),
     ),
     pr("min", K::Num, None, -1e9, 1e9, &[], e(El::Slider)),
     pr("max", K::Num, None, -1e9, 1e9, &[], e(El::Slider) | e(El::Progress)),
     pr("step", K::Num, None, 0.0, 1e9, &[], e(El::Slider)),
     pr("unit", K::Str, Some(S::Unit), 0.0, 16.0, &[], e(El::Slider)),
-    pr("options", K::Options, None, 0.0, 0.0, &[], e(El::Choice)),
+    // (a Slider's own value texts, 12: one for each step from min)
+    pr("options", K::Options, None, 0.0, 0.0, &[], e(El::Choice) | e(El::Slider)),
     pr("selected", K::Int, None, 0.0, (NODES - 1) as f64, &[], e(El::Tabs) | e(El::List) | e(El::Scroll)),
     pr("maxLength", K::Int, None, 1.0, TEXT_BYTES as f64, &[], e(El::TextInput)),
     pr("disabled", K::Bool, None, 0.0, 0.0, &[], INPUTS),
@@ -436,7 +452,14 @@ static PROPS: [Prop; P_COUNT] = [
     ev(
         "onChange",
         want::CHANGE,
-        e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::TextInput) | e(El::Keybind) | e(El::List) | e(El::Tabs),
+        e(El::Toggle)
+            | e(El::Choice)
+            | e(El::Slider)
+            | e(El::TextInput)
+            | e(El::Keybind)
+            | e(El::List)
+            | e(El::Tabs)
+            | e(El::Compare),
     ),
     ev("onSubmit", want::SUBMIT, e(El::TextInput)),
     ev("onFocus", want::FOCUS, INPUTS),
@@ -460,7 +483,21 @@ static PROPS: [Prop; P_COUNT] = [
     pr("follow", K::Enum, None, 0.0, 0.0, FOLLOW_NAMES, e(El::Scroll) | e(El::List)),
     // (an Icon of the game's own: the item's icon, by its name)
     pr("item", K::Str, None, 1.0, 63.0, &[], e(El::Icon)),
+    // (12) a TextInput of several lines; a heavy Slider set once its drag ends; a Keybind that takes a gamepad's button
+    pr("multiline", K::Bool, None, 0.0, 0.0, &[], e(El::TextInput)),
+    pr("commitOnRelease", K::Bool, None, 0.0, 0.0, &[], e(El::Slider)),
+    pr("pad", K::Bool, None, 0.0, 0.0, &[], e(El::Keybind)),
+    // (12) a window that leaves the game its input and its picture undimmed, and a window docked at the screen's edge
+    pr("passInput", K::Bool, None, 0.0, 0.0, &[], e(El::Window)),
+    pr("dock", K::Enum, None, 0.0, 0.0, DOCK_NAMES, e(El::Window)),
+    // (12) Delete on an input: its default asked for
+    ev("onReset", want::RESET, INPUTS),
+    // (12) a ModPage's mod, by its id
+    pr("of", K::Str, Some(S::Key), 1.0, 64.0, &[], e(El::ModPage)),
 ];
+
+/// A window's `dock` (`MkwVkUiNode.text_align` for a Window): none, or the screen's edge it is docked at.
+pub const DOCK_NAMES: &[&str] = &["none", "top", "bottom", "left", "right"];
 
 /// A Choice's options, at most.
 pub const OPTIONS_MAX: usize = 64;
@@ -690,6 +727,11 @@ fn clear_prop(p: &mut Props, k: P) {
         P::Weight => n.flags &= !flag::BOLD,
         P::Outline => n.flags &= !flag::OUTLINE,
         P::Follow => n.flags &= !flag::FOLLOW_END,
+        P::Multiline => n.flags &= !flag::MULTILINE,
+        P::CommitOnRelease => n.flags &= !flag::COMMIT_ON_RELEASE,
+        P::Pad => n.flags &= !flag::PAD,
+        P::PassInput => n.flags &= !flag::PASS_INPUT,
+        P::Dock => n.text_align = 0,
         P::Value => {
             n.value = 0.0;
             p.s[S::Value as usize] = None;
@@ -805,6 +847,13 @@ const P_ALL: [P; P_COUNT] = {
         OnOpen,
         Follow,
         Item,
+        Multiline,
+        CommitOnRelease,
+        Pad,
+        PassInput,
+        Dock,
+        OnReset,
+        Of,
     ]
 };
 
@@ -907,6 +956,10 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
                     P::Billboard => p.billboard = on,
                     P::Resizable => p.resizable = on,
                     P::Fullscreen => p.fullscreen = on,
+                    P::Multiline => set_flag(&mut n.flags, flag::MULTILINE, on),
+                    P::CommitOnRelease => set_flag(&mut n.flags, flag::COMMIT_ON_RELEASE, on),
+                    P::Pad => set_flag(&mut n.flags, flag::PAD, on),
+                    P::PassInput => set_flag(&mut n.flags, flag::PASS_INPUT, on),
                     _ => {}
                 }
             }
@@ -962,6 +1015,7 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
                     P::Region => p.region = i8,
                     P::Anchor => p.anchor = i8 + 1,
                     P::TextAlign => n.text_align = i8 + 1,
+                    P::Dock => n.text_align = i8,
                     P::Occlude => p.occlude = i8,
                     P::Fit => n.fit = i8,
                     P::Follow => set_flag(&mut n.flags, flag::FOLLOW_END, i == 1),

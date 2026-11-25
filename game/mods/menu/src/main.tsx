@@ -107,6 +107,7 @@ function ChoiceRow({ d, s }: RowProps) {
   }
   const index = Math.max(values.indexOf(s.value), 0);
   return <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
+    onReset={() => settle(d.key, host.set(d.key, d.default))}
     onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />;
 }
 
@@ -156,6 +157,7 @@ function SettingLine(props: RowProps): UiNode {
   switch (d.kind) {
     case "toggle":
       return <Toggle label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value !== 0}
+        onReset={() => settle(d.key, host.set(d.key, d.default))}
         onChange={(on) => {
           if (on && d.confirm)
             ask(askingOf(d, { kind: "set", value: 1 }));
@@ -175,10 +177,14 @@ function SettingLine(props: RowProps): UiNode {
       return <ChoiceRow {...props} />;
     case "slider": {
       const unit = unitOf(d, s.value, (v) => host.texts(d.key, [v])[0] ?? "");
-      if (unit === null)
+      // (texts of its own (Native, Auto): a Slider showing them, when it has few enough values; else its numbers)
+      const values = unit === null ? valuesOf(d, CHOICES) : null;
+      if (unit === null && !values)
         return <ChoiceRow {...props} />;
       return <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-        step={Math.max(d.step, 1)} unit={unit === "" ? undefined : unit}
+        step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+        commitOnRelease={d.flags.commitOnRelease || undefined}
+        onReset={() => settle(d.key, host.set(d.key, d.default))}
         onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />;
     }
     case "button":

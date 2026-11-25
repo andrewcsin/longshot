@@ -355,6 +355,8 @@ def main():
               (prompt_assets.PAD_BASE, prompt_keys.STICK_GAME + 16))) and 0xE000 <= prompt_assets.DPAD_BASE and end <= 0xFFFF,
           "the d-pad's glyphs' code points overlap the others' or are not 3 bytes in UTF-8 from U+E000 (text_rewrite)")
     texts = check_text_code(a.cc, src, nfaces)
+    check(end <= 0xF900, "the d-pad prompt range must remain inside the BMP private-use area")
+    check(prompt_assets.DPAD_GLYPHS - 2 >= 8, "each d-pad icon must retain eight live binding slots")
     check_dpad_live(a.cc, src)
     check_dpad_roundtrip(a.cc, src)
     print("ok: on each of %d faces, %d of %d Switch buttons pointed at the face's pad icons (a paddle at its default's), the "
@@ -528,7 +530,11 @@ def check_text_code(cc, src, nfaces):
         # (a code given out names its button: on another face it becomes that face's code for the button)
         out = run("face", 0, prompt_keys.SLOT_BASE)
         check(out == [-1], "a slot not given out in this run named a button: %r" % out)
-        check(run("face", KEYBOARD, 0xFA2D, dpad=True) == [-1], "U+FA2D CJK text changed with the d-pad table present")
+        # Real CJK characters must survive a live face or binding change, even without a sidecar.
+        cjk = (0xFA2D, 0xFA30, 0xFA6A, 0xFAD9)
+        for table in (False, True):
+            got = run("face", KEYBOARD, *cjk, dpad=table)
+            check(got == [-1] * len(cjk), "live d-pad prompts rewrote CJK text: %r (sidecar: %s)" % (got, table))
     return len(codes)
 
 

@@ -1159,22 +1159,43 @@ void pcache_built_into(int open) {
     if (pcache_open.load() != open || pcache_size_of(pcache_at(open)) < pcache_split_at) return;
     pcache_open_next("the open one passed the split");
 }
-/// (pcache_init, pcache made and split) the parts the last starts wrote, read in order up to the first missing; a part another
-/// driver made (or a damaged one) is removed, with those after it. The open one: the last, unless past the split
-void pcache_parts_read() {
+/// (the parts from the n-th on are not to be used) their files removed, and what the precompile's marker says was built goes
+/// with them, as with pcache's own file: precompile_run builds them again before play
+void pcache_parts_drop(int from, const char* why) {
+    for (int j = from; j <= pcache_split::kMostParts; j++) {
+        std::error_code ec;
+        if (!std::filesystem::remove(std::filesystem::path(pcache_path_at(j)), ec) && ec)
+            logf("vk: pipeline cache: %s could not be removed (%s)", pcache_split::part_name(j).c_str(), ec.message().c_str());
+    }
+    pcache_file_rejected = true;
+    logf("vk: pipeline cache: %s: the parts from %s on removed, and the noted pipelines built again", why,
+         pcache_split::part_name(from).c_str());
+}
+/// Whether a part's file from the n-th on is there
+bool pcache_parts_there(int from) {
+    for (int j = from; j <= pcache_split::kMostParts; j++) {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::path(pcache_path_at(j)), ec)) return true;
+    }
+    return false;
+}
+/// (pcache_init, pcache made and split) the parts the last starts wrote, read in order up to the first not there. One that
+/// cannot be used while its file or a later part's is there (another driver's, cut short, unreadable, or deleted with later
+/// ones left), or parts with no main file read (main_read), are removed with those after them (pcache_parts_drop). The open
+/// one: the last, unless past the split
+void pcache_parts_read(bool main_read) {
     int n = 0;
-    for (int i = 1; i <= pcache_split::kMostParts; i++) {
+    if (!main_read && pcache_parts_there(1)) pcache_parts_drop(1, "parts with no pipeline cache file read beside them");
+    for (int i = 1; main_read && i <= pcache_split::kMostParts; i++) {
         const std::string path = pcache_path_at(i);
         auto part = pcache_file_read(path);
         VkPipelineCache c = VK_NULL_HANDLE;
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize = part.size(), ci.pInitialData = part.data();
         if (part.empty() || vkCreatePipelineCache(dev.device, &ci, nullptr, &c) != VK_SUCCESS || !c) {
-            const bool there = part.rejected() || !part.empty();
-            if (part.reset() && there)
-                for (int j = i; j <= pcache_split::kMostParts; j++) remove(pcache_path_at(j).c_str());
-            // (what the marker says was built is gone with it, as with pcache's own file: precompile_run builds them again)
-            if (there) pcache_file_rejected = true;
+            const bool there = part.rejected() || !part.empty() || pcache_parts_there(i);
+            part.reset();   // (a mapped Windows view let go before its file is removed)
+            if (there) pcache_parts_drop(i, (pcache_split::part_name(i) + " could not be used").c_str());
             break;
         }
         pcache_parts[i - 1] = c;
@@ -1552,11 +1573,12 @@ void pcache_init() {
         vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache);
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
+    const bool main_read = !data.empty();   // (the parts go with the file: pcache_parts_read)
     data = {};
     // (longshot) the start's caches past pcache (pcache_split.h), where a cache is asked without compiling: the parts the last
     // starts wrote, read before the play files are merged into the open one
     pcache_split_at = pcache && !off && dev.vk13.pipelineCreationCacheControl ? (size_t)dev.policy.pcache_split : 0;   // (device_policy.h)
-    if (pcache_split_at) pcache_parts_read();
+    if (pcache_split_at) pcache_parts_read(main_read);
     if (pcache && !off) play_files_merge();
     for (int i = 1; i < pcache_count(); i++) pcache_part_saved[i - 1] = pcache_size_of(pcache_at(i));   // (as read, merged in)
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)

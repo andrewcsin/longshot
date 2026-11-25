@@ -160,6 +160,22 @@ A skipped job is not a failed one: `main` requires no status checks, and Tooling
 `skipped` as passed. A pull request's newer push cancels its older runs of `ci.yml` and `pr-description.yml` (one run per pull request at a time, the newest); `release.yml` is never
 cancelled, and runs of `main` aren't either.
 
+### The website's preview
+
+A pull request that changes the site's sources (`website/`, `docs/`, `CONTRIBUTING.md`, `website.yml`) gets a preview
+of the built site, a version of the Worker with the alias `pr-<number>`. The site is built once, by `ci.yml`'s
+`website` job (`pull_request`, no secrets), which keeps `dist/` as the artifact `website-dist-<head commit>`.
+`website.yml` runs from `main` (`pull_request_target`), for a pull request from a branch of Longshot on every push, or
+for a fork's when a maintainer adds the label `preview` after reading it, in two jobs:
+
+- `preview-wait` (`quick`, no secrets): main's [scripts/ci_website_dist.py](../../../scripts/ci_website_dist.py)
+  waits, up to 30 minutes and saying so each minute, for that artifact. Only one of `ci.yml`'s `pull_request` run at
+  the pull request's head commit counts. If the website job failed or was cancelled, there is no preview.
+- `preview-upload` (`deploy`, `enable-openid-connect`): checks out main, takes the artifact as files only (a link, an
+  absolute path or `..` is refused), and uploads it with main's wrangler and `wrangler.jsonc` and the sealed Cloudflare
+  token; then it posts the link on the pull request and takes the label off. It never runs the pull request's code:
+  nothing of the pull request is checked out or executed there, so the token is opened only beside main's code.
+
 ### Secrets only our runners can open
 
 A label only routes a job: a runner says its own labels each time it starts, so anyone's runner can ask for `deploy`

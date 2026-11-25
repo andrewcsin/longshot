@@ -62,6 +62,7 @@ jobs:
             apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 \
               build-essential && break
             [ "$try" = 3 ] && exit 1
+            echo "::notice::the package install failed: trying again in 20 s ($try of 3)"
             sleep 20
           done
 
@@ -82,7 +83,8 @@ jobs:
           rm -f "$node_tar"
           node --version
 
-      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the commit, with its history
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # (the release's commit; with its history, git describe names a build that is no release)
           ref: ${{ inputs.ref }}
@@ -105,7 +107,8 @@ jobs:
       # archives. Each is checked by its SHA-256 every time it is used, against the pins in this checkout, so
       # whoever saved the cache can't change what is built; nothing unpacked or compiled is kept. Read and written only by a
       # run of main or a v* tag (docs/dev/reference/ci.md, The release's cache))
-      - id: release-cache
+      - name: Restore the release's downloads (each checked by its SHA-256 when used)
+        id: release-cache
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -126,7 +129,8 @@ jobs:
       # Longshot's store, each archive checked by its size and SHA-256, unpacked into $RUNNER_TEMP/link-tools)
       - name: The linker and sysroot (tools.lock, linux-x64)
         run: python3 -I scripts/longshot_builder.py link-tools "$RUNNER_TEMP/link-tools"
-      - id: rust-target
+      - name: Restore the shipped builder's compiled Rust (main's and tags' runs only)
+        id: rust-target
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -143,7 +147,8 @@ jobs:
           python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/host/longshot-builder" --jobs "$(nproc)"
           --linker "$RUNNER_TEMP/link-tools/llvm/bin/clang" --sysroot "$RUNNER_TEMP/link-tools/sysroot"
-      - if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.rust-target.outputs.cache-hit != 'true'
+      - name: Save the shipped builder's compiled Rust (main's and tags' runs only)
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.rust-target.outputs.cache-hit != 'true'
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rust-work/target
@@ -252,7 +257,8 @@ jobs:
       # request there can fail once, and the action does not send a block again (2026-11-13, the launcher's nightly: one
       # 8 MB block, "SSL alert bad record mac"). Sent once more when it failed: Forgejo takes the same name again. Sent
       # before the build checks below, which ship nothing)
-      - if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.release-cache.outputs.cache-hit != 'true'
+      - name: Save the release's downloads (each checked by its SHA-256 when used)
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.release-cache.outputs.cache-hit != 'true'
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

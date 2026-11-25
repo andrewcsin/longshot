@@ -28,6 +28,8 @@ export default {
   },
 
   "a filtered event hears its type only": async (game, assert) => {
+    // (the game has actors in a map only: on the title screen, where it starts, there are none)
+    game.enterMap("test-field");
     game.setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
     game.setActor("big", { type: "Enemy_BigOcto", life: 64, maxLife: 64 });
     await game.frames(1);
@@ -36,9 +38,14 @@ export default {
   },
 
   "an enemy removed leaves the list": async (game, assert) => {
+    // (the game has actors in a map only: on the title screen, where it starts, there are none)
+    game.enterMap("test-field");
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8 }).setActor("k", { type: "Enemy_Keese", life: 2 });
     await game.frames(2);
-    assert.equal(hudText(game), "Octorok 8 / 8 Keese 2 0 defeated");
+    // (two actors first seen in one frame are listed in the order the game's update set gives them, by their
+    // addresses: either may come first)
+    assert.ok(["Octorok 8 / 8 Keese 2 0 defeated", "Keese 2 Octorok 8 / 8 0 defeated"].includes(hudText(game)),
+      hudText(game));
     game.removeActor("a");
     await game.frames(2);
     assert.equal(hudText(game), "Keese 2 0 defeated");

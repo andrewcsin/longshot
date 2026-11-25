@@ -9,11 +9,12 @@ const texts = (game: FakeGame): string[] => game.logs.filter((l) => l.worker ===
 export default {
   "answers each request, and a request the worker throws on is its error": async (game, assert) => {
     await game.frames(1);
-    assert.deepEqual(texts(game), [
-      "1 + ... + 1000 = 500500",
-      "the worker failed: RangeError: upTo must be a whole number of 1 or more, not -1",
-      "1 + ... + 100000 = 5000050000",
-    ]);
+    // (the game hands the mod a worker's answers first, then what went wrong, at the frame's together step; a fault
+    // in a message is said so, with where it was thrown)
+    const t = texts(game);
+    assert.deepEqual(t.slice(0, 2), ["1 + ... + 1000 = 500500", "1 + ... + 100000 = 5000050000"]);
+    assert.equal(t.length, 3);
+    assert.ok(t[2].startsWith("the worker failed: fault in a message: RangeError: upTo must be a whole number of 1 or more, not -1"), t[2]);
     assert.deepEqual(game.faults, []);
   },
 

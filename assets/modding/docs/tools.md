@@ -43,7 +43,7 @@ are in).
 | [`anim`](#anim) | A glTF's animations as a file the game plays |
 | [`publish`](#publish) | A release and its repo entry, signed |
 | [`data`](#data) | Your own game's names, on your PC alone |
-| [`source`, `search`, `details`, `install`, `update`, `remove`, `installed`, `show`, `add`, `import`, `gc`](#sources-and-the-store) | Mod sources, the store and the profile's mods |
+| [`source`, `search`, `tags`, `details`, `install`, `update`, `pin`, `enable`, `remove`, `installed`, `show`, `add`, `import`, `emulators`, `gc`](#sources-and-the-store) | Mod sources, the store and the profile's mods |
 | [`serve`](#serve) | The mod operations as JSON lines, for a launcher |
 | [`where`, `doctor`](#where-and-doctor) | Where everything is, and what is missing |
 | [`status`, `log`, `reload`, `restart`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `stop`](#the-running-game) | The running game, over its control bridge |
@@ -414,23 +414,64 @@ operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs
 | Command | What it does |
 |---|---|
 | `source add <url> [--path DIR] [--follow-branch] [--accept-key KEY] [--yes]` | Shows what the URL is (a repo or a single mod, its name, its key, its mods); with `--yes` adds it. `--path`: a single mod in a sub-folder of a git repository. `--follow-branch`: a single git mod's default branch offered too, as a pre-release. `--accept-key`: a repo's new key accepted |
-| `source list [--refresh]`, `source refresh` | The sources in your order (refreshed: fetched again) |
+| `source list [--refresh]` | The sources in your order (refreshed: fetched again) |
+| `source refresh [url]` | One source fetched again, or every one: the sources list (only the one named) |
 | `source remove <url>` | A source removed (its installed mods stay) |
 | `source order <url>...` | Your order of the sources, every one once: the first that offers an id is the one used |
-| `search [words] [--tag T]... [--sort relevance\|name\|updated] [--page N] [--per-page N] [--source URL]` | The mods the sources offer |
-| `details <id> [--source URL]` | A mod's releases, readme, licences and vendored packages |
-| `install <id> [--version V] [--source URL] [--sha256 HASH]` | A mod into the store and the profile (newest by default) |
-| `update [id] [--refresh]` | One mod, or every one with an update |
-| `remove <id> [--all-profiles]` | A mod out of the profile (or of every profile) |
-| `installed` | The profile's mods, with their updates |
+| `search [words] [--tag T]... [--sort relevance\|name\|updated] [--page N] [--per-page N] [--source URL] [--unsafe] [--fits]` | The mods the sources offer. Mods of the unsafe tier are left out unless `--unsafe`; `--fits`: only those whose newest release fits this game's API |
+| `tags [--source URL]` | The tags and categories the sources' mods have, each with how many mods |
+| `details <id> [--source URL]` | A mod's releases (each with its tier, fit, licence, dependencies, withdrawn), readme, licences and vendored packages |
+| `install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]` | A mod into the store and the profile (newest by default), with every required dependency the profile lacks. `--plan`: only what it would fetch |
+| `update [id] [--refresh]` | One mod, or every one with an update (a pinned mod stays) |
+| `pin <id> <version>`, `unpin <id>` | A mod kept at a version (installed at it first), or let move again |
+| `enable <id>`, `disable <id>` | A mod of the profile switched on or off (`profile.json`, in place, under its lock) |
+| `remove <id> [--all-profiles] [--keep-files]` | A mod out of the profile (or of every profile); a mod of your own has its files in `mods/` deleted unless `--keep-files` |
+| `installed` | The profile's mods, with their updates and pins |
 | `show <id>[@version]` | A version in the store: its files, source, hash and dates, and its other versions |
-| `add <file.lsmod \| folder>` | A mod of your own copied into the profile's `mods/` |
-| `import <folder>` | An emulator mod (bare `romfs/`, `exefs/`) converted once into a mod in the profile's `mods/` |
+| `add <file.lsmod \| file.zip \| folder> [--plan] [--replace]` | A mod of your own copied into the profile's `mods/`. Over a mod of the same id it is refused without `--replace`, and a replace with other files drops the old mod's grants. `--plan`: only what it would add |
+| `import <folder \| file.zip> [--name NAME]` | Emulator mods (bare `romfs/`, `exefs/`, up to four folders deep) converted once into mods in the profile's `mods/`. `--name`: the one mod's name |
+| `emulators` | The emulators on this PC (Eden and its forks, yuzu, suyu, sudachi, citron, torzu, Ryujinx) and their mods for this game, for `import` |
 | `gc [--dry-run]` | The store's versions no profile uses removed (each mod's previous version kept 14 days) |
+
+A `.zip` is read by the game's own archive rules: no entry out of its folder, no link, the size caps.
 
 Trusting a mod's permissions always goes through the builder's own confirmation window, whoever asks. `show`'s result is
 `{"id", "version", "hash", "source", "installed", "last_used", "keep", "size", "files": [{"path", "size", "blob"}],
 "missing", "versions"}`.
+
+### The results a launcher reads
+
+With `--output json` these are stable: keys are only ever added. `null` is a value not known.
+
+- A release's **tier**: `risk` (`low`, `medium`, `high`, `unsafe`: its riskiest permission; one the schema does not
+  have counts as `unsafe`), `unsafe` (bool), `replaces_game_files` (bool: it ships `romfs/`). Its **fit**: `fits`
+  (bool, or `null` for a 0.x API release that gives no `api_minor`), by the loader's rule against `game_api`.
+- `search`: `{"mods": [{"id", "name", "summary", "tags", "categories", "icon", "source", "from_repo", "latest": {"version",
+  "api", "sha256"}, "installed", "clash", "risk", "unsafe", "replaces_game_files", "fits", "licence"}], "total", ...}`, the
+  tier, fit and licence the newest release's.
+- `details`: the mod's `id`, `name`, `summary`, `manifest`, `readme`, `icon`, `screenshots`, `source`, `from_repo`,
+  `licences`, `vendored`, `clash`, `categories`, `game_api`, the newest release's `risk`, `unsafe`,
+  `replaces_game_files`, `fits`; and `versions`: `[{"version", "api", "api_minor", "sha256", "size", "permissions",
+  "git", "files", "prerelease", "dependencies", "licence", "withdrawn", "risk", "unsafe", "replaces_game_files",
+  "fits"}]`. A withdrawn release is never the newest, an update or a dependency.
+- `tags`: `{"tags": [{"name", "mods"}], "categories": [{"name", "mods"}]}`, by name, lower case.
+- `install --plan`: `{"plan": [{"id", "version", "sha256", "source", "needed_by"}], "missing": [{"id", "needs", "range",
+  "why"}]}`, what is needed first; `needed_by` is `null` for the mod asked for. `install`: `{"id", "version", "sha256",
+  "code", "dependencies": [plan entries]}`; a missing dependency stops it before anything is fetched (`not_found`).
+- `installed`: `[{"id", "name", "version", "sha256", "on", "source", "pinned", "update", ...}]`, `pinned` the version
+  it is pinned at or `null` (a pinned mod's `update` is `null`). `pin`: `{"id", "pinned", "moved"}` (`moved`: the update
+  it made, or `null`); `unpin`: `{"id", "was_pinned"}`.
+- `enable`, `disable`: `{"id", "on", "changed", "code", "restart"}`.
+- `add --plan`: `{"id", "version", "sha256", "replaces", "same_content", "code", "permissions"}`. `add`: `{"id",
+  "version", "sha256", "replaced", "grants_dropped", "code", "restart"}`.
+- `import`: `[{"id", "sha256", "left_out", "code", "restart"}]`.
+- `remove`: `{"id", "profiles", "deleted"}`.
+- `emulators`: `{"emulators": [{"name", "data_folder", "mod_folders", "problem"}], "mods": [{"emulator", "name",
+  "folder", "source", "enabled", "code"}], "looked"}`; `enabled` is the emulator's own switch.
+- `source refresh`: the `source list` array.
+
+A repo's `longshot-repo.json` may give a release `dependencies` (as `mod.json` writes them), `licence`, `withdrawn`,
+`api_minor` and `replaces_game_files`, and a mod `categories`.
 
 ## serve
 

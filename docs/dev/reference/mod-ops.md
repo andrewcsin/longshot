@@ -54,6 +54,7 @@ Arguments in *italics* are optional. "Game" says whether the game may send the o
 | `source_add` | `url`, *`path`*, *`accept_key`*, *`yes`* (bool) | `{url, kind, name, key, mods}`: what was found. Without `yes`, nothing is added (the person confirms the kind, then sends it again with `yes`) | no |
 | `source_remove` | `url` | `{}` | no |
 | `source_order` | `urls` (every source once) | the new `sources` list | no |
+| `source_refresh` | *`url`* (none: every source) | the `sources` list (only the one named) | no |
 
 A source is a git URL (a repo with `longshot-repo.json` at its root, or a single mod with `mod.json` at its root or at
 `path`) or an HTTPS URL (a `longshot-repo.json`, or an `.lsmod`). A repo's file is signed
@@ -64,20 +65,26 @@ again with `accept_key`. The repo format is in the modding spec's chapter 15.
 
 | Op | Args | Result | Game |
 |---|---|---|---|
-| `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`* | `{total, page, mods: [Summary]}` | yes |
+| `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`*, *`unsafe`* (bool: unsafe-tier mods too), *`fits`* (bool: only what fits this game's API) | `{total, page, mods: [Summary]}` | yes |
+| `tags` | *`source`* | `{tags: [{name, mods}], categories: [{name, mods}]}` | yes |
 | `details` | `id`, *`source`* | `Details` | yes |
-| `installed` | *`profile`* | `[{id, name, version, sha256, on, source, update}]`: `update` the newest release the mod's source has (`{version, sha256}`) or null | yes |
+| `installed` | *`profile`* | `[{id, name, version, sha256, on, source, pinned, update}]`: `pinned` the version it is pinned at or null; `update` the newest release the mod's source has (`{version, sha256}`) or null (a pinned mod: null) | yes |
 | `check_updates` | *`refresh`* (bool) | `[{id, from, to: {version, sha256}, source}]` | yes |
 | `resolve` | `mods`: `[{id, version?}]` | `{order: [id], missing: [{id, needs, range}], conflicts: [{a, b, why}], api: [{id, wants}]}`: the load order and what keeps a set from loading (the loader's own rules) | yes |
 
-`Summary`: `{id, name, summary, tags, icon, source, from_repo, latest: {version, api, sha256}, installed, clash}`.
-`icon` is a local file (below) or null; `from_repo` false for a single-mod source ("not from a repo"); `clash` lists
-the other sources offering the same id (the player's source order decides which one is used).
+`Summary`: `{id, name, summary, tags, categories, icon, source, from_repo, latest: {version, api, sha256}, installed,
+clash, risk, unsafe, replaces_game_files, fits, licence}`. `icon` is a local file (below) or null; `from_repo` false for
+a single-mod source ("not from a repo"); `clash` lists the other sources offering the same id (the player's source order
+decides which one is used). The tier (`risk`: `low`, `medium`, `high` or `unsafe`, the riskiest permission's, one the
+schema lacks counting as `unsafe`; `unsafe`; `replaces_game_files`, a `romfs/`), `fits` (this game's API takes it, by
+the loader's rule; null when a 0.x release gives no minor) and `licence` are the newest release's.
 
-`Details`: `{id, name, summary, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions}`:
-`readme` the text, `screenshots` local files, `licences` the mod's and its vendored packages', `vendored` each
-`{name, version, licence, sha256}`, `versions` each `{version, api, sha256, size, permissions, git, files,
-prerelease}`.
+`Details`: `{id, name, summary, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions,
+clash, categories, game_api, risk, unsafe, replaces_game_files, fits}`: `readme` the text, `screenshots` local files,
+`licences` the mod's, its newest release's and its vendored packages', `vendored` each `{name, version, licence,
+sha256}`, `versions` each `{version, api, api_minor, sha256, size, permissions, git, files, prerelease, dependencies,
+licence, withdrawn, risk, unsafe, replaces_game_files, fits}`. A withdrawn release is never the newest, an update or a
+dependency.
 
 **Media:** the builder downloads icons and screenshots into its cache, capped in size and pixels, and answers with
 local paths. The game draws them as opaque images and never fetches anything itself.
@@ -86,13 +93,16 @@ local paths. The game draws them as opaque images and never fetches anything its
 
 | Op | Args | Result | Game |
 |---|---|---|---|
-| `install` | `id`, `source`, `version`, `sha256` (the game: all four; the CLI: `id`, the rest optional, newest by default) | `{id, version, sha256, code}` | yes |
-| `update` | `id`, `source`, `version`, `sha256` (as `install`) | `{id, from, to, code}` | yes |
-| `remove` | `id`, *`all_profiles`* (bool; not from the game) | `{id, profiles}` | yes |
+| `install` | `id`, `source`, `version`, `sha256` (the game: all four; the CLI: `id`, the rest optional, newest by default), *`plan`* (bool) | `{id, version, sha256, code, dependencies}`, the required dependencies installed with it first; with `plan`, only `{plan: [{id, version, sha256, source, needed_by}], missing: [{id, needs, range, why}]}` | yes |
+| `update` | `id`, `source`, `version`, `sha256` (as `install`) | `{id, from, to, code}` (a pinned mod: `refused`) | yes |
+| `pin` | `id`, `version` | `{id, pinned, moved}`: installed at `version` first when it is at another | no |
+| `unpin` | `id` | `{id, was_pinned}` | no |
+| `enable`, `disable` | `id` | `{id, on, changed, code, restart}`: its switch in `profile.json`, in place | no |
+| `remove` | `id`, *`all_profiles`* (bool; not from the game), *`keep_files`* (bool) | `{id, profiles, deleted}`: a mod of the profile's own folder has its files deleted unless `keep_files` | yes |
 | `set_mods` | `mods`: `[{id, on}]`, the profile's mods in their new order | the profile's mods | yes |
 | `request_trust` | `id`, *`permissions`* (names to grant) | `{accepted}` | yes |
-| `add_file` | `path`: a local `.lsmod`, zip or mod folder | `{id, version, path}`: copied into the profile's `mods/` | no |
-| `import` | `path`: a mod in the emulators' layout (bare `romfs/`, `exefs/`) | `{id, path}`: converted once into a manifest mod `local.<name>` in the profile's `mods/` | no |
+| `add_file` | `path`: a local `.lsmod`, `.zip` or mod folder, *`plan`*, *`replace`* (bool) | `{id, version, sha256, replaced, grants_dropped, code, restart}`: copied into the profile's `mods/`; over a mod of the same id `refused` without `replace`, and a replace with other content drops its grants (`profile.json`'s `granted`, `trust.json`'s entry). With `plan`, only `{id, version, sha256, replaces, same_content, code, permissions}` | no |
+| `import` | `path`: a folder (emulator mods up to four folders deep) or a `.zip`, *`name`* (the one mod's name) | `[{id, sha256, left_out, code, restart}]`: each converted once into a manifest mod `local/<name>` in the profile's `mods/` | no |
 | `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version, hash}], in_grace: [{id, version, hash}], blobs: [sha256], freed}`: versions no profile pins and the blobs only they named ([the collection's rules](mod-store.md#the-collection-store_gc)); `freed` in bytes | no |
 
 `mod show <id>[@version]` (the command line) lists a stored version's files, its source, hash and dates: the store's

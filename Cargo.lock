@@ -2983,8 +2983,6 @@ dependencies = [
  "serde_json",
  "sysmod-area-names",
  "sysmod-cheats",
- "sysmod-colour-vision",
- "sysmod-crt",
  "sysmod-damage",
  "sysmod-fov",
  "sysmod-heart-containers",
@@ -5757,22 +5755,6 @@ dependencies = [
  "host-sys",
  "oot",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sysmod-colour-vision"
-version = "0.1.0"
-dependencies = [
- "api",
- "serde_json",
-]
-
-[[package]]
-name = "sysmod-crt"
-version = "0.1.0"
-dependencies = [
- "api",
- "serde_json",
 ]
 
 [[package]]

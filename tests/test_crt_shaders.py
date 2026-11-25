@@ -267,10 +267,10 @@ def check_spirv():
         kept = spirv_source(spv.read_bytes())
         require(kept is not None and kept.replace("\r\n", "\n") == glsl.read_text(encoding="utf-8").replace("\r\n", "\n"),
                 f"{spv.name}: not compiled from {glsl.name} as it is; run Longshot.exe mod shaders game/mods/crt")
-    lib = (ROOT / "game/mods/crt/src/lib.rs").read_text(encoding="utf-8")
+    # (the TypeScript mod names each shader in its effect's passes; the game reads the .glsl.spv beside it)
+    passes = (ROOT / "game/mods/crt/src/crt.ts").read_text(encoding="utf-8")
     for name in NAMES:
-        for path in (f"effects/{name}.glsl", f"effects/{name}.glsl.spv"):
-            require(f'("{path}", include_bytes!("../{path}"))' in lib, f"the CRT mod does not carry {path}")
+        require(f'"effects/{name}.glsl"' in passes, f"the CRT mod's effect does not use effects/{name}.glsl")
     require(not (ROOT / "gpu/vk/shaders/crt_lottes.comp").exists(), "the renderer's own CRT shaders are back")
 
 
@@ -288,7 +288,7 @@ def main():
     check_box(ports["downsample"])
     check_spirv()
     print("PASS: four byte-identical CRT imports, provenance, defaults, complete filter math, fragment ABI and area-box contracts")
-    print("PASS: the CRT mod's four .glsl.spv keep their .glsl as their source, and the mod carries them")
+    print("PASS: the CRT mod's four .glsl.spv keep their .glsl as their source, and the mod uses them")
 
 
 if __name__ == "__main__":

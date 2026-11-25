@@ -22,8 +22,6 @@ thiserror.workspace = true
 # tests/registry.rs holds this list to the folders)
 sysmod-area-names.workspace = true
 sysmod-cheats.workspace = true
-sysmod-colour-vision.workspace = true
-sysmod-crt.workspace = true
 sysmod-damage.workspace = true
 sysmod-fov.workspace = true
 sysmod-heart-containers.workspace = true

@@ -1044,30 +1044,85 @@ fn add_manual(dir: &Path, id: &str, rel: &str) -> Result<(), OpError> {
     })?)
 }
 
+/// What a mod of the profile's own is now, by its id: its content hash (a source mod's pin, a manual mod's files as
+/// they are), `None` when the profile has no such mod.
+fn present_hash(env: &Env<'_, '_>, dir: &Path, id: &str) -> Option<Option<String>> {
+    let p = Profile::read(dir).ok()?;
+    let e = p.entry(id)?;
+    Some(match e.pin() {
+        Some(Pin::Source { hash, .. }) => Some(hash),
+        Some(Pin::Manual { .. }) => profile::files_of(env.cx, dir, e).ok().map(|f| f.files().hash().to_owned()),
+        None => None,
+    })
+}
+
 fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let path = Path::new(&a.path);
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
-    let (m, rel) = if path.is_dir() {
-        let m = sources::read_folder(path)?;
-        let name = folder_name(&m.id);
-        write_files(&m.files, &mods.join(&name))?;
-        (m, format!("mods/{name}"))
+    let package = if path.is_dir() {
+        None
     } else {
         let len =
             std::fs::metadata(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?.len();
         if len > sources::MOD_MAX {
             return Err(OpError::new("failed", format!("{}: larger than {} bytes", path.display(), sources::MOD_MAX)));
         }
-        let bytes = std::fs::read(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?;
-        let m = sources::read_package(&bytes)?;
-        let name = format!("{}.lsmod", folder_name(&m.id));
-        build_core::fsx::write_atomic(&mods.join(&name), &bytes).map_err(|e| OpError::new("failed", e.to_string()))?;
-        (m, format!("mods/{name}"))
+        Some(std::fs::read(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?)
+    };
+    let m = match &package {
+        None => sources::read_folder(path)?,
+        Some(bytes) => sources::read_package(bytes)?,
+    };
+    let present = present_hash(env, &dir, &m.id);
+    let replaces = present.is_some();
+    let same = present.as_ref().is_some_and(|h| h.as_deref() == Some(m.sha256.as_str()));
+    if a.plan {
+        return Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaces": replaces,
+                         "same_content": same, "code": m.code, "permissions": m.permissions}));
+    }
+    if replaces && !a.replace {
+        return Err(OpError::refused(format!(
+            "{} is in the profile already: add it with --replace (its grants go unless its files are the same)",
+            m.id
+        )));
+    }
+    let rel = match &package {
+        None => {
+            let name = folder_name(&m.id);
+            write_files(&m.files, &mods.join(&name))?;
+            format!("mods/{name}")
+        }
+        Some(bytes) => {
+            let name = format!("{}.lsmod", folder_name(&m.id));
+            build_core::fsx::write_atomic(&mods.join(&name), bytes)
+                .map_err(|e| OpError::new("failed", e.to_string()))?;
+            format!("mods/{name}")
+        }
     };
     add_manual(&dir, &m.id, &rel)?;
+    // (a replace with other files: what the player granted the old mod is not the new one's)
+    let forgot = replaces && !same;
+    if forgot {
+        forget_grants(&dir, &m.id)?;
+    }
     (env.events)(Event::ProfileChanged { code_changed: m.code });
-    Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256}))
+    Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256, "replaced": replaces, "grants_dropped": forgot,
+              "code": m.code, "restart": m.code}))
+}
+
+/// A mod's grants dropped: its entry's `granted`, and its trust file's acceptance and unsafe grants.
+fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
+    let _lock = profile::edit_lock(dir)?;
+    let mut p = Profile::read(dir)?;
+    if let Some(e) = p.entry_mut(id) {
+        e.set_granted(&[]);
+    }
+    p.write()?;
+    let mut t = profile::Trust::read(dir)?;
+    t.forget(id);
+    t.write()?;
+    Ok(())
 }
 
 fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {

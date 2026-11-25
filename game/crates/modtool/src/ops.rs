@@ -225,11 +225,17 @@ pub struct InstalledArgs {
 }
 
 /// A local path: `add_file`'s and `import`'s argument.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathArgs {
     /// The file or folder.
     pub path: String,
+    /// Only say what it would add (id, version, whether it replaces a mod of the profile, code, permissions).
+    #[serde(default)]
+    pub plan: bool,
+    /// Replace a mod of the same id the profile has (refused without it).
+    #[serde(default)]
+    pub replace: bool,
 }
 
 /// `store_gc`'s arguments.

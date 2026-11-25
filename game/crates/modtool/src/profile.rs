@@ -799,6 +799,16 @@ impl Trust {
         Ok(())
     }
 
+    /// Everything the player accepted for `id` and granted it (its code, its unsafe permissions) forgotten: a
+    /// replaced mod is asked again.
+    pub fn forget(&mut self, id: &str) {
+        let n = self.list.mods.len();
+        self.list.mods.retain(|m| m.id != id);
+        if self.list.mods.len() != n {
+            self.text = Some(self.list.write_trust().into_bytes());
+        }
+    }
+
     /// Written in place (never a new file moved over it: the sandbox's read rule is on the file).
     pub fn write(&self) -> Result<()> {
         let data = self.text.as_deref().unwrap_or_default();

@@ -192,10 +192,19 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
         }
         Op::Add | Op::Import => {
             let cmd = if op == Op::Add { "add" } else { "import" };
-            let a = Args::parse(cmd, args, &[], &[])?;
+            let flags: &[&'static str] = if op == Op::Add { &["--plan", "--replace"] } else { &[] };
+            let a = Args::parse(cmd, args, flags, &[])?;
             let path = one(&a, cmd, "path")?;
-            let arg = ops::PathArgs { path };
+            let arg = ops::PathArgs { path, plan: a.has("--plan"), replace: a.has("--replace") };
             let r = perform(cx, if op == Op::Add { ops::Op::AddFile(arg) } else { ops::Op::Import(arg) })?;
+            if a.has("--plan") {
+                let replaces =
+                    if r["replaces"] == true { ", replacing the profile's (add it with --replace)" } else { "" };
+                let code = if r["code"] == true { ", with code" } else { "" };
+                out.line(format!("would add {} {}{code}{replaces}", s(&r, "id"), s(&r, "version")));
+                out.result(r);
+                return Ok(());
+            }
             for m in r.as_array().cloned().unwrap_or_else(|| vec![r.clone()]) {
                 out.line(format!("added {} ({})", s(&m, "id"), s(&m, "sha256")));
                 if let Some(l) = m["left_out"].as_array().filter(|l| !l.is_empty()) {

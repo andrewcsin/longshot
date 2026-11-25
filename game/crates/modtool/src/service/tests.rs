@@ -439,8 +439,8 @@ fn the_games_forged_requests_are_refused() {
         })),
         refused
     );
-    assert_eq!(game(Op::AddFile(PathArgs { path: "/x.lsmod".into() })), refused);
-    assert_eq!(game(Op::Import(PathArgs { path: "/x".into() })), refused);
+    assert_eq!(game(Op::AddFile(PathArgs { path: "/x.lsmod".into(), ..PathArgs::default() })), refused);
+    assert_eq!(game(Op::Import(PathArgs { path: "/x".into(), ..PathArgs::default() })), refused);
     assert_eq!(game(Op::StoreGc(GcArgs::default())), refused);
     assert_eq!(game(Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: true })), refused);
     assert_eq!(game(Op::Installed(InstalledArgs { profile: Some("/other".into()) })), refused);
@@ -503,12 +503,15 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
     let src = Scratch::new("manual-src");
     let pkg = mod_files("me/own", "0.1.0", "");
     let file = src.write("own.lsmod", lsmod(&borrowed(&pkg)));
-    let r = w.cli(Op::AddFile(PathArgs { path: file.to_string_lossy().into_owned() }));
+    let r = w.cli(Op::AddFile(PathArgs { path: file.to_string_lossy().into_owned(), ..PathArgs::default() }));
     assert_eq!(r["sha256"], hash(&pkg));
     assert_eq!(w.pin("me/own"), Some(Pin::Manual { path: "mods/me~own.lsmod".into() }));
     src.write("emu/Grass/romfs/a.bin", "a");
     src.write("emu/Speed/exefs/b.ips", "PATCH");
-    let r = w.cli(Op::Import(PathArgs { path: src.path().join("emu").to_string_lossy().into_owned() }));
+    let r = w.cli(Op::Import(PathArgs {
+        path: src.path().join("emu").to_string_lossy().into_owned(),
+        ..PathArgs::default()
+    }));
     let ids: Vec<&str> = r.as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
     assert_eq!(ids, ["local/grass", "local/speed"]);
     assert_eq!(w.pin("local/speed"), Some(Pin::Manual { path: "mods/local~speed".into() }));
@@ -741,4 +744,45 @@ fn tags_and_categories_across_the_sources_and_one_source_refreshed() {
     assert!(fetched.iter().all(|u| u.starts_with("https://two.example/")), "{fetched:?}");
     let all = w.cli(Op::SourceRefresh(crate::ops::RefreshArgs::default()));
     assert_eq!(all.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
+    let w = World::new("replace");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("replace-src");
+    let one = mod_files("me/own", "0.1.0", "first");
+    let f1 = src.write("one.lsmod", lsmod(&borrowed(&one)));
+    let add = |f: &std::path::Path, plan: bool, replace: bool| {
+        w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), plan, replace }))
+    };
+    add(&f1, false, false).unwrap();
+    // (the player granted it things)
+    crate::profile::edit(&dir, |p| {
+        p.entry_mut("me/own").unwrap().set_granted(&["storage".to_owned()]);
+        Ok(())
+    })
+    .unwrap();
+    let mut t = crate::profile::Trust::read(&dir).unwrap();
+    t.set("me/own", "granted", r#"["exefs"]"#).unwrap();
+    t.write().unwrap();
+    // (the same files again: a replace that keeps them)
+    let p = add(&f1, true, false).unwrap();
+    assert_eq!((p["replaces"].as_bool(), p["same_content"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(add(&f1, false, false).unwrap_err().code, "refused", "a replace needs --replace");
+    let r = add(&f1, false, true).unwrap();
+    assert_eq!(r["grants_dropped"], false);
+    assert_eq!(crate::profile::Trust::read(&dir).unwrap().granted("me/own"), ["exefs"]);
+    // (other files: the grants go)
+    let two = mod_files("me/own", "0.2.0", "second");
+    let f2 = src.write("two.lsmod", lsmod(&borrowed(&two)));
+    let p = add(&f2, true, false).unwrap();
+    assert_eq!(
+        (p["version"].as_str(), p["same_content"].as_bool(), p["code"].as_bool()),
+        (Some("0.2.0"), Some(false), Some(false))
+    );
+    let r = add(&f2, false, true).unwrap();
+    assert_eq!((r["replaced"].as_bool(), r["grants_dropped"].as_bool()), (Some(true), Some(true)));
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/own").is_empty());
+    assert!(Profile::read(&dir).unwrap().entry("me/own").unwrap().granted().is_empty());
 }

@@ -18,12 +18,13 @@
 //! The Discord status's `{location}` names the place as the player's own game does (`content.read.mapName`, the
 //! `discord` script system mod), so the English names here are the banner's.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::time::Instant;
 
 use api::bindings::GameMode;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 
 /// The mod's id.
 pub const ID: &str = "system/area-names";
@@ -33,8 +34,6 @@ pub const BANNER: &str = "area_name_banner";
 pub const SHOWN_S: f64 = 3.0;
 /// Seconds it fades out over after.
 pub const FADE_S: f64 = 1.0;
-
-const PERMISSIONS: &[&str] = &["state.read", "ui.hud"];
 
 /// The banner's height, virtual px.
 const HEIGHT: u32 = 64;
@@ -51,48 +50,17 @@ pub fn name(map: &str) -> Option<String> {
     oot::sysmods::area_names::area_name(map)
 }
 
-/// The Gameplay tab's Area name banner row.
-#[must_use]
-pub fn setting() -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(BANNER),
-        kind: SettingKind::Toggle,
-        // (off out of the box: the banner is new, English only, and changes what a player sees)
-        default: SettingValue::Bool(false),
-        label: Cow::Borrowed("Area name banner"),
-        help: Cow::Borrowed(
-            "Shows the name of the place at the top of the screen for a few seconds when you enter a new area.",
-        ),
-        section: Section {
-            tab: Cow::Borrowed("gameplay"),
-            heading: Cow::Borrowed(""),
-            order: 510,
-            after: None,
-            before: Some(Cow::Borrowed("bug_report")),
-        },
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: None,
-        shown_if: None,
-        format: Format::PLAIN,
-    }
-}
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/area-names/mod.json is a built-in mod's manifest")
+        .manifest
+});
 
-/// The mod's manifest: the game's state read, a HUD root drawn, and the banner's switch.
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Area names"),
-        version: Cow::Borrowed("1.1.0"),
-        permissions: Cow::Borrowed(PERMISSIONS),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Owned(vec![setting()]),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// The game's mode, as the banner tells it apart.
@@ -315,6 +283,7 @@ impl Mod for AreaNames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::settings::SettingValue;
 
     #[test]
     fn names_by_the_table_and_its_suffixes() {
@@ -411,5 +380,19 @@ mod tests {
         assert!(ops.contains("{\"region\":\"top\",\"anchor\":\"center\",\"margin\":40}"));
         assert!(draw_list("A", 0).contains("#ffffff00"));
         assert!(api::json::parse(&ops, api::json::Rules::VALUE).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 1] = [BANNER];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

@@ -85,7 +85,9 @@ export default {
     game.enterMap("HyruleField_Child").setPlayer({ position: { x: 2, y: 0, z: 5 } });
     await game.frames(1);
     game.enterMap("KokiriForest_Child");   // (mapLoaded at the next frame)
-    await game.frames(3 * 60 + 5);
+    // (the game makes it at Link's update once its play clock ticked after the ask, as it does in the game: up to a
+    // second more, then a frame to make it and one to take it)
+    await game.frames(4 * 60 + 5);
     const [b] = game.spawned.live;
     assert.equal(b.type, BRAVE);
     assert.deepEqual(b.position, { x: 10, y: 0, z: 5 });

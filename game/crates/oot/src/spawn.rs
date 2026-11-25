@@ -1185,6 +1185,32 @@ pub fn link_update(g: &mut GuestCtx<'_>) {
     SPAWNER.link_update(g);
 }
 
+/// Every slot free and Link's side made anew, for a fake game's new world (the feature `fake`): what a game's start has.
+#[cfg(feature = "fake")]
+pub fn fake_reset() {
+    for s in &SPAWNER.slots {
+        s.state.store(S_FREE, Ordering::Relaxed);
+        s.again_ns.store(0, Ordering::Relaxed);
+    }
+    for d in &SPAWNER.despawns {
+        d.state.store(D_FREE, Ordering::Relaxed);
+    }
+    SPAWNER.busy.store(0, Ordering::Relaxed);
+    SPAWNER.played.store(false, Ordering::Relaxed);
+    *SPAWNER.link.lock().unwrap_or_else(PoisonError::into_inner) = LinkSide::new();
+    SPAWNER.respawns().clear();
+}
+
+/// Link's update as a fake game plays it (the feature `fake`: `Longshot.exe mod test`), on a context of its own whose
+/// stack is at `sp`: what [`link_update`] does on the guest worker that updates him.
+#[cfg(feature = "fake")]
+pub fn fake_link_update(sp: u64) {
+    let mut raw = guest::Ctx::zeroed();
+    raw.x[31] = sp;
+    let mut g = GuestCtx::new(&mut raw);
+    SPAWNER.link_update(&mut g);
+}
+
 /// Counts since the start (`game_spawn_counts`). Any thread.
 #[must_use]
 pub fn counts() -> SpawnCounts {

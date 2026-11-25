@@ -91,7 +91,25 @@ pub enum FlagValue {
     UInt(u32),
 }
 
+/// A spawn request the game took: its record, the actor file asked for, and its place.
+#[derive(Debug, Clone)]
+struct SpawnAsk {
+    request: u64,
+    name: String,
+    pos: [f32; 3],
+    rot: [f32; 9],
+}
+
+/// Spawn requests a fake game keeps at once.
+const REQUESTS: u64 = 64;
+
 thread_local! {
+    /// The spawner's create requests since the game's last update, and the actors its delete was asked for.
+    static SPAWN_ASKS: std::cell::RefCell<Vec<SpawnAsk>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SPAWN_DELETES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The actor files whose create requests the game refuses (`game.refuseSpawn`), and the next request's number.
+    static SPAWN_REFUSE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SPAWN_NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The game's Bool setter's calls (`flags.setBool`, which queues the value for the game's next update): each flag's
     /// hash and value, made at the end of the frame.
     static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -150,12 +168,21 @@ pub struct World {
     pub rules_published: u32,
     /// Link's life component.
     link_life: u64,
+    /// What the spawner made (`game.spawned`): each its actor's key of the test's, its file, and why it ended
+    /// (`None`: live).
+    pub spawns: Vec<(String, String, Option<&'static str>)>,
+    /// The stack Link's update calls the game on.
+    link_sp: u64,
+    /// The time played, as the play clock counts it.
+    play_ns: i64,
     /// Scratch for the pouch's site calls (the name's pointer, a name).
     cell: u64,
     /// Each save slot's flags, as the game saved them.
     saves: HashMap<i32, Saved>,
     /// The slot the playthrough is in.
     pub slot: Option<i32>,
+    /// The map played before the title screen.
+    title_from: String,
     /// The pickups a test made, added at the game's next update: each its item, count and reason.
     pickups: Vec<(String, i32, oot::items::Reason)>,
 }
@@ -219,6 +246,13 @@ fn read_u64(at: u64) -> u64 {
     u64::from_le_bytes(b.try_into().unwrap_or_default())
 }
 
+/// A spawn's actor file name, from its text.
+fn spawn_text(at: u64) -> String {
+    let b = host_sys::fake::read(at, 64);
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
 /// A NUL-ended text in the fake game's memory.
 fn mem_text(at: u64) -> String {
     let b = host_sys::fake::read(at, oot::layout::items::POUCH_NAME_MAX);
@@ -259,6 +293,11 @@ impl World {
         host_sys::fake::reset();
         locations::reset();
         BOOL_SETS.with_borrow_mut(Vec::clear);
+        SPAWN_ASKS.with_borrow_mut(Vec::clear);
+        SPAWN_DELETES.with_borrow_mut(Vec::clear);
+        SPAWN_REFUSE.with_borrow_mut(Vec::clear);
+        SPAWN_NEXT.set(0);
+        oot::spawn::fake_reset();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
@@ -283,11 +322,15 @@ impl World {
             bool64_used: 0,
             cell: 0,
             link_life: 0,
+            link_sp: 0,
+            spawns: Vec::new(),
+            play_ns: 0,
             life_table: 0,
             rules_published: 0,
             pickups: Vec::new(),
             saves: HashMap::new(),
             slot: None,
+            title_from: String::new(),
         };
         // (every hook site of the game's build placed, so a feature is here when the fake game has what it reads)
         host_sys::fake::set_build("fake", oot::layout::queries::BUILD);
@@ -400,6 +443,8 @@ impl World {
         self.function(Location::actors_cctChangeRotation);
         self.function(Location::actors_cctSetVelocity);
         self.function(Location::actors_bodySetVelocity);
+        // (the placements' drop reader, after which the rewards' sites write a reward's item)
+        self.function(Location::rewards_dropRead);
         // (the behaviour trees' queries the mods may answer: their sites read the answers' tables)
         for q in oot::queries::Query::ALL {
             self.function(q.location());
@@ -551,6 +596,152 @@ impl World {
         self.cell = cell;
         let stack = self.alloc(0x10000);
         host_sys::fake::set_own_sp(Some(stack + 0x10000 - 0x100));
+        // (Link's update calls the game on a stack of its own)
+        let link_stack = self.alloc(0x10000);
+        self.link_sp = link_stack + 0x10000 - 0x100;
+        self.make_spawn();
+    }
+
+    /// The spawner's routines (`oot::spawn`, #68's): a create request the game takes is made into an actor at the
+    /// game's next update (the request then made, state 3), taken, placed by the transform setter, and deleted. Played
+    /// at oot's game-call boundary: the requests and actors are the fake game's own records.
+    fn make_spawn(&mut self) {
+        use oot::layout::spawn as ls2;
+        let mgr = self.alloc(8);
+        self.global(Location::spawn_actorMgr, mgr);
+        let sys = self.alloc(ls2::ACTOR_SYS_QUEUE.offset() + 8);
+        let queue = self.alloc(8);
+        host_sys::fake::write_u64(sys + ls2::ACTOR_SYS_QUEUE.offset(), queue);
+        self.global(Location::spawn_actorSys, sys);
+        let empty = self.alloc(8);
+        locations::set(Location::spawn_emptyText, empty);
+        self.method(Location::spawn_matchVtable);
+        let requests = self.alloc(REQUESTS * ls2::REQUEST_SIZE);
+        let f = |w: &mut World, loc: Location, run: fn(&[u64]) -> u64| {
+            let at = w.alloc(8);
+            host_sys::fake::add_function(at, move |a| host_sys::call::CallResult { x0: run(a), ..Default::default() });
+            locations::set(loc, at);
+        };
+        // (create: manager, the name's pointer's cell, the place, where the request goes; x0 bit 0 taken)
+        let create_at = self.alloc(8);
+        host_sys::fake::add_function(create_at, move |a| {
+            let name = spawn_text(read_u64(a[1]));
+            if SPAWN_REFUSE.with_borrow(|r| r.contains(&name)) {
+                return host_sys::call::CallResult::default();
+            }
+            let n = SPAWN_NEXT.get();
+            SPAWN_NEXT.set((n + 1) % REQUESTS);
+            let request = requests + n * ls2::REQUEST_SIZE;
+            host_sys::fake::write(request, &[0; ls2::REQUEST_SIZE as usize]);
+            host_sys::fake::write_u64(a[3], request);
+            let fl = |at: u64, n: usize| -> Vec<f32> {
+                let b = host_sys::fake::read(at, 4 * n);
+                b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            };
+            let p = fl(a[2] + ls2::PLACE_POS, 3);
+            let r = fl(a[2] + ls2::PLACE_ROT, 9);
+            let ask = SpawnAsk {
+                request,
+                name,
+                pos: [p[0], p[1], p[2]],
+                rot: r.try_into().unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            };
+            SPAWN_ASKS.with_borrow_mut(|q| q.push(ask));
+            host_sys::call::CallResult { x0: 1, ..Default::default() }
+        });
+        locations::set(Location::spawn_create, create_at);
+        // (take: the made actor, the request's own)
+        f(self, Location::spawn_take, |a| read_u64(a[0] + 0x20));
+        f(self, Location::spawn_drop, |_| 0);
+        f(self, Location::spawn_queueFind, |_| 0);
+        f(self, Location::spawn_requestFree, |_| 0);
+        f(self, Location::spawn_requestDelete, |_| 0);
+        f(self, Location::spawn_actorDelete, |a| {
+            SPAWN_DELETES.with_borrow_mut(|q| q.push(a[0]));
+            0
+        });
+        // (the transform setter: 3 rows of 4, the rotation then the position)
+        f(self, Location::spawn_setMatrix, |a| {
+            let b = host_sys::fake::read(a[1], 48);
+            let m: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let pos = [m[3], m[7], m[11]];
+            let bytes: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+            host_sys::fake::write(a[0] + la::POS.offset(), &bytes);
+            0
+        });
+    }
+
+    /// The game's update of the spawner's work, each frame of play: the requests taken since made into actors, the
+    /// play clock ticked, Link's update run (it asks, takes, places and removes), and the deletes it asked made.
+    fn spawn_step(&mut self) {
+        use oot::layout::spawn as ls2;
+        for ask in SPAWN_ASKS.with_borrow_mut(std::mem::take) {
+            let key = format!("$spawned-{}", self.serial);
+            let spec = ActorSpec {
+                type_name: Some(ask.name.clone()),
+                file: Some(ask.name.clone()),
+                position: Some(ask.pos),
+                ..ActorSpec::default()
+            };
+            self.set_actor(&key, &spec);
+            let Some(a) = self.actor(&key).cloned() else { continue };
+            let rot: Vec<u8> = ask.rot.iter().flat_map(|v| v.to_le_bytes()).collect();
+            host_sys::fake::write(a.address + la::ROT.offset(), &rot);
+            host_sys::fake::write_u32(a.address + ls2::ACTOR_STATE.offset(), ls2::STATE_IN_MAP);
+            host_sys::fake::write_u32(a.address + ls2::ACTOR_ID.offset(), self.serial);
+            host_sys::fake::write_u64(ask.request + 0x20, a.address);
+            host_sys::fake::write_u32(ask.request + ls2::REQUEST_STATE.offset(), ls2::REQUEST_MADE);
+            self.spawns.push((key, ask.name.clone(), None));
+        }
+        // (the play clock, whole seconds of play, as the game's own counts them)
+        self.play_ns += FRAME_NS;
+        self.set_flag_hash(ls2::F_PLAY_CLOCK, &FlagValue::UInt(u32::try_from(self.play_ns / 1_000_000_000).unwrap_or(0)));
+        oot::spawn::fake_link_update(self.link_sp);
+        for actor in SPAWN_DELETES.with_borrow_mut(std::mem::take) {
+            if let Some((key, _)) = self.actors.iter().find(|(_, a)| a.address == actor).cloned() {
+                self.remove_actor(&key);
+                self.spawn_ended(&key, "removed");
+            }
+        }
+    }
+
+    /// A spawned actor's end, noted once.
+    pub fn spawn_ended(&mut self, key: &str, why: &'static str) {
+        if let Some(s) = self.spawns.iter_mut().find(|(k, _, w)| k == key && w.is_none()) {
+            s.2 = Some(why);
+        }
+    }
+
+    /// What a placement whose own drop is `item` drops when the game sets it up now (`game.dropFor`): the site
+    /// rewards.drop played after the drop reader, with the rewards the game was given. `id` is its placement id.
+    pub fn drop_for(&mut self, id: u64, item: &str) -> String {
+        use oot::layout::{flags as lf2, rewards as lr};
+        let actor = self.alloc(0x1000);
+        let record = self.alloc(0x100);
+        host_sys::fake::write_u64(actor + lf2::ACTOR_PLACEMENT.offset(), record);
+        host_sys::fake::write_u32(record + lf2::PLACEMENT_FLAGS.offset(), lf2::PLACEMENT_SAVED);
+        host_sys::fake::write_u64(record + lf2::PLACEMENT_ID.offset(), id);
+        let info = self.alloc(0x100);
+        host_sys::fake::write_u64(info + lr::DROP_INFO_ACTOR.offset(), actor);
+        let (drop, name) = (self.alloc(0x100), self.alloc(0x100));
+        let mut b = item.as_bytes().to_vec();
+        b.push(0);
+        host_sys::fake::write(name, &b);
+        host_sys::fake::write_u64(drop + lr::DROP_NAME.offset(), name);
+        host_sys::fake::write_u32(drop + lr::DROP_NAME_CAP.offset(), 0x100);
+        if let Some(t) = game_sites::rules::TableId::by_name("rewards.drop") {
+            game_sites::rules::with_published::<oot::rewards::RewardTable, _>(t, |t| {
+                if let Some(t) = t {
+                    oot::rewards::drop(t, drop, info);
+                }
+            });
+        }
+        spawn_text(name)
+    }
+
+    /// The game refuses to make the actor file `name` from now on (`game.refuseSpawn`): its packs are not there.
+    pub fn refuse_spawn(name: &str) {
+        SPAWN_REFUSE.with_borrow_mut(|r| r.push(name.to_owned()));
     }
 
     /// Link picks up `count` of an item for `reason` (`game.takeItem`): the game's add at its next update, its sites
@@ -652,9 +843,17 @@ impl World {
         self.set_flag_hash(hash(name.as_bytes()), value)
     }
 
+    /// A flag's value by its hash (see [`World::flag`]).
+    fn flag_hash(&self, h: u32) -> Option<FlagValue> {
+        self.flag_of(h)
+    }
+
     /// A flag's value by its name, as the game holds it now (a mod's write included): `None` when there is none.
     pub fn flag(&self, name: &str) -> Option<FlagValue> {
-        let h = hash(name.as_bytes());
+        self.flag_of(hash(name.as_bytes()))
+    }
+
+    fn flag_of(&self, h: u32) -> Option<FlagValue> {
         for c in &self.containers {
             let Some(&i) = c.index.get(&h) else { continue };
             let lay = c.kind.container();
@@ -715,7 +914,16 @@ impl World {
     /// playthrough's). `false` when the slot has no save.
     pub fn load_slot(&mut self, slot: i32) -> bool {
         self.slot = Some(slot);
-        let Some(s) = self.saves.get(&slot).cloned() else { return false };
+        let Some(s) = self.saves.get(&slot).cloned() else {
+            // (a slot with no save: a new playthrough there, which begins in a map: the one played before the title
+            // stands for the game's start)
+            if self.title_from.is_empty() {
+                return false;
+            }
+            let m = self.title_from.clone();
+            self.set_map(&m);
+            return false;
+        };
         for (at, bytes) in &s.mem {
             host_sys::fake::write(*at, bytes);
         }
@@ -760,6 +968,11 @@ impl World {
         self.set_flag_hash(ls::FLAG_LOADING_BANC, &FlagValue::Bool(mode == Mode::Loading));
         host_sys::fake::write_u64(self.events + ls::EVENTMGR_EVENT.offset(), u64::from(mode == Mode::Movie));
         if mode == Mode::Title {
+            if let Some(FlagValue::Text(m)) = self.flag_hash(ls::FLAG_CURRENT_BANC) {
+                if !m.is_empty() {
+                    self.title_from = m;
+                }
+            }
             self.set_map("");
         }
         self.seen();
@@ -1149,6 +1362,7 @@ impl World {
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             if self.link_here {
                 oot::actors::fake_update(self.link);
+                self.spawn_step();
             }
             for (_, a) in &self.actors {
                 if a.here {

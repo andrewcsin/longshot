@@ -77,6 +77,8 @@ pub struct Game {
     pub drawn: Arc<super::gfx::FakeWorld>,
     /// The fake renderer's passes.
     pub post: Arc<super::gfx::FakePost>,
+    /// The game's memory as the host maps it (`game.memory`).
+    pub memory: Arc<super::memory::FakeMemory>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
     /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
@@ -194,10 +196,12 @@ impl Session {
         let renderer = Arc::new(FakeRenderer::default());
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
+        let memory = Arc::new(super::memory::FakeMemory::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
+            memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
             drawn: api::services::host::Drawn { prompts: false, effects: true, world: true, models: true },
             ..Default::default()
         });
@@ -242,6 +246,7 @@ impl Session {
             net: super::net::Net::default(),
             drawn,
             post,
+            memory,
             disk: Arc::clone(&disk),
             restart_wanted: false,
             log_from: 0,
@@ -312,6 +317,8 @@ impl Session {
                 if running {
                     // (the old session's mod let go now: its stop is not the new one's)
                     self.stop_mod("the game restarted");
+                    // (its stores on the disk, as a game that closed has them: the writer done)
+                    self.services.storage.borrow().wait_written(5_000_000_000);
                 }
                 let mut g = self.game.borrow_mut();
                 g.started = None;
@@ -382,6 +389,12 @@ impl Session {
             self.game.borrow_mut().content = Some(report);
         }
         self.services.mod_starting(&self.main, &id, &manifest, &grants, false);
+        // (the game starts on the title screen, where its mods start: the stores see it there before any play, as a
+        // new game's playthrough begins after it)
+        {
+            let s = &self.services;
+            s.storage.borrow_mut().frame(&self.main, host_sys::time::now_ns(), Some(true), &mut s.journal.borrow_mut());
+        }
         for (key, json) in settings {
             self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
         }

@@ -57,6 +57,8 @@ export default {
     allZero(game).setFlag(FIRST, 1).enterMap("test-room");
     await game.frames(1);
     game.toTitle();
+    // (the title screen is seen at the game's next frame, when the stores leave the playthrough)
+    await game.frames(1);
     assert.deepEqual(game.storedData("save"), {});
   },
 

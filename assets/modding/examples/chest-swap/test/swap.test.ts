@@ -27,6 +27,8 @@ export default {
   "the rewards go when the mod stops": async (game, assert) => {
     await game.frames(1);
     game.stop();
+    // (the mod stops at the game's next step, and its rewards are taken back at that frame's end)
+    await game.frames(1);
     assert.equal(game.dropFor("KokiriForest/00a1b2c3d4e5f607", "Item_Rupee_Blue"), "Item_Rupee_Blue");
     assert.deepEqual(game.rewards, {});
   },

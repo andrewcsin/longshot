@@ -155,6 +155,9 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
                 slot_arg("slot")?
             };
             g.world.load_slot(slot);
+            // (a load ends in play, on the slot's map, once its loading screen is done)
+            g.world.set_mode(Mode::Play);
+            g.world.set_link(true);
             if let Some(site) = game_sites::SiteId::by_name("save.load") {
                 game_sites::chain::fake_hit(site, &mut host_sys::Ctx::zeroed());
             }
@@ -174,7 +177,7 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
             copy_store(g, i64::from(from), i64::from(to));
         }
     }
-    if g.started.is_none() {
+    if g.started.is_none() || g.restart_wanted {
         g.notes_waiting.extend(said);
         return Ok(J::Null);
     }
@@ -202,6 +205,11 @@ fn copy_store(g: &Game, from: i64, to: i64) {
             let _ = g.disk.remove_file(&dst);
         }
     }
+}
+
+/// A list of bytes.
+fn names_u8(v: &J) -> Vec<u8> {
+    v.as_array().map_or_else(Vec::new, |b| b.iter().map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok()).unwrap_or(0)).collect())
 }
 
 /// A lift state by the schema's name (`LiftState`).
@@ -466,6 +474,24 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 .map_err(|e| format!("setting(\"{id}\"): {}", e.message))?;
             serde_json::from_str(&text).map_err(|e| e.to_string())
         }
+        "uiPlaced" => {
+            // (each World root as the game's host placed it in the last snapshot: on the picture, by its root's node)
+            use api::services::ui::snapshot::surface;
+            let Some(snap) = g.renderer.last() else { return Ok(json!({})) };
+            let mut out = serde_json::Map::new();
+            for sf in snap.surfaces.iter().filter(|s| s.kind == surface::WORLD) {
+                out.insert(
+                    sf.node.to_string(),
+                    json!({
+                        "visible": sf.visible,
+                        "fx": sf.fx, "fy": sf.fy, "x": f64::from(sf.fx) * 1920.0, "y": f64::from(sf.fy) * 1080.0,
+                        "depth": sf.depth, "alpha": sf.alpha, "metresPx": sf.metres_px,
+                        "point": if sf.visible { json!({ "x": sf.point[0], "y": sf.point[1], "z": sf.point[2] }) } else { J::Null },
+                    }),
+                );
+            }
+            Ok(J::Object(out))
+        }
         "uiBatches" => {
             let id = g.id.clone();
             let out: Vec<J> =
@@ -546,6 +572,90 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Array(lines.collect()))
         }
         "rules" => Ok(json!(World::life_rules())),
+        "spawned" => {
+            // (what the spawner made, by the test's keys: the live with the key the mod was given (its handle as the
+            // actors list has it), and the ended with why)
+            let mut live = Vec::new();
+            let mut ended = Vec::new();
+            for (k, ty, why) in &g.world.spawns {
+                match why {
+                    Some(w) => ended.push(json!({ "testKey": k, "key": null, "type": ty, "why": w })),
+                    None => {
+                        let Some(actor) = g.world.actor(k) else { continue };
+                        let listed = main.and_then(|m| {
+                            (0..oot::actors::count(m)).filter_map(|i| oot::actors::at(m, i)).find(|a| a.address == actor.address)
+                        });
+                        let key = listed.as_ref().map(|a| format!("{}.{}", a.handle.id, a.handle.generation));
+                        let pos = listed.as_ref().and_then(|a| a.pos).unwrap_or([0.0; 3]);
+                        let rot = listed
+                            .as_ref()
+                            .and_then(|a| a.rot)
+                            .and_then(|r| oot::actors::rotation_to_angles(&r))
+                            .map_or(json!(null), |r| json!({ "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll }));
+                        live.push(json!({
+                            "testKey": k, "key": key, "type": ty,
+                            "position": { "x": pos[0], "y": pos[1], "z": pos[2] },
+                            "rotation": rot, "state": "made",
+                        }));
+                    }
+                }
+            }
+            Ok(json!({ "live": live, "ended": ended }))
+        }
+        "memMap" => {
+            let at = a["at"].as_u64().ok_or("memory.map(address, ...): the address")?;
+            let bytes: Vec<u8> = match &a["bytes"] {
+                J::Number(n) => vec![0; usize::try_from(n.as_u64().unwrap_or(0)).unwrap_or(0).min(64 << 20)],
+                J::Array(b) => b.iter().map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok()).unwrap_or(0)).collect(),
+                _ => return Err("memory.map(address, sizeOrBytes): a size or the bytes".into()),
+            };
+            let kind = a["kind"].as_str().unwrap_or("data");
+            let kind = super::memory::kind_of(kind).ok_or_else(|| format!("memory.map: no kind \"{kind}\""))?;
+            g.memory.map(at, bytes, kind);
+            Ok(J::Null)
+        }
+        "memUnmap" => {
+            g.memory.unmap(a.as_u64().ok_or("memory.unmap(address): the address")?);
+            Ok(J::Null)
+        }
+        "memPoke" => {
+            let at = a["at"].as_u64().ok_or("memory.poke(address, bytes): the address")?;
+            let b: Vec<u8> = names_u8(&a["bytes"]);
+            if !g.memory.poke(at, &b) {
+                return Err(format!("memory.poke: 0x{at:x} is not mapped"));
+            }
+            Ok(J::Null)
+        }
+        "memPeek" => {
+            let at = a["at"].as_u64().ok_or("memory.peek(address, length): the address")?;
+            let n = usize::try_from(a["length"].as_u64().unwrap_or(0)).unwrap_or(0);
+            Ok(g.memory.peek(at, n).map_or(J::Null, |b| json!(b)))
+        }
+        "rewards" => {
+            // (the rewards the game was given, by placement id: what each place drops now)
+            let Some(t) = game_sites::rules::TableId::by_name("rewards.drop") else { return Ok(json!({})) };
+            let list = game_sites::rules::with_published::<oot::rewards::RewardTable, _>(t, |t| {
+                t.map_or_else(Vec::new, |t| {
+                    t.rewards().iter().map(|r| (format!("{:016x}", r.id), r.item.as_str().to_owned())).collect()
+                })
+            });
+            Ok(J::Object(list.into_iter().map(|(k, v)| (k, J::String(v))).collect()))
+        }
+        "dropFor" => {
+            // (the location as items.checked names it, "map/id", or the id alone)
+            let location = str_of(&a["location"], "dropFor(location, item): the location")?;
+            let item = str_of(&a["item"], "dropFor(location, item): the placement's own drop")?;
+            let hex = location.rsplit('/').next().unwrap_or("");
+            let id = u64::from_str_radix(hex, 16)
+                .ok()
+                .filter(|_| hex.len() == 16)
+                .ok_or("dropFor(location): \"map/id\" or the id, 16 hex digits")?;
+            Ok(json!(g.world.drop_for(id, item)))
+        }
+        "refuseSpawn" => {
+            World::refuse_spawn(str_of(a, "refuseSpawn(name): the actor file's name")?);
+            Ok(J::Null)
+        }
         "answers" => {
             let name = str_of(a, "answers(query): the query's name")?;
             g.world.answers(name).map(J::Object).ok_or_else(|| format!("answers(\"{name}\"): no such query"))
@@ -668,6 +778,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "removeActor" => {
             let key = str_of(a, "removeActor(key): the key")?;
+            // (a spawned one the game took: its end is the game's, not the spawner's)
+            g.world.spawn_ended(key, "gone");
             if !g.world.remove_actor(key) {
                 return Err(format!("removeActor: no actor {key:?} (setActor first)"));
             }
@@ -770,10 +882,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "claims" => {
             let Some(s) = services else { return Ok(json!({})) };
             let c = s.claims.borrow();
-            let held: serde_json::Map<String, J> = ["camera", "input.pad"]
-                .iter()
-                .filter_map(|k| c.holder(k).map(|h| ((*k).to_owned(), J::String(h.to_owned()))))
-                .collect();
+            // (the claims the mod holds, and the others a test gave another mod or the game's own)
+            let mut names: Vec<String> = c.held_by(&g.id).into_iter().map(str::to_owned).collect();
+            names.extend(["camera", "input.pad", "items.rewards", "audio.groups"].map(str::to_owned));
+            for m in &g.manifest.claims {
+                names.push(m.clone());
+            }
+            let held: serde_json::Map<String, J> =
+                names.iter().filter_map(|k| c.holder(k).map(|h| (k.clone(), J::String(h.to_owned())))).collect();
             Ok(J::Object(held))
         }
         "claimHeldBy" => {

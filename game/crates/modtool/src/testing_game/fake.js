@@ -313,6 +313,33 @@
       return this.focused() !== null || this._mounts.some((m) => m.surface === "debug" && !m.closed
         && this._focused === m.node);
     }
+    /** Each World root as the game's host places it this frame: its mount's point, offset and range (as the mod
+     *  mounted it), and where the host put it on the picture (the service's snapshot, through the game's camera). */
+    worlds() {
+      this._sync();
+      const placed = call("uiPlaced");
+      return this._mounts.filter((m) => m.surface === "world").sort((a, b) => a.order - b.order).map((m) => {
+        const n = this._nodes.get(m.node);
+        const el = n?.type === "World" ? n.props : {};
+        const far = m.opts.maxDistance ?? el.maxDistance ?? 60;
+        const p = placed[String(m.node)] ?? {};
+        return {
+          root: this.node(m.node),
+          at: m.opts.at ?? el.at ?? null,
+          offset: m.opts.offset ?? el.offset ?? { x: 0, y: 0, z: 0 },
+          maxDistance: far,
+          fade: m.opts.fade ?? el.fade ?? far / 5,
+          occlude: m.opts.occlude ?? el.occlude ?? "fade",
+          occluded: false,
+          billboard: el.billboard === true,
+          metres: el.metres ?? 0,
+          visible: p.visible ?? false,
+          point: p.point ?? null,
+          x: p.x ?? 0, y: p.y ?? 0, fx: p.fx ?? 0, fy: p.fy ?? 0, depth: p.depth ?? 0, alpha: p.alpha ?? 0,
+          metresPx: p.metresPx ?? 0,
+        };
+      });
+    }
     mounts() {
       this._sync();
       const focused = this.focused();
@@ -768,6 +795,28 @@
       get hostLogs() { return call("hostLogs"); },
       get rules() { return call("rules"); },
       answers(query) { return call("answers", query); },
+      get spawned() { return call("spawned"); },
+      dropFor(location, item) { return call("dropFor", { location, item }); },
+      get rewards() { return call("rewards"); },
+      get memory() {
+        const m = {
+          map(address, sizeOrBytes, { kind = "data" } = {}) {
+            call("memMap", { at: address, bytes: typeof sizeOrBytes === "number" ? sizeOrBytes : Array.from(sizeOrBytes), kind });
+            return m;
+          },
+          unmap(address) { call("memUnmap", address); return m; },
+          poke(address, bytes) { call("memPoke", { at: address, bytes: Array.from(bytes) }); return m; },
+          peek(address, length) {
+            const b = call("memPeek", { at: address, length });
+            return b === null ? null : new Uint8Array(b);
+          },
+        };
+        return m;
+      },
+      refuseSpawn(name) {
+        call("refuseSpawn", name);
+        return self();
+      },
       get rulesPublished() { return call("rulesPublished"); },
       get grants() { return call("grants"); },
       get content() { return call("content"); },

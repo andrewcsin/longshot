@@ -19,6 +19,7 @@ mod disk;
 mod gfx;
 mod hooks;
 mod input;
+mod memory;
 mod net;
 mod session;
 mod ui;

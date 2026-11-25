@@ -32,10 +32,8 @@ use std::path::{Path, PathBuf};
 
 /// The profile's file in a profile folder.
 pub const PROFILE_FILE: &str = launcher_profile::FILE;
-/// The folder of a version's game folders ([`game_folder`]).
-pub const BUILDS: &str = "builds";
-/// The game folder's name in [`BUILDS`] when no code mod asks for another build ([`mods_stamp`]: none).
-pub const DEFAULT_BUILD: &str = "default";
+// (the code mods' stamp and the game folder it names: game_files::code_mods, the one rule the tools take too)
+pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD, game_folder, mods_stamp};
 /// The default profile's folder in a version folder.
 pub const PROFILE: &str = "profile";
 /// The profile's saves folder, save/ and save-work/ alone (host/longshot_profile.h's `longshot_profile_saves`).
@@ -223,23 +221,6 @@ impl Profile {
         k.text("game", &game.to_string_lossy()).text("upscalers", &ups.join(","));
         k.hex()
     }
-}
-
-/// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its `mods/`, its profile.json's
-/// mods and its trust.json's accepted code: `profile_mods::stamp`): it names the version's game folder
-/// ([`game_folder`]), and the check compares it with the one the last update recorded. None when no mod's code is
-/// taken: the profile plays `builds/default`.
-pub fn mods_stamp(profile: &Path) -> Option<String> {
-    let layout = profile_mods::Layout::new(profile);
-    let stamp = profile_mods::stamp(&layout, &game_files::code_mods::found(Some(profile)), &[]);
-    // (a folder's name: the list's hash, short; the build record keeps the whole stamp)
-    (!stamp.mods.is_empty()).then(|| stamp.hash.get(..16).unwrap_or(&stamp.hash).to_owned())
-}
-
-/// The game folder of the version folder at `version` for the code mods' stamp `mods`: `builds/<stamp>`, or
-/// `builds/default`.
-pub fn game_folder(version: &Path, mods: Option<&str>) -> PathBuf {
-    version.join(BUILDS).join(mods.unwrap_or(DEFAULT_BUILD))
 }
 
 /// The default profile of the version folder at `version`.

@@ -25,15 +25,18 @@ fn main() {
     let mods = dir.join("../../mods");
     println!("cargo::rerun-if-changed={}", mods.display());
     let mut found = Vec::new();
-    let mut names: Vec<String> = std::fs::read_dir(&mods)
-        .unwrap_or_else(|e| panic!("{}: {e}", mods.display()))
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join("Cargo.toml").is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    for name in names {
-        found.push(read(&mods.join(&name), name));
+    // (the one walk of the built-in Rust mods' folders: the schema crate's, which api's table of them takes too)
+    let root = dir.join("../../..");
+    let folders = schema::system_mods::native_folders(&root).unwrap_or_else(|e| panic!("{}: {e}", mods.display()));
+    for e in std::fs::read_dir(&mods).unwrap_or_else(|e| panic!("{}: {e}", mods.display())).filter_map(Result::ok) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        assert!(
+            !e.path().join("Cargo.toml").is_file() || folders.iter().any(|f| f.name == name),
+            "game/mods/{name}: a built-in Rust mod has a mod.json"
+        );
+    }
+    for f in folders {
+        found.push(read(&f.path, f.name));
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out.join("registry.rs"), render(&found)).expect("registry.rs is written");

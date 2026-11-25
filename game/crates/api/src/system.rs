@@ -63,6 +63,56 @@ pub struct SystemTable {
     pub ipc: Cow<'static, [Cow<'static, str>]>,
 }
 
+/// The build's table of its script system mods, from [`built`]: what the loader is given (the game's, and the tools'
+/// reading of what the game will do).
+#[must_use]
+pub fn table() -> SystemTable {
+    use built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED};
+    let mods: Vec<SystemEntry> = SYSTEM_MODS
+        .iter()
+        .map(|m| SystemEntry {
+            name: m.name.into(),
+            sha256: m.sha256.into(),
+            on: m.flags & SYSTEM_ON != 0,
+            always: m.flags & SYSTEM_ALWAYS != 0,
+            required: m.flags & SYSTEM_REQUIRED != 0,
+            legacy_switch: m.legacy_switch.map(Into::into),
+        })
+        .collect();
+    SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
+}
+
+/// A built-in Rust mod's manifest from its embedded `mod.json` ([`built::NATIVE_MANIFESTS`]): the reader's
+/// ([`crate::manifest::native::parse`]); one it refuses (the game's build fails on it) is an empty manifest of its id,
+/// which [`native_ok`] leaves out.
+#[must_use]
+pub fn native_manifest(name: &str, json: &str) -> crate::mods::Manifest {
+    crate::manifest::native::parse(json).map_or_else(
+        |_| crate::mods::Manifest {
+            id: format!("system/{name}").into(),
+            name: name.to_owned().into(),
+            version: "0.0.0".into(),
+            permissions: (&[][..]).into(),
+            sites: (&[][..]).into(),
+            settings: Vec::new().into(),
+            enabled: crate::mods::Enabled::WithMods,
+            required: false,
+            legacy_switch: None,
+        },
+        |n| n.manifest,
+    )
+}
+
+/// Each built-in Rust mod whose `mod.json` the reader takes: its folder's name, its `mod.json` and that parsed.
+pub fn native_ok()
+-> impl Iterator<Item = (&'static str, &'static str, &'static std::sync::LazyLock<crate::mods::Manifest>)> {
+    built::NATIVE_JSON
+        .iter()
+        .zip(built::NATIVE_MANIFESTS.iter())
+        .filter(|((_, json), _)| crate::manifest::native::parse(json).is_ok())
+        .map(|(&(name, json), parsed)| (name, json, parsed))
+}
+
 impl SystemTable {
     /// The entry of `name`.
     #[must_use]

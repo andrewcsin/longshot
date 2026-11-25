@@ -44,7 +44,6 @@ pub mod mods_store;
 pub mod modtool;
 pub mod net;
 pub mod options;
-pub mod packages;
 pub mod perf;
 pub mod post;
 pub mod reader;

@@ -39,6 +39,28 @@ pub struct Folder {
     pub path: PathBuf,
 }
 
+/// The built-in Rust mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
+/// `mod.json` and a `Cargo.toml` (its crate, `sysmod-<name>`). The one walk of them: the game's registry
+/// (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
+pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
+    let base = paths::SYSTEM_MOD_DIR;
+    let dir = root.join(base);
+    let mut out: Vec<Folder> = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
+        let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let path = dir.join(&name);
+        if path.is_dir() && path.join("mod.json").is_file() && path.join("Cargo.toml").is_file() {
+            out.push(Folder { rel: format!("{base}/{name}"), name, path });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 /// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
 /// `mod.json` and no `Cargo.toml`.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {

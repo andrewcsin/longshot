@@ -3029,6 +3029,7 @@ dependencies = [
  "host-sys",
  "oot",
  "profile-mods",
+ "schema",
  "script",
  "serde_json",
  "sysmod-cheats",

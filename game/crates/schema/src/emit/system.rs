@@ -20,7 +20,40 @@ fn opt(v: Option<&str>) -> String {
 /// The table of the repository's system mods, as Rust for a build script to write into `$OUT_DIR` and include:
 /// `SYSTEM_MODS` (name, tree hash, flags, legacy switch) and `SYSTEM_IPC`.
 pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
-    Ok(render(&system_mods::read(s)?))
+    let mut o = render(&system_mods::read(s)?);
+    o.push_str(&render_native(&system_mods::native_folders(&s.root)?));
+    Ok(o)
+}
+
+/// The built-in Rust mods' `mod.json`s, embedded (`include_str!` of each folder's), each parsed once at its first use:
+/// what the tools read of them ([`system_mods::native_folders`]).
+fn render_native(folders: &[system_mods::Folder]) -> String {
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "/// Every built-in Rust mod (game/mods/<name>/ with a Cargo.toml): its folder's name and its mod.json.\n\
+         pub static NATIVE_JSON: [(&str, &str); {}] = [",
+        folders.len()
+    );
+    for f in folders {
+        let _ =
+            writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.path.join("mod.json").display().to_string());
+    }
+    let _ = writeln!(o, "];\n");
+    let _ = writeln!(
+        o,
+        "/// Each of [`NATIVE_JSON`]'s mod.json parsed once (`crate::system::native_manifest`).\n\
+         pub static NATIVE_MANIFESTS: [std::sync::LazyLock<crate::mods::Manifest>; {}] = [",
+        folders.len()
+    );
+    for k in 0..folders.len() {
+        let _ = writeln!(
+            o,
+            "    std::sync::LazyLock::new(|| crate::system::native_manifest(NATIVE_JSON[{k}].0, NATIVE_JSON[{k}].1)),"
+        );
+    }
+    let _ = writeln!(o, "];");
+    o
 }
 
 fn render(sm: &SystemMods) -> String {

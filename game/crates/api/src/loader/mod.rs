@@ -249,6 +249,44 @@ pub trait Packages: Send + Sync {
     fn open(&self, path: &Path) -> Result<Box<dyn Package>, String>;
 }
 
+/// The archive reader the game opens packages with: the content layer's (`content::archive`), a package checked whole
+/// when it is opened. The game's loader and the tools' reading of what it will do take the same one.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ArchivePackages;
+
+/// One package, open.
+struct ArchivePackage(content::archive::Archive);
+
+impl Package for ArchivePackage {
+    fn has_manifest(&self) -> bool {
+        self.0.has_manifest()
+    }
+
+    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let i = self.0.find(name).ok_or_else(|| format!("{name} is not in the package"))?;
+        self.0.read(i, limit).map_err(|e| e.to_string())
+    }
+
+    fn names(&self) -> Vec<String> {
+        (0..self.0.count())
+            .filter(|&i| !self.0.is_folder(i))
+            .filter_map(|i| self.0.name(i).map(str::to_owned))
+            .collect()
+    }
+
+    fn unpack(&self, cache: &Path) -> Result<PathBuf, String> {
+        self.0.unpack(cache).map_err(|e| e.to_string())
+    }
+}
+
+impl Packages for ArchivePackages {
+    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String> {
+        content::archive::Archive::open(path, None)
+            .map(|a| Box::new(ArchivePackage(a)) as Box<dyn Package>)
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// No packages at all: every `.lsmod` cannot be read (a run without the content layer).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoPackages;

@@ -1,32 +1,11 @@
 //! The built-in Rust mods as the tools see them: the game's registry's folders (`game/mods/*/` with a `Cargo.toml`,
-//! listed by this crate's `build.rs`), each `mod.json` read by the game's own reader. The game's loader is given them
+//! `api::system::native_ok`, the schema crate's one walk of them), each `mod.json` read by the game's own reader. The game's loader is given them
 //! as [`api::mods::NativeMod`]s ([`registry`]) to read what its start would make of them; the tools never start one,
 //! so each one's constructor makes a mod that refuses to start.
 
 use std::sync::OnceLock;
 
 use api::mods::{Mod, ModCx, ModError, NativeMod};
-
-include!(concat!(env!("OUT_DIR"), "/native.rs"));
-
-/// A built-in mod's manifest as the registry parses it; one the reader refuses (the game's build would have failed) is
-/// an empty one of its id, which [`registry`] leaves out.
-fn manifest_or_empty(json: &str, id: &'static str) -> api::Manifest {
-    api::manifest::native::parse(json).map_or_else(
-        |_| api::Manifest {
-            id: id.into(),
-            name: id.into(),
-            version: "0.0.0".into(),
-            permissions: (&[][..]).into(),
-            sites: (&[][..]).into(),
-            settings: Vec::new().into(),
-            enabled: api::mods::Enabled::WithMods,
-            required: false,
-            legacy_switch: None,
-        },
-        |n| n.manifest,
-    )
-}
 
 /// A built-in mod in the tools: never started.
 struct NotHere;
@@ -46,11 +25,7 @@ fn not_here() -> Box<dyn Mod> {
 pub(crate) fn registry() -> &'static [NativeMod] {
     static LIST: OnceLock<Vec<NativeMod>> = OnceLock::new();
     LIST.get_or_init(|| {
-        BUILT_IN
-            .iter()
-            .filter(|(_, json, _)| api::manifest::native::parse(json).is_ok())
-            .map(|&(name, json, parsed)| NativeMod { name, json, parsed, ctor: not_here })
-            .collect()
+        api::system::native_ok().map(|(name, json, parsed)| NativeMod { name, json, parsed, ctor: not_here }).collect()
     })
 }
 

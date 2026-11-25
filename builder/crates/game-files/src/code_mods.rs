@@ -12,6 +12,31 @@ use crate::patches;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// The folder of a version's game folders ([`game_folder`]).
+pub const BUILDS: &str = "builds";
+/// The game folder's name in [`BUILDS`] when no code mod asks for another build ([`mods_stamp`]: none).
+pub const DEFAULT_BUILD: &str = "default";
+
+/// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its `mods/`, its profile.json's
+/// mods and its trust.json's accepted code: `profile_mods::stamp`): it names the version's game folder
+/// ([`game_folder`]), and the check compares it with the one the last update recorded. None when no mod's code is
+/// taken: the profile plays `builds/default`. The one rule: the builder's play and the tools' reading of what the
+/// game will do (`Longshot.exe mod installed`) take it.
+#[must_use]
+pub fn mods_stamp(profile: &Path) -> Option<String> {
+    let layout = profile_mods::Layout::new(profile);
+    let stamp = profile_mods::stamp(&layout, &found(Some(profile)), &[]);
+    // (a folder's name: the list's hash, short; the build record keeps the whole stamp)
+    (!stamp.mods.is_empty()).then(|| stamp.hash.get(..16).unwrap_or(&stamp.hash).to_owned())
+}
+
+/// The game folder of the version folder at `version` for the code mods' stamp `mods`: `builds/<stamp>`, or
+/// `builds/default`.
+#[must_use]
+pub fn game_folder(version: &Path, mods: Option<&str>) -> PathBuf {
+    version.join(BUILDS).join(mods.unwrap_or(DEFAULT_BUILD))
+}
+
 /// A mod's own hook sites, beside its `mod.json`.
 pub const SITES: &str = "sites.toml";
 /// The most bytes a `mod.json` the build reads (the game's `MANIFEST_MAX`).

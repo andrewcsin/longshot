@@ -18,7 +18,6 @@ use api::profiles;
 use api::services::host::Hosts;
 use api::services::{Services, ServicesConfig};
 use api::storage::FlushHandle;
-use api::system::SystemTable;
 use game_sites::{MainThread, Phase};
 use host_sys::paths::{self, Dir};
 use script::QuickJsHost;
@@ -212,25 +211,6 @@ pub fn api_of(v: &str) -> (u32, u32) {
     (p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
-/// The build's table of its script system mods, from the table `api`'s build script made.
-#[must_use]
-pub fn system_table() -> SystemTable {
-    use api::system::SystemEntry;
-    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED};
-    let mods: Vec<SystemEntry> = SYSTEM_MODS
-        .iter()
-        .map(|m| SystemEntry {
-            name: m.name.into(),
-            sha256: m.sha256.into(),
-            on: m.flags & SYSTEM_ON != 0,
-            always: m.flags & SYSTEM_ALWAYS != 0,
-            required: m.flags & SYSTEM_REQUIRED != 0,
-            legacy_switch: m.legacy_switch.map(Into::into),
-        })
-        .collect();
-    SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
-}
-
 /// A player's script may start: the game is confined, or its sandbox was turned off on purpose (`HOS_SANDBOX` 0, off,
 /// false or no, as the host reads it: `host/sandbox_plan.h` `sbx_mode_of`).
 fn confined() -> bool {
@@ -251,7 +231,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     let no_mods = switch_on("HOS_NO_MODS");
     LoaderConfig {
         disk: disk(),
-        packages: Arc::new(crate::packages::ArchivePackages),
+        packages: Arc::new(api::loader::ArchivePackages),
         options: crate::options::options(),
         game_dir: game_dir.to_path_buf(),
         profile: profile_dir(),
@@ -261,7 +241,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         api: api_of(api::bindings::API_VERSION),
         game_build: (!build.is_empty()).then_some(build),
         features: api::services::features::present(groups, crate::hosts::drawn()),
-        system_table: system_table(),
+        system_table: api::system::table(),
         native: &crate::registry::NATIVE_MODS,
         // (the switch, or the Mods tab's Safe start asked for this start: taken, so the next start has its mods)
         safe_start: crate::safe_start::take(no_mods) || no_mods,

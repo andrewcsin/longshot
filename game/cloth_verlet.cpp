@@ -1,180 +1,490 @@
-/* Native kernel for the Verlet loop of f_81c66a60, hclSimulateOperator::_integrateTask (see cloth_verlet.h).
-
-   The loop, as the image has it (registers at its exit are what the hook hands back):
-     81c66ec8  ldr x8,[sp,#8]; add w9,w25,#3; cmp w25,#0; csel w11,w9,w25,lt; ldr x9,[x22,#0x30]; ldr x10,[x8,#0x40];
-               ldr x8,[x22,#0x20]; cmp w25,#4; b.lt 81c66fe0; asr w12,w11,#2; mov x11,x21
-     81c66f00  (four particles, p0..p3, loads before stores) ldp s0,s1 / s2,s3 / s4,s5 / s7,s16 = s_a, s_b of p0..p3;
-               ldr q6,[x23] = G; g_k = G * s_a(k) (v0, v2, v4, v6); ldp q7,q17,[x11] = A0, A1; ldp q18,q19,[x8,#0x20] =
-               cur2, cur3; t1_1 = A1 + g1 (v2); t1_0 = A0 + g0 (v0); ldp q7,q17,[x11,#0x20] = A2, A3; ldp q20,q21,[x9,#0x20]
-               = prev2, prev3; d2 = cur2 - prev2 (v20); t1_3 = A3 + g3 (v6); t2_0 = t1_0 * s_b0 (v0); t1_2 = A2 + g2 (v4);
-               ldp q7,q17,[x8] = cur0, cur1; t2_1 = t1_1 * s_b1 (v1); ldp q2,q3,[x9] = prev0, prev1; d1 (v3); d3 (v21);
-               d0 (v2); t3_0 = t2_0 * v22[0] (v0); t3_1 (v1); e1 = v23 * d1 (v3); e2 (v20); e0 (v2); e3 (v21);
-               t2_2 = t1_2 * s_b2 (v4); n1 = cur1 + e1 (v3); t2_3 = t1_3 * s_b3 (v5); n0 = cur0 + e0 (v2); n2 = cur2 + e2
-               (v6); n3 = cur3 + e3 (v16); new1 = n1 + t3_1 (v1); new0 = n0 + t3_0 (v0); stp q0,q1,[x8]; t3_2 (v0);
-               t3_3 (v1); new2 = n2 + t3_2 (v0); new3 = n3 + t3_3 (v1); stp q0,q1,[x8,#0x20]; x8 += 64; stp q7,q17,[x9];
-               stp q18,q19,[x9,#0x20]; x9 += 64; (x10, x11 += 64 above) b.ne 81c66f00
-     81c66fd4  ands w12,w28,#3; b.ne 81c66fec; b 81c670b0      (81c66fe0: mov x11,x21; ands w12,w28,#3; b.eq 81c670b0)
-     81c66fec  (one particle at offset 0, 0x10, 0x20 of x8 .. x11, `cmp w12,#1; b.eq 81c670b0` and `cmp w12,#2; b.eq`
-               between them) ldr q0,[x23] = G; ldp s1,s2,[x10] = s_a, s_b; g = G * s_a (v0); ldr q3,[x8] = cur;
-               ldr q1,[x9] = prev; ldr q4,[x11] = A; d = cur - prev (v1); t1 = A + g (v0); e = v23 * d (v1);
-               t2 = t1 * s_b (v0); n = cur + e (v1); t3 = t2 * v22[0] (v0); new = n + t3 (v0); str q0,[x8]; str q3,[x9]
-   So at the exit, after a four-wide pass: v0 = new2, v1 = new3, v2 = n0, v3 = n1, v4 = t2_2, v5 = t2_3, v6 = n2, v7 = cur0,
-   v16 = n3, v17 = cur1, v18 = cur2, v19 = cur3, v20 = e2, v21 = e3 of the last four; then a single particle's leaves
-   v0 = new, v1 = n, v2 = s_b (lane 0, the rest zero), v3 = cur, v4 = A. A register no particle wrote keeps its value.
-
-   Exactness: cloth_verlet.h (the ways R, W and A). */
+/* Verlet integration, one cloth loop. Arithmetic and hand-back: SPEC.md.
+   Host SSE is used only where SPEC.md 6 (or the comfort range below) proves it
+   matches the Arm; every other particle is done lane by lane with cw::arm_*. */
 #include "cloth_verlet.h"
 #include "cloth_common.hpp"
 #include "cloth_wlane.hpp"
+#include <xmmintrin.h>
+#include <cstring>
 
-using namespace kc;
+#if defined(__FAST_MATH__)
+#error "cloth_verlet must not be built with -ffast-math"
+#endif
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
 
-namespace {
-inline uint32_t ld32u(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+#if defined(__GNUC__)
+#define CL_AI __attribute__((always_inline)) inline
+#define CL_NOINLINE __attribute__((noinline))
+#define CL_EXPECT(x, v) __builtin_expect(!!(x), (v))
+#else
+#define CL_AI inline
+#define CL_NOINLINE
+#define CL_EXPECT(x, v) (x)
+#endif
 
-/* one particle's values, lane by lane (bits) */
-struct Part {
-    uint32_t cur[4], acc[4], sb, t2[4], e[4], n[4], nw[4];
+/* Comfort, shared G, D, h and the scales: {0} or [2^-12, 2^12).
+   Wide, per particle P, Q and A: {0} or [2^-60, 2^60). With the scales and
+   the shared values in comfort, every product and every sum (a cancelled
+   sum included) is then 0 or at least 2^-107 and far below 2^128: never
+   tiny, infinite or NaN, so SSE matches the Arm with flush-to-zero either
+   way and the only flag is inexact. SPEC.md 6's plain class is wider still
+   on some inputs (a scale, or a value past 2^60 whose results stay inside
+   [2^-63, 2^63)); those particles take the plain check, and only a particle
+   that fails that goes lane by lane. */
+enum : uint32_t {
+    CF_LO = 0x39800000u, /* 2^-12 */
+    CF_HI = 0x45800000u, /* 2^12 */
+    CF_MN = CF_LO - 1u,
+    CF_MX = CF_HI - 1u,
+    WD_LO = 0x21800000u, /* 2^-60 */
+    WD_HI = 0x5D800000u, /* 2^60 */
+    WD_MN = WD_LO - 1u,
+    WD_MX = WD_HI - 1u,
+    PL_LO = 0x20000000u, /* 2^-63 */
+    PL_HI = 0x5F000000u, /* 2^63 */
+    PL_MN = PL_LO - 1u,
+    PL_MX = PL_HI - 1u
 };
 
-/* the registers a particle leaves: `j` its place among the four of a four-wide pass, -1 a single one */
-inline void keep(ClothVerlet *a, int j, const Part &p) {
-    auto put = [&](int k, const uint32_t *v) { memcpy(a->v[k], v, 16), a->set |= 1u << k; };
-    switch (j) {
-    case 0: put(2, p.n), put(7, p.cur); break;
-    case 1: put(3, p.n), put(9, p.cur); break;
-    case 2: put(0, p.nw), put(4, p.t2), put(6, p.n), put(10, p.cur), put(12, p.e); break;
-    case 3: put(1, p.nw), put(5, p.t2), put(8, p.n), put(11, p.cur), put(13, p.e); break;
-    default: {
-        const uint32_t sb[4] = {p.sb, 0, 0, 0};
-        put(0, p.nw), put(1, p.n), put(2, sb), put(3, p.cur), put(4, p.acc);
+enum Mode { MODE_COMFORT = 0, MODE_PLAIN = 1, MODE_FASTFZ = 2, MODE_FAST = 3, MODE_SCALAR = 4 };
+
+struct Hand {
+    uint32_t *old;
+    uint32_t *moved;
+    uint32_t *neu;
+    uint32_t *push;
+    uint32_t *damped;
+    uint32_t *force;
+    uint32_t *sb;
+};
+
+#if KC_SIMD
+struct K {
+    __m128 G, D, H, def;
+    __m128i abs_mask, one, cf_mx, cf_mn, wd_mx, wd_mn, pl_mx, pl_mn, fz_lim, inf_bits, def_bits;
+};
+#endif
+
+static Hand group_hand(ClothVerletLast *L, int k) {
+    Hand h;
+    h.old = L->group_old[k];
+    h.moved = L->group_moved[k];
+    h.neu = nullptr;
+    h.push = nullptr;
+    h.damped = nullptr;
+    h.force = nullptr;
+    h.sb = nullptr;
+    if (k >= 2) {
+        h.neu = L->group_new[k - 2];
+        h.push = L->group_push[k - 2];
+        h.damped = L->group_damped[k - 2];
     }
-    }
+    return h;
 }
 
-/* particle i by the Arm's operations; its stores made */
-inline void part_arm(ClothVerlet *a, size_t i, const uint32_t G[4], Part &p, uint32_t &fl) {
-    using namespace cw;
-    const uint32_t fz = a->fz ? 1u : 0u;
-    const uint32_t sa = ld32u(a->sab + 16 * i), sb = ld32u(a->sab + 16 * i + 4);
-    uint8_t *cp = a->cur + 16 * i, *pp = a->prev + 16 * i;
-    p.sb = sb;
-    for (int q = 0; q < 4; q++) {
-        p.cur[q] = ld32u(cp + 4 * q), p.acc[q] = ld32u(a->acc + 16 * i + 4 * q);
-        const uint32_t prev = ld32u(pp + 4 * q);
-        const uint32_t g = arm_mul(G[q], sa, fz, fl);
-        const uint32_t t1 = arm_add(p.acc[q], g, fz, fl);
-        p.t2[q] = arm_mul(t1, sb, fz, fl);
-        const uint32_t t3 = arm_mul(p.t2[q], a->dt2, fz, fl);
-        const uint32_t d = arm_sub(p.cur[q], prev, fz, fl);
-        p.e[q] = arm_mul(a->damp[q], d, fz, fl);
-        p.n[q] = arm_add(p.cur[q], p.e[q], fz, fl);
-        p.nw[q] = arm_add(p.n[q], t3, fz, fl);
-    }
-    memcpy(cp, p.nw, 16), memcpy(pp, p.cur, 16);
+static Hand single_hand(ClothVerletLast *L) {
+    Hand h;
+    h.old = L->single_old;
+    h.moved = L->single_moved;
+    h.neu = L->single_new;
+    h.push = nullptr;
+    h.damped = nullptr;
+    h.force = L->single_force;
+    h.sb = &L->single_scale_b;
+    return h;
 }
 
-inline int place(const ClothVerlet *a, size_t i) { return i < 4 * (size_t)a->n4 ? (int)(i & 3) : -1; }
-}  // namespace
-
-extern "C" void cloth_verlet_81c66a60_scalar(ClothVerlet *a) {
-    uint32_t fl = 0, G[4];
-    memcpy(G, a->g, 16);
-    a->set = 0, a->slow = 0, a->wway = 0;
-    const size_t n = 4 * (size_t)a->n4 + a->rest;
-    for (size_t i = 0; i < n; i++) {
-        Part p;
-        part_arm(a, i, G, p, fl);
-        keep(a, place(a, i), p);
-        a->slow++;
+CL_NOINLINE static uint32_t scalar_one(uint8_t *pos, uint8_t *prev, const uint8_t *force, const uint8_t *scale,
+                                       const uint32_t G[4], const uint32_t D[4], uint32_t h, uint32_t fz, Hand *hand) {
+    uint32_t P[4], Q[4], A[4], Pp[4], M[4], F[4], E[4];
+    uint32_t sa, sb, fl = 0;
+    memcpy(P, pos, 16);
+    memcpy(Q, prev, 16);
+    memcpy(A, force, 16);
+    memcpy(&sa, scale, 4);
+    memcpy(&sb, scale + 4, 4);
+    for (int l = 0; l < 4; l++) {
+        const uint32_t g = cw::arm_mul(G[l], sa, fz, fl);
+        const uint32_t t1 = cw::arm_add(A[l], g, fz, fl);
+        F[l] = cw::arm_mul(t1, sb, fz, fl);
+        const uint32_t t3 = cw::arm_mul(F[l], h, fz, fl);
+        const uint32_t d = cw::arm_sub(P[l], Q[l], fz, fl);
+        E[l] = cw::arm_mul(D[l], d, fz, fl);
+        M[l] = cw::arm_add(P[l], E[l], fz, fl);
+        Pp[l] = cw::arm_add(M[l], t3, fz, fl);
     }
-    a->fpsr = fl & ~a->fpsr_in & ~(uint32_t)cw::IXC;
+    memcpy(pos, Pp, 16);
+    memcpy(prev, P, 16);
+    if (hand) {
+        if (hand->old) memcpy(hand->old, P, 16);
+        if (hand->moved) memcpy(hand->moved, M, 16);
+        if (hand->neu) memcpy(hand->neu, Pp, 16);
+        if (hand->push) memcpy(hand->push, F, 16);
+        if (hand->damped) memcpy(hand->damped, E, 16);
+        if (hand->force) memcpy(hand->force, A, 16);
+        if (hand->sb) *hand->sb = sb;
+    }
+    return fl;
+}
+
+static uint32_t run_scalar(const ClothVerletArgs *a, uint32_t fz, const uint32_t G[4], const uint32_t D[4]) {
+    uint32_t fl = 0;
+    uint8_t *pos = a->pos;
+    uint8_t *prev = a->prev;
+    const uint8_t *force = a->force;
+    const uint8_t *scale = a->scale;
+    const uint32_t groups = a->groups;
+    const uint32_t singles = a->singles;
+    const uint32_t h = a->dt2;
+    auto advance = [&]() {
+        pos += 16;
+        prev += 16;
+        force += 16;
+        scale += 16;
+    };
+    if (groups) {
+        for (uint32_t gi = 0; gi + 1 < groups; ++gi) {
+            for (int k = 0; k < 4; k++) {
+                fl |= scalar_one(pos, prev, force, scale, G, D, h, fz, nullptr);
+                advance();
+            }
+        }
+        for (int k = 0; k < 4; k++) {
+            Hand hand = group_hand(a->last, k);
+            fl |= scalar_one(pos, prev, force, scale, G, D, h, fz, &hand);
+            advance();
+        }
+    }
+    for (uint32_t s = 0; s < singles; ++s) {
+        if (s + 1 == singles) {
+            Hand hand = single_hand(a->last);
+            fl |= scalar_one(pos, prev, force, scale, G, D, h, fz, &hand);
+        } else {
+            fl |= scalar_one(pos, prev, force, scale, G, D, h, fz, nullptr);
+        }
+        advance();
+    }
+    return fl;
 }
 
 #if KC_SIMD
-namespace {
-/* the values' accumulators: |bits| max, |bits| - 1 min (a zero wraps), and a NaN read that is not the default NaN */
-struct Acc {
-    __m128i mx, mn, odd;
-    inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1), odd = _mm_setzero_si128(); }
-    inline void val(__m128 v) {
-        const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
+
+struct VAcc {
+    __m128i mx, mn;
+    CL_AI void reset() {
+        mx = _mm_setzero_si128();
+        mn = _mm_set1_epi32(-1);
+    }
+    CL_AI void add(__m128 v, const K &k) {
+        const __m128i a = _mm_and_si128(_mm_castps_si128(v), k.abs_mask);
         mx = _mm_max_epu32(mx, a);
-        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
+        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, k.one));
     }
-    inline void in(__m128 v) {   /* a value read: also its NaN */
-        const __m128i b = _mm_castps_si128(v), a = _mm_and_si128(b, _mm_set1_epi32(0x7fffffff));
-        mx = _mm_max_epu32(mx, a);
-        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
-        odd = _mm_or_si128(odd, _mm_andnot_si128(_mm_cmpeq_epi32(b, _mm_set1_epi32((int)cw::DEFAULT_NAN)),
-                                                 _mm_cmpgt_epi32(a, _mm_set1_epi32(0x7f800000))));
+    CL_AI bool le(__m128i lim) const {
+        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(mx, lim), mx)) == 0xffff;
     }
-    /* R: every value zero or in [2^-63, 2^63) */
-    inline bool r() const {
-        const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
-        return _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi),
-                                               _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo))) == 0xffff;
-    }
-    /* W's conditions on the values: no NaN read but the default one; under FZ nothing of magnitude 0 < |v| <= 2^-126 */
-    inline bool w(bool fz) const {
-        if (!_mm_testz_si128(odd, odd)) return false;
-        if (!fz) return true;
-        const __m128i t = _mm_set1_epi32(0x00800000);
-        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(mn, t), mn)) == 0xffff;
+    CL_AI bool ge_mn(__m128i lim) const {
+        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(mn, lim), mn)) == 0xffff;
     }
 };
-inline void st16(uint32_t *d, __m128 v) { _mm_storeu_ps((float *)(void *)d, v); }
-}  // namespace
 
-extern "C" void cloth_verlet_81c66a60(ClothVerlet *a) {
-    const bool fz = a->fz != 0, wflags = (a->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
-    uint32_t fl = 0, G[4];
-    memcpy(G, a->g, 16);
-    a->set = 0, a->slow = 0, a->wway = 0;
-    const __m128 g4 = ld4(a->g), damp = ld4u(a->damp), dt2 = _mm_castsi128_ps(_mm_set1_epi32((int)a->dt2));
-    Acc cst;   /* (the call's constants: G, damp, dt2 as the loop uses them; a conjunction, so checked once) */
-    cst.reset(), cst.in(g4), cst.in(damp), cst.in(_mm_castsi128_ps(_mm_cvtsi32_si128((int)a->dt2)));
-    const bool cst_r = cst.r(), cst_w = wflags && cst.w(fz);
-    const size_t n = 4 * (size_t)a->n4 + a->rest, q0 = a->n4 ? 4 * (size_t)a->n4 - 4 : 0, q1 = 4 * (size_t)a->n4;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *cp = a->cur + 16 * i, *pp = a->prev + 16 * i;
-        const uint8_t *sp = a->sab + 16 * i;
-        const __m128 cur = ld4(cp), prev = ld4(pp), acc = ld4(a->acc + 16 * i);
-        const __m128 ab = _mm_castpd_ps(_mm_load_sd((const double *)(const void *)sp));   /* s_a, s_b, 0, 0 */
-        const __m128 sa = KC_SPLAT(ab, 0), sb = KC_SPLAT(ab, 1);
-        const __m128 g = _mm_mul_ps(g4, sa);
-        const __m128 t1 = _mm_add_ps(acc, g);
-        const __m128 t2 = _mm_mul_ps(t1, sb);
-        const __m128 t3 = _mm_mul_ps(t2, dt2);
-        const __m128 d = _mm_sub_ps(cur, prev);
-        const __m128 e = _mm_mul_ps(damp, d);
-        const __m128 nn = _mm_add_ps(cur, e);
-        const __m128 nw = _mm_add_ps(nn, t3);
-        Acc k;
-        k.reset();
-        k.in(cur), k.in(prev), k.in(acc), k.in(ab);
-        k.val(g), k.val(t1), k.val(t2), k.val(t3), k.val(d), k.val(e), k.val(nn), k.val(nw);
-        /* (only the last four-wide pass and the last particle leave registers) */
-        const bool kp = (i >= q0 && i < q1) || i + 1 == n;
-        Part p;
-        if (cst_r && k.r()) {   /* R: the vector's own bits */
-            st4(cp, nw), st4(pp, cur);
-            if (kp) st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, t2), st16(p.e, e), st16(p.n, nn), st16(p.nw, nw);
-        } else if (cst_w && k.w(fz)) {   /* W: the vector's values, every NaN the default one */
-            const __m128 nwc = cw::w_canon(nw);
-            st4(cp, nwc), st4(pp, cur);
-            if (kp)
-                st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, cw::w_canon(t2)), st16(p.e, cw::w_canon(e)),
-                    st16(p.n, cw::w_canon(nn)), st16(p.nw, nwc);
-            a->wway++;
-        } else {   /* A: the Arm's operations */
-            part_arm(a, i, G, p, fl);
-            a->slow++;
-        }
-        if (kp) p.sb = (uint32_t)_mm_extract_ps(ab, 1), keep(a, place(a, i), p);
-    }
-    a->fpsr = fl & ~a->fpsr_in & ~(uint32_t)cw::IXC;
+CL_AI static void add_nan(__m128 v, const K &k, __m128i &bad) {
+    const __m128i b = _mm_castps_si128(v);
+    const __m128i abs = _mm_and_si128(b, k.abs_mask);
+    const __m128i is_nan = _mm_cmpgt_epi32(abs, k.inf_bits);
+    const __m128i is_def = _mm_cmpeq_epi32(b, k.def_bits);
+    bad = _mm_or_si128(bad, _mm_andnot_si128(is_def, is_nan));
 }
+
+CL_AI static bool nan_ok(__m128 v, const K &k) {
+    __m128i bad = _mm_setzero_si128();
+    add_nan(v, k, bad);
+    return _mm_movemask_epi8(bad) == 0;
+}
+
+CL_AI static bool comfort_ok(__m128 v, const K &k) {
+    VAcc a;
+    a.reset();
+    a.add(v, k);
+    return a.le(k.cf_mx) && a.ge_mn(k.cf_mn);
+}
+
+CL_AI static bool fz_ok(__m128 v, const K &k) {
+    VAcc a;
+    a.reset();
+    a.add(v, k);
+    return a.ge_mn(k.fz_lim);
+}
+
+CL_AI static bool comfort_bits(uint32_t u) {
+    const uint32_t a = u & 0x7fffffffu;
+    return a == 0u || (a >= CF_LO && a <= CF_MX);
+}
+
+CL_AI static __m128 canon(__m128 v, __m128 def) {
+    return _mm_blendv_ps(v, def, _mm_cmpunord_ps(v, v));
+}
+
+template <bool Full>
+CL_AI static __m128 load_sc(const uint8_t *sc) {
+    if constexpr (Full) return kc::ld4(sc);
+    alignas(8) unsigned char b[8];
+    memcpy(b, sc, 8);
+    return _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double *>(b)));
+}
+
+template <bool Save>
+CL_AI static void save_sse(Hand *hand, const uint8_t *scale, __m128 P, __m128 M, __m128 Pp, __m128 F, __m128 E, __m128 A) {
+    if constexpr (!Save) return;
+    if (hand->old) kc::st4u(hand->old, P);
+    if (hand->moved) kc::st4u(hand->moved, M);
+    if (hand->neu) kc::st4u(hand->neu, Pp);
+    if (hand->push) kc::st4u(hand->push, F);
+    if (hand->damped) kc::st4u(hand->damped, E);
+    if (hand->force) kc::st4u(hand->force, A);
+    if (hand->sb) {
+        uint32_t sb;
+        memcpy(&sb, scale + 4, 4);
+        *hand->sb = sb;
+    }
+}
+
+template <int Mode, bool Full, bool Save>
+CL_AI static uint32_t step_one(uint8_t *pos, uint8_t *prev, const uint8_t *force, const uint8_t *scale, const K &k,
+                               const uint32_t *Gb, const uint32_t *Db, uint32_t h, uint32_t fz, Hand *hand) {
+    const __m128 P = kc::ld4(pos);
+    const __m128 Q = kc::ld4(prev);
+    const __m128 A = kc::ld4(force);
+    const __m128 sc = load_sc<Full>(scale);
+    const __m128 sa = _mm_shuffle_ps(sc, sc, _MM_SHUFFLE(0, 0, 0, 0));
+    const __m128 sbv = _mm_shuffle_ps(sc, sc, _MM_SHUFFLE(1, 1, 1, 1));
+
+    const __m128 g = _mm_mul_ps(k.G, sa);
+    const __m128 t1 = _mm_add_ps(A, g);
+    const __m128 F = _mm_mul_ps(t1, sbv);
+    const __m128 t3 = _mm_mul_ps(F, k.H);
+    const __m128 d = _mm_sub_ps(P, Q);
+    const __m128 E = _mm_mul_ps(k.D, d);
+    const __m128 M = _mm_add_ps(P, E);
+    const __m128 Pp = _mm_add_ps(M, t3);
+
+    bool ok;
+    if constexpr (Mode == MODE_COMFORT) {
+        /* P, Q and A use the wide band; the scales stay in comfort.
+           A miss is usually still SPEC.md 6: check the plain class before
+           the lane-by-lane path. */
+        VAcc wide, scl;
+        wide.reset();
+        scl.reset();
+        wide.add(P, k);
+        wide.add(Q, k);
+        wide.add(A, k);
+        scl.add(sa, k);
+        scl.add(sbv, k);
+        ok = wide.le(k.wd_mx) && wide.ge_mn(k.wd_mn) && scl.le(k.cf_mx) && scl.ge_mn(k.cf_mn);
+        if (CL_EXPECT(!ok, 0)) {
+            VAcc pl;
+            pl.reset();
+            pl.add(P, k);
+            pl.add(Q, k);
+            pl.add(A, k);
+            pl.add(sa, k);
+            pl.add(sbv, k);
+            pl.add(g, k);
+            pl.add(t1, k);
+            pl.add(F, k);
+            pl.add(t3, k);
+            pl.add(d, k);
+            pl.add(E, k);
+            pl.add(M, k);
+            pl.add(Pp, k);
+            ok = pl.le(k.pl_mx) && pl.ge_mn(k.pl_mn);
+        }
+    } else if constexpr (Mode == MODE_PLAIN) {
+        kc::Checks acc;
+        acc.reset();
+        acc.add(P);
+        acc.add(Q);
+        acc.add(A);
+        acc.add(sa);
+        acc.add(sbv);
+        acc.add(g);
+        acc.add(t1);
+        acc.add(F);
+        acc.add(t3);
+        acc.add(d);
+        acc.add(E);
+        acc.add(M);
+        acc.add(Pp);
+        ok = acc.ok();
+    } else if constexpr (Mode == MODE_FASTFZ) {
+        VAcc acc;
+        acc.reset();
+        acc.add(P, k);
+        acc.add(Q, k);
+        acc.add(A, k);
+        acc.add(sa, k);
+        acc.add(sbv, k);
+        acc.add(g, k);
+        acc.add(t1, k);
+        acc.add(F, k);
+        acc.add(t3, k);
+        acc.add(d, k);
+        acc.add(E, k);
+        acc.add(M, k);
+        acc.add(Pp, k);
+        __m128i bad = _mm_setzero_si128();
+        add_nan(P, k, bad);
+        add_nan(Q, k, bad);
+        add_nan(A, k, bad);
+        add_nan(sa, k, bad);
+        add_nan(sbv, k, bad);
+        ok = acc.ge_mn(k.fz_lim) && _mm_movemask_epi8(bad) == 0;
+    } else {
+        __m128i bad = _mm_setzero_si128();
+        add_nan(P, k, bad);
+        add_nan(Q, k, bad);
+        add_nan(A, k, bad);
+        add_nan(sa, k, bad);
+        add_nan(sbv, k, bad);
+        ok = _mm_movemask_epi8(bad) == 0;
+    }
+
+    if (CL_EXPECT(!ok, 0)) return scalar_one(pos, prev, force, scale, Gb, Db, h, fz, hand);
+
+    __m128 PpS = Pp, MS = M, FS = F, ES = E;
+    if constexpr (Mode == MODE_FASTFZ || Mode == MODE_FAST) {
+        PpS = canon(Pp, k.def);
+        if constexpr (Save) {
+            MS = canon(M, k.def);
+            FS = canon(F, k.def);
+            ES = canon(E, k.def);
+        }
+    }
+    kc::st4(pos, PpS);
+    kc::st4(prev, P);
+    save_sse<Save>(hand, scale, P, MS, PpS, FS, ES, A);
+    return 0;
+}
+
+template <int Mode>
+static uint32_t run_mode(const ClothVerletArgs *a, const K &k, const uint32_t *Gb, const uint32_t *Db, uint32_t fz) {
+    uint32_t fl = 0;
+    uint8_t *pos = a->pos;
+    uint8_t *prev = a->prev;
+    const uint8_t *force = a->force;
+    const uint8_t *scale = a->scale;
+    const uint32_t groups = a->groups;
+    const uint32_t singles = a->singles;
+    const uint32_t h = a->dt2;
+    auto advance4 = [&]() {
+        pos += 64;
+        prev += 64;
+        force += 64;
+        scale += 64;
+    };
+    auto advance1 = [&]() {
+        pos += 16;
+        prev += 16;
+        force += 16;
+        scale += 16;
+    };
+    if (groups) {
+        for (uint32_t gi = 0; gi + 1 < groups; ++gi) {
+            fl |= step_one<Mode, true, false>(pos, prev, force, scale, k, Gb, Db, h, fz, nullptr);
+            fl |= step_one<Mode, true, false>(pos + 16, prev + 16, force + 16, scale + 16, k, Gb, Db, h, fz, nullptr);
+            fl |= step_one<Mode, true, false>(pos + 32, prev + 32, force + 32, scale + 32, k, Gb, Db, h, fz, nullptr);
+            fl |= step_one<Mode, true, false>(pos + 48, prev + 48, force + 48, scale + 48, k, Gb, Db, h, fz, nullptr);
+            advance4();
+        }
+        for (int knd = 0; knd < 3; knd++) {
+            Hand hand = group_hand(a->last, knd);
+            fl |= step_one<Mode, true, true>(pos, prev, force, scale, k, Gb, Db, h, fz, &hand);
+            advance1();
+        }
+        {
+            Hand hand = group_hand(a->last, 3);
+            if (singles == 0)
+                fl |= step_one<Mode, false, true>(pos, prev, force, scale, k, Gb, Db, h, fz, &hand);
+            else
+                fl |= step_one<Mode, true, true>(pos, prev, force, scale, k, Gb, Db, h, fz, &hand);
+            advance1();
+        }
+    }
+    for (uint32_t s = 0; s < singles; ++s) {
+        if (s + 1 == singles) {
+            Hand hand = single_hand(a->last);
+            fl |= step_one<Mode, false, true>(pos, prev, force, scale, k, Gb, Db, h, fz, &hand);
+        } else {
+            fl |= step_one<Mode, true, false>(pos, prev, force, scale, k, Gb, Db, h, fz, nullptr);
+        }
+        advance1();
+    }
+    return fl;
+}
+
+static int select_mode(const K &k, __m128 G, __m128 D, uint32_t h, uint32_t fz, bool flags_full) {
+    /* Shared G, D and h can sit in the comfort range (G's lane 3 = 0 or 1)
+       while each particle's lane 3 is the game's mix. That mix still takes
+       the flags-already-set way (SPEC.md 6); choosing comfort for the whole
+       call would send nearly every particle down the lane-by-lane path.
+       Comfort and plain stay for calls whose flags are not already set. */
+    if (flags_full && nan_ok(G, k) && nan_ok(D, k) && cw::canon_in(h)) {
+        if (!fz) return MODE_FAST;
+        if (fz_ok(G, k) && fz_ok(D, k) && cw::fz_safe(h)) return MODE_FASTFZ;
+    }
+    if (comfort_ok(G, k) && comfort_ok(D, k) && comfort_bits(h)) return MODE_COMFORT;
+    if ([&]() {
+            kc::Checks c;
+            c.reset();
+            c.add(G);
+            c.add(D);
+            return c.ok() && kc::in_r_bits(h);
+        }())
+        return MODE_PLAIN;
+    return MODE_SCALAR;
+}
+
+#endif /* KC_SIMD */
+
+uint32_t cloth_verlet_81c66a60(const ClothVerletArgs *a) {
+    const unsigned mxcsr = _mm_getcsr();
+    const uint32_t fz = a->fz ? 1u : 0u;
+    uint32_t Gb[4], Db[4];
+    memcpy(Gb, a->gravity, 16);
+    memcpy(Db, a->damping, 16);
+    uint32_t fl;
+#if KC_SIMD
+    K k;
+    k.G = kc::ld4(a->gravity);
+    k.D = _mm_loadu_ps(reinterpret_cast<const float *>(a->damping));
+    k.H = _mm_set1_ps(cw::f32(a->dt2));
+    k.def = _mm_castsi128_ps(_mm_set1_epi32((int)cw::DEFAULT_NAN));
+    k.abs_mask = _mm_set1_epi32(0x7fffffff);
+    k.one = _mm_set1_epi32(1);
+    k.cf_mx = _mm_set1_epi32((int)CF_MX);
+    k.cf_mn = _mm_set1_epi32((int)CF_MN);
+    k.wd_mx = _mm_set1_epi32((int)WD_MX);
+    k.wd_mn = _mm_set1_epi32((int)WD_MN);
+    k.pl_mx = _mm_set1_epi32((int)PL_MX);
+    k.pl_mn = _mm_set1_epi32((int)PL_MN);
+    k.fz_lim = _mm_set1_epi32(0x00800000);
+    k.inf_bits = _mm_set1_epi32(0x7f800000);
+    k.def_bits = _mm_set1_epi32((int)cw::DEFAULT_NAN);
+    const bool flags_full = (a->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
+    const int mode = select_mode(k, k.G, k.D, a->dt2, fz, flags_full);
+    if (mode == MODE_COMFORT) fl = run_mode<MODE_COMFORT>(a, k, Gb, Db, fz);
+    else if (mode == MODE_PLAIN) fl = run_mode<MODE_PLAIN>(a, k, Gb, Db, fz);
+    else if (mode == MODE_FASTFZ) fl = run_mode<MODE_FASTFZ>(a, k, Gb, Db, fz);
+    else if (mode == MODE_FAST) fl = run_mode<MODE_FAST>(a, k, Gb, Db, fz);
+    else fl = run_scalar(a, fz, Gb, Db);
 #else
-extern "C" void cloth_verlet_81c66a60(ClothVerlet *a) { cloth_verlet_81c66a60_scalar(a); }
+    fl = run_scalar(a, fz, Gb, Db);
 #endif
+    _mm_setcsr(mxcsr);
+    return fl;
+}

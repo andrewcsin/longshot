@@ -59,7 +59,7 @@ repository; `harness/` in each unwired piece's folder holds its files as referen
 | Tethers (`tether`) | loop in f_81c88940 | no | 251 | 0.90 to 0.97 |
 | Particle boxes (`aabb`) | loop in f_81b38800 | yes | 352 | 0.82 to 0.86 |
 | Capsule cull (`cull`) | loop in f_81b5a3c0 | yes | 448 | 0.62 to 0.88 |
-| Verlet step (`verlet`) | loop in f_81c66a60 | no | 490 | 0.50 to 0.96 |
+| Verlet step (`verlet`) | loop in f_81c66a60 | yes | 490 | 0.50 to 0.96 |
 | Link pass (`link`) | loop in f_81c86720 | no | 359 | mean 0.98; one row 1.08 to 1.10 (42 links, clean lanes): time it again |
 | Bend links (`bend_link`) | loop in f_81c7d2e0 | no | 497 | 0.73 to 0.81 |
 | Skinning (`skin`) | blocks in f_81db9a40 | no | 547 | 0.75 to 0.88 (x86-64-v3) |

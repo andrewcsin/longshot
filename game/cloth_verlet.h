@@ -1,28 +1,6 @@
-/* Native kernel for the Verlet loop of f_81c66a60 (main+0x1c46a60, "hclSimulateOperator::_integrateTask"; the loop is
-   0x81c66ec8..0x81c670ac, after the game's force callback and before the timer scope's end): every particle's new position
-   from its current and previous one and the force the callback gathered.
-
-   At 0x81c66ec8 (x22 the cloth instance, [sp+8] its particle data, w25 = w28 the particle count, x21 the forces, x23 the
-   gravity-like vector, v22 lane 0 dt^2, v23 the damping, four lanes): x8 = [x22+0x20] the positions, x9 = [x22+0x30]
-   the previous positions, x10 = [[sp+8]+0x40] (per particle 16 bytes: s_a at +0, s_b at +4), x11 = x21. Per particle i, on
-   all four lanes (the operand order is the Arm's):
-     g = G * s_a        t1 = A_i + g      t2 = t1 * s_b      t3 = t2 * dt2
-     d = cur - prev     e = damp * d      n = cur + e        new = n + t3
-   then cur_i = new, prev_i = the old cur. Four particles an iteration while w25 >= 4 (w25 >> 2 of them), then
-   w28 & 3 one at a time. FMUL / FADD / FSUB only (no fused operation).
-
-   Every particle is done, whatever its values, by one of three ways, each the Arm's bits:
-   R  every value of the particle (the inputs it reads, every result, all four lanes; s_a and s_b lane 0) is zero or of
-      magnitude in [2^-63, 2^63) (cloth_common.hpp's class): no operation can be tiny, infinite or NaN, IEEE gives the
-      Arm's bits and raises nothing but IXC (the gate's);
-   W  the guest FPSR already holds IOC, OFC and UFC, every NaN the particle reads is the default NaN 0x7fc00000, and under
-      FZ no value of the particle (inputs and results) is a nonzero of magnitude at most 2^-126 (cloth_wlane.hpp's fast
-      way, for every lane): IEEE gives the Arm's values but the NaNs' bits, the Arm's NaNs are all 0x7fc00000 and the
-      kernel makes every NaN it computes so (w_canon), and no flag is news;
-   A  otherwise every lane by the Arm's operations (cloth_wlane.hpp: arm_add / arm_sub / arm_mul), with their flags.
-   The hook's gate (RECOMP_FPX_OPEN: round to nearest, no DN, no AH, no traps, FZ either way, IXC already set) is what all
-   three assume. The hook declines a call whose written arrays (positions, previous positions) meet each other or what the
-   loop reads (forces, s_a / s_b, G): then every load sees what it would on the Arm whatever the order. */
+/* The Verlet integration step of a cloth's particles, bit-exact against the game's routine (Havok cloth's simulate
+   operator, its integration task). What it computes: cloth-spec/verlet/SPEC.md. This header is the interface; a
+   candidate cloth_verlet.cpp implements it (INTERFACE.md). */
 #ifndef CLOTH_VERLET_H
 #define CLOTH_VERLET_H
 #include <stddef.h>
@@ -31,31 +9,57 @@
 extern "C" {
 #endif
 
-typedef struct ClothVerlet {
-    /* in */
-    uint8_t *cur;              /* x8: 16 bytes a particle, written (the new positions) */
-    uint8_t *prev;             /* x9: 16 bytes a particle, written (the old positions) */
-    const uint8_t *acc;        /* x11 = x21: 16 bytes a particle */
-    const uint8_t *sab;        /* x10: s_a, s_b at +0, +4 of 16 bytes a particle */
-    const uint8_t *g;          /* [x23]: 16 bytes (read for every particle; never written by the loop) */
-    uint32_t n4, rest;         /* the particles: 4 n4 in the four-wide loop, then `rest` (0..3) */
-    uint32_t dt2;              /* v22 lane 0 */
-    uint32_t damp[4];          /* v23 */
-    int fz;                    /* FPCR.FZ */
-    uint32_t fpsr_in;          /* the guest FPSR at the call */
-    /* out */
-    uint32_t v[14][4];         /* v0-v7, v16-v21 as the loop leaves them (CLOTH_VERLET_REGS); valid where `set` has the bit */
-    uint32_t set;              /* bit k: v[k] written */
-    uint32_t fpsr;             /* the flags the loop raises that the guest FPSR does not hold yet (IXC is the gate's) */
-    uint32_t slow;             /* (diagnostics) particles done the Arm's way lane by lane */
-    uint32_t wway;             /* (diagnostics) particles done by W */
-} ClothVerlet;
+/* The values handed back at the loop's end (SPEC.md 5): each a column of four lanes as bit patterns (lane 0 first),
+   except `single_scale_b`, one value. The "last group" is particles 4 (groups - 1) + k, k = 0..3; its fields are
+   written only when groups >= 1. The "last single" is particle 4 groups + singles - 1; its fields are written only when
+   singles >= 1. Fields the call does not write keep whatever they held. */
+typedef struct ClothVerletLast {
+    uint32_t group_old[4][4];       /* [k]: the position particle k of the last group had before the step (P) */
+    uint32_t group_moved[4][4];     /* [k]: its moved position M = P + E */
+    uint32_t group_new[2][4];       /* [k - 2] for k = 2, 3: the new position P' */
+    uint32_t group_push[2][4];      /* [k - 2] for k = 2, 3: the scaled force F = (A + G * s_a) * s_b */
+    uint32_t group_damped[2][4];    /* [k - 2] for k = 2, 3: the damped velocity E = D * (P - Q) */
+    uint32_t single_new[4];         /* the last single's new position P' */
+    uint32_t single_moved[4];       /* its moved position M */
+    uint32_t single_old[4];         /* its position before the step P */
+    uint32_t single_force[4];       /* its force A as read */
+    uint32_t single_scale_b;        /* its second scale factor s_b as read */
+} ClothVerletLast;
 
-/* v[k] is the guest's register VERLET_REG[k] */
-#define CLOTH_VERLET_REGS {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21}
+/* One call: the whole loop. Every pointer is a host pointer to bytes laid out as the game keeps them (little-endian
+   binary32 floats, 16-byte columns, any alignment). The hook has checked that every range below is mapped and that the
+   two written arrays meet neither each other nor anything read; the kernel never declines. */
+typedef struct ClothVerletArgs {
+    uint8_t *pos;               /* the positions, 16 bytes a particle (four floats): read, then the new position written */
+    uint8_t *prev;              /* the previous positions, 16 bytes a particle: overwritten with the position before the step */
+    const uint8_t *force;       /* the force gathered for each particle, 16 bytes a particle (four floats) */
+    const uint8_t *scale;       /* each particle's two scale factors, 16 bytes a particle: s_a at +0, s_b at +4 (floats);
+                                   the other 8 bytes are not used, and for the last particle they need not be readable */
+    const uint8_t *gravity;     /* G: one column of four floats, the same for every particle */
+    uint32_t groups;            /* the particles are done as `groups` groups of four, then ... */
+    uint32_t singles;           /* ... `singles` (0..3) one at a time: N = 4 groups + singles particles, in order */
+    uint32_t dt2;               /* h: the squared time step, binary32 bits (one value for every lane) */
+    uint32_t damping[4];        /* D: the damping factor of each lane, binary32 bits */
+    int fz;                     /* 1: flush-to-zero mode is on; 0: off (SPEC.md 2) */
+    uint32_t fpsr_in;           /* the float status flags already set when the loop starts (bits: CLOTH_VL_*) */
+    ClothVerletLast *last;      /* out: the values handed back (SPEC.md 5); meets nothing else */
+} ClothVerletArgs;
 
-void cloth_verlet_81c66a60(ClothVerlet *a);          /* SSE4.1 where the build has it, else the lane-by-lane one */
-void cloth_verlet_81c66a60_scalar(ClothVerlet *a);   /* every lane by the Arm's operations */
+/* float status bits (the Arm's FPSR layout) */
+enum {
+    CLOTH_VL_IOC = 0x01u,   /* invalid operation */
+    CLOTH_VL_DZC = 0x02u,   /* divide by zero (never raised here) */
+    CLOTH_VL_OFC = 0x04u,   /* overflow */
+    CLOTH_VL_UFC = 0x08u,   /* underflow */
+    CLOTH_VL_IXC = 0x10u,   /* inexact (always already set at a call: need not be reported) */
+    CLOTH_VL_IDC = 0x80u    /* input denormal (flush-to-zero mode only) */
+};
+
+/* Steps every particle, writes `pos` and `prev` (16 N bytes each) and the hand-back at `last`, and returns the status
+   bits the loop raises. The hook ORs the return value into the status register: the return value R is correct when
+   (fpsr_in | R) == (fpsr_in | raised), so bits already set in fpsr_in, and IXC, may be left out. Writes nothing else.
+   Called only with N >= 1. */
+uint32_t cloth_verlet_81c66a60(const ClothVerletArgs *a);
 
 #ifdef __cplusplus
 }

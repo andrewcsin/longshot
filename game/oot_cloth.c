@@ -1489,12 +1489,14 @@ int hos_site_cloth_cull(Ctx *A64_NOESC c) { return count_hook(c, K_CULL, cull_an
 static int cloth_cull_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_CULL, CULL_KEPT_X, CULL_KEPT_V); return 0; }
 
 /* ---- f_81c66a60's Verlet loop: hclSimulateOperator::_integrateTask (step 8) ------------------------------------------- */
-/* At cloth.verlet (x22 the cloth instance, [sp+8] its particle data, w25 the particle count for the four-wide part, w28 for
-   the rest (the routine's copy of it), x21 the forces, x23 the gravity vector, v22 lane 0 dt^2, v23 the damping): the loop
-   to the state at its way out (cloth_verlet.h: the values it leaves): x8 / x9 / x10 / x11 past the four-wide part (64
-   bytes a pass), x12 = w28 & 3, v0-v7, v16-v21 as the last particles leave them, NZCV of the last flag-setting instruction
-   (ands w12 or cmp w12, #1 / #2); the positions and previous positions written. Declined: the
-   gate, memory, or written arrays that meet each other or what the loop reads. */
+/* At cloth.verlet (x22 the cloth instance, [sp+8] its particle data, w25 the particle count for the groups of four, w28 the
+   routine's copy of it for the rest, x21 the forces, x23 the gravity vector, v22 lane 0 the squared time step, v23 the
+   damping): the whole loop (game/cloth_verlet.h), the positions and previous positions written. Nothing the loop or its
+   set-up leaves in a register is read after it (the rest of the routine, and its caller, write each before reading it),
+   so the hook hands back no register: the kernel's values of the last particles are dropped. Declined: the gate, memory,
+   or written arrays that meet each other or what the loop reads. */
+#define VERLET_KEPT_X 0u
+#define VERLET_KEPT_V 0u
 static int verlet_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     *count = 0;
     const uint64_t x22 = c->x[22], sp = c->x[31];
@@ -1504,55 +1506,49 @@ static int verlet_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     if (!pdp) return decline("memory: the particle data +0x40");
     const uint64_t cur = ld64(o), prev = ld64(o + 0x10), sab = ld64(pdp), acc = c->x[21], g = c->x[23];
     const uint32_t w25 = (uint32_t)c->x[25], w28 = (uint32_t)c->x[28];
-    const uint32_t n4 = (int32_t)w25 >= 4 ? w25 >> 2 : 0, rest = w28 & 3u;   /* (asr w12, w11, #2 of a w25 >= 4) */
-    const uint64_t n = 4ull * n4 + rest;
+    const uint32_t groups = (int32_t)w25 >= 4 ? w25 >> 2 : 0, singles = w28 & 3u;   /* (no group below four particles) */
+    const uint64_t n = 4ull * groups + singles;
     *count = n;
-    ClothVerlet a;
-    a.set = 0, a.fpsr = 0, a.slow = 0, a.wway = 0;
-    if (n) {
-        if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_VERLET, S_GATE, 1), decline("gate: FPCR");
-        uint8_t *hc = (uint8_t *)hos_guest_range(cur, 16 * n), *hp = (uint8_t *)hos_guest_range(prev, 16 * n);
-        a.acc = (const uint8_t *)hos_guest_range(acc, 16 * n);
-        a.sab = (const uint8_t *)hos_guest_range(sab, 16 * (n - 1) + 8);
-        a.g = (const uint8_t *)hos_guest_range(g, 16);
-        if (!hc || !hp || !a.acc || !a.sab || !a.g)
-            return decline(!hc ? "memory: positions" : !hp ? "memory: previous positions" : !a.acc ? "memory: forces" :
-                           !a.sab ? "memory: the particle data's pairs" : "memory: [x23]");
-        /* (every load sees what the Arm's would whatever the order: the written arrays meet nothing the loop reads) */
-        if (overlaps(cur, 16 * n, prev, 16 * n) || overlaps(cur, 16 * n, acc, 16 * n) || overlaps(prev, 16 * n, acc, 16 * n) ||
-            overlaps(cur, 16 * n, sab, 16 * (n - 1) + 8) || overlaps(prev, 16 * n, sab, 16 * (n - 1) + 8) ||
-            overlaps(cur, 16 * n, g, 16) || overlaps(prev, 16 * n, g, 16))
-            return decline("overlap: the positions meet each other or what the loop reads");
-        if (cp) {   /* (check mode: the kernel writes copies of both arrays) */
-            if (32 * n > CLOTH_SPAN) return -1;
-            if (!cloth_scratch_get()) return -1;
-            memcpy(cloth_scratch, hc, (size_t)(16 * n)), memcpy(cloth_scratch + 16 * n, hp, (size_t)(16 * n));
-            cp->real = hc, cp->n = (size_t)(16 * n), cp->buf = cloth_scratch, cp->what = "the positions";
-            cp->real2 = hp, cp->n2 = (size_t)(16 * n), cp->buf2 = cloth_scratch + 16 * n, cp->what2 = "the previous positions";
-            hc = cp->buf, hp = cp->buf2;
-        }
-        a.cur = hc, a.prev = hp, a.n4 = n4, a.rest = rest;
-        a.dt2 = (uint32_t)c->vreg[22][0];
-        memcpy(a.damp, c->vreg[23], 16);
-        a.fz = (int)((c->fpcr >> 24) & 1);
-        a.fpsr_in = CLOTH_FPSR_IN;
-        cloth_verlet_81c66a60(&a);
-        WRITTEN(cp, hc, 16 * n);
-        WRITTEN(cp, hp, 16 * n);
-        if (a.slow) cloth_count(K_VERLET, S_SLOW, a.slow);
+    if (!n) return 1;   /* (no particles: nothing to do, nothing handed back) */
+    if (!CLOTH_GATE_OPEN(c)) return cloth_count(K_VERLET, S_GATE, 1), decline("gate: FPCR");
+    uint8_t *hc = (uint8_t *)hos_guest_range(cur, 16 * n), *hp = (uint8_t *)hos_guest_range(prev, 16 * n);
+    ClothVerletArgs a;
+    memset(&a, 0, sizeof a);
+    a.force = (const uint8_t *)hos_guest_range(acc, 16 * n);
+    a.scale = (const uint8_t *)hos_guest_range(sab, 16 * (n - 1) + 8);
+    a.gravity = (const uint8_t *)hos_guest_range(g, 16);
+    if (!hc || !hp || !a.force || !a.scale || !a.gravity)
+        return decline(!hc ? "memory: positions" : !hp ? "memory: previous positions" : !a.force ? "memory: forces" :
+                       !a.scale ? "memory: the particle data's pairs" : "memory: [x23]");
+    /* (every load sees what the game's would whatever the order: the written arrays meet nothing the loop reads) */
+    if (overlaps(cur, 16 * n, prev, 16 * n) || overlaps(cur, 16 * n, acc, 16 * n) || overlaps(prev, 16 * n, acc, 16 * n) ||
+        overlaps(cur, 16 * n, sab, 16 * (n - 1) + 8) || overlaps(prev, 16 * n, sab, 16 * (n - 1) + 8) ||
+        overlaps(cur, 16 * n, g, 16) || overlaps(prev, 16 * n, g, 16))
+        return decline("overlap: the positions meet each other or what the loop reads");
+    if (cp) {   /* (check mode: the kernel writes copies of both arrays) */
+        if (32 * n > CLOTH_SPAN) return -1;
+        if (!cloth_scratch_get()) return -1;
+        memcpy(cloth_scratch, hc, (size_t)(16 * n)), memcpy(cloth_scratch + 16 * n, hp, (size_t)(16 * n));
+        cp->real = hc, cp->n = (size_t)(16 * n), cp->buf = cloth_scratch, cp->what = "the positions";
+        cp->real2 = hp, cp->n2 = (size_t)(16 * n), cp->buf2 = cloth_scratch + 16 * n, cp->what2 = "the previous positions";
+        hc = cp->buf, hp = cp->buf2;
     }
-    static const int vr[14] = CLOTH_VERLET_REGS;
-    for (int k = 0; k < 14; k++)
-        if (a.set >> k & 1) setq4(c, vr[k], a.v[k]);
-    c->x[8] = cur + 64ull * n4, c->x[9] = prev + 64ull * n4, c->x[10] = sab + 64ull * n4, c->x[11] = acc + 64ull * n4;
-    c->x[12] = rest;
-    set_nzcv(c, rest == 0 ? 4u : rest == 3 ? 2u : 6u);   /* the flags the remainder's tests leave: zero; equal to 1 or 2; 3 against 2 */
+    ClothVerletLast last;   /* (the kernel's values of the last particles: not read after the loop) */
+    a.pos = hc, a.prev = hp, a.groups = groups, a.singles = singles;
+    a.dt2 = (uint32_t)c->vreg[22][0];
+    memcpy(a.damping, c->vreg[23], 16);
+    a.fz = (int)((c->fpcr >> 24) & 1);
+    a.fpsr_in = CLOTH_FPSR_IN;
+    a.last = &last;
+    (void)cloth_verlet_81c66a60(&a);   /* (its float status is not put into FPSR: the gate's comment) */
+    WRITTEN(cp, hc, 16 * n);
+    WRITTEN(cp, hp, 16 * n);
     return 1;
 }
 
 /* cloth.verlet (jump to the loop's way out: non-zero, the loop done), cloth.verletEnd (check mode only: the compare) */
 int hos_site_cloth_verlet(Ctx *A64_NOESC c) { return count_hook(c, K_VERLET, verlet_answer); }
-static int cloth_verlet_end(Ctx *A64_NOESC c) { cloth_exit(c, K_VERLET); return 0; }
+static int cloth_verlet_end(Ctx *A64_NOESC c) { cloth_exit_kept(c, K_VERLET, VERLET_KEPT_X, VERLET_KEPT_V); return 0; }
 
 /* ---- f_81cdff40: Prepare Matrices (step 8) ---------------------------------------------------------------------------- */
 /* A leaf (game/cloth_matrices.h): x0 M, x1 the bones, x2 the indices, x3 the entries, w4 the count (bits 4..19 groups of

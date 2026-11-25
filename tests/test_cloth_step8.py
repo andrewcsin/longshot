@@ -5,31 +5,32 @@ mode's cloth.verletEnd).
 - The kernels on random calls (lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values
   anywhere: NaNs quiet and signalling with payloads, infinities, subnormals, the edges of the classes; values near 2^-126;
   FZ on and off; the guest FPSR with and without IOC/OFC/UFC; every split of a call into four-wide passes / groups of 16
-  and a rest): the Verlet loop's vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of
-  cloth_wlane.hpp) the same bytes written, registers and flags; Prepare Matrices' nothing written past its output and its
+  and a rest): the Verlet loop the same bytes written and values of the last particles whether given the guest's FPSR or
+  every flag set (what the hook passes); Prepare Matrices' nothing written past its output and its
   seven values, those values by meaning (the stored columns or the model's they are, by both cases of the count). Against
-  a plain model written here (IEEE float operations in the routine's operand order) where the kernel took the plain way
-  (Prepare Matrices: on its plain calls). By hand: a NaN with a payload propagates the Arm's way in the Verlet loop; the
-  default NaN of lane 3 under FZ with FPSR 0x9f takes the fast way and stays the default NaN; Prepare Matrices' add whose
+  a plain model written here (IEEE float operations in the routine's operand order) on plain values (Prepare Matrices: on
+  its plain calls). By hand: a NaN with a payload propagates the Arm's way in the Verlet loop; the default NaN of lane 3
+  under FZ with FPSR 0x9f stays the default NaN; Prepare Matrices' add whose
   operands a group has the other way round (M_3 + M_0 * T_3[0], a group's entries 0..14) gives the other NaN than an entry
-  after the groups in the output. Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on):
-  one digest.
+  after the groups in the output. Built four ways (this CPU, x86-64-v2, x86-64 = no SSE4.1, -ffp-contract=on): one
+  digest.
 - The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: the game's heap and
   its stacks; a call there declined for its address fails the test), a64_lookup answering a stand-in for Prepare
   Matrices' lifted routine:
   - off (0 or off): both answer 0 and write nothing; the lifted routine is not called;
-  - on (unset or 1): the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v
-    registers, NZCV for each rest), FPSR as it was (whatever it holds: it does not gate), its pages marked; an empty
-    count: the registers alone; the arrays over each other or over what the loop reads, another float mode (FPCR),
+  - on (unset or 1): the Verlet loop answered with the kernel's bytes and no register (nothing it leaves is read after
+    it), for each rest, FPSR as it was (whatever it holds: it does not gate), its pages marked; an empty count: nothing
+    at all; the arrays over each other or over what the loop reads, another float mode (FPCR),
     memory past the window: declined, untouched. Prepare Matrices answered whole: the output and the seven values it
     leaves for the caller in v3-v7, v16, v17 (all 128 bits), no other register (FPSR neither) and nothing below sp; no
     entries: nothing; the output over an entry or the routine's stack, that stack over M, another float mode, bones past
     the window: declined, untouched; no lifted routine at its address (a64_lookup NULL): answered 0, nothing written;
   - check: the lifted code runs (stood in for by the answer itself, or by a wrong one) and stays; the host's copies are
-    compared with it (the Verlet loop at its way out's site; Prepare Matrices after the lifted routine, on what a caller
-    can see: the output, FPSR, the callee-saved registers and the seven values): an exact one counts as compared, a byte,
-    a value left or a callee-saved register off is a MISMATCH, a scratch register or the stack below sp is not looked
-    at; the "oot: cloth" lines name all the pieces, each line under the logger's 1023 characters.
+    compared with it (the Verlet loop at its way out's site, on its two arrays and FPSR; Prepare Matrices after the
+    lifted routine, on what a caller can see: the output, FPSR, the callee-saved registers and the seven values): an
+    exact one counts as compared, a byte, FPSR, a value left or a callee-saved register off is a MISMATCH, a register the
+    Verlet loop leaves, a scratch register or the stack below sp is not looked at; the "oot: cloth" lines name all the
+    pieces, each line under the logger's 1023 characters.
 The sites' tables and the hooks as the lift lowers them are tested in tests/test_oot_cloth.py.
 
 python -I -B tests/test_cloth_step8.py [--cc cc] [--cxx c++]
@@ -94,7 +95,7 @@ static void spoil(uint8_t *p, size_t n4) {
 /* ---- Verlet ---- */
 enum { VN = 70 };
 static uint8_t vcur[2][16 * VN], vprev[2][16 * VN], vacc[16 * VN], vsab[16 * VN], vg[16];
-static long vways[3];
+static long vcalls[2], vparticles;
 static void verlet_trial(int plain) {
     const uint32_t n4 = rnd() % 16, rest = rnd() % 4, n = 4 * n4 + rest;
     const int wm = plain ? 0 : (int)(rnd() % 3);
@@ -110,12 +111,12 @@ static void verlet_trial(int plain) {
         put(vsab + 16 * i + 8, rnd()), put(vsab + 16 * i + 12, rnd());
     }
     put(vg, fb(0.0f)), put(vg + 4, fb(-9.8f)), put(vg + 8, fb(unit() - 0.5f)), put(vg + 12, wval(wm));
-    ClothVerlet a, b;
+    ClothVerletArgs a, b;
     memset(&a, 0, sizeof a);
     a.dt2 = fb(1.0f / 3600.0f * (0.5f + unit()));
-    for (int q = 0; q < 4; q++) a.damp[q] = fb(0.98f + 0.02f * unit());
+    for (int q = 0; q < 4; q++) a.damping[q] = fb(0.98f + 0.02f * unit());
     if (!plain) {
-        if (rnd() % 8 == 0) a.damp[3] = wval(wm);
+        if (rnd() % 8 == 0) a.damping[3] = wval(wm);
         for (int k = rnd() % 4; k > 0 && n; k--) {
             switch (rnd() % 6) {
             case 0: spoil(vcur[0], 4 * n); break;
@@ -127,19 +128,24 @@ static void verlet_trial(int plain) {
             }
         }
     }
+    a.fz = (int)(rnd() & 1);
+    const uint32_t fin = plain ? 0x10u : fpsr_in();
+    if (!n) return;   /* (the hook never calls the kernel with no particle) */
     memcpy(vcur[1], vcur[0], 16 * n), memcpy(vprev[1], vprev[0], 16 * n);
-    a.acc = vacc, a.sab = vsab, a.g = vg, a.n4 = n4, a.rest = rest;
-    a.fz = (int)(rnd() & 1), a.fpsr_in = plain ? 0x10u : fpsr_in();
+    /* the guest's FPSR, and every flag set (what the hook passes): the same bytes and the same values of the last particles
+       (the fields a call does not write keep what they held) */
+    ClothVerletLast la, lb;
+    memset(&la, 0xa5, sizeof la), memset(&lb, 0xa5, sizeof lb);
+    a.force = vacc, a.scale = vsab, a.gravity = vg, a.groups = n4, a.singles = rest;
     b = a;
-    a.cur = vcur[0], a.prev = vprev[0], b.cur = vcur[1], b.prev = vprev[1];
-    cloth_verlet_81c66a60(&a);
-    cloth_verlet_81c66a60_scalar(&b);
-    CHECK(!memcmp(vcur[0], vcur[1], 16 * n) && !memcmp(vprev[0], vprev[1], 16 * n));
-    CHECK(a.set == b.set && a.fpsr == b.fpsr && b.slow == n);
-    for (int k = 0; k < 14; k++)
-        if (a.set >> k & 1) CHECK(!memcmp(a.v[k], b.v[k], 16));
-    vways[0] += n - a.slow - a.wway, vways[1] += a.wway, vways[2] += a.slow;
-    dig(vcur[0], 16 * n), dig(vprev[0], 16 * n), dig(a.v, sizeof a.v), dig(&a.set, 4), dig(&a.fpsr, 4);
+    a.pos = vcur[0], a.prev = vprev[0], a.fpsr_in = fin, a.last = &la;
+    b.pos = vcur[1], b.prev = vprev[1], b.fpsr_in = 0x9fu, b.last = &lb;
+    const uint32_t fl = cloth_verlet_81c66a60(&a);
+    (void)cloth_verlet_81c66a60(&b);
+    CHECK(!memcmp(vcur[0], vcur[1], 16 * n) && !memcmp(vprev[0], vprev[1], 16 * n) && !memcmp(&la, &lb, sizeof la));
+    const uint32_t raised = (fin | fl) & ~0x10u;   /* (the flags raised: IXC may be left out) */
+    vcalls[n4 ? 1 : 0]++, vparticles += n;
+    dig(vcur[0], 16 * n), dig(vprev[0], 16 * n), dig(&la, sizeof la), dig(&raised, 4);
 }
 /* the plain model, on its own arrays */
 static void verlet_model(void) {
@@ -153,25 +159,25 @@ static void verlet_model(void) {
     }
     for (int q = 0; q < 4; q++) put(g + 4 * q, fb(unit() * 20.0f - 10.0f));
     memcpy(cur0, cur, sizeof cur), memcpy(prev0, prev, sizeof prev);
-    ClothVerlet a;
+    ClothVerletArgs a;
+    ClothVerletLast last;
     memset(&a, 0, sizeof a);
-    a.cur = cur, a.prev = prev, a.acc = acc, a.sab = sab, a.g = g, a.n4 = N / 4, a.rest = N % 4;
+    a.pos = cur, a.prev = prev, a.force = acc, a.scale = sab, a.gravity = g, a.groups = N / 4, a.singles = N % 4, a.last = &last;
     a.dt2 = fb(1.0f / 3600.0f);
-    for (int q = 0; q < 4; q++) a.damp[q] = fb(0.9f + 0.1f * unit());
+    for (int q = 0; q < 4; q++) a.damping[q] = fb(0.9f + 0.1f * unit());
     a.fz = 1, a.fpsr_in = 0x10;
-    cloth_verlet_81c66a60(&a);
-    CHECK(a.fpsr == 0);
-#if defined(__SSE4_1__)
-    CHECK(a.slow == 0);
-#endif
+    const uint32_t fl = cloth_verlet_81c66a60(&a);
+    CHECK((fl & ~0x10u) == 0);
     for (uint32_t i = 0; i < N; i++)
         for (int q = 0; q < 4; q++) {
             const float c = bf(get(cur0 + 16 * i + 4 * q)), p = bf(get(prev0 + 16 * i + 4 * q));
             const float gg = bf(get(g + 4 * q)) * bf(get(sab + 16 * i));
             const float t1 = bf(get(acc + 16 * i + 4 * q)) + gg, t2 = t1 * bf(get(sab + 16 * i + 4)), t3 = t2 * bf(a.dt2);
-            const float d = c - p, e = bf(a.damp[q]) * d, nn = c + e, nw = nn + t3;
+            const float d = c - p, e = bf(a.damping[q]) * d, nn = c + e, nw = nn + t3;
             CHECK(get(cur + 16 * i + 4 * q) == fb(nw) && get(prev + 16 * i + 4 * q) == fb(c));
         }
+    /* the last single's values by meaning: its new position, its position before the step */
+    CHECK(!memcmp(last.single_new, cur + 16 * (N - 1), 16) && !memcmp(last.single_old, prev + 16 * (N - 1), 16));
 }
 
 /* ---- Prepare Matrices ---- */
@@ -261,21 +267,20 @@ static void by_hand(void) {
         uint8_t cur[16], prev[16], acc[16], sab[16], g[16];
         memset(cur, 0, 16), memset(prev, 0, 16), memset(acc, 0, 16), memset(sab, 0, 16), memset(g, 0, 16);
         put(cur, 0x7fc12345u), put(sab, fb(1.0f)), put(sab + 4, fb(1.0f));
-        ClothVerlet a;
+        ClothVerletArgs a;
+        ClothVerletLast l;
         memset(&a, 0, sizeof a);
-        a.cur = cur, a.prev = prev, a.acc = acc, a.sab = sab, a.g = g, a.rest = 1, a.dt2 = fb(1.0f), a.fpsr_in = 0x10;
-        for (int q = 0; q < 4; q++) a.damp[q] = fb(1.0f);
-        cloth_verlet_81c66a60(&a);
-        CHECK(get(cur) == 0x7fc12345u && get(prev) == 0x7fc12345u && a.slow == 1 && a.fpsr == 0);
-        /* lane 3 the default NaN, FZ, FPSR 0x9f: the fast way, the default NaN kept */
+        a.pos = cur, a.prev = prev, a.force = acc, a.scale = sab, a.gravity = g, a.singles = 1, a.dt2 = fb(1.0f), a.fpsr_in = 0x10;
+        a.last = &l;
+        for (int q = 0; q < 4; q++) a.damping[q] = fb(1.0f);
+        uint32_t fl = cloth_verlet_81c66a60(&a);
+        CHECK(get(cur) == 0x7fc12345u && get(prev) == 0x7fc12345u && (fl & ~0x10u) == 0 && l.single_new[0] == 0x7fc12345u);
+        /* lane 3 the default NaN, FZ, FPSR 0x9f: the default NaN kept */
         memset(cur, 0, 16), memset(prev, 0, 16);
         put(cur, fb(1.5f)), put(cur + 12, 0x7fc00000u), put(prev + 12, 0x7fc00000u);
-        a.rest = 1, a.fz = 1, a.fpsr_in = 0x9f;
-        cloth_verlet_81c66a60(&a);
-        CHECK(get(cur + 12) == 0x7fc00000u && get(cur) == fb(3.0f) && get(prev) == fb(1.5f) && a.fpsr == 0);
-#if defined(__SSE4_1__)
-        CHECK(a.wway == 1 && a.slow == 0);
-#endif
+        a.singles = 1, a.fz = 1, a.fpsr_in = 0x9f;
+        fl = cloth_verlet_81c66a60(&a);
+        CHECK(get(cur + 12) == 0x7fc00000u && get(cur) == fb(3.0f) && get(prev) == fb(1.5f) && (fl & ~0x9fu) == 0);
     }
     /* Prepare Matrices: M3 + M0 * T3[0] with a NaN in each (B0 lane 0 a NaN B, M3 lane 2 a NaN A): a group's entries
        0..14 add them the other way round (O3 lane 2 is NaN B), its entry 15 and an entry after the groups as written
@@ -311,7 +316,7 @@ int main(int argc, char **argv) {
 #else
            0,
 #endif
-           vways[0], vways[1], vways[2], pentries, pleft_groups, pleft_tails);
+           vcalls[0], vcalls[1], vparticles, pentries, pleft_groups, pleft_tails);
     return 0;
 }
 '''
@@ -431,23 +436,20 @@ static void pm_ctx(Ctx *c, uint32_t w4) {
 static int lifted_calls;
 static void lifted_none(Ctx *c) { (void)c; lifted_calls++; }
 
-/* what the Verlet hook must leave: the scalar kernel on a copy of the window */
+/* what the Verlet hook must leave: the kernel's bytes on a copy of the window, and every register as it was (nothing the
+   loop leaves in one is read after it; FPSR as it was) */
 static void verlet_want(const Ctx *c0, uint32_t n, Ctx *w) {
     *w = *c0;
     memcpy(copy, window, WINDOW);
-    ClothVerlet a;
-    memset(&a, 0, sizeof a);
     const uint32_t n4 = n >= 4 ? n >> 2 : 0, rest = n & 3;
-    a.cur = copy + VCUR, a.prev = copy + VPREV, a.acc = copy + VACC, a.sab = copy + VSAB, a.g = copy + VG, a.n4 = n4, a.rest = rest;
-    a.dt2 = (uint32_t)c0->vreg[22][0], memcpy(a.damp, c0->vreg[23], 16), a.fz = 1, a.fpsr_in = CLOTH_FPSR_IN;
-    cloth_verlet_81c66a60_scalar(&a);
-    static const int vr[14] = CLOTH_VERLET_REGS;
-    for (int k = 0; k < 14; k++)
-        if (a.set >> k & 1) memcpy(w->vreg[vr[k]], a.v[k], 16);
-    w->x[8] = G(VCUR) + 64ull * n4, w->x[9] = G(VPREV) + 64ull * n4, w->x[10] = G(VSAB) + 64ull * n4, w->x[11] = G(VACC) + 64ull * n4;
-    w->x[12] = rest;
-    const uint32_t f = rest == 0 ? 4u : rest == 3 ? 2u : 6u;
-    w->n = f >> 3 & 1, w->z = f >> 2 & 1, w->c = f >> 1 & 1, w->v = f & 1;   /* (FPSR as it was) */
+    if (!n4 && !rest) return;
+    ClothVerletArgs a;
+    ClothVerletLast last;
+    memset(&a, 0, sizeof a);
+    a.pos = copy + VCUR, a.prev = copy + VPREV, a.force = copy + VACC, a.scale = copy + VSAB, a.gravity = copy + VG;
+    a.groups = n4, a.singles = rest, a.last = &last;
+    a.dt2 = (uint32_t)c0->vreg[22][0], memcpy(a.damping, c0->vreg[23], 16), a.fz = 1, a.fpsr_in = CLOTH_FPSR_IN;
+    (void)cloth_verlet_81c66a60(&a);
 }
 
 static void run_off(void) {
@@ -479,7 +481,7 @@ static void run_on(void) {
         CHECK(hos_site_cloth_verlet(&c) == 1);
         CHECK(!memcmp(&c, &w, sizeof c) && !memcmp(copy, window, WINDOW) && marks[VCUR >> 12] && marks[VPREV >> 12]);
     }
-    {   /* empty: the registers alone */
+    {   /* empty: nothing at all */
         setup(), memcpy(before, window, WINDOW);
         Ctx c, w;
         verlet_ctx(&c, 0);
@@ -493,8 +495,8 @@ static void run_on(void) {
         verlet_want(&c, VN, &w);
         CHECK(hos_site_cloth_verlet(&c) == 1 && !memcmp(&c, &w, sizeof c) && c.fpsr == 0x8f && !memcmp(copy, window, WINDOW));
     }
-    puts("PASS: on: the Verlet loop answered (positions, previous positions, x8-x12, v registers, NZCV for rests 0-3; FPSR as it "
-         "was, IXC clear too), its pages marked, at a 64 GB-or-higher guest address; an empty count: the registers alone");
+    puts("PASS: on: the Verlet loop answered (positions and previous positions for rests 0-3, no register; FPSR as it was, IXC "
+         "clear too), its pages marked, at a 64 GB-or-higher guest address; an empty count: nothing at all");
     static const struct { const char *what; int k; } no[] = {{"previous = positions", 0}, {"forces in the positions", 1},
         {"G in the previous positions", 2}, {"another float mode (DN)", 3}, {"positions past the window", 4}};
     for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
@@ -581,18 +583,22 @@ static void pm_lifted(Ctx *c) {
     lifted_calls++;
 }
 static void run_check(void) {
-    for (int bad = 0; bad < 2; bad++) {
+    /* the Verlet loop: the lifted loop stood in for by the answer itself, or with 1 a byte of the previous positions off,
+       2 registers the loop leaves off (x8, v0: none is handed back), 3 FPSR off: 1 and 3 are MISMATCHES */
+    for (int bad = 0; bad <= 3; bad++) {
         setup(), memcpy(before, window, WINDOW);
         Ctx c;
         verlet_ctx(&c, VN);
         CHECK(hos_site_cloth_verlet(&c) == 0 && !memcmp(before, window, WINDOW));
         uint64_t n;
         CHECK(verlet_answer(&c, NULL, &n) == 1);   /* (the lifted loop, exact) */
-        if (bad) window[VPREV + 16 * 7 + 2] ^= 1;
+        if (bad == 1) window[VPREV + 16 * 7 + 2] ^= 1;
+        if (bad == 2) c.x[8] ^= 1, c.vreg[0][0] ^= 1;
+        if (bad == 3) c.fpsr ^= 0x10;
         at_end("cloth.verletEnd", &c);
-        CHECK(cloth_local[K_VERLET][S_CHECKED] == 1 && logged_first == bad);
+        CHECK(cloth_local[K_VERLET][S_CHECKED] == 1 && logged_first == (bad > 0));
         cloth_flush();
-        CHECK(cloth_total[K_VERLET][S_CHECKED] == 1 + bad && cloth_total[K_VERLET][S_MISMATCH] == bad);
+        CHECK(cloth_total[K_VERLET][S_CHECKED] == 1 + bad && cloth_total[K_VERLET][S_MISMATCH] == (bad == 3 ? 2 : bad ? 1 : 0));
     }
     for (int bad = 0; bad <= 5; bad++) {
         setup();
@@ -606,13 +612,14 @@ static void run_check(void) {
     }
     pm_bad = 0;
     CHECK(logged_first == 1);
-    puts("PASS: check: the Verlet loop's copies (two regions) and Prepare Matrices' (the output, FPSR, the callee-saved registers "
-         "and the seven values it leaves) compared with the lifted code: an exact one passes, a byte, a value left or a "
-         "callee-saved register off is a MISMATCH; a scratch register or the stack below sp is not looked at");
+    puts("PASS: check: the Verlet loop's copies (two regions) and FPSR, and Prepare Matrices' (the output, FPSR, the "
+         "callee-saved registers and the seven values it leaves) compared with the lifted code: an exact one passes, a byte, "
+         "FPSR, a value left or a callee-saved register off is a MISMATCH; a register the Verlet loop leaves, a scratch "
+         "register or the stack below sp is not looked at");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
-    CHECK(logged_lines >= 2 && !long_line && strstr(all_lines, "verlet f_81c66a60: calls 2") && strstr(all_lines, "pm f_81cdff40: calls 6"));
+    CHECK(logged_lines >= 2 && !long_line && strstr(all_lines, "verlet f_81c66a60: calls 4") && strstr(all_lines, "pm f_81cdff40: calls 6"));
     puts("PASS: check: the oot: cloth lines name every piece with its counts, each under 1023 characters");
 }
 
@@ -656,11 +663,11 @@ def kernels(cxx, tmp, trials):
         out = dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
         digests[name] = out["digest"]
         v, p = out["verlet"].split(), out["pm"].split()
-        print("PASS: %s (%s): the Verlet loop's kernel, vector and lane by lane, the same on %d trials (particles plain / fast "
-              "way / lane by lane %s / %s / %s); Prepare Matrices' kernel on the same trials (%s entries; the seven values left "
-              "by meaning: %s calls ending in a group, %s with entries after the groups; nothing written past them); the plain "
-              "models the same; the cases by hand" % (name, "vector kernels" if out["simd"] == "1" else "lane by lane only",
-                                                      trials, v[0], v[1], v[2], p[0], p[1], p[2]))
+        print("PASS: %s (%s): the Verlet loop's kernel the same with the guest's FPSR and with every flag set on %d trials "
+              "(calls of singles only / with groups %s / %s, %s particles); Prepare Matrices' kernel on the same trials (%s "
+              "entries; the seven values left by meaning: %s calls ending in a group, %s with entries after the groups; nothing "
+              "written past them); the plain models the same; the cases by hand" % (
+                  name, "SSE4.1" if out["simd"] == "1" else "no SSE4.1", trials, v[0], v[1], v[2], p[0], p[1], p[2]))
     if len(set(digests.values())) != 1:
         raise SystemExit("FAIL: the builds disagree: %s" % digests)
     print("PASS: every build gives the same bytes (%s)" % ", ".join(digests))

@@ -416,7 +416,7 @@ fn id_ok(s: &str) -> bool {
 
 /// A setting's `"place"`: `{"tab": .., "section"?: .., "after"? | "before"?: <key>, "order"?: <integer>}`, each name 1
 /// to 64 bytes with no control character.
-fn place_of(p: &J) -> Result<crate::settings::Section, String> {
+pub(crate) fn place_of(p: &J) -> Result<crate::settings::Section, String> {
     let Some(o) = p.as_object() else {
         return Err("an object of \"tab\", \"section\", \"after\", \"before\" and \"order\"".into());
     };

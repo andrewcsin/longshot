@@ -2,6 +2,17 @@
  "about": "Shared test vectors for mod.json and the dependency resolver (assets/modding/docs/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked.",
  "cases": [
   {
+   "name": "rust: Rust code is a built-in mod's alone, refused from a file",
+   "valid": false,
+   "field": "rust",
+   "manifest": {
+    "id": "mooki/rusty",
+    "name": "Rusty",
+    "version": "1.0.0",
+    "rust": "sysmod-rusty"
+   }
+  },
+  {
    "name": "the least a manifest holds (a file-only mod)",
    "valid": true,
    "manifest": {

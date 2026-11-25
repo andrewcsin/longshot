@@ -16,9 +16,11 @@
 
 pub mod view;
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
 
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::manifest::native;
+
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::services::ui::UiEvent;
 use api::services::ui::snapshot::{event, value};
 use host_sys::renderer_settings::{self as rs, Decl, State, bind};
@@ -31,22 +33,17 @@ pub const ID: &str = "system/settings";
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
 const MENU_OPEN: i32 = 1;
 
-const PERMISSIONS: &[&str] = &["ui.settings"];
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/settings/mod.json is a built-in mod's manifest")
+        .manifest
+});
 
-/// Its manifest: no setting of its own, the settings page alone.
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Settings"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(PERMISSIONS),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Borrowed(&[]),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// The renderer, as the tree is built from it.
@@ -294,3 +291,17 @@ impl Mod for Settings {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 0] = [];
+        assert_eq!(native::keys(&n.manifest), keys);
+    }
+}

@@ -126,6 +126,11 @@ export default {
   },
 
   "a row's texts are the renderer's, in its language: labels, choices, values, help, hints and why it is locked": async (game: Game, assert: Assert) => {
+    // (the texts first: a value's text is read when its row is drawn, again when the row or the language changes)
+    game.menu.setText("output_res", 0, "Nativ").setText("output_res", 1, "1080p").setText("output_res", 2, "4K");
+    for (const v of [60, 70, 80, 90, 100, 110, 120])
+      game.menu.setText("fov", v, `${v}°`);
+    game.menu.setText("scale", 0, "Auto").setText("scale", 1, "50%").setText("scale", 2, "100%");
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Grafik", opens: "" },
       { page: "graphics", kind: "heading", key: "res", label: "Auflösung", opens: "" },
@@ -135,10 +140,6 @@ export default {
       { page: "graphics", kind: "slider", key: "fov", label: "Sichtfeld", opens: "", lo: 60, hi: 120, step: 10 },
       { page: "graphics", kind: "slider", key: "scale", label: "Skalierung", opens: "", lo: 0, hi: 2 },
     ]);
-    game.menu.setText("output_res", 0, "Nativ").setText("output_res", 1, "1080p").setText("output_res", 2, "4K");
-    for (const v of [60, 70, 80, 90, 100, 110, 120])
-      game.menu.setText("fov", v, `${v}°`);
-    game.menu.setText("scale", 0, "Auto").setText("scale", 1, "50%").setText("scale", 2, "100%");
     game.menu.setRow("output_res", { value: 1, hint: "Neustart nötig.", locked: "" });
     game.menu.setRow("vsync", { value: 1, locked: "Nicht auf diesem PC." });
     game.menu.setRow("fov", { value: 90 });

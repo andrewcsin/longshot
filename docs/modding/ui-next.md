@@ -168,7 +168,7 @@ order, which is the layout's.
 
 | `game.ui2.` | Does |
 |---|---|
-| `tree()` | the mod's mounted roots as the game has them, each node with its kind, props, text and laid-out box |
+| `tree()` | the mod's mounted roots as the game has them: each `{ mod, root, surface, closed, node }`, a node `{ id, kind, text, value, children }` (`text` a Text's, `value` an input's) |
 | `layout(target)` | a node's laid-out box (`{ x, y, width, height }`, virtual px): what its `onLayout` hears |
 | `press(target)` | the player presses a `Pressable` (or a kit control) by its text or a query, as `game.ui.press` |
 | `nav(dir)` | the player's arrow or D-pad (`"up"`, `"down"`, `"left"`, `"right"`): the focus moves as in the game |

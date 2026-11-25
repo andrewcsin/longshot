@@ -137,13 +137,15 @@ fn a_virtualised_list_asks_for_the_items_that_show() {
     let e = u.core.take_events();
     assert!(e.iter().any(|e| e.node == 2 && e.payload == Payload::Range(0, 14)), "{e:?}");
     u.tick(&Input::default());
-    // (the focus is on the list: Down walks its selection past its view)
-    for _ in 0..12 {
+    // (the focus is on the list, the window's first control: Down walks its selection past its view, and far enough
+    //  that the rows asked for, four to spare each side, no longer start at 0)
+    for _ in 0..20 {
         u.tick(&Input { nav: navb::DOWN, ..Input::default() });
     }
     u.tick(&Input::default());
     let e = u.core.take_events();
-    assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(11.0)), "{e:?}");
+    assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(0.0)), "the first Down: row 0 {e:?}");
+    assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(19.0)), "{e:?}");
     assert!(e.iter().any(|e| e.kind == Ev::Range && matches!(e.payload, Payload::Range(f, _) if f > 0)), "{e:?}");
 }
 

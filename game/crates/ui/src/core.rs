@@ -720,7 +720,10 @@ impl Core {
                 let hits = &r.painted.hits;
                 hits.iter()
                     .find(|h| h.props.auto_focus && h.kind.focusable())
-                    .or_else(|| hits.iter().find(|h| h.kind.focusable() && !h.props.disabled))
+                    .or_else(|| {
+                        // (a List takes the focus as the D-pad's walk does: its rows are its own)
+                        hits.iter().find(|h| (h.kind.focusable() && !h.props.disabled) || h.kind == Kind::List)
+                    })
                     .map(|h| h.id)
             });
             if let Some(id) = first {

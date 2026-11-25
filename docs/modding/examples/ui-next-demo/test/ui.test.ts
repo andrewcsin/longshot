@@ -4,8 +4,13 @@
 import type { Tests } from "longshot/testing";
 
 type Node = { kind: string; text?: string; children?: Node[] };
+type Root = { surface: string; closed: boolean; node: Node };
 
-/** Every node of the trees, depth first */
+/** Every node of the mounted roots' trees, depth first */
+function all(roots: readonly Root[]): Node[] {
+  return walk(roots.map((r) => r.node));
+}
+
 function walk(nodes: readonly Node[], out: Node[] = []): Node[] {
   for (const n of nodes) {
     out.push(n);
@@ -25,7 +30,7 @@ export default {
 
   "the list renders only the rows that show": async (game, assert) => {
     await game.frames(3);
-    const rows = walk(game.ui2.tree()).filter((n) => n.kind === "Text" && /^Row \d+$/.test(n.text ?? ""));
+    const rows = all(game.ui2.tree()).filter((n) => n.kind === "Text" && /^Row \d+$/.test(n.text ?? ""));
     assert.ok(rows.length > 0 && rows.length < 100, rows.length + " rows rendered of 10,000");
   },
 
@@ -35,7 +40,7 @@ export default {
     await game.frames(1);
     game.ui2.nav("down");
     await game.frames(2);
-    const second = walk(game.ui2.tree()).find((n) => n.kind === "Text" && n.text === "Row 2");
+    const second = all(game.ui2.tree()).find((n) => n.kind === "Text" && n.text === "Row 2");
     assert.ok(second, "row 2 is shown");
   },
 

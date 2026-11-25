@@ -72,7 +72,10 @@ import prepare_supervisor   # (the shaders' preparation restarted past a shader 
 LINUX, CROSS = not _toolchain.windows(), _toolchain.windows() and os.name != "nt"
 # (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe. Left out of bin\, it says "Failed loading SDL3
 # library" and no controller works)
-BESIDE = ["longshot", "longshot_vk.so", "libSDL2-2.0.so.0", "renhdrum.so"] if LINUX else ["longshot.exe", "longshot_vk.dll", "SDL2.dll", "SDL3.dll", "renhdrum.dll"]
+# (longshot_nvngx.dll_nr.dll: DLSS 5's forwarder, beside longshot_vk.dll, which loads it from its own folder; a build with
+# NVIDIA's NGX SDK only, nx2/build.py link_nr_forwarder)
+BESIDE = (["longshot", "longshot_vk.so", "libSDL2-2.0.so.0", "renhdrum.so"] if LINUX else
+          ["longshot.exe", "longshot_vk.dll", "SDL2.dll", "SDL3.dll", "renhdrum.dll", "longshot_nvngx.dll_nr.dll"])
 LANGUAGES = [("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr", "French (France)"), ("fr-CA", "French (Canada)"), ("de", "German"),
              ("it", "Italian"), ("es", "Spanish (Spain)"), ("es-419", "Spanish (Latin America)"), ("pt-BR", "Portuguese (Brazil)"), ("nl", "Dutch"),
              ("pl", "Polish"), ("ru", "Russian"), ("ja", "Japanese"), ("ko", "Korean"), ("zh-Hans", "Chinese (Simplified)"),

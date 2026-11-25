@@ -87,6 +87,9 @@ MODULES = ((("longshot.exe", "longshot.map", "objs.rsp", "host_version.o"),
             ("longshot_vk.dll", "longshot_vk.map", "vk_objs.rsp", "vk_vk_version.o")) if TARGET_WINDOWS else
            (("longshot", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
 GAME, RENDERER = MODULES[0][0], MODULES[1][0]
+# (what the renderer's build links beside it that is not a module: DLSS 5's forwarder (nx2/build.py NR_FORWARDER), which a
+# renderer-only pack brings as a generated file when it differs from the base's; a game pack's make_game puts it in the game)
+RENDERER_BESIDE = ("longshot_nvngx.dll_nr.dll",) if TARGET_WINDOWS else ()
 STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # (host/ files the renderer's build compiles itself: nx2/build.py's vk_jobs. A change to one, or to any header, needs the renderer)
 RENDERER_HOST = ("host/posix/", "host/pgo_rt.c", "host/mingw_msvc_shims.c")
@@ -670,6 +673,19 @@ def cmd_base(a):
     print("base %s in %s: %d min" % (b["commit"][:8], d, b["build_s"] // 60))
 
 
+def renderer_beside(built, base_game, pack):
+    """What a renderer-only pack brings beside the renderer (RENDERER_BESIDE): each one the build made that the base's game
+    does not have as it is, cloned into the pack's files/ as a generated file. The paths it brought"""
+    brought = []
+    for rel in RENDERER_BESIDE:
+        src = os.path.join(built, rel)
+        if os.path.isfile(src) and not same_file(src, os.path.join(base_game, rel)):
+            os.makedirs(os.path.join(pack, "files"), exist_ok=True)
+            clone(src, os.path.join(pack, "files", rel))
+            brought.append(rel)
+    return brought
+
+
 def cmd_pack(a):
     d, tree = os.path.abspath(a.dir), os.path.abspath(a.tree)
     b = read_base(d)
@@ -713,6 +729,8 @@ def cmd_pack(a):
                 if f:
                     clone(os.path.join(built, f), os.path.join(pack, f))
             files[mod] = sha(os.path.join(pack, mod))
+    if how == "renderer":
+        extra = renderer_beside(built, b["game"], pack)
     if how == "game":
         extra, gone = generated_changes(b["game"], w["game_out"], b.get("outputs"))
         for rel in extra:

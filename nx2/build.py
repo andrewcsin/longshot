@@ -82,6 +82,9 @@ POSIX = os.path.join(kit.HERE, "..", "host", "posix")
 SYSROOT = os.environ.get("LONGSHOT_SYSROOT", "")
 EXE = "longshot" if LINUX else "longshot.exe"
 VK_LIB = "longshot_vk.so" if LINUX else "longshot_vk.dll"
+# (longshot) DLSS 5's forwarder (gpu/vk/dlss_nr_forwarder.c): a library of its own beside longshot_vk.dll, which calls the
+# community FP16 model through it (gpu/vk/vk_dlss.cpp NrDirect). Windows builds with NVIDIA's NGX SDK only: link_nr_forwarder
+NR_FORWARDER = "longshot_nvngx.dll_nr.dll"
 
 
 def check_vk_symbols(so):
@@ -1742,6 +1745,37 @@ def compile_one(job):
     return src, time.time() - t, None
 
 
+def link_nr_forwarder(cc, out):
+    """(longshot) DLSS 5's forwarder beside longshot_vk.dll (NR_FORWARDER): its one C file compiled and linked alone, again
+    only when its command or its source changed (the key beside it). Only a Windows build with NVIDIA's NGX SDK makes it: the
+    direct path that loads it is gpu/vk/vk_dlss.cpp's, under LONGSHOT_NGX. 0, or 1 when the link failed"""
+    if LINUX or not NGX_SDK:
+        return 0
+    src = os.path.join(GPU, "vk", "dlss_nr_forwarder.c")
+    dst = os.path.join(out, NR_FORWARDER)
+    # (/Brepro: no time stamp in it, so the same source makes the same bytes, and a pack built from it brings nothing new)
+    cmd = [cc] + toolchain.native_target() + toolchain.native_link() + \
+        ["-shared", "-O2", "-g0", "-o", dst, src, toolchain.link_opt("/Brepro")]
+    with open(src, "rb") as f:
+        key = hashlib.sha256("\0".join(cmd).encode("utf-8") + b"\0" + f.read()).hexdigest()
+    keyfile = dst + ".key"
+    try:
+        with open(keyfile, encoding="utf-8") as f:
+            if os.path.isfile(dst) and f.read() == key:
+                return 0
+    except OSError:
+        pass
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        print("%s link FAILED" % NR_FORWARDER)
+        print((r.stdout + r.stderr)[-3000:])
+        return 1
+    with open(keyfile, "w", encoding="utf-8") as f:
+        f.write(key)
+    print("linked %s: %d KB" % (dst, os.path.getsize(dst) >> 10))
+    return 0
+
+
 def copy_renhdrum(out, name):
     """(longshot) RenHDrum beside the game (renhdrum.dll, renhdrum.so on Linux): host/rumble_renhdrum.c loads it by full
     path from the game's own folder, for the controllers it plays (host/vibration.h). scripts/renhdrum.py build makes it,
@@ -2405,6 +2439,8 @@ def main():
         if LINUX and not check_vk_symbols(vdll):
             return 1
         print("linked %s: %d MB (%.0fs)" % (vdll, os.path.getsize(vdll) >> 20, time.time() - t))
+        if link_nr_forwarder(cc, out):
+            return 1
     if a.dll:
         dll = os.path.join(out, "longshot_game.dll")   # (+ longshot_game.map: crash offsets -> f_<guest address>)
         t = time.time()

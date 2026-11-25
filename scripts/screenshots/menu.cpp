@@ -40,6 +40,7 @@ bool dlss_fg_forced() { return false; }
 int dlss_fg_most() { return 0; }   // (no DLSS FG top: the Frame generation row's own values)
 // No DLSS 5 (gpu/vk/menu/dlss5.cpp): no nvngx_dlssnr.dll, so its rows stay hidden; nothing runs, nothing to show
 bool dlss_nr_offered() { return false; }
+bool dlss_nr_model_offered() { return false; }   // (nor the DLSS 5 model row)
 DlssNrStatus dlss_nr_status() { return NR_WAITING; }
 dlss_nr::Issue dlss_nr_issue() { return dlss_nr::Issue::not_built; }
 void dlss_nr_retry() {}

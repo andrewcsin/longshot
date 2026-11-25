@@ -881,6 +881,25 @@ def test_upscaler_args():
     check("every option is make_game.py's", all('"%s"' % o in source for o in names))
 
 
+def test_renderer_beside(d):
+    """A renderer-only pack brings what the renderer's build links beside it (DLSS 5's forwarder on Windows) when the base's
+    game does not have it as it is: as a generated file, which rt puts in the runtime"""
+    built, game, pack = d / "built", d / "game", d / "pack"
+    for p in (built, game, pack):
+        p.mkdir()
+    check("only the forwarder is carried beside the renderer, and only on Windows (%s)" % (packs.RENDERER_BESIDE,),
+          packs.RENDERER_BESIDE == (("longshot_nvngx.dll_nr.dll",) if packs.TARGET_WINDOWS else ()))
+    check("nothing built beside the renderer: nothing brought", packs.renderer_beside(str(built), str(game), str(pack)) == [])
+    for rel in packs.RENDERER_BESIDE:
+        write(built / rel, b"the new forwarder")
+        check("a forwarder the base lacks is brought", packs.renderer_beside(str(built), str(game), str(pack)) == [rel])
+        check("as a generated file", (pack / "files" / rel).read_bytes() == b"the new forwarder")
+        write(game / rel, b"the new forwarder")
+        check("the base's own, the same bytes: not brought", packs.renderer_beside(str(built), str(game), str(pack)) == [])
+        write(game / rel, b"an older forwarder")
+        check("the base's, other bytes: brought", packs.renderer_beside(str(built), str(game), str(pack)) == [rel])
+
+
 def main():
     test_upscaler_args()
     test_route()
@@ -896,7 +915,7 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("in-place", test_romfs_in_place)):
+                        ("refresh", test_rt_refresh), ("in-place", test_romfs_in_place), ("beside", test_renderer_beside)):
             (d / name).mkdir()
             t(d / name)
     print("test_dev_packs: ok")

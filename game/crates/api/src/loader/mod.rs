@@ -2044,7 +2044,9 @@ impl Loader {
             self.unsaved = true;
             return false;
         }
-        if !disk.write_atomic(&path, text.as_bytes()) {
+        // (in place: the sandbox's rule names this file, and a file moved over it would lose the rule, so the game could
+        // neither read nor write the list again this run)
+        if !disk.write_in_place(&path, text.as_bytes()) {
             log(&format!("mods: cannot write {}: the change is kept and written at the next one", path.display()));
             self.unsaved = true;
             return false;

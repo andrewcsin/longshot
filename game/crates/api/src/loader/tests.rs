@@ -1638,3 +1638,67 @@ fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
     l.frame(&main, &mut services, &mut scripts);
     assert!(!l.rows()[l.row("a/dev").unwrap()].enabled);
 }
+
+/// A disk as the sandbox leaves the profile's `profile.json`: written in place only (a file moved over it would lose
+/// the rule that names it, so no stand-in can be made beside it).
+struct InPlaceOnly(Arc<MemDisk>);
+
+impl Disk for InPlaceOnly {
+    fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
+        self.0.read(path, limit)
+    }
+    fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
+        self.0.read_inside(root, rel, limit)
+    }
+    fn list(&self, dir: &Path) -> Option<Vec<crate::disk::Entry>> {
+        self.0.list(dir)
+    }
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        self.0.kind(path)
+    }
+    fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
+        !path.ends_with("profile.json") && self.0.write_atomic(path, data)
+    }
+    fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+        self.0.write_in_place(path, data)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> bool {
+        self.0.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> bool {
+        self.0.remove_file(path)
+    }
+    fn remove_dir(&self, path: &Path) -> bool {
+        self.0.remove_dir(path)
+    }
+    fn make_dirs(&self, path: &Path) -> bool {
+        self.0.make_dirs(path)
+    }
+}
+
+/// The Mods tab's switch of a mod is kept in the profile's `profile.json`, on and off, written in place (a confined
+/// game's rule names the file: a stand-in moved over it was refused, and the switch never reached the file).
+#[test]
+fn the_tabs_switch_reaches_the_profile_written_in_place() {
+    let mem = Arc::new(MemDisk::new());
+    files_mod(&mem, "code-same");
+    mem.put(
+        "/p/profile.json",
+        "{\"v\": 1, \"mods\": [{\"id\": \"local/code-same\", \"path\": \"mods/code-same\", \"on\": false}]}",
+    );
+    let disk: Arc<dyn Disk> = Arc::new(InPlaceOnly(Arc::clone(&mem)));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk));
+    let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, Vec::new()) });
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for on in [true, false, true] {
+        l.tab().edit(Edit::Switch { id: "local/code-same".into(), on });
+        l.frame(&main, &mut services, &mut s);
+        let text = mem.text("/p/profile.json").unwrap();
+        assert!(text.contains(&format!("\"on\": {on}")), "{on}: {text}");
+    }
+    // (its own write is no change from outside: nothing to apply)
+    let now = ModsList::parse(mem.text("/p/profile.json").unwrap().as_bytes()).unwrap();
+    assert_eq!(l.list_switches(&now), (Vec::new(), Vec::new()));
+}

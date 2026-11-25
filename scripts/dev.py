@@ -18,7 +18,7 @@ A mod's own tests in the real game, through the queue (scripts/devtools/gametest
     dev.py game-tests MOD_OR_FOLDER [--save NAME] [--runtime DIR] [--window] [--json] [--dry-run]
                                             run as it is (nothing built: the game compiles its TypeScript) in the
                                             game's test mode from a repository save, headless unless --window, the
-                                            results printed and kept (longshot-mod test --game's route in a checkout)
+                                            results printed and kept (a mod's tests in the real game)
 Routes, input recordings for tests and dev.py ab (scripts/devtools/routes.py):
     dev.py route record --save NAME --name ROUTE    play it once from a repository save: to assets/routes/
     dev.py route check | list               a route holds only what a route may; the routes

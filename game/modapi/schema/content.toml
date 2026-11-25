@@ -25,7 +25,7 @@ export type ContentParams = { readonly [component: string]: { readonly [path: st
 export type ContentRelative = { readonly $add: number } | { readonly $mul: number };
 /** Changes of a copied actor's components, by the component's reference (`Life`, `LifeRef`, `CppExecutorParam`): paths
  *  inside its file and their values, a path going on through a file the component names (`"LifeParameters/MaxLife"`).
- *  `longshot-mod types --game` augments this with the player's own game's components and their paths' types. */
+ *  The old `longshot-mod types --game` augmented this with the player's own game's components and their paths' types. */
 export interface ContentComponents {
   readonly [component: string]: { readonly [path: string]: Value | ContentRelative | undefined } | undefined;
 }
@@ -56,7 +56,7 @@ export type ContentActor = {
    *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
    *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };
-  /** Animation files of the mod's (`.anim.bfres`, as `longshot-mod anim` makes them from glTF, or `.anim.bfres.zs`; at
+  /** Animation files of the mod's (`.anim.bfres`, as `Longshot.exe mod anim` makes them from glTF, or `.anim.bfres.zs`; at
    *  most 8), put in its Animation component's AnimationResources before the game's (`order: "first"`, when left out)
    *  or after them (`"last"`): an animation named as one the actor plays already can take its place
    *  (docs/modding/assets.md#animations). */

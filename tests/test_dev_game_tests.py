@@ -1,7 +1,7 @@
 """`dev.py game-tests` (scripts/devtools/gametests.py), its parts that need no game, build or queue: which mods a target holds
 (a mod, a folder of mods), the plan (the runtime, the save, the switches the game's test mode is started with, the queue's
 description, the test files it runs as they are), `--dry-run`, the arguments it refuses, and the results printed as
-`longshot-mod test` prints a fake-game run. The run itself is the game's: asked for, never made here; its start is one job
+`Longshot.exe mod test` prints a fake-game run. The run itself is the game's: asked for, never made here; its start is one job
 of the PC's queue in shared mode. With the control bridge stood in for (its start_session plays the game's part: it writes the reports, or
 not, and the game exits with a code), what a run takes as its results: the reports of its own folder alone (HOS_MOD_TESTS_OUT,
 a folder each run), only whole (results.json and junit.xml, both read) and only when the game's exit code is the one they
@@ -113,8 +113,7 @@ class GameTests(unittest.TestCase):
         self.assertIn("no runtime at", r.stderr)
 
     def test_the_mod_tools_arguments(self):
-        # (what longshot-mod test --game passes a checkout's dev.py (assets/modding/packages/mod-tools/lib/game-run.js
-        # gameCommand): the target, --json, --runtime, --save, --window, all taken)
+        # (what a tool passes a checkout's dev.py: the target, --json, --runtime, --save, --window, all taken)
         mod = make_mod(os.path.join(self.dir, "m"), "a/m")
         r = subprocess.run(DEV + ["game-tests", mod, "--json", "--runtime", os.path.join(self.dir, "rt"), "--save",
                                   "kokiri-start", "--window", "--dry-run"], capture_output=True, text=True)

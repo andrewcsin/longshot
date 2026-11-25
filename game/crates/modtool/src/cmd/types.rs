@@ -1,5 +1,5 @@
-//! `mod types [folder]`: the API's types in the mod's folder written again (`types/longshot.d.ts`, and the mod's own
-//! of them, `types/longshot-env.d.ts`: [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s
+//! `mod types [folder]`: the API's types in the mod's folder written again (`types/longshot.d.ts`, the test API's
+//! `types/longshot-testing.d.ts`, and the mod's own of them, `types/longshot-env.d.ts`: [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s
 //! `requires` or `settings`. A file that already says the same is left as it is.
 //!
 //! Not ported: the old `types --game` (the player's own game's actor components and behaviour tree nodes) and a

@@ -11,7 +11,7 @@
 //! - [`folder`]: the game folder's checks, the files swapped in, its own files and its record for `update`;
 //! - [`play`]: the version folder players start Longshot from, a profile's profile.json, the fast check and play;
 //! - [`verify`]: a game folder checked against what the builder put there, and repaired;
-//! - [`sdk`]: the SDK's mod tools the game folder carries (`sdk/tools/`, what `longshot mod` runs);
+//! - [`sdk`]: the SDK tools' old place in the game folder (`sdk/tools/`), which the finish empties;
 //! - [`times`], [`log`]: the builds' times and the run log.
 //!
 //! Everything it says goes through build-core's [`build_core::report::Reporter`]: JSON Lines with `--output json`, text for

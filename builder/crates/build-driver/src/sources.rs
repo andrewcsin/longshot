@@ -407,7 +407,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 /// key says whether the prebuilt `liblongshot_rs.a` added with `--add` is theirs: build-compile's `rust`), the
 /// third-party code it compiles and the licences the game folder gets, the assets the finish makes its files from, and
 /// the SDK's mod tools the game folder carries (`sdk/tools/`: `sdk.rs`).
-pub const TREE: [&str; 18] = [
+pub const TREE: [&str; 15] = [
     "Cargo.toml",
     "Cargo.lock",
     "longshot-rs",
@@ -421,9 +421,6 @@ pub const TREE: [&str; 18] = [
     "assets/longshot.png",
     "assets/longshot.ico",
     "assets/addresses.ini",
-    "assets/modding/packages/mod-tools/bin",
-    "assets/modding/packages/mod-tools/lib",
-    "assets/modding/packages/mod-tools/package.json",
     "LICENSE",
     "tools.lock",
 ];

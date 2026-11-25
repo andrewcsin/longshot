@@ -1,7 +1,7 @@
 """`dev.py game-tests`: a mod's own tests (its test/ folder), or those of every mod of a folder of mods, run in the real
-game through the PC's job queue, with one command. It is the route `longshot-mod test --game` takes for a mod inside
+game through the PC's job queue, with one command. It is the way to run a mod's tests in the game for a mod inside
 this checkout (or with LONGSHOT_CHECKOUT naming one): the developer's, from a repository save. Outside a checkout the
-tools start the game's test mode themselves (assets/modding/docs/testing.md). Python's standard library alone: nothing
+game's test mode is started by hand (--mod-tests: assets/modding/docs/testing.md). Python's standard library alone: nothing
 is built, the game compiles each mod's TypeScript itself.
 
     dev.py game-tests MOD_OR_FOLDER [--runtime DIR] [--save NAME] [--window] [--timeout S] [--json] [--dry-run]
@@ -19,8 +19,8 @@ What it does:
   - has the game write its results.json and junit.xml into the run's own folder, the development folder's
     runs/game-tests/<time>-<target>/mod-tests/ (a new folder each run; HOS_MOD_TESTS_OUT: never the runtime's
     logs/mod-tests/, which other runs share), waits for the game to quit (--timeout, 1800 s, HOS_MOD_TESTS_TIMEOUT),
-    keeps the game's log beside them, and prints each test's line as `longshot-mod test` does. --json prints the
-    results' JSON instead (what `longshot-mod test --game` reads). The results are taken only whole (both files there
+    keeps the game's log beside them, and prints each test's line as `Longshot.exe mod test` does. --json prints the
+    results' JSON instead (for a tool that reads it). The results are taken only whole (both files there
     and read) and when the game exited with the code they say.
 Exit status: 0 every test passed, 1 one failed, 2 the run did not finish (or its reports are not whole, or not the game's
 exit code), 3 nothing to run.
@@ -133,7 +133,7 @@ def plan_text(plan):
 
 
 def print_results(results, out=print):
-    """Each test's line, as longshot-mod test prints a fake-game run (the mod tools' printResults)"""
+    """Each test's line, as `Longshot.exe mod test` prints a fake-game run"""
     for m in results.get("mods") or []:
         if m.get("error"):
             out("not ok - %s: %s" % (m.get("mod"), m["error"]))
@@ -293,6 +293,6 @@ def add_commands(sub):
     p.add_argument("--window", action="store_true", help="a window to watch the run in (default: none, HOS_HEADLESS=1)")
     p.add_argument("--timeout", type=int, default=1800, help="seconds the run may take (HOS_MOD_TESTS_TIMEOUT; "
                                                              "default %(default)s)")
-    p.add_argument("--json", action="store_true", help="print the results' JSON (longshot-mod test --game reads it)")
+    p.add_argument("--json", action="store_true", help="print the results' JSON (for a tool)")
     p.add_argument("--dry-run", action="store_true", help="print the plan, build and run nothing")
     p.set_defaults(func=cmd_game_tests)

@@ -395,21 +395,6 @@ fn the_declarations_of_a_function_an_enum_and_a_record() {
 }
 
 #[test]
-fn the_fake_games_schema_json() {
-    let s = Repo::new("json").load().unwrap();
-    let j = emit::schema_json(&s);
-    assert!(
-        j.starts_with("{\n \"generated\": \"game/tools/schema-gen from game/modapi/schema/*.toml; do not edit\",\n")
-    );
-    assert!(j.contains("\"units\": [\n  {\n   \"name\": \"Seconds\",\n   \"of\": \"number\"\n  }\n ],"));
-    assert!(j.contains(
-        "     \"name\": \"dt\",\n     \"type\": {\n      \"kind\": \"unit\",\n      \"name\": \"Seconds\",\n      \"of\": {\n       \"kind\": \"number\"\n      }\n     },"
-    ));
-    assert!(j.contains("\"unknownName\": {\n      \"list\": \"flags\",\n      \"param\": 0\n     },"));
-    assert!(j.ends_with("}\n"));
-}
-
-#[test]
 fn the_reference_and_the_permission_table() {
     let s = Repo::new("md").load().unwrap();
     let r = emit::reference(&s);

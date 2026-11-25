@@ -1,12 +1,11 @@
-// The Discord status's tests, run with `longshot-mod test` against the fake game (tests/test_modapi_schema.py runs them
-// with the example mods'). Three parts:
+// The Discord status's tests, run with `Longshot.exe mod test game/mods/discord` over the fake game. Three parts:
 //   - src/status.ts and src/discord.ts against golden.json: what the engine's own C said (host/discord_activity.c,
 //     and discord_rpc.c, before the status became this mod) for a table of states, its maps made up: hearts, versions,
 //     500-odd templates and 270 whole states, each the same activity (its areas: the place a player's game would name
 //     each made-up map, given to the status as main.ts reads it, content.read.mapName);
 //   - the place: the player's game's own name for the map, in the game's language (the fake game's contentData), else
 //     the map's own name;
-//   - the mod against a fake Discord: game.ipc (lib/fake-ipc.js) puts a program at Discord's endpoint that speaks its
+//   - the mod against a fake Discord: game.ipc puts a program at Discord's endpoint that speaks its
 //     IPC (the handshake answered by Ready, SET_ACTIVITY answered, Ping, Close), as a Discord client on the PC would;
 //   - its switch (the Mods tab's, profile.json; discord_status= carried over once), its settings, the texts and a player's
 //     old longshot_options.ini lines carried over once;

@@ -1,5 +1,5 @@
 # The module "longshot/storage": the mod's own data (Modding API spec 9.5, 9.6), three scopes that are each a Store
-# (types.toml's [[interface]]). Game side: api::storage; the fake game: assets/modding/packages/mod-tools/lib/storage.js;
+# (types.toml's [[interface]]). Game side: api::storage; the fake game: game/crates/modtool/src/testing_game/;
 # for authors: docs/modding/storage.md.
 
 [namespace]

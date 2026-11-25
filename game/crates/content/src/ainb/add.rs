@@ -27,7 +27,7 @@
 //! ```
 //!
 //! Types: int, bool, float, string, vec3, ptr. Values: an int in decimal, true or false, a float as its IEEE bits
-//! (0x3f800000), a string as JSON, a vec3 as three floats' bits joined by commas. `longshot-mod types --game` writes the
+//! (0x3f800000), a string as JSON, a vec3 as three floats' bits joined by commas. the old `longshot-mod types --game` wrote the
 //! same file from the same files, which the fake game checks a mod's tree against.
 //!
 //! **Which classes a new node may be** (the rest are "deny" lines, with why): the built-ins sequence (2), simultaneous

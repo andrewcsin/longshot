@@ -1,6 +1,6 @@
 //! What the game, its loader and a package's reader would say of a mod, and what a repository's review would, read
 //! without running anything of it (spec 13, 15.4): `mod check`'s rules beside the compile, and what `mod pack` checks
-//! first. The port of mod-tools' `lib/lint.js`:
+//! first. The port of the old mod tools' `lib/lint.js`:
 //!
 //! - the manifest, by the game's own reader (`api::manifest`: the multiplayer rule among its refusals, a mod with
 //!   `state.write` or `items.grant` left `"local"`), and a release's own rules (a licence; the owner `local` is for

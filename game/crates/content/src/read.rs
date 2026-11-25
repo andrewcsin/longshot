@@ -558,7 +558,7 @@ pub fn doc_json(data: &[u8]) -> Result<String, ReadError> {
     doc_json_max(data, 0)
 }
 
-/// [`doc_json`] with the JSON at most `limit` bytes (0: [`JSON`]): `longshot mod data`'s whole tables and flag list.
+/// [`doc_json`] with the JSON at most `limit` bytes (0: [`JSON`]): `mod data`'s whole tables and flag list.
 pub fn doc_json_max(data: &[u8], limit: usize) -> Result<String, ReadError> {
     let (x, root) = Doc::open(data)?;
     let r = root as usize;

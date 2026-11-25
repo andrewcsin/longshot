@@ -83,7 +83,7 @@ pub struct PostPass {
     pub params: [i32; 4],
     /// A shader's GLSL fragment source.
     pub code: Option<String>,
-    /// A shader's SPIR-V, as `longshot mod shaders` compiled it and [`PostSink::check`] took it.
+    /// A shader's SPIR-V, as glslang compiled it and [`PostSink::check`] took it.
     pub spirv: Option<Arc<[u32]>>,
     /// A shader's parameters block, laid out as [`ShaderInfo`] says.
     pub block: Vec<u8>,

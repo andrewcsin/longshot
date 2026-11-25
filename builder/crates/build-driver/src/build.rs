@@ -272,8 +272,6 @@ fn finished_files(
         }
     }
     files.push((p.work.image.join("image.bin"), p.out.join("image.bin")));
-    // (the SDK's mod tools, which the game's `longshot mod` runs: sdk/tools/)
-    files.extend(crate::sdk::files(&p.root, &p.out)?);
     files.extend(system_mod_files(&p.root, &p.out)?);
     for (vendor, licence) in [("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")] {
         for name in [licence, "PROVENANCE.md"] {
@@ -567,7 +565,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
     // (the assets, made beside the compile into the work folder's finish/: in with the rest, and those made no more
-    // (a language no longer reworded) taken out; the SDK's tools the same: finished_files has them)
+    // (a language no longer reworded) taken out; an older build's SDK tools (sdk/tools/) taken out too)
     let finish = p.work.finish();
     let assets: Vec<PathBuf> = if finish.is_dir() { fsx::files_under(&finish)? } else { Vec::new() };
     for rel in &assets {
@@ -679,7 +677,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (what the game built from this tree can do that a launcher may ask: game/features.txt, in the record, which
     // `longshot-builder info` says)
     let features = std::fs::read_to_string(p.root.join("game/features.txt")).unwrap_or_default();
-    // (and the mods API's version, which longshot-mod checks a mod's "api" against)
+    // (and the mods API's version, which `mod check` checks a mod's "api" against)
     version.push_str(&folder::mods_api_line(
         &std::fs::read_to_string(p.root.join("game/modapi/schema/api.toml")).unwrap_or_default(),
     ));

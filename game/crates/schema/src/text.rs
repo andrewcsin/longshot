@@ -89,28 +89,6 @@ pub(crate) fn json_str_ascii(s: &str) -> String {
     out
 }
 
-/// `json.dumps(s, ensure_ascii=False)`: a JSON string with only the quote, the backslash and the control characters
-/// escaped.
-pub(crate) fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\0'..='\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// Every match of `[A-Za-z_][A-Za-z0-9_]*` in `s`, in order.
 pub(crate) fn idents(s: &str) -> Vec<&str> {
     let b = s.as_bytes();
@@ -257,7 +235,6 @@ mod tests {
     #[test]
     fn json_strings_escape_as_python() {
         assert_eq!(json_str_ascii("a\"b\\é\u{1F600}\u{7f}"), "\"a\\\"b\\\\\\u00e9\\ud83d\\ude00\\u007f\"");
-        assert_eq!(json_str("é\u{1}\n\u{7f}"), "\"é\\u0001\\n\u{7f}\"");
     }
 
     #[test]

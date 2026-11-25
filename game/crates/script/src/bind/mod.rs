@@ -5,8 +5,9 @@
 //! events and their subscriptions, the filters' drafts, the promises' settling, and the prelude that takes the language
 //! cuts of spec 7.2 and 12.3 before a mod's code runs.
 //!
-//! It does what the fake game does (mod-tools' `prelude.js` and `fake-game.js`), so a mod behaves the same in both: the
-//! same exports on the same modules, the same order of checks (where it runs, the permission, the feature, then the
+//! It does what the old Node fake game did (mod-tools' `prelude.js` and `fake-game.js`), so a mod behaves the same in
+//! both: the same exports on the same modules, the same order of checks (where it runs, the permission, the feature,
+//! then the
 //! arguments: the generated thunks do them), errors that are the mod's own instances of the API's classes, a fresh
 //! payload object for each listener, the state records frozen and the same within a frame, log parts shown as the fake
 //! game shows them (one `display` function, in the prelude).

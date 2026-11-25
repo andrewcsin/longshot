@@ -1,5 +1,5 @@
 # The module "longshot/time": real-time timers (game time is longshot/game's after). Game side: api::services::time; the fake game:
-# assets/modding/packages/mod-tools/lib/fake-game.js (its fake clock, game.time).
+# game/crates/modtool/src/testing_game/.
 
 [namespace]
 name = "time"

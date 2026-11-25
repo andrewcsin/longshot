@@ -1,14 +1,10 @@
-//! `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, the engine of oxfmt, from
-//! the game binary, so a mod's author needs no Node to keep its sources tidy (Node stays optional: for type checking).
-//!
-//! ```text
-//! longshot mod format [folder]            each file written formatted, the ones that changed named
-//! longshot mod format [folder] --check    nothing written: exit 1 naming each file that is not formatted
-//! ```
+//! A mod's JavaScript and TypeScript formatted with oxc's formatter, the engine of oxfmt, so a mod's author needs no
+//! Node to keep its sources tidy: the builder's `Longshot.exe mod format [folder] [--check]` (the crate `modtool`).
 //!
 //! What it formats: every `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs` and `.jsx` file of the mod's folder,
-//! but for `node_modules`, `dist`, anything whose name starts with `.`, and the declarations `longshot mod types` makes
-//! (`longshot-env.d.ts`, `mod.d.ts`): what the mod's author writes. JSON is left as it is: oxfmt formats JSON through
+//! but for `node_modules`, `dist`, `vendor` (the npm packages `mod vendor` copied in), anything whose name starts with
+//! `.`, and the declarations the tools make (`types/`'s `longshot.d.ts`, `longshot-testing.d.ts` and
+//! `longshot-env.d.ts`, and a library's `mod.d.ts`): what the mod's author writes. JSON is left as it is: oxfmt formats JSON through
 //! its Prettier plugin, which is JavaScript and not in the binary.
 //!
 //! The options are oxfmt's defaults, 120 wide, unless the mod's folder has a `.oxfmtrc.json`: then its `printWidth`,
@@ -27,8 +23,9 @@ use oxc_span::SourceType;
 
 /// The extensions formatted.
 pub const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "mjs", "cjs", "jsx"];
-/// The declarations `longshot mod types` makes, which are not the author's to format.
-pub const MADE: &[&str] = &["longshot-env.d.ts", "mod.d.ts"];
+/// The declarations the tools make (`mod types`, a library's published `mod.d.ts`), which are not the author's to
+/// format.
+pub const MADE: &[&str] = &["longshot.d.ts", "longshot-testing.d.ts", "longshot-env.d.ts", "mod.d.ts"];
 /// The width when the mod sets none.
 pub const DEFAULT_WIDTH: u16 = 120;
 
@@ -85,7 +82,7 @@ pub fn files(dir: &Path) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name == "node_modules" || name == "dist" {
+            if name.starts_with('.') || name == "node_modules" || name == "dist" || name == "vendor" {
                 continue;
             }
             let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
@@ -243,33 +240,6 @@ fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// The command, as the game binary's `mod format` runs it: its lines printed, its exit code returned.
-pub fn command(dir: &Path, check: bool) -> i32 {
-    let report = match format_dir(dir, check) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("longshot mod format: {e}");
-            return 2;
-        }
-    };
-    for rel in &report.changed {
-        println!("{rel}: {}", if check { "not formatted" } else { "formatted" });
-    }
-    for e in &report.failed {
-        eprintln!("{e}");
-    }
-    if check && !report.changed.is_empty() {
-        eprintln!(
-            "longshot mod format --check: {} of {} files are not formatted: longshot mod format writes them",
-            report.changed.len(),
-            report.total
-        );
-    } else if !check {
-        println!("longshot mod format: {} of {} files changed", report.changed.len(), report.total);
-    }
-    report.exit_code(check)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,9 +262,17 @@ mod tests {
     fn takes_the_authors_sources_only() {
         let dir = std::env::temp_dir().join(format!("longshot-mod-format-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for f in
-            ["src/main.ts", "src/ui.tsx", "test/a.test.ts", "mod.d.ts", "node_modules/x/i.js", "dist/m.js", ".h/a.ts"]
-        {
+        for f in [
+            "src/main.ts",
+            "src/ui.tsx",
+            "test/a.test.ts",
+            "mod.d.ts",
+            "node_modules/x/i.js",
+            "dist/m.js",
+            ".h/a.ts",
+            "types/longshot.d.ts",
+            "vendor/a@1.0.0/index.js",
+        ] {
             let p = dir.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "").unwrap();

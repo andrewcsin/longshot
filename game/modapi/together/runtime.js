@@ -5,8 +5,8 @@
 //   - the game: modapi/generate.py turns this file into host/modapi/together_js.h (a C string), and
 //     host/modapi/ui_module.c evaluates it in the mod's (or the worker's) QuickJS context the first time it imports one of
 //     these modules;
-//   - the fake game: generate.py copies it to assets/modding/packages/mod-tools/lib/together-runtime.js, which the fake game
-//     evaluates in the mod's node:vm realm the same way, with a native part of its own.
+//   - the fake game (`Longshot.exe mod test`): the same file, run on the game's own engine over a fake game
+//     (game/crates/modtool/src/testing_game/).
 //
 // It is one function expression (no `;` after it), called once a runtime with:
 //

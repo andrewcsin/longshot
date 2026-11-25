@@ -1,6 +1,6 @@
 # storage.save.flags: the mod's own flags, declared in mod.json's "saveFlags" and kept with the save slot inside its
 # storage.save data (Modding API spec 9.6). Game side: api::storage (the save scope's entry of the empty key, which
-# no mod's key can be); the fake game: assets/modding/packages/mod-tools/lib/storage.js; for authors: docs/modding/storage.md.
+# no mod's key can be); the fake game: game/crates/modtool/src/testing_game/; for authors: docs/modding/storage.md.
 
 [namespace]
 name = "storage.save.flags"

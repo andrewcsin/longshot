@@ -3,7 +3,7 @@
 [namespace]
 name = "log"
 since = "0.1"
-doc = """The mod's log. Lines go to the game's log under the mod's id and to the Mods tab; `longshot-mod dev` prints \
+doc = """The mod's log. Lines go to the game's log under the mod's id and to the Mods tab; `Longshot.exe mod run` prints \
 the ones that name its mod. Each part is shown as text (strings as they are, other values as the runtime prints them) and \
 the parts are joined with spaces. It never throws for being called too often: past 100 lines a second a mod's lines \
 are dropped and counted, and once the second has passed the log says how many (spec 12.6)."""

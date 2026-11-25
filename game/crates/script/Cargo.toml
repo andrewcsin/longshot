@@ -16,8 +16,6 @@ host-sys.workspace = true
 game-sites.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# (the mod tool's node:zlib: deflate and inflate, miniz's own Rust port, as content's)
-miniz_oxide.workspace = true
 # (the game's TypeScript compiler, called from script::ts: the release and features the C build linked)
 oxc_allocator.workspace = true
 oxc_codegen.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "mod-format"
-description = "longshot mod format: a mod's JavaScript and TypeScript formatted with oxc's formatter (oxfmt's), in the game binary"
+description = "A mod's JavaScript and TypeScript formatted with oxc's formatter (oxfmt's), for the builder's mod format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

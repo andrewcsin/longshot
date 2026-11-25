@@ -3,8 +3,8 @@
 //
 //   - the game: modapi/generate.py turns this file into host/modapi/ui_js.h (a C string), and host/modapi/ui_module.c
 //     evaluates it in the mod's QuickJS context the first time the mod imports "longshot/ui" or its jsx-runtime;
-//   - the fake game: generate.py copies it to assets/modding/packages/mod-tools/lib/ui-runtime.js, which lib/fake-game.js
-//     evaluates in the mod's node:vm realm the same way.
+//   - the fake game (`Longshot.exe mod test`): the same file, run on the game's own engine over a fake game
+//     (game/crates/modtool/src/testing_game/).
 //
 // It is one function expression (no `;` after it), called once a mod with:
 //

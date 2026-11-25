@@ -1,7 +1,7 @@
 # The module "longshot/files": the mod's own files, read-only, by path. Game side: api::services::files (the path rules, the
 # reader thread whose reads settle text, bytes and json, the sync reads of a worker and the content module, list, exists
 # and size) over the disk's read_inside (api::disk: inside the mod's folder, never through a link). The
-# fake game: lib/fake-files.js. docs/modding/data-files.md is the guide.
+# fake game: game/crates/modtool/src/testing_game/. docs/modding/data-files.md is the guide.
 
 [namespace]
 name = "files"

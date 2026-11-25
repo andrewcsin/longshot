@@ -1,7 +1,7 @@
 # storage.saves: the saves the game plays with, the player's own or a mod's own save folder (Modding API spec 9.6, its
 # "save profiles"; "profile" alone is the launcher's now: docs/dev/reference/profiles.md). Game side: api::profiles (the
 # choice at game_init, the host's hos_saves_profile) and api::services::store; the fake game:
-# assets/modding/packages/mod-tools/lib/storage.js; for authors: docs/modding/storage.md#a-mods-own-save-folder.
+# game/crates/modtool/src/testing_game/; for authors: docs/modding/storage.md#a-mods-own-save-folder.
 
 [namespace]
 name = "storage.saves"

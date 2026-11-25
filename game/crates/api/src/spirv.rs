@@ -956,9 +956,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             let n = s
                 .float_vec(words[at + 2 + m])
                 .ok_or_else(|| format!("the params are floats and vec2, vec3 or vec4 (member {m} is not)"))?;
-            let name = names[m].clone().filter(|n| !n.is_empty() && n.len() < PARAM_NAME).ok_or(
-                "a member of the params block has no name: compile with glslang's -g, as longshot-mod shaders does",
-            )?;
+            let name = names[m]
+                .clone()
+                .filter(|n| !n.is_empty() && n.len() < PARAM_NAME)
+                .ok_or("a member of the params block has no name: compile with glslang's -g (docs/modding/gfx.md)")?;
             if !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
                 return Err(format!("a param's name is letters, digits and _ ({name})"));
             }

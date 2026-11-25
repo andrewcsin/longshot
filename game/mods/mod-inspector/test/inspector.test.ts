@@ -1,9 +1,8 @@
-// The mod inspector's tests, run with `longshot-mod test` against the fake game (tests/test_modapi_schema.py runs them with
-// the example mods). The fake game times nothing: a test sets the numbers inspect() gives (game.modStats, a stand-in's
+// The mod inspector's tests, run with `Longshot.exe mod test game/mods/mod-inspector` over the fake game. The fake game times nothing: a test sets the numbers inspect() gives (game.modStats, a stand-in's
 // log lines too), and reads what the mod's mods.control calls asked (game.controls). It trusts this mod as a system mod
-// by its folder, game/mods/. TypeScript, compiled on the fly by `longshot-mod test`, as src/ is.
+// by its folder, game/mods/. TypeScript, compiled on the fly by `mod test`, as src/ is.
 
-import type { DrawCommand, FakeGame, Tests, UiNode } from "@longshot/mod-tools";
+import type { DrawCommand, FakeGame, Tests, UiNode } from "longshot/testing";
 
 /** The player presses the inspector's key (F8) once: the window opens at that frame's end (or, while the game has the
  *  input, closes) */

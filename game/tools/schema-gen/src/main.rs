@@ -5,10 +5,9 @@
 //! ```
 //!
 //! Reads `game/modapi/schema/*.toml`, checks it, and writes every file of the repository made from it: the
-//! declarations (`longshot.d.ts`), the fake game's `schema.json`, the reference, the permission table, the guide's
-//! generated blocks and the fake game's copies of the shipped JavaScript. With `--check` it writes nothing, and exits
-//! 1 naming each file that differs (and any package whose version is not the API's, or a fake the fake game lacks),
-//! as `modapi/generate.py --check` did. The Rust bindings are not written here: `api`'s `build.rs` makes them.
+//! declarations (`longshot.d.ts`), the reference, the permission table and the guide's generated blocks. With
+//! `--check` it writes nothing, and exits 1 naming each file that differs (and the API package when its version is
+//! not the API's), as `modapi/generate.py --check` did. The Rust bindings are not written here: `api`'s `build.rs` makes them.
 //!
 //! Exit codes: 0 all written or all current; 1 something stale; 2 the schema (or a file it names) is wrong.
 
@@ -70,7 +69,6 @@ fn main() -> ExitCode {
         }
     };
     let mut stale = emit::check_packages(&s);
-    stale.extend(emit::check_fakes(&s));
     let made = match emit::outputs(&s) {
         Ok(m) => m,
         Err(e) => {

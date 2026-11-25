@@ -1,5 +1,5 @@
 //! A mod's own animations: a glTF's named animations written as an animation file the game reads (`.anim.bfres`,
-//! BFRES 10 of FSKA: the curves only, the mod's own; docs/modding/assets.md, "Making a clip"). The port of mod-tools'
+//! BFRES 10 of FSKA: the curves only, the mod's own; docs/modding/assets.md, "Making a clip"). The port of the old mod tools'
 //! `lib/assets.js` (`readGltf`, `sampleGltf`, `writeAnimFile`), byte for byte: the same glTF makes the same file, so
 //! `mod check` can tell an animation of the author's from a file of the game's by making it again from the glTF beside
 //! it.

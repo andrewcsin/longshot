@@ -1,7 +1,7 @@
 //! The fake game's content stage: a mod's content module (mod.json's `"content"`) run once before its entry, as the
 //! game's loader runs it (`api::loader::stage`): the same services (`content_begin`, `content_end`), the script
 //! crate's content runtime, and the content crate's outputs. What is the fake game's own is the RomFS the outputs name
-//! (the default one `longshot-mod test` has always had: [`ROMFS`]), and that nothing is written: a test reads the
+//! (the default one `mod test` has always had: [`ROMFS`]), and that nothing is written: a test reads the
 //! outputs (`game.content`: `{ names, results, plan, outputs, problems, error }`).
 
 use std::path::Path;
@@ -12,7 +12,7 @@ use api::services::Services;
 use content::plan::{Content, Game, GameFiles, GameModel, OutputFile};
 use serde_json::{Map, Value as J, json};
 
-/// The fake RomFS's files the outputs name (lib/fake-content.js's DEFAULT_ROMFS).
+/// The fake RomFS's files the outputs name (the old Node fake game's DEFAULT_ROMFS).
 struct Romfs {
     mals: &'static [&'static str],
     actor_info: &'static str,

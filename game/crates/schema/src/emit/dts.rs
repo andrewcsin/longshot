@@ -229,7 +229,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
     o += &doc(
         &[
             "The features the mod names in its manifest's `requires`: a mod's `longshot-env.d.ts` (written by",
-            "`longshot-mod types` from mod.json) adds them, and {@link Opt} then drops their `null`. Empty here.",
+            "`Longshot.exe mod types` from mod.json) adds them, and {@link Opt} then drops their `null`. Empty here.",
         ],
         ind,
     );
@@ -274,7 +274,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &doc(
             &[
                 "The mod's declared settings by id, each with its value's type: empty here. A mod's `longshot-env.d.ts`",
-                "(written by `longshot-mod types` from mod.json's `settings`) adds them, and `settings.get`, `settings.set`",
+                "(written by `Longshot.exe mod types` from mod.json's `settings`) adds them, and `settings.get`, `settings.set`",
                 "and `useSetting` are typed from it.",
             ],
             ind,
@@ -309,7 +309,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &format!("{ind}export type EffectParams = {{ readonly [name: string]: number | readonly number[] }};\n\n");
         o += &doc(
             &[
-                "What `gfx.effect` takes: the GLSL file in the mod's folder (compiled beside it by `longshot-mod shaders`),",
+                "What `gfx.effect` takes: the GLSL file in the mod's folder (compiled beside it with glslang),",
                 "where it runs (`afterUpscale` when left out), and its params' first values (0 when left out).",
             ],
             ind,
@@ -807,7 +807,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
     for (rel, path) in crate::system_mods::declaration_files(&s.root)? {
         let name = rel.rsplit('/').nth(1).unwrap_or_default().to_owned();
         o += &format!(
-            "// ---- {rel} (system/{name}'s exports, written by longshot-mod types; included by {}) ----\n\n",
+            "// ---- {rel} (system/{name}'s exports, written by hand; included by {}) ----\n\n",
             paths::GENERATOR
         );
         let text = super::read_text(&path)?;

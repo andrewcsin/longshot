@@ -3,6 +3,8 @@
 //!
 //! - `types/longshot.d.ts`: the API's declarations, `schema-gen`'s `longshot.d.ts` (`schema::paths::OUT_DTS`) built
 //!   into the binary, so they are the API of the Longshot that wrote them;
+//! - `types/longshot-testing.d.ts`: the test API's (`longshot/testing`: `Tests`, `FakeGame`, `Assert`), what a mod's
+//!   tests import their types from (`game/modapi/testing/longshot-testing.d.ts`, written by hand beside the runner);
 //! - `types/longshot-env.d.ts`: what is the mod's own of them, from its `mod.json`: the features it `requires` (the
 //!   API's types give a field a build can lack as `T | null`; a required feature's is `T`, as the game keeps the mod
 //!   off a build that lacks it) and its declared settings (`ModSettings`: each id with its value's type, so
@@ -19,8 +21,13 @@ use crate::error::{Error, Result};
 /// The API's declarations (`schema::paths::OUT_DTS`, which `cargo run -p schema-gen` writes from the schema).
 pub(crate) const LONGSHOT_DTS: &str = include_str!("../../../../assets/modding/packages/api/longshot.d.ts");
 
+/// The test API's declarations (`declare module "longshot/testing"`), written by hand beside the test runner.
+pub(crate) const TESTING_DTS: &str = include_str!("../../../modapi/testing/longshot-testing.d.ts");
+
 /// The API's declarations' file, in the mod's folder.
 pub(crate) const API_FILE: &str = "types/longshot.d.ts";
+/// The test API's declarations' file, in the mod's folder.
+pub(crate) const TESTING_FILE: &str = "types/longshot-testing.d.ts";
 /// The mod's own types' file, in the mod's folder.
 pub(crate) const ENV_FILE: &str = "types/longshot-env.d.ts";
 
@@ -87,10 +94,13 @@ pub(crate) fn write_if_changed(dir: &Path, rel: &str, text: &str) -> Result<bool
     Ok(true)
 }
 
-/// Writes both files for the mod at `dir` (the mod's own types only with its manifest): the files' paths and whether
+/// Writes the files for the mod at `dir` (the mod's own types only with its manifest): the files' paths and whether
 /// each was written (`false`: it already said that).
 pub(crate) fn write(dir: &Path, m: Option<&ModManifest>) -> Result<Vec<(&'static str, bool)>> {
-    let mut out = vec![(API_FILE, write_if_changed(dir, API_FILE, LONGSHOT_DTS)?)];
+    let mut out = vec![
+        (API_FILE, write_if_changed(dir, API_FILE, LONGSHOT_DTS)?),
+        (TESTING_FILE, write_if_changed(dir, TESTING_FILE, TESTING_DTS)?),
+    ];
     if let Some(m) = m {
         out.push((ENV_FILE, write_if_changed(dir, ENV_FILE, &env_types(m))?));
     }
@@ -113,6 +123,8 @@ mod tests {
     fn the_api_types_are_the_generated_ones() {
         assert!(LONGSHOT_DTS.contains("declare module \"longshot/game\""));
         assert!(LONGSHOT_DTS.contains("interface RequiredFeatures"));
+        assert!(TESTING_DTS.contains("declare module \"longshot/testing\""));
+        assert!(TESTING_DTS.contains("export type Tests ") && TESTING_DTS.contains("export class FakeGame"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # The module "longshot/lifecycle": the mod's own life in the game (Modding API spec 7.6). Game side: api::loader (the
 # Mods tab's switches applied while the game runs, in Loader::frame); the fake game:
-# assets/modding/packages/mod-tools/lib/fake-game.js (game.turnOff, game.turnOn). docs/modding/lifecycle.md.
+# game/crates/modtool/src/testing_game/. docs/modding/lifecycle.md.
 
 [namespace]
 name = "lifecycle"

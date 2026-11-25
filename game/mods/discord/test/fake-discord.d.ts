@@ -1,5 +1,5 @@
 // The types of fake-discord.js, for a TypeScript test that imports it (assets/modding/examples/discord-status)
-import type { FakeGame } from "@longshot/mod-tools";
+import type { FakeGame } from "longshot/testing";
 
 /** One frame the mod sent, with the game's time (s) it came at */
 export interface Sent {

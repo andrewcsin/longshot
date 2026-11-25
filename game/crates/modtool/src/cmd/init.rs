@@ -21,42 +21,16 @@ use crate::error::{Error, Result};
 use crate::moddir::{self, MANIFEST};
 use crate::out::Out;
 
-/// The new mod's manifest (the old `mod new`'s template, shared until it goes).
+/// The new mod's manifest (the template's).
 const MOD_JSON: &str = include_str!("../../../../../assets/modding/templates/new-mod/mod.json");
 /// Its entry module.
 const MAIN_TS: &str = include_str!("../../../../../assets/modding/templates/new-mod/src/main.ts");
 
-const TSCONFIG: &str = r#"{
-  // TypeScript 7's tsgo only checks (noEmit): the game compiles src/ itself as it loads it, one file at a time, as ES
-  // modules at ES2023. The API's types are in types/, written by `Longshot.exe mod types` (again after a Longshot
-  // update); `Longshot.exe mod check --types` runs tsgo with this file.
-  "compilerOptions": {
-    "target": "ES2023",
-    "lib": ["ES2023"],
-    "module": "ESNext",
-    "moduleDetection": "force",
-    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
-    "jsx": "react-jsx",
-    "jsxImportSource": "longshot/ui",
-    "types": [],
-    "strict": true,
-    "isolatedModules": true,
-    "verbatimModuleSyntax": true,
-    "resolveJsonModule": true,
-    "noEmit": true
-  },
-  "include": ["src", "test", "types"]
-}
-"#;
+/// Its `tsconfig.json`, for TypeScript 7's `tsgo` (the examples' too).
+const TSCONFIG: &str = include_str!("../../../../../assets/modding/templates/new-mod/tsconfig.json");
 
-const GITIGNORE: &str = "# Packages from mod pack, npm's folder, and the API's types (mod types writes them again).
-*.lsmod
-node_modules/
-types/longshot.d.ts
-types/longshot-env.d.ts
-# Never commit anything made from the game (docs/modding/tools.md).
-*.skeleton.gltf
-";
+/// Its `.gitignore`.
+const GITIGNORE: &str = include_str!("../../../../../assets/modding/templates/new-mod/gitignore.tmpl");
 
 const README: &str = "# {{title}}
 

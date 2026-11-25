@@ -1018,8 +1018,8 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
-    {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
-           Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
+    {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
+           game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }
@@ -1503,8 +1503,8 @@ int main(int argc, char **argv) {
         if (broker >= 0) return broker;
     }
 #endif
-    {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
-           Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
+    {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
+           game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }

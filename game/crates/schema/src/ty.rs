@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::SchemaError;
-use crate::json::J;
 
 /// The number type a unit is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,23 +144,6 @@ impl Type {
             _ => None,
         }
     }
-
-    /// As the fake game's `schema.json` writes it: `{"kind": ...}` with its `of` or `name`.
-    pub(crate) fn to_json(&self) -> J {
-        let kind = ("kind".to_owned(), J::from(self.kind()));
-        match self {
-            Type::Optional(of) | Type::List(of) => J::Obj(vec![kind, ("of".into(), of.to_json())]),
-            Type::Record(n) | Type::Enum(n) | Type::Handle(n) => {
-                J::Obj(vec![kind, ("name".into(), J::from(n.as_str()))])
-            }
-            Type::Unit { name, of } => J::Obj(vec![
-                kind,
-                ("name".into(), J::from(name.as_str())),
-                ("of".into(), J::Obj(vec![("kind".into(), J::from(of.name()))])),
-            ]),
-            _ => J::Obj(vec![kind]),
-        }
-    }
 }
 
 /// The type names a type expression can refer to, while the schema is read.
@@ -268,15 +250,6 @@ mod tests {
         let e = n.parse("here", "Nope", false).unwrap_err().to_string();
         assert!(
             e.starts_with("here: unknown type 'Nope' (a scalar: bool, bytes, feature, int, number, string, value;")
-        );
-    }
-
-    #[test]
-    fn json_is_the_fake_games_shape() {
-        let t = Type::Optional(Box::new(Type::Unit { name: "Seconds".into(), of: UnitOf::Number }));
-        assert_eq!(
-            t.to_json().pretty(),
-            "{\n \"kind\": \"optional\",\n \"of\": {\n  \"kind\": \"unit\",\n  \"name\": \"Seconds\",\n  \"of\": {\n   \"kind\": \"number\"\n  }\n }\n}"
         );
     }
 }

@@ -3,7 +3,7 @@
 # thread from the files the RomFS layers serve after the mods' changes (api::services::content over content::read; the
 # reader is longshot-game::reader),
 # each file read once a start and kept; every call answers with a Promise. Docs: docs/modding/content.md#reading-the-games-data,
-# docs/dev/reference/content.md#reading-the-merged-data. The fake game: lib/fake-content.js (game.contentData).
+# docs/dev/reference/content.md#reading-the-merged-data. The fake game: game/crates/modtool/src/testing_game/ (game.contentData).
 
 [namespace]
 name = "content.read"

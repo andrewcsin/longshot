@@ -1,6 +1,6 @@
 # The module "longshot/settings": a mod's declared settings (Modding API spec 11.5), as mod.json's "settings" declares them
 # (docs/modding/manifest.md; the types and rules: docs/modding/settings.md). Game side: api::settings; the fake game:
-# assets/modding/packages/mod-tools/lib/fake-game.js. The values live in the mod's storage (each setting's scope), and the player
+# game/crates/modtool/src/testing_game/. The values live in the mod's storage (each setting's scope), and the player
 # sets them in the mod's page of the Mods tab, or the launcher, without the game.
 
 [namespace]
@@ -10,7 +10,7 @@ doc = """The mod's declared settings: the `settings` of its mod.json, each with 
 Their values are kept with the mod's data in the setting's scope (`global`, `profile` or `save`) and set by the player \
 in the mod's page of the Mods tab, or by the launcher with the game closed. A mod reads them with `get`, changes them \
 with `set`, and hears every change with `changed`. Needs no permission: they are the mod's own. With \
-`longshot-mod types`, TypeScript knows each id and its value's type. See the [settings guide](settings.md)."""
+`Longshot.exe mod types`, TypeScript knows each id and its value's type. See the [settings guide](settings.md)."""
 
 [[function]]
 name = "get"

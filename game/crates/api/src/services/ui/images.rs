@@ -174,7 +174,7 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
 static INLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A fake game's images decoded on the main thread, in the frame each is made (`longshot-mod test`): what a test sees
+/// A fake game's images decoded on the main thread, in the frame each is made (`mod test`): what a test sees
 /// at a frame's end is then never the decoding thread's luck. The game's never are.
 pub fn set_inline(on: bool) {
     INLINE.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -361,7 +361,7 @@ impl ImageSet {
                             },
                         };
                         let job = Arc::new(Job { work, label: e.source.to_string(), answer: Mutex::new(None) });
-                        // (a fake game's ([`set_inline`], `longshot-mod test`) decodes it here, its answer taken below in
+                        // (a fake game's ([`set_inline`], `mod test`) decodes it here, its answer taken below in
                         //  this frame: a test sees the image ready or failed at the frame's end, never by the thread's luck)
                         let sent = if inline() {
                             let a = job.run();

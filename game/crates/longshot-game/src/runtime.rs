@@ -146,7 +146,7 @@ fn saves_in(mods: &[profiles::ProfileMod], base: Option<PathBuf>, disk: &dyn api
     profiles::Run { base, profile }
 }
 
-/// The game was started with `--mod-dev` (dev mode: `longshot mod run` passes it).
+/// The game was started with `--mod-dev` (dev mode: `Longshot.exe mod run` passes it).
 pub fn set_dev_mode(on: bool) {
     #[cfg(not(test))]
     DEV_MODE.store(on, Ordering::Relaxed);

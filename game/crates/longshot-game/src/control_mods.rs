@@ -1,6 +1,6 @@
 //! The control bridge's mod commands (`game.h`'s `game_control_mods`; docs/dev/reference/control-bridge.md#mods),
-//! ported from `host/modapi/control_mods.c`: what `longshot mod status`, `log`, `restart`, `test` and `eval` ask a
-//! running game.
+//! ported from `host/modapi/control_mods.c`: what the control bridge's `mod_status`, `mod_logs`, `mod_restart`,
+//! `mod_test` and `mod_eval` ask a running game.
 //!
 //! One JSON request in, one JSON answer out, from the bridge's thread: the answer is made from what the main thread
 //! published here under a lock (the mods' list and their last lines, made again every [`LIST_EVERY`] frames), or is
@@ -205,17 +205,17 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
     // (eval's first two gates, at once: the switches of the game's start)
     if kind == Kind::Eval && !crate::runtime::dev_mode() {
         return refused(
-            "eval refused by the gate \"dev mode\": the game was not started in dev mode (--mod-dev: longshot mod run starts it so)",
+            "eval refused by the gate \"dev mode\": the game was not started in dev mode (--mod-dev: Longshot.exe mod run starts it so)",
         );
     }
     if kind == Kind::Eval && !eval_on() {
         return refused(
-            "eval refused by the gate \"HOS_CONTROL_EVAL\": the game's environment does not set HOS_CONTROL_EVAL=1 (longshot mod run --eval sets it; longshot_env.txt cannot)",
+            "eval refused by the gate \"HOS_CONTROL_EVAL\": the game's environment does not set HOS_CONTROL_EVAL=1 (set it in the game's environment; longshot_env.txt cannot)",
         );
     }
     if kind == Kind::Test && !crate::runtime::dev_mode() {
         return refused(
-            "a live test run is refused: the game was not started in dev mode (--mod-dev: longshot mod run starts it so)",
+            "a live test run is refused: the game was not started in dev mode (--mod-dev: Longshot.exe mod run starts it so)",
         );
     }
     let mut g = lock();

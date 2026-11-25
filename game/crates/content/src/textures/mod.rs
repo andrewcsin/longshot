@@ -464,13 +464,14 @@ impl Index {
             None if count > 1 => {
                 return Err(format!(
                     "{count} of the game's files have a texture named {name}: name the file (textures/<file>/{name}.png; \
-                     longshot mod data lists them)"
+                     Longshot.exe mod data lists them)"
                 ));
             }
             None => (count == 1).then_some(first),
             Some(dir) => (first..first + count).find(|&k| self.entries[k].stem().eq_ignore_ascii_case(dir)),
         };
-        let k = found.ok_or_else(|| "the game has no such texture (longshot mod data lists the names)".to_owned())?;
+        let k =
+            found.ok_or_else(|| "the game has no such texture (Longshot.exe mod data lists the names)".to_owned())?;
         if self.entries[k].kind != Kind::Plain2d {
             return Err(format!(
                 "{} is an array, cube or 3D texture: only a plain 2D texture can be replaced",

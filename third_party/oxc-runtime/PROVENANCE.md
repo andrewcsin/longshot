@@ -6,9 +6,8 @@ MIT (`LICENSE`), the one helper the game provides, unmodified: `src/helpers/esm/
 `await using` declarations compile to (`import _usingCtx from "@oxc-project/runtime/helpers/usingCtx"`).
 
 The game serves it as the module `@oxc-project/runtime/helpers/usingCtx` (host/modapi/ts.c embeds the file, runtime.c
-resolves the name), and the fake game the same file from the same npm release (`@longshot/mod-tools`' dependency). A
-module that needs any other helper is refused by both compilers, naming it (`host/ts/src/lib.rs` HELPERS,
-`assets/modding/packages/mod-tools/lib/compile.js` OXC_HELPERS): add its file here and its name to both lists to provide it.
+resolves the name; `Longshot.exe mod test` runs the same engine). A module that needs any other helper is refused,
+naming it (`game/crates/script/src/ts.rs` HELPERS): add its file here and its name to that list to provide it.
 
 upstream: https://registry.npmjs.org/@oxc-project/runtime/-/runtime-0.157.0.tgz
 upstream-sha256: d7aa21befa1a38318c93c16e069fddb9329d58d79cad58e4771f20b311dad3f7

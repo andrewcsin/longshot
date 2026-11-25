@@ -298,7 +298,7 @@ declare module "longshot/ui" {
   }
   export function Keybind(props: KeybindProps): UiNode;
   export interface SettingRowProps extends LayoutProps, InputProps {
-    /** A setting mod.json's "settings" declares (with `longshot-mod types`, one of its ids). */
+    /** A setting mod.json's "settings" declares (with `Longshot.exe mod types`, one of its ids). */
     id: string;
   }
   /** One of the mod's declared settings as the standard row (spec 11.5): its label and the input its type takes, bound

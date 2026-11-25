@@ -716,7 +716,7 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
             }
             const char *name = member_names[m] ? fxs_string(s, member_name_at[m], member_name_end[m]) : NULL;
             if (!name || !*name || strlen(name) >= FX_PARAM_NAME) {
-                fxs_no(s, "a member of the params block has no name: compile with glslang's -g, as longshot-mod shaders does%s", "", 0);
+                fxs_no(s, "a member of the params block has no name: compile with glslang's -g (docs/modding/gfx.md)%s", "", 0);
                 goto done;
             }
             for (const char *p = name; *p; p++)

@@ -6,9 +6,8 @@
 //! `@oxc-project/runtime/helpers/usingCtx`): the game serves the helpers of [`HELPERS`] (third_party/oxc-runtime,
 //! embedded) and refuses a module that needs another, naming it.
 //!
-//! The fake game (mod-tools' `lib/compile.js`) compiles with oxc-transform, the npm build of the same release, with
-//! the same options, so a mod's tests run the JavaScript the game runs. Keep [`options`] and compile.js's
-//! `OXC_OPTIONS` together, and change [`VERSION`] with either: the cache is keyed by it.
+//! The builder's `mod test` compiles with this same module, so a mod's tests run the JavaScript the game runs. Change
+//! [`VERSION`] with [`options`]: the cache is keyed by it.
 //!
 //! **The cache**, `modcache/js/<key>` in the game folder: the key the SHA-256 of the version line, the module's path in
 //! the mod's folder and its source. A record is `LSTS2 <key> <code bytes> <map bytes> <sha256 of code and map>\n`, the
@@ -41,7 +40,7 @@ use crate::runtime::ModState;
 pub const VERSION: &str =
     "longshot_ts 2 (oxc 0.157.0; es2023, jsx automatic longshot/ui, source map, helpers usingCtx)";
 
-/// The runtime helpers the game provides as modules: mod-tools' `OXC_HELPERS`.
+/// The runtime helpers the game provides as modules.
 pub const HELPERS: &[&str] = &["usingCtx"];
 
 const USING_CTX: &str = include_str!("../../../../third_party/oxc-runtime/src/helpers/esm/usingCtx.js");
@@ -58,8 +57,9 @@ pub fn helper(name: &str) -> Option<&'static str> {
     (name == "@oxc-project/runtime/helpers/usingCtx").then_some(USING_CTX)
 }
 
-/// The transform options: mod-tools' `OXC_OPTIONS` as oxc-transform turns them into these: `{ target: "es2023", jsx: {
-/// runtime: "automatic", importSource: "longshot/ui" }, sourcemap: true }`, every other option its default.
+/// The transform options: the old mod tools' `OXC_OPTIONS` as oxc-transform turned them into these: `{ target:
+/// "es2023", jsx: { runtime: "automatic", importSource: "longshot/ui" }, sourcemap: true }`, every other option its
+/// default.
 pub fn options() -> Result<TransformOptions, String> {
     Ok(TransformOptions {
         env: EnvOptions::from_target("es2023")?,

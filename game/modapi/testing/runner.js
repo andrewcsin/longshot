@@ -6,9 +6,8 @@
 //   - the game: modapi/generate.py turns this file into host/modapi/testing_js.h (a C string), and host/modapi/testing.c
 //     evaluates it in the runner's context when the runner's entry imports "longshot/testing" (a module only the runner
 //     has);
-//   - the fake game: generate.py copies it to assets/modding/packages/mod-tools/lib/testing-runtime.js, and lib/game-test.js
-//     takes its game-free parts (the replay format, the test entries' options, the results' JSON and JUnit) from it, so
-//     both places read a test file and write a result the same way.
+//   - the fake game (`Longshot.exe mod test`): the same file, run on the game's own engine over a fake game
+//     (game/crates/modtool/src/testing_game/), so both places read a test file and write a result the same way.
 //
 // It is one function expression (no `;` after it), called once with:
 //
@@ -355,7 +354,7 @@
     }
   }
 
-  // The FakeGame members the real game refuses (lib/fake-game.js): what only a fake can set up or see
+  // The FakeGame members the real game refuses (the fake game's, testing_game/fake.js): what only a fake can set up or see
   const FAKE_ONLY = new Set(["setActor", "removeActor", "damage", "spawnMaxLife", "dropFor", "giftCountFor", "priceFor", "scaleFor", "bottleFor", "allowRay", "contentData",
     "allowTextShown", "showText", "claimHeldBy", "modStats", "grant", "revoke", "removeFeature", "setState", "enterMap",
     "toTitle", "setSetting", "setting", "answer", "hotReload", "turnOff", "turnOn", "checkPlace", "takeItem", "setHeld",
@@ -567,7 +566,7 @@
           if (from !== name)
             throw new SkipTest(from === null
               ? `needs the save "${name}": this run did not say which save it started from (start it with `
-                + `HOS_MOD_TESTS_SAVE=${name} from that save; longshot-mod test --game --save ${name})`
+                + `HOS_MOD_TESTS_SAVE=${name} from that save; scripts/dev.py game-tests --save ${name})`
               : `needs the save "${name}": this run started from "${from}"`);
           await settled(`loadSave("${name}")`);
           return self;

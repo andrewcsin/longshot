@@ -240,7 +240,7 @@ impl QuickJsHost {
         });
     }
 
-    /// Waits until every worker has run what it was given (a fake game's, `longshot-mod test`: it runs the workers'
+    /// Waits until every worker has run what it was given (a fake game's, `mod test`: it runs the workers'
     /// turns between its frames, so what a worker answers is there at the next together step, every run alike); at
     /// most `limit`. `false` when one still runs then.
     pub fn workers_settle(&self, limit: std::time::Duration) -> bool {

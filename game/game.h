@@ -40,10 +40,9 @@ void game_set_confined(int on);
 void game_set_held_why(const char *why);
 void hos_game_layout(void);                 /* the game folder's cache/ and logs/, before anything writes there */
 void hos_game_layout_log(void);             /* what it moved or made, once the log is open */
-/* `longshot mod <command> ...`, `longshot --version [--json]` and `longshot --help`: the host's main calls it first, with
-   its own argc and argv (UTF-8), before anything of the game starts. The command's exit code, or -1 when the command
-   line is not the tools' (the game starts). `mod` runs the SDK's mod-tools in QuickJS (game/DESIGN.md "Node is optional
-   for mods") */
+/* `longshot --version [--json]` and `longshot --help`: the host's main calls it first, with its own argc and argv
+   (UTF-8), before anything of the game starts. The command's exit code, or -1 when the command line is not the tools'
+   (the game starts). `longshot mod` says the mod tools are the builder's (`Longshot.exe mod`) and exits 2 */
 int game_mod_tool(int argc, char **argv);
 /* The start's own arguments, after game_mod_tool returned -1 and before the options file, the sandbox and the mods are
    looked at (the mods are the profile's, LONGSHOT_PROFILE, read by the loader itself: docs/dev/reference/profiles.md):
@@ -52,9 +51,6 @@ int game_mod_tool(int argc, char **argv);
    dev mode. -1: the game starts; else the run did not start (a path
    too long: said on stderr) and this is the exit code. The host's main thread, before any other thread */
 int game_start_args(int argc, char **argv);
-/* longshot mod format: the mod at dir's JavaScript and TypeScript formatted (check 1: nothing written), its lines on the
-   standard output and error: the command's exit code */
-int game_mod_format(const char *dir, int check);
 
 /* ---- the picture (host/hos_main.c, at the start) */
 typedef struct GameWidePicture {

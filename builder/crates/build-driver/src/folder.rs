@@ -698,8 +698,8 @@ pub fn features(tree_list: &str) -> Vec<String> {
 }
 
 /// The mods API's version of the tree (`game/modapi/schema/api.toml`'s `[api]` `version`), as
-/// `longshot_version.txt`'s line: `mods_api=<major.minor>\n`, or nothing when the schema is not there. `longshot-mod`
-/// reads it to warn of a mod whose `"api"` the game would keep off.
+/// `longshot_version.txt`'s line: `mods_api=<major.minor>\n`, or nothing when the schema is not there. The mod tools
+/// read it to warn of a mod whose `"api"` the game would keep off.
 pub fn mods_api_line(api_toml: &str) -> String {
     let mut in_api = false;
     for line in api_toml.lines().map(str::trim) {

@@ -1,7 +1,7 @@
 # The module "longshot/dev": what helps while a mod is being made (Modding API spec 7.6, 13): values kept across a hot
 # reload, and the event before one. Game side: api::watch (the folders watched, for every player) and
 # api::loader's Loader::reload (the reload itself), api::services::dev (keep, dev mode); the fake game:
-# assets/modding/packages/mod-tools/lib/fake-game.js (game.hotReload). docs/modding/dev.md.
+# game/crates/modtool/src/testing_game/. docs/modding/dev.md.
 
 [namespace]
 name = "dev"
@@ -9,7 +9,7 @@ since = "0.1"
 doc = """Helpers for making a mod. While the game runs, saving a file of a mod that is a folder (or the launcher updating \
 it) reloads it a moment later (once its files have been still for 0.3 s), dev mode or not: `reloading` fires, the old instance is stopped (everything it made \
 ends, its UI goes), and its entry module runs again in a new interpreter. `keep` carries values over. Storage and \
-settings persist anyway. Dev mode (the game started by `longshot mod run`, or a test run) only makes `enabled()` true. See \
+settings persist anyway. Dev mode (the game started by `Longshot.exe mod run`, or a test run) only makes `enabled()` true. See \
 [dev mode](dev.md)."""
 
 [[function]]
@@ -33,7 +33,7 @@ name = "enabled"
 since = "0.1"
 permission = "none"
 contexts = ["mod"]
-doc = "Whether dev mode is on: the game was started by `longshot mod run`, or runs mods' tests. Reloads and `log.debug` lines are the same either way."
+doc = "Whether dev mode is on: the game was started by `Longshot.exe mod run`, or runs mods' tests. Reloads and `log.debug` lines are the same either way."
 returns = { type = "bool", doc = "Dev mode is on." }
 
 [[event]]

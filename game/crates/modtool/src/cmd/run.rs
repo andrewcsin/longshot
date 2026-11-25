@@ -2,7 +2,7 @@
 //! `--types`), then the profile is played through the builder's own play path with the mod's folder linked in as a dev
 //! mod: [`PlayRequest::extra_mod_dirs`], which reaches the game as `LONGSHOT_DEV_MODS`. The game reads the folder where
 //! it is (the loader's `find_dev_mods`: in place of a mod of the same id in the profile, on with no list entry), and
-//! its sandbox reads it too. The game starts in dev mode (`--mod-dev`), as the old `longshot mod run` started it.
+//! its sandbox reads it too. The game starts in dev mode (`--mod-dev`).
 //!
 //! Reloading on a change is the game's own: the loader watches every running folder script mod where its folder is
 //! (a folder outside the mods folder is walked every 2 s), so an edit reloads the mod with nothing more from here; a

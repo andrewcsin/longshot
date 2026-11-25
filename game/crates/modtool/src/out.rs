@@ -65,7 +65,7 @@ impl Out {
     pub fn finish(mut self, command: &str, outcome: &Result<(), Error>) {
         match (self.mode, outcome) {
             (OutputMode::Text, Ok(())) => {}
-            (OutputMode::Text, Err(e)) => eprintln!("longshot mod {command}: {e}"),
+            (OutputMode::Text, Err(e)) => eprintln!("mod {command}: {e}"),
             (OutputMode::Json, _) => {
                 let doc = match outcome {
                     Ok(()) => json!({

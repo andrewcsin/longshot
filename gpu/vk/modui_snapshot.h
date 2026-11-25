@@ -58,8 +58,7 @@ enum { MKWVK_UI_PROMPT_CONFIRM, MKWVK_UI_PROMPT_BACK, MKWVK_UI_PROMPT_UPDOWN, MK
 /* Image's fit: how its picture fills its box */
 enum { MKWVK_UI_FIT_CONTAIN, MKWVK_UI_FIT_COVER, MKWVK_UI_FIT_FILL, MKWVK_UI_FIT_NONE };
 /* The built-in icons (Icon's name), drawn by the renderer as vector paths (gpu/vk/modui_icons.cpp; no game art). Their
-   names, in this order, are MKWVK_UI_ICON_NAMES: the host's list (host/modapi/ui.c) and the fake game's
-   (assets/modding/packages/mod-tools/lib/fake-ui.js ICONS, checked against it by tests/test_modui.py) */
+   names, in this order, are MKWVK_UI_ICON_NAMES: the host's list (host/modapi/ui.c) */
 #define MKWVK_UI_ICON_NAMES                                                                                                 \
     "heart", "heart-empty", "rupee", "arrow-up", "arrow-down", "arrow-left", "arrow-right", "check", "cross", "plus",      \
     "minus", "gear", "star", "map-pin", "info", "warning", "clock", "eye", "lock", "bell", "home", "search", "person",    \

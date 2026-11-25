@@ -1630,7 +1630,7 @@ fn tables(o: &mut String, s: &Schema) {
     }
     let _ = writeln!(o, "];\n");
     let host: Vec<String> =
-        paths::HOST_JS.iter().map(|(rel, _)| format!("({}, {})", lit(&paths::modapi_rel(rel)), include(rel))).collect();
+        paths::HOST_JS.iter().map(|rel| format!("({}, {})", lit(&paths::modapi_rel(rel)), include(rel))).collect();
     let _ = writeln!(
         o,
         "/// The JavaScript Longshot ships that is no module (the game's test runner, which `longshot/testing` evaluates): its\n\

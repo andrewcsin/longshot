@@ -88,6 +88,8 @@ export default {
   "another mod's camera: refused, and the mod faults instead of flying": async (game, assert) => {
     game.claimHeldBy("camera", "someone/first-person");
     game.camera.set({ position: { x: 0, y: 2, z: 5 }, target: { x: 0, y: 2, z: 0 } });
+    // (the view is known from the frame after the mod's first, as enter() waits for)
+    await game.frames(1);
     game.input.holdKey("P");
     await assert.rejects(game.frames(1), /ClaimError.*someone\/first-person/s);
     assert.equal(view(game).overridden, false);

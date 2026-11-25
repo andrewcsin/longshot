@@ -65,7 +65,8 @@ export default {
   "a fake RomFS without the pot's pack says the pot would not be added": async (game, assert) => {
     game.romfs.actors = ["Obj_Rupee_Blue"];
     await game.start();
-    assert.ok(content(game).problems.some((p) => p.startsWith(`${POT} copies Obj_Pot_A_01`)));
+    // (the game's merge says it with the mod's id first, as its log has it)
+    assert.ok(content(game).problems.some((p) => p.startsWith(`local/seven-rupee: ${POT} copies Obj_Pot_A_01`)));
   },
 
   "the script grants the rupee by its id, once": async (game, assert) => {

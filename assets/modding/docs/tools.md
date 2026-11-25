@@ -485,6 +485,9 @@ The search is the lift's own (`nx2/hooks.py`), so a site `sites port` finds is o
 `nx2/mod_sites_port.py` of a Longshot checkout with Python 3.11 or newer (`--longshot <folder>`, else `LONGSHOT_DIR`,
 else the checkout `@longshot/mod-tools` sits in; `LONGSHOT_PYTHON` names the Python).
 
+**Not yet in this checkout:** `nx2/mod_sites_port.py` and `nx2/hooks.py` belonged to the old Python lift, which the
+builder has replaced, and the search has not been ported to it yet: `sites port` stops, saying it could not run (exit 2).
+
 ## From a checkout: longshot-mod on Node
 
 The same commands run on Node 22 or later (26 is the one to use: [mise](https://mise.jdx.dev)'s `mise use node@26` in
@@ -509,8 +512,9 @@ and package bytes for every example (`tests/test_modtool_parity.py`); only the l
 
 ## What a run in the game must still confirm
 
-These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`,
-`tests/test_modtool_cli.py`, `tests/test_modtool_parity.py`, `tests/test_control_mods.py`). In the game, one run should
+These commands are checked game-free: `tests/test_mod_tools.py` (the package's own Node tests) and the Rust tests of
+the game's `longshot mod` (`cargo test -p script`, `game/crates/script/src/modtool`; `cargo test -p longshot-game`,
+its `modtool` and `control_mods`). `sites port` has no check here: the script it runs is not in this checkout (above). In the game, one run should
 confirm that `longshot mod dev` in a mod's folder makes the game `longshot mod run` started reload it at each change
 (and not at a change that does not link), and start again at a change of `mod.json`'s permissions; that its log lines
 reach the terminal; that `longshot mod test` runs each example's tests against the fake game in the game's QuickJS with

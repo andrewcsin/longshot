@@ -13,7 +13,7 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 a few as examples and list none. Your game lists every one on your PC: [`longshot mod data`](tools.md#data), which the
 launcher shows as the docs' Game data page.
 
-> **Preview.** Built from reading the game's files; the feature tests ([game tests](../../../docs/dev/game-tests.md)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's files; the feature tests ([a mod's own tests in the game](../../../docs/dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## In short

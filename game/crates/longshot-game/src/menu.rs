@@ -105,9 +105,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
     Arc::clone(ROWS.get_or_init(|| {
         let options = crate::options::options();
         let mut rows: Vec<MenuRow> = Vec::new();
-        for (_, ctor) in crate::NATIVE_MODS {
-            let m = ctor();
-            let man = m.manifest();
+        for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
             for d in man.settings.iter() {
                 let stored = if d.store == api::settings::Store::Options {
                     api::settings::OptionsFile::line(&*options, &d.key).and_then(|t| line_of(&d.kind, &t))
@@ -134,8 +132,8 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
         // (a row shown only while another is on: by that row's value now)
         let on: Vec<(String, bool)> =
             rows.iter().map(|r| (format!("{}:{}", r.mod_id, r.key), int_of(&r.value) != 0)).collect();
-        for (r, d) in rows.iter_mut().zip(crate::NATIVE_MODS.iter().flat_map(|(_, c)| c().manifest().settings.to_vec()))
-        {
+        let decls = crate::registry::NATIVE_MODS.iter().flat_map(|m| m.manifest().settings.iter());
+        for (r, d) in rows.iter_mut().zip(decls) {
             if let Some(other) = d.shown_if.as_deref() {
                 let full = if other.contains(':') { other.to_owned() } else { format!("{}:{other}", r.mod_id) };
                 r.shown = on.iter().find(|(k, _)| *k == full).is_none_or(|(_, v)| *v);
@@ -393,9 +391,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let places = std::fs::read_to_string(root.join("tests/menu_places.tsv")).expect("menu_places.tsv");
         let mut native: Vec<(String, api::settings::SettingDecl)> = Vec::new();
-        for (_, ctor) in crate::NATIVE_MODS {
-            let m = ctor();
-            let man = m.manifest();
+        for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
             native.extend(man.settings.iter().map(|d| (man.id.to_string(), d.clone())));
         }
         let mut n = 0;

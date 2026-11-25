@@ -18,10 +18,9 @@
 
 pub mod settings;
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use api::manifest::native;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 
@@ -30,46 +29,15 @@ pub const ID: &str = "system/fov";
 /// The site it handles.
 pub const LENS: &str = "camera.lens";
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json")).expect("game/mods/fov/mod.json is a built-in mod's manifest").manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// The lens of one camera update (`hos_oot_fov`): the Field of view row's value as it is now.
 pub fn lens(g: &mut GuestCtx<'_>, row: i64) {
     oot::sysmods::fov::lens(g, settings::percent(row));
 }
 
 /// The Field of view mod.
-pub struct FovMod {
-    manifest: Manifest,
-}
-
-impl FovMod {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        Self { manifest: manifest() }
-    }
-}
-
-impl Default for FovMod {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub struct FovMod;
 
 impl Mod for FovMod {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::FIELD_OF_VIEW)?;
         let _on = cx.api.site_handler(
@@ -85,14 +53,7 @@ impl Mod for FovMod {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(FovMod::new())
-}
-
-// (the list holds `api::mods::ModCtor`s)
-const _: api::mods::ModCtor = ctor;
+api::native_mod!(FovMod, keys: [settings::FIELD_OF_VIEW]);
 
 #[cfg(test)]
 mod tests {
@@ -108,15 +69,6 @@ mod tests {
             assert!(!site.is_outcome(), "{s} takes handlers");
         }
         assert!(m.permissions.contains(&"hooks.unsafe"));
-    }
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        assert_eq!(n.manifest.sites.as_ref(), [LENS]);
-        assert_eq!(native::keys(&n.manifest), [settings::FIELD_OF_VIEW]);
     }
 
     #[test]

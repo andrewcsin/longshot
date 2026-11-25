@@ -85,9 +85,8 @@ fn legacy_keys() -> &'static BTreeMap<u16, String> {
     static KEYS: OnceLock<BTreeMap<u16, String>> = OnceLock::new();
     KEYS.get_or_init(|| {
         let mut m = BTreeMap::new();
-        for (_, ctor) in crate::NATIVE_MODS {
-            let instance = ctor();
-            for d in instance.manifest().settings.iter() {
+        for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
+            for d in man.settings.iter() {
                 if let Some(n) = d.legacy_id {
                     m.insert(n, d.key.to_string());
                 }

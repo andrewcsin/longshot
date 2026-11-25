@@ -16,15 +16,12 @@
 
 pub mod hooks;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use api::error::ApiResult;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::SettingValue;
 use game_sites::SiteCx;
 use guest::GuestCtx;
@@ -237,7 +234,6 @@ impl Default for Shared {
 /// Shadows.
 #[derive(Debug)]
 pub struct Shadows {
-    manifest: Manifest,
     shared: Arc<Shared>,
 }
 
@@ -245,7 +241,7 @@ impl Shadows {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { manifest: manifest(), shared: Arc::new(Shared::new()) }
+        Self { shared: Arc::new(Shared::new()) }
     }
 
     fn read_settings(&self, cx: &mut ModCx<'_>) -> ApiResult<()> {
@@ -278,24 +274,7 @@ impl Default for Shadows {
     }
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/shadows/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 impl Mod for Shadows {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require("hooks.unsafe")?;
         // (a fit carried from an earlier run of the mod would start from rows the game no longer holds)
@@ -321,11 +300,7 @@ impl Mod for Shadows {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(Shadows::new())
-}
+api::native_mod!(Shadows::new(), keys: [RESOLUTION, STEADY]);
 
 #[cfg(test)]
 mod tests {
@@ -451,19 +426,5 @@ mod tests {
             assert!(!id.is_outcome(), "{site}: a mod may handle it");
         }
         assert_eq!(manifest().sites.as_ref(), SITES);
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 2] = [RESOLUTION, STEADY];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

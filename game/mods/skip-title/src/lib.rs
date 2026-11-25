@@ -15,14 +15,11 @@ pub mod machine;
 pub mod slot;
 pub mod told;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::hooks as game;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::services::native::SiteHandler;
 use game_sites::SiteCx;
 
@@ -55,19 +52,6 @@ fn opening_of(switch: Option<&str>, row: impl FnOnce() -> bool) -> bool {
     switch.map_or_else(row, |v| !oot::sysmods::switch_value_off(v))
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/skip-title/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// What the sites' handlers share with the mod: the waits told, and whether the sites still read anything.
 #[derive(Debug, Default)]
 struct Shared {
@@ -78,18 +62,16 @@ struct Shared {
 
 /// The Skip title screen mod.
 pub struct SkipTitle {
-    manifest: Manifest,
     machine: Machine,
     shared: Arc<Shared>,
     /// The sites' handlers and their journal entries, while they run.
     handlers: Vec<SiteHandler>,
 }
 
-/// The mod, for the compile-time list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(SkipTitle { manifest: manifest(), machine: Machine::new(), shared: Arc::default(), handlers: Vec::new() })
-}
+api::native_mod!(
+    SkipTitle { machine: Machine::new(), shared: Arc::default(), handlers: Vec::new() },
+    keys: [KEY, OPENING_KEY],
+);
 
 /// The host's clock in ms.
 fn now_ms() -> i64 {
@@ -193,10 +175,6 @@ impl Env for GameEnv<'_, '_> {
 }
 
 impl Mod for SkipTitle {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         // (Skip opening: oot::session's knob, read by the core's opening sites; the game's opening again when the mod
         // stops)
@@ -282,19 +260,5 @@ mod tests {
         assert_eq!(shared.told.tell("Other_00", 6), None);
         assert_eq!(shared.told.take(), [Wait { screen: Some(1), begun_ms: 5 }, Wait { screen: None, begun_ms: 6 }]);
         assert!(shared.told.take().is_empty());
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 2] = [KEY, OPENING_KEY];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

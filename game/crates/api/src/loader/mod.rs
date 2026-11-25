@@ -46,7 +46,7 @@ use game_sites::MainThread;
 use crate::call::ModId;
 use crate::disk::{Disk, EntryKind};
 use crate::manifest::{self, ModManifest, Reader, Version, permission};
-use crate::mods::{Enabled, Mod, ModCtor};
+use crate::mods::{Enabled, Mod, NativeMod};
 use crate::perms::Grants;
 use crate::script::{ScriptHost, ScriptMod};
 use crate::services::Services;
@@ -287,8 +287,9 @@ pub struct LoaderConfig {
     pub features: Vec<String>,
     /// The build's script system mods.
     pub system_table: SystemTable,
-    /// The native system mods, compiled in.
-    pub native: Vec<ModCtor>,
+    /// The native system mods, compiled in: the registry's (`longshot-game`), each its parsed `mod.json` and its
+    /// constructor, which runs only when the mod starts.
+    pub native: &'static [NativeMod],
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and the list read, never written.
     pub safe_start: bool,
     /// An environment switch's value (`host_sys::paths::switch`).
@@ -562,9 +563,9 @@ impl Row {
     }
 }
 
-/// A native system mod: its constructor, its instance while it runs.
+/// A native system mod: its registry entry, its instance while it runs.
 struct Native {
-    ctor: ModCtor,
+    def: &'static NativeMod,
     instance: Option<Box<dyn Mod>>,
 }
 
@@ -707,7 +708,7 @@ impl Loader {
     /// A loader with nothing found yet.
     #[must_use]
     pub fn new(cfg: LoaderConfig) -> Self {
-        let natives = cfg.native.iter().map(|&ctor| Native { ctor, instance: None }).collect();
+        let natives = cfg.native.iter().map(|def| Native { def, instance: None }).collect();
         let watch = Watch::new(Mode::from_switch((cfg.switch)("HOS_MODS_WATCH").as_deref()));
         let list = ModsList::default();
         Loader {
@@ -1363,9 +1364,9 @@ impl Loader {
             let id = self.rows[i].id.clone();
             if let RowKind::NativeSystem(k) = self.rows[i].kind {
                 // (a native mod's settings: the game's own, its rows the menu's)
-                let m = (self.natives[k].ctor)();
-                let ver = Version::parse(&m.manifest().version, false).unwrap_or_default();
-                services.settings.get_mut().declare_native(&id, ver, &m.manifest().settings);
+                let m = self.natives[k].def.manifest();
+                let ver = Version::parse(&m.version, false).unwrap_or_default();
+                services.settings.get_mut().declare_native(&id, ver, &m.settings);
             }
             let system = self.rows[i].system;
             services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);
@@ -1676,8 +1677,7 @@ impl Loader {
     fn scan_systems(&mut self, player_mods: bool) {
         let mut systems = Vec::new();
         for (k, n) in self.natives.iter().enumerate() {
-            let m = (n.ctor)();
-            let man = m.manifest();
+            let man = n.def.manifest();
             let always = man.enabled == Enabled::Always;
             if !(player_mods || always) {
                 continue;
@@ -2637,8 +2637,8 @@ impl Loader {
     }
 
     fn start_native(&mut self, main: &MainThread, services: &mut Services, k: usize, id: &ModId) -> Result<(), String> {
-        let mut instance = (self.natives[k].ctor)();
-        services.set_native_sites(id, &instance.manifest().sites);
+        let mut instance = (self.natives[k].def.ctor)();
+        services.set_native(id, self.natives[k].def.manifest());
         let grants = services.perms.borrow().running_grants(id.as_str());
         let r = {
             let mut cx = services.cx(main, id, grants);

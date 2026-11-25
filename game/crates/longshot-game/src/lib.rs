@@ -2,7 +2,7 @@
 //!
 //! This crate wires the others together: it starts the game side (`game_init`), runs its frame, and exports each
 //! function the host's and the renderer's C call, each a thin layer over the crate that owns the work. It also
-//! holds the compile-time list of the native system mods ([`NATIVE_MODS`]).
+//! holds the native system mods' registry ([`registry`], generated from `game/mods/*` by its build).
 //!
 //! - [`runtime`]: the services, the loader and the script engine, made at the first acquire phase and stepped there;
 //! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`]: what the services and the loader
@@ -50,6 +50,7 @@ pub mod perf;
 pub mod post;
 pub mod reader;
 pub mod rebuild;
+pub mod registry;
 pub mod romfs;
 pub mod runtime;
 pub mod safe_start;
@@ -64,37 +65,12 @@ use core::ffi::c_int;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The native system mods, compiled in: each its folder's name and its constructor, in the order they load.
-///
-/// ---- NATIVE SYSTEM MODS: add each `sysmod_<name>::ctor` here when its crate (`game/mods/<name>`) joins the
-/// workspace, as `("<name>", sysmod_<name>::ctor),`, and its crate to this crate's `[dependencies]`. The Insert menu's
-/// fallback ([`menu_fallback`]) is no mod: engine code of this crate's, run each frame by the runtime. (The menu and
-/// the Mods tab are script system mods, `game/mods/menu` and `game/mods/mods-tab`: [`mods_host`].) ----
-pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
-    ("area-names", sysmod_area_names::ctor),
-    ("cheats", sysmod_cheats::ctor),
-    ("colour-vision", sysmod_colour_vision::ctor),
-    ("crt", sysmod_crt::ctor),
-    ("damage", sysmod_damage::ctor),
-    ("fov", sysmod_fov::ctor),
-    ("heart-containers", sysmod_heart_containers::ctor),
-    ("settings", sysmod_settings::ctor),
-    ("shadows", sysmod_shadows::ctor),
-    ("skip-title", sysmod_skip_title::ctor),
-    ("sprint-walk", sysmod_sprint_walk::ctor),
-    ("text", sysmod_text::ctor),
-    ("voice-language", sysmod_voice_language::ctor),
-    ("widescreen", sysmod_widescreen::ctor),
-];
-
-/// The built-in mods' engine callbacks on their outcome sites (`oot::engine::MOD_OUTCOME_SITES`): nothing may set a
-/// handler there at run time, so each is installed at start after the core's, whether its mod runs or not, and reads
-/// what the mod sets while it runs.
-pub const NATIVE_ENGINE: &[&[(&str, game_sites::SiteFn)]] = &[sysmod_voice_language::hooks::ENGINE_CALLBACKS];
-
-/// Installs [`NATIVE_ENGINE`]: each callback whose site this build has.
+/// Installs the built-in mods' engine callbacks on their outcome sites (`oot::engine::MOD_OUTCOME_SITES`,
+/// [`registry::NATIVE_ENGINE`]): nothing may set a handler there at run time, so each is installed at start after the
+/// core's, whether its mod runs or not, and reads what the mod sets while it runs. Each callback whose site this build
+/// has.
 fn install_native_engine() {
-    for &(site, f) in NATIVE_ENGINE.iter().flat_map(|l| l.iter()) {
+    for &(site, f) in registry::NATIVE_ENGINE.iter().flat_map(|l| l.iter()) {
         if let Some(id) = game_sites::SiteId::by_name(site) {
             game_sites::chain::install_engine(id, game_sites::Handler::Fn(f));
         }
@@ -170,7 +146,7 @@ pub extern "C" fn game_init() -> c_int {
             runtime::frame(main, frame);
         }),
     );
-    host_sys::log::info(&format!("game: the game side is made ({} native system mods)", NATIVE_MODS.len()));
+    host_sys::log::info(&format!("game: the game side is made ({} native system mods)", registry::NATIVE_MODS.len()));
     1
 }
 
@@ -195,7 +171,7 @@ pub unsafe extern "C" fn game_free(p: *mut core::ffi::c_void) {
 
 #[cfg(test)]
 mod native_engine_tests {
-    use super::NATIVE_ENGINE;
+    use super::registry::NATIVE_ENGINE;
 
     #[test]
     fn the_mods_engine_callbacks_are_their_outcome_sites() {

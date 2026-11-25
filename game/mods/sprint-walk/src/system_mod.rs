@@ -1,15 +1,12 @@
 //! The system mod `system/sprint-walk`: its manifest, its start and stop, and its rows' values published to the
 //! threads that read them.
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::sync::atomic::Ordering;
 
 use api::journal::Live;
 use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
-use api::{Manifest, Mod, ModCx, ModError};
+use api::{Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::log;
@@ -48,43 +45,8 @@ impl SprintError {
     }
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/sprint-walk/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// Sprint and walk, as a native system mod.
-pub struct SprintWalk {
-    manifest: Manifest,
-}
-
-impl Default for SprintWalk {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SprintWalk {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        SprintWalk { manifest: manifest() }
-    }
-}
-
-/// The constructor the game's list of native system mods holds.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(SprintWalk::new())
-}
+pub struct SprintWalk;
 
 /// Adds `f` to the site named `site`, taken off again when the mod stops (its journal's live effect). A site this
 /// game build does not have is skipped, logged.
@@ -124,10 +86,6 @@ fn publish_rows(cx: &mut ModCx<'_>) {
 }
 
 impl Mod for SprintWalk {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require("hooks.unsafe")?;
         SPRINT.reset();
@@ -172,8 +130,7 @@ mod tests {
 
     #[test]
     fn the_manifest_names_its_sites_and_rows() {
-        let m = SprintWalk::new();
-        let m = m.manifest();
+        let m = crate::manifest();
         assert_eq!(m.id, "system/sprint-walk");
         assert_eq!(m.permissions.as_ref(), ["hooks.unsafe"]);
         assert_eq!(m.sites.as_ref(), ["sprint.link", "sprint.stance"]);

@@ -60,9 +60,10 @@ pub struct CheatFile {
 }
 
 impl Services {
-    /// A native mod's manifest's sites, at its start (the loader's): the only ones [`ModApi::site_handler`] takes.
-    pub fn set_native_sites(&self, id: &crate::call::ModId, sites: &[&'static str]) {
-        self.native_sites.borrow_mut().insert(id.clone(), sites.to_vec());
+    /// A native mod's manifest, at its start (the loader's): [`ModApi::manifest`], and its sites the only ones
+    /// [`ModApi::site_handler`] takes.
+    pub fn set_native(&self, id: &crate::call::ModId, manifest: &'static crate::mods::Manifest) {
+        self.natives.borrow_mut().insert(id.clone(), manifest);
     }
 
     /// The loader's start: where the mods are, whether they are on (`false` in Safe start), and the list's older
@@ -119,6 +120,12 @@ impl Services {
 }
 
 impl ModApi<'_> {
+    /// Its manifest, its `mod.json` as the native mods' registry parsed it: set by the loader at its start.
+    #[must_use]
+    pub fn manifest(&self) -> Option<&'static crate::mods::Manifest> {
+        self.services.natives.borrow().get(self.id).copied()
+    }
+
     /// `handler` put on the game's hook site `site` at `priority` (lower runs first), for a system mod with
     /// `hooks.unsafe` whose manifest lists the site; taken off by the undo journal when the mod stops. An outcome
     /// site refuses it (game/DESIGN.md, Site chains).
@@ -130,7 +137,7 @@ impl ModApi<'_> {
     ) -> ApiResult<SiteHandler> {
         self.system_only("a handler on the game's sites")?;
         self.require("hooks.unsafe")?;
-        let listed = self.services.native_sites.borrow().get(self.id).is_some_and(|v| v.contains(&site));
+        let listed = self.manifest().is_some_and(|m| m.sites.contains(&site));
         if !listed {
             return Err(ApiError::argument(format!("the site {site} is not one of the mod's manifest's sites")));
         }

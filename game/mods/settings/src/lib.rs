@@ -16,11 +16,7 @@
 
 pub mod view;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
-
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::services::ui::UiEvent;
 use api::services::ui::snapshot::{event, value};
 use host_sys::renderer_settings::{self as rs, Decl, State, bind};
@@ -32,19 +28,6 @@ pub const ID: &str = "system/settings";
 
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
 const MENU_OPEN: i32 = 1;
-
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/settings/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
 
 /// The renderer, as the tree is built from it.
 struct Renderer;
@@ -61,7 +44,6 @@ impl Source for Renderer {
 
 /// The Settings mod.
 pub struct Settings {
-    manifest: Manifest,
     generation: u64,
     decls: Vec<Decl>,
     view: View,
@@ -70,11 +52,7 @@ pub struct Settings {
     told: bool,
 }
 
-/// The mod, for the compile-time list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(Settings::new())
-}
+api::native_mod!(Settings::new());
 
 impl Default for Settings {
     fn default() -> Self {
@@ -86,14 +64,7 @@ impl Settings {
     /// Nothing read yet.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            manifest: manifest(),
-            generation: 0,
-            decls: Vec::new(),
-            view: View::default(),
-            built: Built::default(),
-            told: false,
-        }
+        Self { generation: 0, decls: Vec::new(), view: View::default(), built: Built::default(), told: false }
     }
 
     /// The declarations read again when their generation moved on: whether they changed.
@@ -259,10 +230,6 @@ fn int_of(v: f64) -> Option<i32> {
 }
 
 impl Mod for Settings {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.generation = 0;
         self.decls.clear();
@@ -291,17 +258,3 @@ impl Mod for Settings {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 0] = [];
-        assert_eq!(native::keys(&n.manifest), keys);
-    }
-}

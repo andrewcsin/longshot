@@ -137,7 +137,7 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
         game_build: None,
         features: Vec::new(),
         system_table: SystemTable::default(),
-        native: Vec::new(),
+        native: &[],
         safe_start: false,
         switch: store_switch,
         confined: || true,

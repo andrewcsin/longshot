@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::*;
 use crate::disk::MemDisk;
@@ -79,7 +79,7 @@ fn not_sandboxed() -> bool {
     false
 }
 
-fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
+fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> LoaderConfig {
     LoaderConfig {
         disk: Arc::clone(disk) as Arc<dyn Disk>,
         packages: Arc::new(NoPackages),
@@ -129,7 +129,7 @@ fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
     let mut l = Loader::new(LoaderConfig {
         confined: || false,
         held_why: || "user namespaces are blocked (sysctl user.max_user_namespaces=0)".to_owned(),
-        ..config(&disk, Vec::new())
+        ..config(&disk, &[])
     });
     l.start(&main, &mut services);
     let mut s = Scripts::default();
@@ -155,7 +155,7 @@ fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["a/hud", "a/lib", "b/other", "local/c/wrong", "local/grass"]);
@@ -182,7 +182,7 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     prompting(&services);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let r = &l.rows()[0];
     assert_eq!(r.state, State::Waits);
@@ -207,7 +207,7 @@ fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let r = &l.rows()[0];
     assert_eq!(r.state, State::Waits);
@@ -227,7 +227,7 @@ fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
     let mut s = Scripts::default();
@@ -255,7 +255,7 @@ fn the_mods_tab_writes_a_profiles_mods() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     assert!(l.rows().iter().all(|r| r.enabled), "{:?}", l.rows().iter().map(|r| &r.id).collect::<Vec<_>>());
     l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
@@ -289,7 +289,7 @@ fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
     disk.put("/p/profile.json", profile);
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let cfg = config(&disk, Vec::new());
+    let cfg = config(&disk, &[]);
     let mut l = Loader::new(cfg);
     type Sent = Vec<Vec<(String, bool)>>;
     let sent: Arc<std::sync::Mutex<Sent>> = Arc::default();
@@ -322,7 +322,7 @@ fn an_older_lists_cheats_reach_the_cheats_mod() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
@@ -339,7 +339,7 @@ fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
     disk.put("/p/profile.json", bad);
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
     let mut s = Scripts::default();
@@ -348,34 +348,28 @@ fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
     assert!(disk.text("/p/profile.json.bad").is_none());
 }
 
-struct Clock {
-    manifest: Manifest,
-}
+struct Clock;
 
 impl Mod for Clock {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
     fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
         Ok(())
     }
 }
 
-fn clock() -> Box<dyn Mod> {
-    Box::new(Clock {
-        manifest: Manifest {
-            id: Cow::Borrowed("system/clock"),
-            name: Cow::Borrowed("Clock"),
-            version: Cow::Borrowed("1.0.0"),
-            permissions: Cow::Borrowed(&["state.read"]),
-            sites: Cow::Borrowed(&[]),
-            settings: Cow::Borrowed(&[]),
-            enabled: Enabled::Always,
-            required: false,
-            legacy_switch: Some(Cow::Borrowed("clock_on")),
-        },
-    })
-}
+static CLOCK_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| Manifest {
+    id: Cow::Borrowed("system/clock"),
+    name: Cow::Borrowed("Clock"),
+    version: Cow::Borrowed("1.0.0"),
+    permissions: Cow::Borrowed(&["state.read"]),
+    sites: Cow::Borrowed(&[]),
+    settings: Cow::Borrowed(&[]),
+    enabled: Enabled::Always,
+    required: false,
+    legacy_switch: Some(Cow::Borrowed("clock_on")),
+});
+
+static CLOCK: [NativeMod; 1] =
+    [NativeMod { name: "clock", json: "", parsed: &CLOCK_MANIFEST, ctor: || Box::new(Clock) }];
 
 #[test]
 fn native_system_mods_come_first_and_their_legacy_switch_carries_over_once() {
@@ -383,7 +377,7 @@ fn native_system_mods_come_first_and_their_legacy_switch_carries_over_once() {
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     disk.make_dirs(Path::new("/p"));
-    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    let mut cfg = config(&disk, &CLOCK);
     cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
     let mut l = Loader::new(cfg);
     l.start(&main, &mut services);
@@ -399,7 +393,7 @@ fn a_native_system_mod_starts_at_the_first_frame() {
     disk.make_dirs(Path::new("/u"));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, vec![clock as ModCtor]));
+    let mut l = Loader::new(config(&disk, &CLOCK));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
@@ -430,7 +424,7 @@ fn the_scan_needs_no_services_and_the_start_prepares_what_it_chose() {
     disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
     files_mod(&disk, "grass");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"storage\"]}]}");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let snap = l.tab().snapshot(false);
     assert_eq!(snap.rows.len(), 2, "the tab has rows before the first frame");
@@ -459,7 +453,7 @@ fn the_old_list_is_never_read() {
     disk.put("/g/longshot_mods.txt", "off a\n");
     disk.put("/g/mods.json", "{\"mods\":[{\"id\":\"local/a\",\"enabled\":false}]}");
     disk.put("/g/mods-trust.json", "{\"mods\":[]}");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert!(l.rows()[0].enabled);
     assert!(disk.get("/p/profile.json").is_none());
@@ -475,7 +469,7 @@ fn a_change_of_the_order_or_a_switch_asks_for_a_restart_until_it_is_undone() {
     disk.make_dirs(Path::new("/u"));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     assert_eq!(l.changed(), 0);
@@ -493,7 +487,7 @@ fn a_change_of_the_order_or_a_switch_asks_for_a_restart_until_it_is_undone() {
 #[test]
 fn no_mods_folder_publishes_an_empty_tab() {
     let disk = Arc::new(MemDisk::new());
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let snap = l.tab().snapshot(false);
     assert!(snap.rows.is_empty());
@@ -525,7 +519,7 @@ fn exefs_patches_from_the_builders_own_writer() {
         file("fps", "b.pchtxt", "BBBB", Kind::Unsupported, "a write falls outside main"),
     ];
     disk.put("/g/exefs_patches.txt", list_text(&files));
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let fps = &l.rows()[l.row("local/fps").unwrap()];
     assert_eq!(
@@ -554,7 +548,7 @@ fn exefs_patches_against_the_builds_list() {
     );
     disk.put("/g/exefs_patches.txt", list);
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/old\",\"on\":false}]}");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let fps = &l.rows()[l.row("local/fps").unwrap()];
     assert_eq!(
@@ -591,7 +585,7 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     let hash = format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"[sites.one]\n")));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     assert_eq!(l.rows()[0].state, State::Held);
     assert!(!l.rows()[0].live, "its code is the start's");
@@ -612,7 +606,7 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
         format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),
     );
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     assert_eq!(l.rows()[0].state, State::Pending);
     let row = l.tab().snapshot(false).rows[0].clone();
@@ -627,7 +621,7 @@ fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     prompting(&services);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let serial = l.tab().snapshot(false).prompt.clone().expect("the game asks").serial;
     l.tab().edit(Edit::Answer { serial: serial + 1, allow: true }); // (not the one waiting: ignored)
@@ -650,7 +644,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
         "/p/profile.json",
         "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"on\":false}]}",
     );
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let layers = content::layers::Layers::new();
     assert_eq!(l.publish_layers(&layers, None, None), 3, "a's two and b's one; not the link, not the mod that is off");
@@ -667,7 +661,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
 fn no_romfs_publishes_nothing() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let layers = content::layers::Layers::new();
     assert_eq!(l.publish_layers(&layers, None, None), 0);
@@ -679,7 +673,7 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "grass");
     disk.make_dirs(Path::new("/u"));
-    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    let mut cfg = config(&disk, &CLOCK);
     cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
     cfg.safe_start = true;
     let mut l = Loader::new(cfg);
@@ -704,7 +698,7 @@ fn a_test_run_tests_its_development_mods_alone_on_and_granted() {
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"b/other\",\"path\":\"mods/other\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut cfg = config(&disk, Vec::new());
+    let mut cfg = config(&disk, &[]);
     cfg.switch = one_mod_tested;
     cfg.dev_mods = vec!["/t/hud".into()];
     let mut l = Loader::new(cfg);
@@ -727,7 +721,7 @@ fn a_test_run_tests_its_development_mods_alone_on_and_granted() {
 fn no_profile_has_no_players_mods() {
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "grass");
-    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    let mut cfg = config(&disk, &CLOCK);
     cfg.profile = None;
     let mut l = Loader::new(cfg);
     l.scan();
@@ -749,7 +743,7 @@ fn a_development_mod_loads_and_is_never_the_profiles() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut cfg = config(&disk, Vec::new());
+    let mut cfg = config(&disk, &[]);
     let joined = std::env::join_paths(["/dev/hud", ""]).unwrap();
     cfg.dev_mods = dev_mods(joined.to_str());
     assert_eq!(cfg.dev_mods, [PathBuf::from("/dev/hud")], "an empty part left out");
@@ -771,7 +765,7 @@ fn without_the_store_a_source_mod_is_left_out() {
     let list = "{\"mods\": [{\"id\": \"a/hud\", \"version\": \"1.0.0\", \"hash\": \"sha256:aa\", \"on\": true}]}";
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/profile.json", list);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert!(l.rows().is_empty(), "no store: left out");
     assert_eq!(disk.text("/p/profile.json").as_deref(), Some(list), "its entry kept");
@@ -789,7 +783,7 @@ fn a_changed_profile_list_switches_its_mods() {
         "/p/profile.json",
         "{\"mods\":[{\"id\":\"local/grass\",\"on\":true},{\"id\":\"local/trees\",\"on\":true}]}",
     );
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let now = ModsList::parse(
         b"{\"mods\":[{\"id\":\"local/grass\",\"on\":false},{\"id\":\"new/one\",\"version\":\"1.0.0\",\"hash\":\"h\"}]}",
@@ -810,7 +804,7 @@ fn running_hud(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true},{\"id\":\"local/grass\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(disk, Vec::new()));
+    let mut l = Loader::new(config(disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
@@ -1042,7 +1036,7 @@ fn a_content_mod_s_item_is_declared_its_outputs_served_and_its_name_resolves() {
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert!(l.has_content_modules());
     assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
@@ -1103,7 +1097,7 @@ fn a_content_sound_is_made_the_games_stream_and_served() {
     rom.game.insert(STREAM.to_owned(), content::assets::bwav::write(&game_pcm, 2, Some(0)).unwrap());
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
     let layers = content::layers::Layers::new();
@@ -1122,7 +1116,7 @@ fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
     let start = |run: &mut Declares| {
         let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-        let mut l = Loader::new(config(&disk, Vec::new()));
+        let mut l = Loader::new(config(&disk, &[]));
         assert_eq!(l.content_stage(&mut stage, run, &rom), 1);
         let out = l.rows()[l.row("mooki/boots").unwrap()].content_out.clone().unwrap();
         (stage.content_resolve(&ModId::new("mooki/boots"), ":boots"), out)
@@ -1152,7 +1146,7 @@ fn a_content_module_that_fails_or_lacks_its_grant_adds_nothing() {
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 0);
     assert_eq!(run.ran, ["a/fails"], "a module whose permissions are not granted is not run");
     assert!(!stage.content_staged(), "nothing of a failed module is kept");
@@ -1168,7 +1162,7 @@ fn a_mods_patches_folder_rebalances_a_served_file() {
         "{\"target\": \"RSDB/ActorInfo.Product.100.rstbl.byml.zs\", \"rows\": [{\"op\": \"set\", \"key\": \"Enemy_Octorok\", \"path\": \"Size\", \"value\": 3}]}",
     );
     let rom = boots_game(&disk);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let layers = content::layers::Layers::new();
     l.publish_layers(&layers, Some(&rom), None);
@@ -1216,7 +1210,7 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/a/romfs/UI/x.bin", "one");
     disk.put("/p/mods/a/romfs/UI/kept.bin", "same");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
     l.publish_layers(&LAYERS, Some(&rom), None);
@@ -1253,7 +1247,7 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     let rom = boots_game(&disk);
     let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
     l.publish_layers(&LAYERS, Some(&rom), None);
@@ -1288,7 +1282,7 @@ fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     assert_eq!(l.rows()[0].state, State::Held);
     let row = l.tab().snapshot(false).rows[0].clone();
@@ -1308,7 +1302,7 @@ fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     let main = MainThread::for_tests();
     let start = |disk: &Arc<MemDisk>| {
         let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
-        let mut l = Loader::new(config(disk, Vec::new()));
+        let mut l = Loader::new(config(disk, &[]));
         l.start(&main, &mut services);
         l
     };
@@ -1340,7 +1334,7 @@ fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
             fnv32(b"BBBB")
         ),
     );
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let fps = &l.rows()[l.row("local/fps").unwrap()];
     let states: Vec<ModuleBuilt> = fps.modules.iter().map(|m| m.state).collect();
@@ -1405,7 +1399,7 @@ fn the_mods_stamp_is_the_builders() {
             game_dir: d.clone(),
             profile: Some(d.clone()),
             cache_dir: d.join("modcache"),
-            ..config(&Arc::new(MemDisk::new()), Vec::new())
+            ..config(&Arc::new(MemDisk::new()), &[])
         });
         l.scan();
         l.mods_stamp()
@@ -1427,7 +1421,7 @@ fn the_mods_stamp_is_the_builders() {
 fn started(disk: &Arc<MemDisk>, edits: &[Edit]) -> Loader {
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(disk, Vec::new()));
+    let mut l = Loader::new(config(disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
@@ -1502,7 +1496,7 @@ fn a_folder_with_cheats_names_its_folder_for_its_page() {
     disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let snap = l.tab().snapshot(false);
     let folder = |id: &str| snap.rows.iter().find(|r| r.id == id).map(|r| r.cheats_folder.clone());
@@ -1529,7 +1523,7 @@ fn the_has_row_lists_what_the_mod_has() {
     disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
     disk.put("/p/mods/a/hud/romfs/x.bin", "x");
     disk.put("/p/mods/a/hud/sites.toml", "format = 1\n");
-    let mut l = Loader::new(config(&disk, Vec::new()));
+    let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let i = l.row("a/hud").unwrap();
     let (has, _) = l.texts(i, None);
@@ -1545,7 +1539,7 @@ fn a_confined_game_sends_the_player_elsewhere_to_accept_code() {
     disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
     disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
-    let mut cfg = config(&disk, Vec::new());
+    let mut cfg = config(&disk, &[]);
     cfg.sandboxed = confined;
     let mut l = Loader::new(cfg);
     l.scan();
@@ -1609,7 +1603,7 @@ fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
     let disk: Arc<dyn Disk> = Arc::new(crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, store));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk));
-    let mut cfg = config(&mem, Vec::new());
+    let mut cfg = config(&mem, &[]);
     cfg.disk = disk;
     cfg.switch = pin_switch;
     let mut l = Loader::new(cfg);
@@ -1689,7 +1683,7 @@ fn the_tabs_switch_reaches_the_profile_written_in_place() {
     let disk: Arc<dyn Disk> = Arc::new(InPlaceOnly(Arc::clone(&mem)));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk));
-    let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, Vec::new()) });
+    let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, &[]) });
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     for on in [true, false, true] {

@@ -166,8 +166,8 @@ pub struct Services {
     /// The mods' last lines (shared with the workers' services and the engine).
     pub(crate) log_rings: inspect::LogRings,
     pub(crate) start: RefCell<Option<native::StartInfo>>,
-    /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
-    pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
+    /// Each native mod's manifest (its sites the only ones its handlers may use), set at its start.
+    pub(crate) natives: RefCell<BTreeMap<ModId, &'static crate::mods::Manifest>>,
     /// The save profile the run plays in (`storage.saves`), as `game_init` chose it ([`Services::set_saves`]).
     pub(crate) saves: RefCell<crate::profiles::Run>,
     /// Features a fake game took away ([`Services::set_removed_features`]).
@@ -238,7 +238,7 @@ impl Services {
             inspect: RefCell::default(),
             log_rings: inspect::LogRings::default(),
             start: RefCell::default(),
-            native_sites: RefCell::default(),
+            natives: RefCell::default(),
             saves: RefCell::default(),
             removed_features: RefCell::default(),
             previews_on: RefCell::default(),

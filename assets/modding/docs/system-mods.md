@@ -372,17 +372,17 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 Most of Longshot's built-in mods are Rust: area names, cheats, colour vision, the CRT filter, Damage taken, Field of
 view, heart containers, Settings, shadows, Skip title screen, Sprint and walk, Text speed and size, Voice language and
-Widescreen UI. The game is built with them (each a crate the `longshot-game` list names), so nothing of theirs is in
-`system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
+Widescreen UI. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
+game's registry of native mods lists), so nothing of theirs is in `system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
 
 | File | What it is |
 |---|---|
 | `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. Its code entry is `"rust": "<crate>"`, which only the game's build takes: a `mod.json` the game or the launcher reads from a file that names `rust` is refused |
 | `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
-| `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (`NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
-| `src/lib.rs` | The mod (`api::Mod`): its manifest is `mod.json`, included as the crate is compiled and read once (`api::manifest::native`) |
+| `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
+| `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
 | `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`): the CRT filter's output effect ([Output effects](gfx.md#output-effects)) |
-| `Cargo.toml` | Its crate |
+| `Cargo.toml` | Its crate, `sysmod-<name>` |
 
 The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something
 other than that mod uses them too: a public API, the core's own features, or several mods. Its handler then goes on the
@@ -396,8 +396,25 @@ core's site through its manifest's `sites`, and the shared game access stays in 
 A setting of a built-in Rust mod may say what an Insert menu row has that a mod's own setting has not, in a `"native"`
 object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which never changes; `"run"`: never kept),
 `legacyId` (its old option number, for input movies), `presetExempt`, `shownIf`, `defaultText` (a slider's default's
-own text) and `hints` (a line of help per choice); and it may be a `"button"`. Each crate's tests check that its
-`mod.json` parses and that the keys its code reads are the manifest's.
+own text) and `hints` (a line of help per choice); and it may be a `"button"`.
+
+**The registry.** `longshot-game`'s `build.rs` walks `game/mods/*/` and makes the registry of the native mods
+(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.json` checked by the game's reader
+(`api::manifest::native`) as the game is built, embedded, and parsed once into the manifest the loader, the Insert
+menu's start-up rows and the input movies read, and its constructor, which runs only when the loader starts the mod.
+Its test checks every built-in mod's manifest; `api::native_mod!` checks each crate's setting keys at compile time.
+
+**Adding a built-in Rust mod:**
+
+1. Its folder, `game/mods/<name>/`: `mod.json` (`"id": "system/<name>"`), `Cargo.toml` (`name = "sysmod-<name>"`,
+   `api` among its dependencies), and `src/lib.rs` with the mod and its `api::native_mod!` line.
+2. Its crate in the three lists cargo needs and a build script cannot write: the root `Cargo.toml`'s workspace
+   `members` and `[workspace.dependencies]` (`sysmod-<name> = { path = "game/mods/<name>" }`), and
+   `game/crates/longshot-game/Cargo.toml`'s `[dependencies]` (`sysmod-<name>.workspace = true`).
+   `longshot-game/tests/registry.rs` fails while one of them is missing.
+
+Nothing else names it: the registry finds it by its folder. The game's own code names a mod's crate only for a bridge
+to the host (the controllers' reads, the widescreen picture), each listed in that test.
 
 `Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id and its `rust`.
 The built-in mods are checked as the build takes them instead (`modtool`'s `check_built_in`, run over every

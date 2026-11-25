@@ -14,12 +14,8 @@
 //! setting for the Insert menu's own palette (`menu_colour_vision_mode`), which is drawn after every output effect.
 //! Turning the mod off takes the effect away through the journal.
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
-
 use api::error::ApiResult;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::SettingValue;
 use api::value::Handle;
 use serde_json::json;
@@ -64,7 +60,6 @@ pub fn options(mode: u32) -> serde_json::Value {
 /// Colour vision.
 #[derive(Debug)]
 pub struct ColourVision {
-    manifest: Manifest,
     /// Its effect, and the mode it has.
     effect: Option<(Handle, u32)>,
 }
@@ -73,7 +68,7 @@ impl ColourVision {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { manifest: manifest(), effect: None }
+        Self { effect: None }
     }
 
     fn update(&mut self, cx: &mut ModCx<'_>) -> ApiResult<()> {
@@ -111,24 +106,7 @@ impl Default for ColourVision {
     }
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/colour-vision/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 impl Mod for ColourVision {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.effect = None;
         self.update(cx)?;
@@ -148,11 +126,7 @@ impl Mod for ColourVision {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(ColourVision::new())
-}
+api::native_mod!(ColourVision::new(), keys: [KEY]);
 
 #[cfg(test)]
 mod tests {
@@ -207,19 +181,5 @@ mod tests {
             "the row's choices are the modes the effect takes"
         );
         assert!(manifest().permissions.contains(&"gfx.shader"), "its effect needs gfx.shader");
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 1] = [KEY];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

@@ -14,13 +14,10 @@
 
 pub mod hooks;
 
-use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
-use api::manifest::native;
-
 use api::journal::Live;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 pub use hooks::FOLLOW;
 
 /// The mod's id.
@@ -28,42 +25,9 @@ pub const ID: &str = "system/voice-language";
 
 /// Voice language: the knob on while it runs.
 #[derive(Debug)]
-pub struct VoiceLanguage {
-    manifest: Manifest,
-}
-
-impl VoiceLanguage {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        Self { manifest: manifest() }
-    }
-}
-
-impl Default for VoiceLanguage {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/voice-language/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
+pub struct VoiceLanguage;
 
 impl Mod for VoiceLanguage {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         FOLLOW.store(true, Ordering::Relaxed);
         cx.journal().live(Live {
@@ -74,11 +38,7 @@ impl Mod for VoiceLanguage {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(VoiceLanguage::new())
-}
+api::native_mod!(VoiceLanguage);
 
 #[cfg(test)]
 mod tests {
@@ -99,7 +59,7 @@ mod tests {
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
         let id = ModId::new(ID);
         assert!(!FOLLOW.load(Ordering::Relaxed), "the game as shipped before");
-        let mut m = ctor();
+        let mut m = new();
         {
             let mut cx = s.cx(&main, &id, Grants::default());
             m.start(&mut cx).expect("it starts");
@@ -120,19 +80,5 @@ mod tests {
         assert!(m.permissions.is_empty() && m.sites.is_empty() && m.settings.is_empty());
         assert_eq!(m.enabled, api::mods::Enabled::Always);
         assert_eq!(hooks::ENGINE_CALLBACKS.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["options.voiceWritten"]);
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 0] = [];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

@@ -18,12 +18,9 @@
 
 pub mod settings;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::sync::Arc;
 
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 use oot::sysmods::damage::{life_hit, life_written};
@@ -53,17 +50,6 @@ pub const LIFE_HIT: &str = "player.lifeHit";
 /// The site of the other life write.
 pub const LIFE_WRITE: &str = "player.lifeWrite";
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json")).expect("game/mods/damage/mod.json is a built-in mod's manifest").manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// `player.lifeHit` (`hos_site_life_hit`): the row's value as it is now.
 pub fn on_life_hit(g: &mut GuestCtx<'_>, row: i64) {
     life_hit(g, settings::scale(row), oot::debug::hearts_protected());
@@ -75,29 +61,9 @@ pub fn on_life_write(g: &mut GuestCtx<'_>, row: i64) {
 }
 
 /// The Damage taken mod.
-pub struct DamageMod {
-    manifest: Manifest,
-}
-
-impl DamageMod {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        Self { manifest: manifest() }
-    }
-}
-
-impl Default for DamageMod {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub struct DamageMod;
 
 impl Mod for DamageMod {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::DAMAGE_TAKEN)?;
         // (Damage taken works while the Debug tools are on, as the C had it: Normal otherwise, or when the Cheats mod,
@@ -126,14 +92,7 @@ impl Mod for DamageMod {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(DamageMod::new())
-}
-
-// (the list holds `api::mods::ModCtor`s)
-const _: api::mods::ModCtor = ctor;
+api::native_mod!(DamageMod, keys: [settings::DAMAGE_TAKEN]);
 
 #[cfg(test)]
 mod tests {
@@ -172,19 +131,5 @@ mod tests {
         assert_eq!(g.w(12), 8);
         on_life_write(&mut g, 0);
         assert_eq!(g.w(12), 8);
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 1] = [settings::DAMAGE_TAKEN];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

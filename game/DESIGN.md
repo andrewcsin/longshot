@@ -33,8 +33,8 @@ exception to the folder-per-built-in-mod rule below: the Insert menu's fallback,
 is no mod at all but engine code, with a UI tree of the engine's own, `engine:menu-fallback`, shown only while
 `system/menu` or `system/mods-tab` fails to load or start; a player never sees it listed and cannot switch or remove
 it.) Each is one self-contained folder, laid out
-as a player's mod: its `mod.json` in the player's format (a native one's code entry `"rust": "<crate>"`, read at
-compile time by `api::manifest::native`), and the hook sites it alone handles in its own `sites.toml`, which the lifter
+as a player's mod: its `mod.json` in the player's format (a native one's code entry `"rust": "<crate>"`, checked by
+`api::manifest::native` when the game is built), and the hook sites it alone handles in its own `sites.toml`, which the lifter
 gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its
 `src/hooks.rs` ([system mods](../assets/modding/docs/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
 helpers more than one user shares and the core's sites.
@@ -52,7 +52,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the sandbox's broker, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). The mods folder's change notices (`host_sys::watch`, over `host/mod_watch.h`). | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
-| `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader, hot reload's watch. | no |
+| `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader, hot reload's watch. Without its `runtime` feature (default on), the manifest's reader alone, for `longshot-game`'s build. | no |
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index and the resource size table fitted to them, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits, the BNTX textures and their BC7 blocks (bc7enc's port). | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
@@ -60,7 +60,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `profile-mods` | `game/crates/profile-mods` | The Mod API's part of a launcher profile (docs/dev/reference/profiles.md's Mods), over the builder's `launcher-profile` (`profile.json` v1 kept whole, the folder's layout): `"mods"` read and written in place, the profile's trust file and `mods/`, the mods' switches `LONGSHOT_PROFILE` stands for, and its mods' stamp (over `mods-stamp`). For the game (`api`'s list, `longshot-game`'s start) and the builder (`play::mods_stamp`). | no |
 | `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods (its `build.rs` makes their registry from `game/mods/*`). | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -148,7 +148,7 @@ the table. The lift and its key do not change.
   alone answers, since nothing would order a run-time answer with the game's other threads.
 - **A system mod on an outcome site** answers through an engine callback of its own crate (Voice language's
   `options.voiceWritten`, in the mod's `sites.toml`): `longshot-game` installs it at start after the core's
-  (`NATIVE_ENGINE`), whether the mod runs or not, and it reads a value the mod sets while it runs and puts back when
+  (the registry's `NATIVE_ENGINE`, each crate's `hooks::ENGINE_CALLBACKS`), whether the mod runs or not, and it reads a value the mod sets while it runs and puts back when
   it stops. Turning the mod off is a change of that value, never a change of the chain.
 - **Removing a handler** returns at once; a hook already in the chain on another thread may still run it. The removal
   hands back a `Retired` guard: what the handler uses is let go only once the site's readers have been seen at zero
@@ -163,8 +163,6 @@ the table. The lift and its key do not change.
 
 ```rust
 pub trait Mod: Send + 'static {
-    /// The mod's manifest: its id ("system/<name>"), name, permissions, settings and the sites it handles.
-    fn manifest(&self) -> &Manifest;
     /// Called once when the mod starts, on the main thread, with its permissions granted.
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError>;
     /// Called at each acquire phase while the mod runs.
@@ -176,11 +174,29 @@ pub trait Mod: Send + 'static {
 }
 ```
 
-`ModCx` holds the `MainThread` token, the mod's id and grants, and its journal. Every service is reached from it
+`ModCx` holds the `MainThread` token, the mod's id and grants, and its journal, and gives its manifest
+(`cx.manifest()`). Every service is reached from it
 (`cx.settings()`, `cx.hooks()`, `cx.flags()`, `cx.gfx()` ...) and checks the mod's permissions exactly as the script
-bindings do: the bindings call the same typed methods. Native system mods are registered at compile time, in one list
-in `longshot-game` (`NATIVE_MODS: &[(&str, ModCtor)]`, each folder's name and its constructor); script system mods are found in the game folder's
-`system_mods/` as today, trusted only when their files hash to the build's table.
+bindings do: the bindings call the same typed methods. Script system mods are found in the game folder's
+`system_mods/`, trusted only when their files hash to the build's table.
+
+**The native mods' registry.** Native system mods are registered at compile time, by a generated list:
+`longshot-game`'s `build.rs` walks `game/mods/*/`, and each folder with a `Cargo.toml` is a built-in Rust mod (crate
+`sysmod-<name>`). For each it reads `mod.json` with the game's own reader (`api::manifest::native::parse`, a
+build-dependency on `api` without its `runtime` feature: the manifest's code alone), so a bad file fails the build with
+the mod's name and the reader's error, and it writes `registry::NATIVE_MODS: [api::mods::NativeMod; N]`: the folder's
+name, the `mod.json` embedded (`include_str!`), that text parsed once at its first use into a `&'static Manifest`, and
+the constructor. The loader, the menu's start-up rows and the input movies' old option numbers read the parsed
+manifest; the constructor runs only when the loader starts the mod, which gets its manifest from `cx.manifest()`.
+Each crate's `lib.rs` has one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>])`:
+it is `pub fn new() -> impl Mod`, checks at compile time that each key is one its `mod.json` declares
+(`api::manifest::native::declares`), and gives the crate's tests `manifest()`. The game reaches a mod's crate only
+through the registry, but for a few named bridges to the host (`longshot-game/tests/registry.rs`).
+
+Adding a built-in Rust mod: its folder `game/mods/<name>/` (`mod.json` with `"id": "system/<name>"`, `Cargo.toml` with
+`name = "sysmod-<name>"`, `src/lib.rs` with its `api::native_mod!` line), and its crate in three lists cargo needs and
+a build script cannot write: the workspace's `members`, its `[workspace.dependencies]` and `longshot-game`'s
+`[dependencies]` (`tests/registry.rs` holds the three to the folders).
 
 **No back doors.** A system mod reaches the game only through `api` and the permissions it declares. When one needs
 something the API lacks, the API grows: a service method with its schema entry, so a script mod can do the same.

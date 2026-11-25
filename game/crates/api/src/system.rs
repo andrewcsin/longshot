@@ -4,8 +4,9 @@
 //!
 //! Two kinds, both through the API alone:
 //!
-//! - **native**: a Rust crate implementing [`Mod`](crate::mods::Mod), registered at compile time (a list of
-//!   [`ModCtor`](crate::mods::ModCtor) the loader is given). Trusted by being in the binary.
+//! - **native**: a Rust crate implementing [`Mod`](crate::mods::Mod), registered at compile time (the registry of
+//!   [`NativeMod`](crate::mods::NativeMod)s the loader is given, made from `game/mods/*`). Trusted by being in the
+//!   binary.
 //! - **script**: a folder of the game folder's `system_mods/<name>/`, installed by the build. Trust is never the
 //!   manifest's own claim: a folder is a system mod only when its name is in the build's [`SystemTable`] and its files,
 //!   every one of them, hash to that table's entry ([`tree_hash`]: sha256 over `"<rel>\n<sha256 of the file>\n"` for

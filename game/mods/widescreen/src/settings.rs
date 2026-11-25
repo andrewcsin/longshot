@@ -67,24 +67,18 @@ mod tests {
     use api::settings::{Format, SettingDecl, SettingKind, Store};
 
     fn settings() -> Vec<SettingDecl> {
-        crate::system_mod::manifest().settings.into_owned()
+        crate::manifest().settings.into_owned()
     }
 
     #[test]
-    fn its_mod_json_parses_and_its_keys_and_ranges_are_the_codes() {
-        let n = api::manifest::native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, crate::system_mod::ID);
-        assert_eq!(n.manifest.sites.as_ref(), crate::sites::SITES, "the sites its handlers use");
-        let mut keys = vec![ULTRAWIDE_MENUS, HUD_LAYOUT];
-        keys.extend([HEALTH, BUTTONS, MINIMAP].concat());
-        keys.push(RESET_HUD_PLACEMENT);
-        assert_eq!(api::manifest::native::keys(&n.manifest), keys);
-        for d in &n.manifest.settings[2..11] {
+    fn its_sites_and_ranges_are_the_codes() {
+        let m = crate::manifest();
+        assert_eq!(m.sites.as_ref(), crate::sites::SITES, "the sites its handlers use");
+        for d in &m.settings[2..11] {
             let (lo, hi) = if d.key.ends_with("_scale") { SIZE_RANGE } else { MOVE_RANGE };
             assert_eq!(d.kind, SettingKind::Slider { lo, hi, step: 1 }, "{}", d.key);
         }
-        let ids: Vec<Option<u16>> = n.manifest.settings[..2].iter().map(|d| d.legacy_id).collect();
+        let ids: Vec<Option<u16>> = m.settings[..2].iter().map(|d| d.legacy_id).collect();
         assert_eq!(ids, [Some(legacy::WIDE_MENUS), Some(legacy::HUD_LAYOUT)]);
     }
 

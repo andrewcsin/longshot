@@ -40,16 +40,12 @@ mod tests {
     use api::settings::{Format, SettingDecl, SettingKind, SettingValue, Store};
 
     fn settings() -> Vec<SettingDecl> {
-        crate::system_mod::manifest().settings.into_owned()
+        crate::manifest().settings.into_owned()
     }
 
     #[test]
-    fn its_mod_json_parses_and_its_keys_and_range_are_the_codes() {
-        let n = api::manifest::native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, crate::system_mod::ID);
-        assert_eq!(api::manifest::native::keys(&n.manifest), [WALK_MODE, WALK_SPEED, SPRINT]);
-        let s = &n.manifest.settings;
+    fn its_range_and_numbers_are_the_codes() {
+        let s = settings();
         assert_eq!(s[1].kind, SettingKind::Slider { lo: WALK_SPEED_LO, hi: WALK_SPEED_HI, step: WALK_SPEED_STEP });
         assert_eq!(s[1].default, SettingValue::Int(WALK_SPEED_DEFAULT));
         let ids: Vec<Option<u16>> = s.iter().map(|d| d.legacy_id).collect();

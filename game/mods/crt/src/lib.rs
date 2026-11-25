@@ -17,12 +17,8 @@
 //! presents its own HDR the renderer bypasses it; the mod reads that from `gfx.renderer()` each frame and says so in
 //! the filter row's hint. Turning the mod off takes the effect away through the journal.
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
-
 use api::error::ApiResult;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::SettingValue;
 use api::value::Handle;
 use serde_json::json;
@@ -97,7 +93,6 @@ pub fn options(filter: u32, lines: usize) -> serde_json::Value {
 /// The CRT filter.
 #[derive(Debug)]
 pub struct Crt {
-    manifest: Manifest,
     /// Its effect, and what it was made for.
     effect: Option<(Handle, (u32, usize))>,
     /// The game presents its own HDR, as the hints say now.
@@ -108,7 +103,7 @@ impl Crt {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { manifest: manifest(), effect: None, bypassed: false }
+        Self { effect: None, bypassed: false }
     }
 
     fn update(&mut self, cx: &mut ModCx<'_>) -> ApiResult<()> {
@@ -140,22 +135,7 @@ fn int(cx: &mut ModCx<'_>, key: &str) -> ApiResult<i64> {
     })
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json")).expect("game/mods/crt/mod.json is a built-in mod's manifest").manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 impl Mod for Crt {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.effect = None;
         self.bypassed = false;
@@ -185,11 +165,7 @@ impl Mod for Crt {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(Crt::new())
-}
+api::native_mod!(Crt::new(), keys: [FILTER, LINES]);
 
 #[cfg(test)]
 mod tests {
@@ -269,19 +245,5 @@ mod tests {
         assert_eq!(choices.as_ref(), LINE_CHOICES, "the rasters are the code's");
         assert_eq!(manifest().settings.len(), 2);
         assert!(manifest().permissions.contains(&"gfx.shader"), "its effect needs gfx.shader");
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 2] = [FILTER, LINES];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

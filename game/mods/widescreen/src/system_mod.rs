@@ -1,15 +1,12 @@
 //! The system mod `system/widescreen`: its manifest, its start and stop, and its rows' values published to the
 //! threads that read them.
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::sync::atomic::Ordering;
 
 use api::journal::Live;
 use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
-use api::{Manifest, Mod, ModCx, ModError};
+use api::{Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::settings::{self, BUTTONS, HEALTH, HUD_LAYOUT, MINIMAP, RESET_HUD_PLACEMENT, ULTRAWIDE_MENUS, packed};
@@ -46,43 +43,8 @@ impl WideError {
     }
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/widescreen/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// Widescreen UI, as a native system mod.
-pub struct Widescreen {
-    manifest: Manifest,
-}
-
-impl Default for Widescreen {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Widescreen {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        Widescreen { manifest: manifest() }
-    }
-}
-
-/// The constructor the game's list of native system mods holds.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(Widescreen::new())
-}
+pub struct Widescreen;
 
 /// Adds `f` to the site named `site`, taken off again when the mod stops (its journal's live effect). A site this
 /// game build does not have is skipped, logged.
@@ -126,10 +88,6 @@ fn publish_rows(cx: &mut ModCx<'_>) {
 }
 
 impl Mod for Widescreen {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require("hooks.unsafe")?;
         publish_rows(cx);
@@ -178,8 +136,7 @@ mod tests {
 
     #[test]
     fn the_manifest_names_every_site_and_row() {
-        let w = Widescreen::new();
-        let m = w.manifest();
+        let m = crate::manifest();
         assert_eq!(m.id, "system/widescreen");
         assert_eq!(m.permissions.as_ref(), ["hooks.unsafe"]);
         assert_eq!(m.sites.len(), 23);

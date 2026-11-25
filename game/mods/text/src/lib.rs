@@ -14,12 +14,9 @@
 pub mod hooks;
 pub mod settings;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 use hooks::{PaneSizes, TextSize, letter_step};
@@ -28,17 +25,6 @@ use hooks::{PaneSizes, TextSize, letter_step};
 pub const ID: &str = "system/text";
 /// The site it handles.
 pub const LETTER_STEP: &str = "text.letterStep";
-
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json")).expect("game/mods/text/mod.json is a built-in mod's manifest").manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
 
 /// One step of a text pane's letters (`hos_text_letter_step`): Text speed's and Text size's rows as they are now,
 /// and the panes' kept sizes, behind their lock (the steps run on the game's threads, one pane at a time).
@@ -49,29 +35,9 @@ pub fn step(g: &mut GuestCtx<'_>, speed: i64, size: i64, panes: &Mutex<PaneSizes
 }
 
 /// The Text speed and size mod.
-pub struct TextMod {
-    manifest: Manifest,
-}
-
-impl TextMod {
-    /// The mod, not started.
-    #[must_use]
-    pub fn new() -> Self {
-        Self { manifest: manifest() }
-    }
-}
-
-impl Default for TextMod {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub struct TextMod;
 
 impl Mod for TextMod {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let speed: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SPEED)?;
         let size: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SIZE)?;
@@ -95,14 +61,7 @@ impl Mod for TextMod {
     }
 }
 
-/// The mod's constructor, for `longshot-game`'s list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(TextMod::new())
-}
-
-// (the list holds `api::mods::ModCtor`s)
-const _: api::mods::ModCtor = ctor;
+api::native_mod!(TextMod, keys: [settings::TEXT_SPEED, settings::TEXT_SIZE]);
 
 #[cfg(test)]
 mod tests {
@@ -146,19 +105,5 @@ mod tests {
         let panes = Mutex::new(PaneSizes::new());
         step(&mut g, -4, i64::MAX, &panes);
         assert!((g.vreg_f32(0) - 0.25).abs() < f32::EPSILON);
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 2] = [settings::TEXT_SPEED, settings::TEXT_SIZE];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

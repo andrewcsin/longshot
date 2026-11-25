@@ -14,13 +14,12 @@
 
 pub mod containers;
 
-use api::manifest::native;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use crate::containers::Taken;
 use api::journal::Live;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 use oot::flags::GameData;
 
 /// The mod's id.
@@ -51,35 +50,12 @@ pub fn pieces(max_life: i32, containers: i32, held: i32) -> Option<i32> {
     containers::pieces_total(max_life, containers, held)
 }
 
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/heart-containers/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
-}
-
 /// The Heart containers mod.
-pub struct HeartContainers {
-    manifest: Manifest,
-}
+pub struct HeartContainers;
 
-/// The mod, for the compile-time list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(HeartContainers { manifest: manifest() })
-}
+api::native_mod!(HeartContainers);
 
 impl Mod for HeartContainers {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         // (the game side takes one source for the run: this one, set at the first start; a later start finds it set)
         let _ = oot::travel::set_heart_containers_source(taken);
@@ -114,19 +90,5 @@ mod tests {
         assert_eq!(m.id, ID);
         assert!(m.settings.is_empty());
         assert!(m.permissions.contains(&"romfs.read"));
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 0] = [];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

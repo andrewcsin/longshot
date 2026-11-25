@@ -272,7 +272,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         game_build: (!build.is_empty()).then_some(build),
         features: api::services::features::present(groups, crate::hosts::drawn()),
         system_table: system_table(),
-        native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
+        native: &crate::registry::NATIVE_MODS,
         // (the switch, or the Mods tab's Safe start asked for this start: taken, so the next start has its mods)
         safe_start: crate::safe_start::take(no_mods) || no_mods,
         switch: paths::switch,
@@ -442,7 +442,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     rt.loader.start(main, &mut rt.services);
     host_sys::log::info(&format!(
         "game: the mod runtime is made ({} native system mods, dev mode {})",
-        crate::NATIVE_MODS.len(),
+        crate::registry::NATIVE_MODS.len(),
         if dev_mode() { "on" } else { "off" }
     ));
     Some(rt)

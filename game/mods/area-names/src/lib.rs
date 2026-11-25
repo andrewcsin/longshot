@@ -20,13 +20,10 @@
 
 pub mod places;
 
-use std::sync::LazyLock;
-
-use api::manifest::native;
 use std::time::Instant;
 
 use api::bindings::GameMode;
-use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::mods::{Mod, ModCx, ModError};
 
 /// The mod's id.
 pub const ID: &str = "system/area-names";
@@ -50,19 +47,6 @@ const BACK_ALPHA: f64 = 176.0;
 #[must_use]
 pub fn name(map: &str) -> Option<String> {
     places::area_name(map)
-}
-
-/// The mod's manifest: its `mod.json`, read once.
-static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
-    native::parse(include_str!("../mod.json"))
-        .expect("game/mods/area-names/mod.json is a built-in mod's manifest")
-        .manifest
-});
-
-/// The mod's manifest.
-#[must_use]
-pub fn manifest() -> Manifest {
-    MANIFEST.clone()
 }
 
 /// The game's mode, as the banner tells it apart.
@@ -204,7 +188,6 @@ pub fn show_batch(name: &str) -> String {
 
 /// The Area names mod.
 pub struct AreaNames {
-    manifest: Manifest,
     banner: Banner,
     name: String,
     clock: Instant,
@@ -212,17 +195,10 @@ pub struct AreaNames {
     told: bool,
 }
 
-/// The mod, for the compile-time list of native system mods.
-#[must_use]
-pub fn ctor() -> Box<dyn Mod> {
-    Box::new(AreaNames {
-        manifest: manifest(),
-        banner: Banner::default(),
-        name: String::new(),
-        clock: Instant::now(),
-        told: false,
-    })
-}
+api::native_mod!(
+    AreaNames { banner: Banner::default(), name: String::new(), clock: Instant::now(), told: false },
+    keys: [BANNER],
+);
 
 impl AreaNames {
     fn commit(&mut self, cx: &mut ModCx<'_>, ops: &str) {
@@ -256,10 +232,6 @@ impl AreaNames {
 }
 
 impl Mod for AreaNames {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
     fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.banner = Banner::default();
         self.clock = Instant::now();
@@ -382,19 +354,5 @@ mod tests {
         assert!(ops.contains("{\"region\":\"top\",\"anchor\":\"center\",\"margin\":40}"));
         assert!(draw_list("A", 0).contains("#ffffff00"));
         assert!(api::json::parse(&ops, api::json::Rules::VALUE).is_ok());
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn its_mod_json_parses_and_its_keys_are_the_codes() {
-        let n = native::parse(include_str!("../mod.json")).unwrap();
-        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
-        assert_eq!(n.manifest.id, ID);
-        let keys: [&str; 1] = [BANNER];
-        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

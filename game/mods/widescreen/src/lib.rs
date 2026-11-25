@@ -12,7 +12,7 @@
 //! - [`title`]: the area title card's frame in strips that reach the picture's sides;
 //! - [`screen`]: the HUD screens' update, which the host's wrap reaches ([`hud_update_begin`], [`hud_update_end`]),
 //!   and the HUD toggle ([`toggle_hud`]);
-//! - [`system_mod`]: the mod itself ([`ctor`]).
+//! - [`system_mod`]: the mod itself ([`new`]).
 //!
 //! The host reaches the mod through `game.h` at four places: its start ([`set_picture`]), each present ([`present`]),
 //! the HUD screens' wrap and the HUD toggle's key. While the mod is off, each of them leaves the game as it is.
@@ -35,5 +35,23 @@ pub use panes::{GameMem, PaneMem, Scope};
 pub use picture::{Picture, set_picture};
 pub use screen::{HudUpdate, hud_update_begin, hud_update_end, toggle_hud};
 pub use state::present;
-pub use system_mod::{WideError, Widescreen, ctor};
+pub use system_mod::{WideError, Widescreen};
 pub use ui::{MapMode, Node, Shape, TickIn, TickOut, Ui};
+
+api::native_mod!(
+    Widescreen,
+    keys: [
+        settings::ULTRAWIDE_MENUS,
+        settings::HUD_LAYOUT,
+        settings::HEALTH[0],
+        settings::HEALTH[1],
+        settings::HEALTH[2],
+        settings::BUTTONS[0],
+        settings::BUTTONS[1],
+        settings::BUTTONS[2],
+        settings::MINIMAP[0],
+        settings::MINIMAP[1],
+        settings::MINIMAP[2],
+        settings::RESET_HUD_PLACEMENT,
+    ],
+);

@@ -67,7 +67,7 @@ mod tests {
     use api::settings::{SettingDecl, SettingKind, Store};
 
     fn settings() -> Vec<SettingDecl> {
-        crate::system_mod::manifest().settings.into_owned()
+        crate::manifest().settings.into_owned()
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Native mods: the [`Mod`] trait a system mod written in Rust implements, and the [`ModCx`] it is given.
 //!
-//! A native mod is registered at compile time (one list in `longshot-game`) and uses the API exactly as a script mod
-//! does: every call goes through the same typed service methods, checked against the permissions its manifest
-//! declares. What it changes is recorded in the undo journal, so turning it off undoes it.
+//! A native mod is registered at compile time ([`NativeMod`]: `longshot-game`'s build makes the list from
+//! `game/mods/*`, each folder with a `Cargo.toml` one, its entry point [`native_mod!`](crate::native_mod)'s) and uses
+//! the API exactly as a script mod does: every call goes through the same typed service methods, checked against the
+//! permissions its manifest declares. What it changes is recorded in the undo journal, so turning it off undoes it.
 
 use std::borrow::Cow;
 
@@ -72,6 +73,12 @@ pub struct ModCx<'a> {
 
 #[cfg(feature = "runtime")]
 impl ModCx<'_> {
+    /// Its manifest, its `mod.json` as the registry parsed it (`None` only in a test's context).
+    #[must_use]
+    pub fn manifest(&self) -> Option<&'static Manifest> {
+        self.api.manifest()
+    }
+
     /// Its settings.
     pub fn settings(&mut self) -> crate::services::ModSettings<'_> {
         self.api.settings()
@@ -99,8 +106,6 @@ impl ModCx<'_> {
 /// A system mod written in Rust.
 #[cfg(feature = "runtime")]
 pub trait Mod: Send + 'static {
-    /// Its manifest.
-    fn manifest(&self) -> &Manifest;
     /// Called once when it starts, on the main thread, with its permissions granted.
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError>;
     /// Called at each acquire phase while it runs.
@@ -111,6 +116,73 @@ pub trait Mod: Send + 'static {
     fn stop(&mut self, _cx: &mut ModCx<'_>) {}
 }
 
-/// A native mod's constructor, as the compile-time list holds it.
+/// A native mod's constructor, as the registry holds it: the loader calls it when it starts the mod, never to read
+/// its manifest.
 #[cfg(feature = "runtime")]
 pub type ModCtor = fn() -> Box<dyn Mod>;
+
+/// A built-in Rust mod, as the native mods' registry lists it. `longshot-game`'s build makes the list from
+/// `game/mods/*`: each folder with a `Cargo.toml` is one, its `mod.json` checked there by [`native::parse`]
+/// (`crate::manifest::native`), so a bad one fails the build.
+///
+/// [`native::parse`]: crate::manifest::native::parse
+#[cfg(feature = "runtime")]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeMod {
+    /// Its folder's name, `game/mods/<name>`; its id is `system/<name>`.
+    pub name: &'static str,
+    /// Its `mod.json`, as the build embedded it.
+    pub json: &'static str,
+    /// Its `mod.json` parsed, once, at its first use.
+    pub parsed: &'static std::sync::LazyLock<Manifest>,
+    /// Its constructor.
+    pub ctor: ModCtor,
+}
+
+#[cfg(feature = "runtime")]
+impl NativeMod {
+    /// Its manifest.
+    #[must_use]
+    pub fn manifest(&self) -> &'static Manifest {
+        self.parsed
+    }
+}
+
+/// A built-in Rust mod's one entry point, in its crate's `lib.rs`: `pub fn new() -> impl Mod`, the mod made of
+/// `$make`, for the native mods' registry (which calls it when the loader starts the mod), and a compile-time check
+/// that each setting key the code reads (`keys: [..]`) is one its `mod.json` declares. The crate's tests also get
+/// `manifest()`, its `mod.json` parsed.
+///
+/// ```ignore
+/// api::native_mod!(FovMod, keys: [settings::FIELD_OF_VIEW]);
+/// ```
+#[cfg(feature = "runtime")]
+#[macro_export]
+macro_rules! native_mod {
+    ($make:expr $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
+        /// The mod, not started: the native mods' registry's constructor (`longshot-game`), which the loader calls
+        /// when it starts the mod.
+        #[must_use]
+        pub fn new() -> impl $crate::mods::Mod {
+            $make
+        }
+
+        /// Its `mod.json` parsed, for its crate's tests (the game reads the registry's).
+        #[cfg(test)]
+        #[allow(dead_code)]
+        pub(crate) fn manifest() -> $crate::Manifest {
+            match $crate::manifest::native::parse(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/mod.json"))) {
+                Ok(n) => n.manifest,
+                Err(e) => panic!("mod.json: {e:?}"),
+            }
+        }
+
+        const _: () = {
+            const JSON: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/mod.json"));
+            $($(assert!(
+                $crate::manifest::native::declares(JSON, $key),
+                concat!("a setting key the code reads is not in its mod.json: ", stringify!($key))
+            );)*)?
+        };
+    };
+}

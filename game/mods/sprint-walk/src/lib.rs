@@ -6,7 +6,7 @@
 //! - [`sites`]: the sprint at its hook sites `sprint.link` and `sprint.stance`, and the entry points the host's input
 //!   calls through `game.h` ([`input`], [`walk_read`], [`walk_stick`]);
 //! - [`walk`]: the Walk key;
-//! - [`system_mod`]: the mod itself ([`ctor`]).
+//! - [`system_mod`]: the mod itself ([`new`]).
 //!
 //! It reaches the game through its `hooks` (its own sites, `sites.toml`) and the API alone; its handlers come off the sites and its
 //! reads stop counting when it stops.
@@ -21,5 +21,10 @@ pub mod walk;
 
 pub use machine::{Blocked, InputRead, Said, Sprint, Why};
 pub use sites::{input, walk_read, walk_stick};
-pub use system_mod::{SprintError, SprintWalk, ctor};
+pub use system_mod::{SprintError, SprintWalk};
 pub use walk::{WalkChange, WalkKey, move_keys_stick, walk_percent};
+
+api::native_mod!(
+    SprintWalk,
+    keys: [settings::WALK_MODE, settings::WALK_SPEED, settings::SPRINT],
+);

@@ -577,6 +577,11 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
 /// llvm-mingw: what NVIDIA's static library asks of Microsoft's C++ runtime.
 const NGX_MSVC_RT: &str = "vk_ngx_msvc_rt.cpp";
 
+/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_modui.cpp: the
+/// mods' UI; vk_ui2.cpp: UI2's drawer, through ImGui's draw list). A test checks every gpu/vk file that includes them is
+/// here.
+const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_modui.cpp", "vk_ui2.cpp"];
+
 fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[PathBuf]) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);
     let st = &o.settings;
@@ -651,7 +656,6 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         "-DIMGUI_DISABLE_DEMO_WINDOWS",
         "-DIMGUI_DISABLE_DEBUG_TOOLS",
     ]));
-    let imgui_users = ["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_modui.cpp"]; // (vk_modui.cpp: the mods' UI)
     let vu = |name: String, kind, cc: &Path, src: PathBuf, obj: String, flags: Vec<String>, tp: bool| Unit {
         name,
         module: Module::Renderer,
@@ -733,7 +737,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
             "vk_xess.cpp" => f.extend(xess_flags.iter().cloned()),
             _ => {}
         }
-        if imgui_users.contains(&base.as_str()) {
+        if IMGUI_USERS.contains(&base.as_str()) {
             f.extend(imgui_flags.iter().cloned());
         }
         let mut u = vu(base, Kind::Tree, cxx, src, format!("vk_{name}.o"), f, false);
@@ -917,6 +921,41 @@ mod tests {
         assert_eq!(u[0].1, Listed { sha1: "s2".into(), bytes: 10, cost: 5 });
         std::fs::write(d.join("units.txt"), "../x.ll 1 1 k s 1\n").unwrap();
         assert!(lifted_units(&d).is_err());
+    }
+
+    #[test]
+    fn every_renderer_file_that_includes_imgui_gets_its_include_dir() {
+        // (vk_ui2.cpp included imgui.h without being listed: the game build failed with imgui.h not found). A user
+        // includes ImGui's headers, or a header of gpu/vk that does (vk_ui.h).
+        let vk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk");
+        let includes = |text: &str, names: &[String]| {
+            text.lines().filter_map(|l| l.trim_start().strip_prefix("#include \"")).any(|inc| {
+                let inc = inc.split('"').next().unwrap_or("");
+                let file = inc.rsplit('/').next().unwrap_or(inc);
+                file.starts_with("imgui") || names.iter().any(|n| n == file)
+            })
+        };
+        let mut files = Vec::new();
+        for dir in [vk.clone(), vk.join("menu")] {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.extension().is_some_and(|x| x == "cpp" || x == "h") {
+                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                    files.push((name, std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        let headers: Vec<String> =
+            files.iter().filter(|(n, t)| n.ends_with(".h") && includes(t, &[])).map(|(n, _)| n.clone()).collect();
+        let users: Vec<&str> = files
+            .iter()
+            .filter(|(n, t)| n.ends_with(".cpp") && includes(t, &headers))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert!(users.contains(&"vk_imgui.cpp"), "{users:?}");
+        for u in &users {
+            assert!(IMGUI_USERS.contains(u), "{u} includes ImGui's headers but is not in IMGUI_USERS");
+        }
     }
 
     #[test]

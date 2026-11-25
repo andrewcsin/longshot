@@ -264,10 +264,8 @@ fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples")
 }
 
-/// Every example mod's own tests, on the fake game: each must pass. (Not yet: the fake game lacks parts some examples
-/// test, which `cargo test -- --ignored` lists.)
+/// Every example mod's own tests, on the fake game: each must pass.
 #[test]
-#[ignore = "the fake game is not whole yet: 83 of the examples' 208 tests pass"]
 fn every_example_passes_its_tests() {
     let mut failed = Vec::new();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(examples())

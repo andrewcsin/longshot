@@ -6,11 +6,18 @@
 
 namespace mkwvk {
 
+// (the volume the player's system adds on top: Windows' own on Windows, the desktop's mixer elsewhere)
+#ifdef _WIN32
+#define VOLUME_HELP "How loud the game plays. The game's own sound settings and Windows' volume still apply."
+#else
+#define VOLUME_HELP "How loud the game plays. The game's own sound settings and the system's volume still apply."
+#endif
+
 MENU_MODULE(volume) {
     menu::tab("audio")
         .row({.key = "volume",
               .label = "Volume",
-              .help = "How loud the game plays. The game's own sound settings and Windows' volume still apply.",
+              .help = VOLUME_HELP,
               .kind = menu::Kind::Slider,
               .value = &opts.volume,
               .lo = 0, .hi = 100,

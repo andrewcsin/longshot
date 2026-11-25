@@ -16,6 +16,10 @@ thiserror.workspace = true
 # third_party/miniz; pure Rust)
 miniz_oxide.workspace = true
 
+[features]
+# (the model files laid out by hand that its tests read, for other crates' tests: modtool's mod skeleton)
+testkit = []
+
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
 

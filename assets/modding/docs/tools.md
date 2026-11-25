@@ -268,7 +268,20 @@ to 30. Keep the glTF beside the file under the same name: `check` makes the file
 
 Result: `{"file", "size", "animations": [{"name", "frames", "bones"}]}`.
 
-Not in the builder's tools yet: the old `skeleton`, a model's skeleton exported from your game to animate against.
+### skeleton
+
+```text
+Longshot.exe mod skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
+```
+
+A model's skeleton from **your own copy of the game**, as a glTF to animate against ([assets](assets.md)): a node a
+bone, with its name, its children and its rest pose (translation, rotation, scale), and no mesh. The model is the
+copied actor's ModelInfo's `<ModelProjectName>.<FmdbName>` (`Model/<that>.bfres.zs` of your game), read where the
+builder has your game's files (as [`data`](#data) reads them). `--out` defaults to `<model>.skeleton.gltf` here, and
+must end in `.skeleton.gltf`: the file is made of your game's model, so **never commit or ship it**, and
+[`pack`](#pack) leaves such files out.
+
+Result: `{"file", "bones"}`.
 
 ### shaders
 
@@ -457,4 +470,4 @@ declares, granted on Accept too. A coding agent cannot answer the window. Exit 1
 ## What the builder's tools do not do yet
 
 The game binary's old `longshot mod` (and Node's `longshot-mod` before it) had commands the builder has not taken over:
-`lint` (part of `check`), `skeleton` and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.
+`lint` (part of `check`) and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.

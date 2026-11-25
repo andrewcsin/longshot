@@ -55,5 +55,8 @@ oxc_syntax.workspace = true
 # (mod check: a mod's sites.toml, by the builder's own reader of it)
 sites.workspace = true
 
+[dev-dependencies]
+content = { workspace = true, features = ["testkit"] }
+
 [lints]
 workspace = true

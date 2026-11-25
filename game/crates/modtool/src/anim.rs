@@ -125,7 +125,8 @@ fn hypot(v: &[f64]) -> f64 {
     sum.sqrt() * max
 }
 
-fn normalize(q: &[f64]) -> Vec<f64> {
+/// A quaternion made unit length (`mod skeleton` too), left as it is when its length is 0.
+pub(crate) fn normalize(q: &[f64]) -> Vec<f64> {
     let n = hypot(q);
     let n = if n == 0.0 || n.is_nan() { 1.0 } else { n };
     q.iter().map(|x| x / n).collect()

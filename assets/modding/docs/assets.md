@@ -122,8 +122,8 @@ others).
 
 1. **The skeleton**, from your own game, to animate against: the model's bones, their names and rest poses (the model
    is the copied actor's ModelInfo's `<ModelProjectName>.<FmdbName>`, as `read.component(actor, "ModelInfo")` gives
-   them). The old tools' `skeleton` command exported it as a `.skeleton.gltf`; it is not in the builder's tools yet
-   ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)). Such a file is made of your game's file:
+   them). `Longshot.exe mod skeleton --model <ModelProjectName>.<FmdbName>` ([tools](tools.md#skeleton)) writes it as a
+   `.skeleton.gltf`. That file is made of your game's file:
    **never commit or ship it** (`Longshot.exe mod pack` leaves `*.skeleton.gltf` out).
 2. **Animate** it in your 3D tool (Blender imports and exports glTF): each animation named as the clip it is (`Wait`),
    moving bones by their names. Keep the skeleton's units and rest pose; translation, rotation and scale are each taken

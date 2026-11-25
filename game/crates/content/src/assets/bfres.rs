@@ -367,6 +367,56 @@ pub fn bones(b: &[u8]) -> Result<Vec<String>, BfresError> {
     Ok(out)
 }
 
+/// A bone's rotation at rest, as its flags say it is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rotation {
+    /// A quaternion: x, y, z, w.
+    Quaternion([f32; 4]),
+    /// Euler angles in radians: x, y, z.
+    Euler([f32; 3]),
+}
+
+/// A bone of a model's skeleton (FSKL's bones, 0x58 bytes each): its name, its parent and its rest pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bone {
+    /// Its name.
+    pub name: String,
+    /// Its parent's index in the skeleton (`None`: a root, or an index past the skeleton).
+    pub parent: Option<usize>,
+    /// Its scale (+0x30).
+    pub scale: [f32; 3],
+    /// Its rotation (+0x3C; Euler angles when bit 12 of its flags, +0x2C, is set).
+    pub rotation: Rotation,
+    /// Its translation (+0x4C).
+    pub translation: [f32; 3],
+}
+
+/// The model's skeleton: each bone in its order, with its parent and its rest pose (`mod skeleton`'s reading).
+pub fn skeleton(b: &[u8]) -> Result<Vec<Bone>, BfresError> {
+    let f = Fres::open(b)?;
+    let mut out = Vec::with_capacity(f.nbones);
+    for i in 0..f.nbones {
+        let p = f.bones_at + BONE_SIZE * i as u64;
+        let name = f.str_at(r64(b, p)).ok_or(BfresError::BoneNamesPastEnd)?;
+        let fl = |k: u64| f32::from_bits(r32(b, p + k));
+        let parent = r16(b, p + 0x22);
+        let rotation = if (r32(b, p + 0x2C) >> 12) & 1 == 1 {
+            Rotation::Euler([fl(0x3C), fl(0x40), fl(0x44)])
+        } else {
+            Rotation::Quaternion([fl(0x3C), fl(0x40), fl(0x44), fl(0x48)])
+        };
+        out.push(Bone {
+            name: crate::bin::lossy(name),
+            // (0xFFFF, -1 as an i16, is a root)
+            parent: usize::try_from(parent).ok().filter(|&p| p < f.nbones),
+            scale: [fl(0x30), fl(0x34), fl(0x38)],
+            rotation,
+            translation: [fl(0x4C), fl(0x50), fl(0x54)],
+        });
+    }
+    Ok(out)
+}
+
 /// Whether the model's skeleton has a bone of that name. A file this cannot read has none; a bone found before a
 /// broken name further on is still found (the C stopped at the first match).
 #[must_use]
@@ -563,14 +613,16 @@ pub(crate) fn cut(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Test helpers: a model file laid out by hand, as small as the readers take.
-#[cfg(test)]
-pub(crate) mod make {
+/// Test helpers: a model file laid out by hand, as small as the readers take (the `testkit` feature gives them to
+/// other crates' tests).
+#[cfg(any(test, feature = "testkit"))]
+pub mod make {
     use crate::bin::{put_u16, put_u32, put_u64};
 
     /// A BFRES of one model `model` (file name `file`) with one material naming `textures` and a skeleton of `bones`;
     /// `slack` zero bytes between the pool and the relocation table (room for renames when large enough).
-    pub(crate) fn bfres(model: &str, file: &str, textures: &[&str], bones: &[&str], slack: usize) -> Vec<u8> {
+    #[must_use]
+    pub fn bfres(model: &str, file: &str, textures: &[&str], bones: &[&str], slack: usize) -> Vec<u8> {
         let mut b = vec![0u8; 0x100];
         b[..8].copy_from_slice(b"FRES    ");
         put_u32(&mut b, 8, 0x000A_0400);
@@ -653,6 +705,25 @@ pub(crate) mod make {
 mod tests {
     use super::make::bfres;
     use super::*;
+
+    #[test]
+    fn reads_the_skeleton() {
+        let mut b = bfres("Body", "Proj.Body", &["Tex_A"], &["Root", "Head"], 0);
+        let at = 0x270;
+        crate::bin::put_u16(&mut b, at + 0x22, 0xFFFF);
+        crate::bin::put_u32(&mut b, at + 0x48, 1f32.to_bits());
+        crate::bin::put_u32(&mut b, at + 0x58 + 0x2C, 1 << 12);
+        crate::bin::put_u32(&mut b, at + 0x58 + 0x40, 0.5f32.to_bits());
+        crate::bin::put_u32(&mut b, at + 0x58 + 0x50, 2f32.to_bits());
+        let s = skeleton(&b).unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].name.as_str(), s[0].parent), ("Root", None));
+        assert_eq!(s[0].rotation, Rotation::Quaternion([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!((s[1].name.as_str(), s[1].parent), ("Head", Some(0)));
+        assert_eq!(s[1].rotation, Rotation::Euler([0.0, 0.5, 0.0]));
+        assert_eq!(s[1].translation, [0.0, 2.0, 0.0]);
+        assert!(skeleton(b"not a model").is_err());
+    }
 
     #[test]
     fn reads_the_facts() {

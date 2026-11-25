@@ -30,6 +30,30 @@ bool fx_any();
 /// descriptors and viewport bound are not the caller's any more)
 bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_format);
 
+/// Whether any output effect is on (a relaxed load): present takes the window's scaling pass's path for them
+bool fx_output_on();
+/// What an output effect's pass is told of the frame at present: its stage (MKWVK_FX_STAGE_SDR, the SDR picture as the
+/// display takes it, sRGB-encoded; MKWVK_FX_STAGE_NITS, linear light in nits, Rec. 2020), how the game presents
+/// (MKWVK_FX_PRESENT_*), and the Insert menu's HDR paper white and peak (nits)
+struct FxOutputFrame {
+    int stage = MKWVK_FX_STAGE_SDR;
+    int present = MKWVK_FX_PRESENT_SDR;
+    float paper_white = 80.0f, peak = 80.0f;
+};
+/// The image the output effects made (the stage's own, in GENERAL; valid until the next fx_output_run of that stage)
+struct FxOutputImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+};
+/// Whether any output effect runs at that stage while the game presents so (a relaxed load first: false at once with none).
+/// Asked for the SDR picture while the game presents Native HDR, it marks the effects without `hdr` bypassed, saying why
+bool fx_output_any(int stage, int present);
+/// The output effects of f.stage recorded over `src` (sw x sh, sampled in GENERAL: the finished picture, or the nits the
+/// HDR pass made of it) at dw x dh, outside a pass, in their order: true with their last image in `out`, else nothing
+/// recorded worth taking (the caller keeps its own picture). The present's threads, one at a time (present_image_mu)
+bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw,
+                   uint32_t dh, FxOutputImage* out);
+
 /// One of a mod's effects, for its page in the Mods tab (vk_menu.cpp)
 struct FxSummary {
     uint64_t id = 0;

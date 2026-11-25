@@ -1303,6 +1303,7 @@ values = [
   { name = "beforeUpscale", doc = "On the 3D scene at the render size, before the upscaler (DLSS, FSR, XeSS, the game's own) takes it: what the upscaler then sharpens and keeps from frame to frame. Not reached where the scene is kept in a format the renderer cannot write back (some Render resolution shares, a GPU whose upscale network does not translate): `info()` says so." },
   { name = "afterUpscale", doc = "On the upscaled picture at the output size, before the game draws its HUD over it. The default." },
   { name = "beforeHud", doc = "The last moment before the game's HUD: in this game the HUD is drawn right after the upscale, so this is afterUpscale's moment, after the afterUpscale effects." },
+  { name = "output", doc = "At present, on the finished picture with the HUD and frame generation's made frames, before Longshot's overlays: an output effect's (`gfx.outputEffect`). `gfx.effect` does not take it." },
 ]
 
 [[enum]]
@@ -1313,7 +1314,7 @@ values = [
   { name = "waiting", doc = "Not drawn yet: made this frame, switched off, or no 3D scene is drawn now (menus, movies)." },
   { name = "running", doc = "Drawn in the last frames." },
   { name = "stopped", doc = "Stopped for this session: `reason` says why (over its GPU time budget, or the renderer refused it). Make a new effect to try again." },
-  { name = "unsupported", doc = "Its point is not reached on this PC's path (see `beforeUpscale`); it runs when the path changes." },
+  { name = "unsupported", doc = "Its point is not reached on this PC's path (see `beforeUpscale`; an output effect without `hdr` while the game presents its own HDR); it runs when the path changes." },
 ]
 
 [[record]]
@@ -1341,8 +1342,9 @@ name = "set"
 since = "0.1"
 permission = "gfx.shader"
 contexts = ["mod"]
-doc = """Changes some of the shader's params, by name, from the next frame (the others keep their values). A name the \
-shader's params block does not have, or a value of the wrong size, is an ArgumentError."""
+doc = """Changes some of the shader's params, by name, from the next frame (the others keep their values); an output \
+effect's in every pass that has the name. A name no pass's params block has, one the renderer fills (`OutputSize`...), \
+or a value of the wrong size, is an ArgumentError."""
 ts = "set(params: EffectParams): void"
 params = [{ name = "params", type = "value", doc = "`{ name: number | number[] }`." }]
 

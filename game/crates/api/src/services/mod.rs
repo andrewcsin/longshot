@@ -49,6 +49,7 @@ pub mod files;
 mod frame;
 pub mod game;
 pub mod gfx;
+pub mod gfx_output;
 pub mod hooks;
 pub mod host;
 pub mod input;

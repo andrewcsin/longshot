@@ -48,6 +48,9 @@
 #include "shaders/fg_scale_pq_comp_spv.h"   // (fg_scale.comp with FG_SCALE_PQ: an RGB10A2 destination)
 #include "shaders/fg_synth_comp_spv.h"
 #include "shaders/hdr_encode_comp_spv.h"
+#include "shaders/hdr_nits_comp_spv.h"   // (the HDR pass to linear nits, for the output effects that take them)
+#include "shaders/hdr_pq_comp_spv.h"     // (and their nits to HDR10 after them)
+#include "vk_effects.h"   // (the mods' output effects: fx_output_any, fx_output_run)
 #include "shaders/crt_downsample_comp_spv.h"
 #include "shaders/crt_lottes_comp_spv.h"
 #include "shaders/crt_hyllian_comp_spv.h"
@@ -148,6 +151,11 @@ struct HdrState {   // (longshot) the HDR10 pass (framegen_hdr)
     Pipe pipe;
     Img out;
     uint32_t w = 0, h = 0;
+    // (the output effects that take nits: the picture graded into linear nits first, then their image encoded to HDR10)
+    bool nits_tried = false;
+    Pipe nits_pipe, pq_pipe;
+    Img nits;
+    uint32_t nits_w = 0, nits_h = 0;
 } hdr;
 
 int64_t now_ns() {
@@ -1122,6 +1130,30 @@ WideSides wide_sides() {
 std::atomic<WideSides> wide_now;   // (wide_sides_tick's, each present)
 bool wide_sides_possible() { return wide_possible.load(std::memory_order_relaxed); }
 
+/// How the game presents, for the output effects (mod_gfx.h MKWVK_FX_PRESENT_*)
+int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : dev.hdr ? MKWVK_FX_PRESENT_EXPANDED : MKWVK_FX_PRESENT_SDR; }
+
+FxOutputFrame fx_frame(int stage, bool pq) {
+    FxOutputFrame f;
+    f.stage = stage, f.present = fx_present(pq);
+    f.paper_white = (float)std::clamp(opts.hdr_white, 80, 500), f.peak = (float)std::clamp(opts.hdr_peak, 400, 10000);
+    return f;
+}
+
+/// The picture's last steps at dw x dh: the CRT filter, then the mods' output effects of the SDR picture
+/// (vk_effects.cpp fx_output_run). Null when none ran (the caller keeps its own picture)
+VkImage output_stage(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh, bool tube,
+                     bool outfx, bool pq) {
+    VkImage img = tube ? record_crt(cmd, src, sw, sh, dw, dh, scale.output_view) : VK_NULL_HANDLE;
+    if (img) src = scale.output_view, sw = dw, sh = dh;
+    FxOutputImage o;
+    if (outfx && fx_output_run(cmd, fx_frame(MKWVK_FX_STAGE_SDR, pq), src, sw, sh, dw, dh, &o)) {
+        scale.output_view = o.view;
+        return o.image;
+    }
+    return img;
+}
+
 VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                        bool pq) {
     const WideSides wide = wide_now.load(std::memory_order_relaxed);   // (wide_sides_tick, each present)
@@ -1133,7 +1165,10 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     const bool shrink = source.w > dw || source.h > dh;
     const bool scaling = opts.upscale || opts.sharpness || wide.side || shrink;
     const bool tube = crt_policy::enabled(menu_game_passes().crt_filter, pq);   // (the CRT system mod's pass)
-    if (!scaling && !tube) return VK_NULL_HANDLE;
+    // (the mods' output effects of the SDR picture; asked while the game presents Native HDR, those that take only it are
+    // marked bypassed)
+    const bool outfx = fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(pq));
+    if (!scaling && !tube && !outfx) return VK_NULL_HANDLE;
     if (scaling && !init_scale()) return VK_NULL_HANDLE;
     // (pq: the game's own HDR10 picture (Native HDR), PQ codes in RGB10A2. Scaled into RGB10A2 images by fg_scale_pq: through
     // the RGBA8 ones its codes lost two bits, banding in the dark. Without that pass it is shown unscaled. The images made for
@@ -1189,7 +1224,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     }
     // With no window effect, the CRT itself maps the finished game image to the output pixel grid.
     // Avoid an otherwise redundant full-size scale image and dispatch.
-    if (!scaling) return record_crt(cmd, src, source.w, source.h, dw, dh, scale.output_view);
+    if (!scaling) return output_stage(cmd, src, source.w, source.h, dw, dh, tube, outfx, pq);
     if (scale.scaled_w != dw || scale.scaled_h != dh) {
         {
             std::lock_guard qk(dev.present_mu);   // (the queue is idle only while nothing else submits to it)
@@ -1241,8 +1276,8 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
              opts.upscale, opts.sharpness, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
              crop ? crop[2] : (int)sw, crop ? crop[3] : (int)sh, dw, dh);
     }
-    if (tube)
-        if (const VkImage filtered = record_crt(cmd, scale.scaled.view, dw, dh, dw, dh, scale.output_view)) return filtered;
+    if (tube || outfx)
+        if (const VkImage filtered = output_stage(cmd, scale.scaled.view, dw, dh, dw, dh, tube, outfx, pq)) return filtered;
     scale.output_view = scale.scaled.view;
     return scale.scaled.image;
 }
@@ -1290,6 +1325,39 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, pad1; } pc{
         {x0, y0, x1, y1}, (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f,
         pq ? 1.0f : 0.0f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f, 1.0f, (float)colour_vision, 0.0f};
+    // (the mods' output effects that take nits: the picture graded into linear nits (hdr_nits.comp, hdr_encode.comp's light
+    // before PQ), their passes over it, then PQ (hdr_pq.comp). Without one, the one pass as before)
+    if (fx_output_any(MKWVK_FX_STAGE_NITS, fx_present(pq))) {
+        if (!hdr.nits_tried) {
+            hdr.nits_tried = true;
+            const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            if (!make_pipe(hdr.nits_pipe, BUILTIN_SPV_ARGS(HDR_NITS_COMP_SPV), {S, I}, 48) ||
+                !make_pipe(hdr.pq_pipe, BUILTIN_SPV_ARGS(HDR_PQ_COMP_SPV), {S, I}, 0))
+                logf("vk: HDR: the passes in nits could not be made: the output effects that take nits are not drawn");
+        }
+        if (hdr.nits_pipe.pipe && hdr.pq_pipe.pipe && (hdr.nits_w != dw || hdr.nits_h != dh)) {
+            {
+                std::lock_guard qk(dev.present_mu);
+                device_wait_idle_locked();
+            }
+            drop_img(hdr.nits);
+            hdr.nits_w = hdr.nits_h = 0;
+            if (make_img(hdr.nits, dw, dh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                hdr.nits_w = dw, hdr.nits_h = dh;
+                to_general(cmd, hdr.nits.image);
+            } else {
+                drop_img(hdr.nits);
+            }
+        }
+        if (hdr.nits_w == dw && hdr.nits_h == dh && hdr.nits.view) {
+            pass(cmd, hdr.nits_pipe, {{src, scale.linear}, {hdr.nits.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
+            FxOutputImage o;
+            const VkImageView light = fx_output_run(cmd, fx_frame(MKWVK_FX_STAGE_NITS, pq), hdr.nits.view, dw, dh, dw, dh, &o)
+                                          ? o.view : hdr.nits.view;
+            pass(cmd, hdr.pq_pipe, {{light, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh);
+            return hdr.out.image;
+        }
+    }
     pass(cmd, hdr.pipe, {{src, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
     return hdr.out.image;
 }

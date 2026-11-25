@@ -9,7 +9,9 @@
 
      - SPIR-V 1.0 to 1.5, one entry point: a fragment shader named main, OriginUpperLeft, Logical GLSL450 memory;
      - capabilities Shader (and Matrix, ImageQuery, DerivativeControl), no extension, GLSL.std.450 alone;
-     - resources: at most one combined image sampler, a 2D float image, at set 0 binding 0 (the picture); at most one input,
+     - resources: at most FX_INPUTS_MAX combined image samplers, each a 2D float image at set 0, bindings 0 to 3, one
+       each (binding 0 the picture, `scene`; an output effect's pass reads its other inputs at 1 to 3: a screen effect of
+       gfx.effect has binding 0 alone, which the game side and the renderer hold it to); at most one input,
        a vec2 at location 0 (uv), and gl_FragCoord; exactly one output, a vec4 at location 0; at most one push constant
        block of float and vec2/3/4 members (the params), in 128 bytes. Private and function variables. Nothing else: no
        uniform or storage buffer, no storage image, no other binding, no specialization constant;
@@ -42,7 +44,8 @@ enum {
     FX_PARAM_NAME = 64,             /* bytes of a param's name, with its NUL */
     FX_PARAM_BYTES = 128,           /* the push constant block, at most (Vulkan's least maxPushConstantsSize) */
     FX_LOOP_TURNS = 1024,           /* turns of one loop, and of loops inside each other (calls counted) */
-    FX_FUNCTIONS_MAX = 256
+    FX_FUNCTIONS_MAX = 256,
+    FX_INPUTS_MAX = 4               /* samplers a shader reads (an output effect's pass: its inputs) */
 };
 
 typedef struct {
@@ -55,7 +58,8 @@ typedef struct {
     int nparams;
     FxParam params[FX_PARAMS_MAX];
     uint32_t push_bytes;  /* the block's size (0: no params) */
-    int samples_scene;    /* it declares the picture */
+    int samples_scene;    /* it declares the picture (binding 0) */
+    uint32_t inputs;      /* the samplers it declares, a bit for each binding (bit 0 the picture) */
     int has_uv;           /* it reads uv (location 0) */
     int loops;            /* counted loops */
     uint32_t loop_cost;   /* the most turns through loops inside each other */
@@ -663,7 +667,7 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
     }
     /* ---- the resources ---- */
     if (outputs != 1) { fxs_no(s, "the shader is to have one output, `layout(location = 0) out vec4 color`%s", "", 0); goto done; }
-    if (images > 1) { fxs_no(s, "the shader declares more than the picture (%s%lld samplers): only `scene`", "", (long long)images); goto done; }
+    if (images > FX_INPUTS_MAX) { fxs_no(s, "the shader declares more than 4 inputs (%s%lld samplers)", "", (long long)images); goto done; }
     if (pushes > 1) { fxs_no(s, "the shader declares more than one params block%s", "", 0); goto done; }
     for (uint32_t i = 1; i < s->bound; i++) {
         FxsId *v = &s->ids[i];
@@ -671,11 +675,14 @@ static inline int fx_spirv_check(const uint32_t *words, size_t nwords, FxShaderI
         FxsId *t = fxs_id(s, v->a);
         uint32_t n = 0;
         if (v->sc == FXS_SC_UNIFORM_CONSTANT) {
-            if (!t || t->op != FXS_OP_TYPE_SAMPLED_IMAGE || v->set != 1 || v->binding != 1) {
-                fxs_no(s, "the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`%s, one sampler, no array", "", 0);
+            if (!t || t->op != FXS_OP_TYPE_SAMPLED_IMAGE || v->set != 1 || v->binding < 1 || v->binding > FX_INPUTS_MAX ||
+                (info->inputs >> (v->binding - 1) & 1)) {
+                fxs_no(s, "the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`%s, one sampler, no array "
+                          "(an output effect's pass reads its other inputs at bindings 1 to 3, one sampler each)", "", 0);
                 goto done;
             }
-            info->samples_scene = 1;
+            info->inputs |= 1u << (v->binding - 1);
+            if (v->binding == 1) info->samples_scene = 1;
         } else if (v->sc == FXS_SC_OUTPUT) {
             if (v->location != 1 || v->builtin || !fxs_float_vec(s, v->a, &n) || n != 4) {
                 fxs_no(s, "the output is `layout(location = 0) out vec4 color`%s", "", 0);

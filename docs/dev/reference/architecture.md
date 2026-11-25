@@ -725,6 +725,20 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
 6. **The player switches each effect.** A mod's page in the Mods tab lists its effects (`vk_menu.cpp`, the 'f' lines),
    each with a switch of the player's for the session (`fx_player_set`): off, it is not drawn and the mod is told it is
    waiting; the page's help gives the mod's effects' GPU time beside its script's.
+7. **Output effects run at present, after everything the game draws.** `gfx.outputEffect`'s effects are listed as
+   `GAME_PASS_OUTPUT_FX` entries at `GAME_PASS_PRESENT` (MkwVkHost version 58), one entry a pass under the effect's id,
+   each with its `GameOutStep` (its image's size and format, what it samples at bindings 0 to 3, the params the renderer
+   fills). The window's scaling (`vk_framegen.cpp` `framegen_scale`, from the window's present, frame generation's
+   display thread and the headless captures) takes them for the SDR picture, after the scaling and the sides, with the
+   HUD and the made frames in it, before the Insert menu and the mods' windows (`menu_record`): `fx_output_run` draws
+   each pass into its own image or, the last, into the stage's (RGBA8 for the SDR picture, RGBA16F for nits) with up to
+   four samplers (nearest or linear, clamped or opaque black outside), and the window takes its last image as it took
+   the scaled picture. An effect without `hdr` is on the SDR picture always: before the expansion while the game
+   presents Expanded HDR, and bypassed (`unsupported`, saying so) while it presents its own HDR. With `hdr`, while the
+   game presents HDR the HDR pass (`framegen_hdr`) grades the picture into linear nits first (`hdr_encode.comp` built
+   with `HDR_NITS`), the effects run over that, and `hdr_pq.comp` encodes their image; with none of those, the one
+   `hdr_encode` pass as before. The template's check allows their passes' extra samplers (`FxShaderInfo.inputs`);
+   `gfx.effect`'s keep the picture alone. `fx_output_on()` (a relaxed load) is all present asks with none.
 
 ## The world layer
 

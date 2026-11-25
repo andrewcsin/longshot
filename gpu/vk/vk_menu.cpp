@@ -4015,7 +4015,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         title = "Screen effect " + std::to_string(sel.sub + 1);
         if (mods_effect(*sr, sel.sub, &f)) {
             static const char* const points[MKWVK_FX_POINTS] = {"on the scene, before the upscale", "on the picture, after the upscale",
-                                                                 "on the picture, before the HUD"};
+                                                                 "on the picture, before the HUD",
+                                                                 "at present, over the finished picture and its HUD"};
             help = std::string("A shader of ") + mod_name(*sr) + "'s, drawn over the whole picture " +
                    (f.point >= 0 && f.point < MKWVK_FX_POINTS ? points[f.point] : "") + ". " + mods_effect_state(f) + ".";
             if (f.state == MKWVK_FX_RUNNING && f.gpu_ms > 0) {

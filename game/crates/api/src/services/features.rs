@@ -93,7 +93,7 @@ fn is_stage_declaration(name: &str) -> bool {
 fn drawn_for(name: &str, drawn: Drawn) -> bool {
     match name {
         "permissions.request" => drawn.prompts,
-        "gfx.effect" => drawn.effects,
+        "gfx.effect" | "gfx.outputEffect" => drawn.effects,
         "gfx.model" | "gfx.world.model" => drawn.world && drawn.models,
         _ if name == "gfx.world" || name.starts_with("gfx.world.") => drawn.world,
         _ => true,
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn what_no_renderer_draws_is_absent() {
         let services = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
-        for name in ["gfx.effect", "gfx.world", "permissions.request"] {
+        for name in ["gfx.effect", "gfx.outputEffect", "gfx.world", "permissions.request"] {
             let f = Feature::ALL.iter().find(|f| f.name() == name).unwrap_or_else(|| panic!("{name} is a feature"));
             assert!(!services.feature(*f), "{name}");
         }

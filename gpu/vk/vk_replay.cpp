@@ -5567,7 +5567,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || opts.sharpness || menu_game_passes().crt_filter || dev.hdr || wide_sides_possible());
+                       (opts.upscale || opts.sharpness || menu_game_passes().crt_filter || dev.hdr || wide_sides_possible() ||
+                        fx_output_on());
         if (tex && !dev.offscreen && (direct_scale || colour_vision::enabled(menu_colour_vision_mode()))) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;
@@ -5619,7 +5620,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 // No swapchain exists here. Exercise the same output effects on every frame, at the
                 // requested capture size, not only when a screenshot is due. Off keeps the original blit.
-                if (menu_game_passes().crt_filter && tex)
+                if ((menu_game_passes().crt_filter || fx_output_on()) && tex)
                     headless_fx = framegen_scale(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                                  src, sw, sh, crop, kShotW, kShotH,
                                                  present_native_pq.load(std::memory_order_relaxed));

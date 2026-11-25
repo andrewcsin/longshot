@@ -54,7 +54,7 @@ void main() {
 - **`params`** is optional: a `push_constant` block of `float`, `vec2`, `vec3` and `vec4` members, at most 16 of them and
   128 bytes laid out as GLSL lays them (a `vec3` starts on 16 bytes). A mod sets them by the members' names: a number for
   a `float`, a list of 2 to 4 numbers for a vector. Those never set are 0.
-- **Nothing else**: no other sampler, no uniform or storage buffer, no storage image, no specialization constant, no
+- **Nothing else**: no other sampler (an [output effect](#output-effects)'s pass may have up to four), no uniform or storage buffer, no storage image, no specialization constant, no
   `discard`, no atomics, no barriers, no second output. Whatever you write to `color` is the pixel (the picture keeps no
   alpha: B10G11R11, or RGBA16F with native HDR).
 - **Loops are counted**: each is a `for` loop over a whole-number counter with constant bounds, as
@@ -97,6 +97,57 @@ will compile every shader again from its `.glsl` with the same compiler (spec 15
   does not translate (the renderer's own stand-in then draws it). `info()` says `unsupported` with the reason, and the
   effect runs when the path changes. `afterUpscale` has no such limit.
 
+## Output effects
+
+`gfx.outputEffect` runs a **chain of passes over the finished picture at present**: after the game's HUD, frame
+generation's made frames and the window's scaling, before Longshot's own overlays (the Insert menu, the mods' windows).
+It is the place for a look of the whole screen: a CRT, a colour correction, a frame around the picture.
+
+```js
+import gfx from "longshot/gfx";
+
+using crt = gfx.outputEffect({
+  passes: [
+    // (an image of the mod's size: 240 lines, at most half the output's height, as wide as its aspect makes them)
+    { shader: "effects/raster.glsl", size: { lines: 240, maxScale: 0.5 }, format: "rgba8" },
+    // (the last pass draws the output: binding 0 the raster, nearest with black outside; binding 1 the picture)
+    { shader: "effects/tube.glsl", inputs: [{ filter: "nearest", edge: "black" }, { from: "picture" }],
+      params: { mask: 0.5 } },
+  ],
+  hdr: false,      // the default: the SDR picture only (see below)
+  order: 0,        // -100 to 100: lower first among the output effects, then the mods' load order
+});
+crt.set({ mask: 0.3 });    // by name, in every pass that has it
+crt.info();                // { at: "output", ... }
+```
+
+- **Each pass is a shader of the template**, with up to **four inputs** at bindings 0 to 3 (`sampler2D`, set 0, one
+  each): `inputs[i]` says what binding `i` samples, `{ from, filter, edge }`: `from` is `"previous"` (the pass
+  before's image, the picture for the first: the default), `"picture"` (the picture the effect is given) or the index
+  of an earlier pass; `filter` `"linear"` (the default) or `"nearest"`; `edge` `"clamp"` (the edge's pixel, the default)
+  or `"black"` (opaque black outside). A shader that samples a binding its pass's `inputs` do not give is refused.
+- **A pass draws its own image**, `size` `{ scale }` (a share of the output's on each side, at most 4) or `{ lines,
+  maxScale? }` (that many lines, at most `maxScale` of the output's height, rounded down; as wide as the output's aspect
+  makes them, rounded), `format` `"rgba16f"` (the default) or `"rgba8"`. Left out, the output's size. The **last pass
+  draws the output itself**: it takes neither.
+- **The renderer fills some params itself**, each frame, when the shader's block has them by these names:
+  `SourceSize`, `OutputSize` and `FinalViewportSize` (`vec4`: width, height, 1/width, 1/height of the pass's first
+  input, of its own image and of the output: the names libretro's shaders use), `hdr` (`float`: 1 while the pass sees
+  nits), `paperWhite` and `peakNits` (`float`: the Insert menu's HDR paper white and peak, 80 in SDR). A mod does not
+  set them (`set` refuses them); one of the wrong size is refused.
+- **What the picture is.** On the SDR picture each pass sees it **as the display shows it**: sRGB-encoded, 0 to 1 (the
+  values a CRT or a libretro shader expects; decode to light yourself where you mix light). With `hdr: true`, **while
+  the game presents HDR** (the Insert menu's HDR on), the passes see **linear light in nits, Rec. 2020 primaries**
+  (SDR white at `paperWhite`), after Longshot's SDR-to-HDR expansion or the game's own HDR decoded, and their output is
+  encoded to HDR10 after them. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
+  SDR picture is expanded, and **not at all while the game presents its own HDR** (Native HDR): `info().state` is
+  `unsupported` and `reason` says so.
+- An output effect counts as one of the mod's 8 effects; its passes (1 to 8) are measured and capped together, and its
+  page in the Mods tab lists it with its switch, as `effect`'s.
+
+The example mod [scanlines](../examples/scanlines) is two passes, an image of the mod's size, both kinds of input and
+`hdr`, with its tests.
+
 ## Cost, and the budget
 
 Each effect is one full-screen triangle at its point's size, plus, once a point has any effect on, two copies of the
@@ -128,7 +179,8 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 `.glsl`, the kept source, the params by name and size); the template's other rules are the game's alone. A test reads
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
 them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
-(`game.gfx.info(effect.id)` reads it as the mod's handle would).
+(`game.gfx.info(effect.id)` reads it as the mod's handle would). An output effect's (`at: "output"`) also has `passes` (each `{ shader, size,
+format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr` and `order`.
 
 ## For contributors
 

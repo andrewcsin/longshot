@@ -121,6 +121,7 @@ impl FakePost {
             running: state == "running",
             stopped: (state == "stopped").then(|| reason.unwrap_or_else(|| "stopped by the renderer".into())),
             unsupported: state == "unsupported",
+            why: a["reason"].as_str().filter(|_| state == "unsupported").map(str::to_owned),
             gpu_ms: a["gpuMs"].as_f64(),
         };
         self.reports.lock().unwrap_or_else(PoisonError::into_inner).insert(id, r);

@@ -1,0 +1,16 @@
+{
+  "id": "local/scanlines",
+  "name": "Scanlines",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["gfx.shader"],
+  "requires": ["gfx.outputEffect"],
+  "settings": [
+    { "id": "lines", "type": "choice", "label": "Lines", "options": ["240", "480"], "default": 0 },
+    { "id": "strength", "type": "slider", "label": "Strength", "min": 0, "max": 100, "step": 5, "default": 60, "unit": "%" }
+  ]
+}

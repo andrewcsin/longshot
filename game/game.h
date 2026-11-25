@@ -324,8 +324,38 @@ void game_options_value(const char *key, char *out, size_t cap);
 int game_options_has(const char *key);
 
 /* ---- post-process passes: the renderer draws them, the game decides which (game/DESIGN.md) */
-typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3 } GamePassKind;
-typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2 } GamePassPoint;
+typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
+typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2, GAME_PASS_PRESENT = 3 } GamePassPoint;
+/* An output effect's pass (GAME_PASS_OUTPUT_FX, at GAME_PASS_PRESENT: gfx.outputEffect, MkwVkHost version 58): the image it
+   draws, what it samples at each binding, and the params the renderer writes into its block each frame */
+enum { GAME_OUT_SIZE_OUTPUT = 0, GAME_OUT_SIZE_SCALE = 1, GAME_OUT_SIZE_LINES = 2 };
+enum { GAME_OUT_RGBA16F = 0, GAME_OUT_RGBA8 = 1 };
+enum { GAME_OUT_FROM_PREVIOUS = 0, GAME_OUT_FROM_PICTURE = 1, GAME_OUT_FROM_STEP = 2 };
+/* SourceSize, OutputSize, FinalViewportSize (vec4: width, height, 1/width, 1/height), hdr, paperWhite, peakNits (float) */
+enum { GAME_FILL_SOURCE_SIZE = 1, GAME_FILL_OUTPUT_SIZE = 2, GAME_FILL_FINAL_VIEWPORT_SIZE = 3, GAME_FILL_HDR = 4,
+       GAME_FILL_PAPER_WHITE = 5, GAME_FILL_PEAK_NITS = 6 };
+enum { GAME_OUT_INPUTS = 4, GAME_OUT_FILLS = 8 };
+typedef struct {
+    uint32_t from;               /* GAME_OUT_FROM_* */
+    uint32_t step;               /* GAME_OUT_FROM_STEP: that pass's index, before this one */
+    uint32_t nearest;            /* sampled nearest (0: linear) */
+    uint32_t black_edge;         /* outside it reads opaque black (0: its edge) */
+} GameOutInput;
+typedef struct {
+    uint32_t what;               /* GAME_FILL_* */
+    uint32_t offset;             /* bytes into the block */
+} GameOutFill;
+typedef struct {
+    uint32_t size;               /* GAME_OUT_SIZE_*: the last pass's is the output's whatever this says */
+    float scale;                 /* SCALE: a share of the output each side */
+    uint32_t lines;              /* LINES: its height, as wide as the output's aspect makes it */
+    float max_scale;             /* LINES: at most this share of the output's height (0: no cap) */
+    uint32_t format;             /* GAME_OUT_RGBA16F, GAME_OUT_RGBA8 (not the last pass's: the stage's) */
+    uint32_t ninputs;
+    GameOutInput inputs[GAME_OUT_INPUTS];   /* binding i samples inputs[i] */
+    uint32_t nfills;
+    GameOutFill fills[GAME_OUT_FILLS];
+} GameOutStep;
 typedef struct {
     uint64_t id;                 /* stable while the pass lives */
     uint32_t kind, point;        /* GamePassKind, GamePassPoint */
@@ -340,6 +370,10 @@ typedef struct {
     int32_t enabled;             /* drawn (a mod's effect switched off stays listed) */
     uint32_t revision;           /* moves on with each change of its params or its switch */
     const char *owner;           /* the mod whose pass it is */
+    /* GAME_PASS_OUTPUT_FX (MkwVkHost version 58): one entry a pass, listed together in their order under the effect's id */
+    uint32_t step, steps;        /* this pass's index in its effect, and how many it has */
+    uint32_t hdr;                /* the effect takes linear nits while the game presents HDR (0: the SDR picture only) */
+    const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's images; else NULL */
 } GamePass;
 typedef struct {
     uint64_t generation;

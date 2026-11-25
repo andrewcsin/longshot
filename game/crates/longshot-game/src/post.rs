@@ -14,11 +14,13 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use api::services::host::{PassReport, PostKind, PostPass, PostPoint, PostSink, ShaderInfo};
+use api::services::host::{
+    InputFrom, PassReport, PostKind, PostPass, PostPoint, PostSink, PostStep, ShaderInfo, StepFormat, StepSize,
+};
 
 /// `GamePass` of `game.h`.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct GamePass {
     id: u64,
     kind: u32,
@@ -34,6 +36,72 @@ pub struct GamePass {
     enabled: i32,
     revision: u32,
     owner: *const c_char,
+    step: u32,
+    steps: u32,
+    hdr: u32,
+    out: *const GameOutStep,
+}
+
+/// `GameOutInput` of `game.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GameOutInput {
+    from: u32,
+    step: u32,
+    nearest: u32,
+    black_edge: u32,
+}
+
+/// `GameOutFill` of `game.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GameOutFill {
+    what: u32,
+    offset: u32,
+}
+
+/// `GameOutStep` of `game.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GameOutStep {
+    size: u32,
+    scale: f32,
+    lines: u32,
+    max_scale: f32,
+    format: u32,
+    ninputs: u32,
+    inputs: [GameOutInput; 4],
+    nfills: u32,
+    fills: [GameOutFill; 8],
+}
+
+impl GameOutStep {
+    fn of(st: &PostStep) -> Self {
+        let mut o = Self::default();
+        match st.size {
+            StepSize::Output => {}
+            StepSize::Scale(k) => (o.size, o.scale) = (1, k),
+            StepSize::Lines { lines, max_scale } => (o.size, o.lines, o.max_scale) = (2, lines, max_scale),
+        }
+        o.format = match st.format {
+            StepFormat::Rgba16f => 0,
+            StepFormat::Rgba8 => 1,
+        };
+        for (d, i) in o.inputs.iter_mut().zip(&st.inputs) {
+            let (from, step) = match i.from {
+                InputFrom::Previous => (0, 0),
+                InputFrom::Picture => (1, 0),
+                InputFrom::Step(k) => (2, k),
+            };
+            *d = GameOutInput { from, step, nearest: u32::from(i.nearest), black_edge: u32::from(i.black_edge) };
+            o.ninputs += 1;
+        }
+        for (d, (f, at)) in o.fills.iter_mut().zip(&st.fills) {
+            *d = GameOutFill { what: f.code(), offset: u32::try_from(*at).unwrap_or(u32::MAX) };
+            o.nfills += 1;
+        }
+        o
+    }
 }
 
 /// `GamePassList` of `game.h`.
@@ -51,6 +119,7 @@ struct Published {
     _passes: Vec<GamePass>,
     _held: Vec<PostPass>,
     _texts: Vec<CString>,
+    _outs: Vec<GameOutStep>,
 }
 
 // SAFETY: a published list is never written again; its pointers point into its own Vecs (and the Arcs its passes
@@ -71,6 +140,7 @@ fn kind_code(k: PostKind) -> u32 {
         PostKind::Crt => 1,
         PostKind::ColourVision => 2,
         PostKind::Shader => 3,
+        PostKind::Output => 4,
     }
 }
 
@@ -80,44 +150,82 @@ fn point_code(p: PostPoint) -> u32 {
         PostPoint::BeforeUpscale => 0,
         PostPoint::AfterUpscale => 1,
         PostPoint::Output => 2,
+        PostPoint::Present => 3,
     }
 }
 
 fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
     let mut held: Vec<PostPass> = passes.to_vec();
     held.sort_by_key(|p| (point_code(p.point), p.order, p.id));
+    // (an output effect's passes' images, made first: the entries point into this Vec, which never grows after)
+    let outs: Vec<GameOutStep> = held.iter().flat_map(|p| p.steps.iter().map(GameOutStep::of)).collect();
     let mut texts = Vec::new();
     let mut out = Vec::with_capacity(held.len());
+    let mut next_out = 0usize;
+    let text = |t: &str| CString::new(t.replace('\0', "")).unwrap_or_default();
+    let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     for p in &held {
-        let code = p.code.as_ref().map(|c| CString::new(c.replace('\0', "")).unwrap_or_default());
-        let owner = CString::new(p.owner.replace('\0', "")).unwrap_or_default();
-        // (a CString's buffer does not move when the CString is moved into the Vec: the pointers stay valid)
-        let (code_ptr, code_len) = code
-            .as_ref()
-            .map_or((core::ptr::null(), 0), |c| (c.as_ptr(), u32::try_from(c.as_bytes().len()).unwrap_or(u32::MAX)));
-        let (spirv, spirv_words) =
-            p.spirv.as_ref().map_or((core::ptr::null(), 0), |s| (s.as_ptr(), u32::try_from(s.len()).unwrap_or(0)));
-        out.push(GamePass {
+        let owner = text(&p.owner);
+        let base = GamePass {
             id: p.id,
             kind: kind_code(p.kind),
             point: point_code(p.point),
             order: p.order,
             params: p.params,
-            code: code_ptr,
-            code_len,
-            spirv,
-            spirv_words,
-            block: if p.block.is_empty() { core::ptr::null() } else { p.block.as_ptr() },
-            block_len: u32::try_from(p.block.len()).unwrap_or(0),
+            code: core::ptr::null(),
+            code_len: 0,
+            spirv: core::ptr::null(),
+            spirv_words: 0,
+            block: core::ptr::null(),
+            block_len: 0,
             enabled: i32::from(p.enabled),
             revision: p.revision,
             owner: owner.as_ptr(),
-        });
-        texts.extend(code);
+            step: 0,
+            steps: 0,
+            hdr: u32::from(p.hdr),
+            out: core::ptr::null(),
+        };
+        if p.kind == PostKind::Output {
+            let n = len(p.steps.len());
+            for (k, st) in p.steps.iter().enumerate() {
+                // (a CString's buffer does not move when the CString is moved into the Vec: the pointers stay valid)
+                let code = text(&st.code);
+                out.push(GamePass {
+                    code: code.as_ptr(),
+                    code_len: len(code.as_bytes().len()),
+                    spirv: st.spirv.as_ptr(),
+                    spirv_words: len(st.spirv.len()),
+                    block: if st.block.is_empty() { core::ptr::null() } else { st.block.as_ptr() },
+                    block_len: len(st.block.len()),
+                    step: len(k),
+                    steps: n,
+                    out: outs.get(next_out).map_or(core::ptr::null(), |o| o as *const GameOutStep),
+                    ..base
+                });
+                next_out += 1;
+                texts.push(code);
+            }
+        } else {
+            let code = p.code.as_deref().map(text);
+            let (code_ptr, code_len) = code.as_ref().map_or((core::ptr::null(), 0), |c| (c.as_ptr(), len(c.as_bytes().len())));
+            let (spirv, spirv_words) =
+                p.spirv.as_ref().map_or((core::ptr::null(), 0), |s| (s.as_ptr(), u32::try_from(s.len()).unwrap_or(0)));
+            out.push(GamePass {
+                code: code_ptr,
+                code_len,
+                spirv,
+                spirv_words,
+                block: if p.block.is_empty() { core::ptr::null() } else { p.block.as_ptr() },
+                block_len: u32::try_from(p.block.len()).unwrap_or(0),
+                ..base
+            });
+            texts.extend(code);
+        }
         texts.push(owner);
     }
     let list = GamePassList { generation, count: u32::try_from(out.len()).unwrap_or(0), passes: out.as_ptr() };
-    Arc::new(Published { list, _passes: out, _held: held, _texts: texts })
+    Arc::new(Published { list, _passes: out, _held: held, _texts: texts, _outs: outs })
 }
 
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -165,10 +273,12 @@ pub mod state {
 pub unsafe extern "C" fn game_post_report(id: u64, st: c_int, gpu_us: u32, why: *const c_char) {
     // SAFETY: the caller's contract.
     let why = unsafe { crate::options::c_str(why) }.map(str::to_owned);
+    let unsupported = st == state::UNSUPPORTED;
     let report = PassReport {
         running: st == state::RUNNING,
-        stopped: (st == state::STOPPED).then(|| why.unwrap_or_else(|| "stopped by the renderer".into())),
-        unsupported: st == state::UNSUPPORTED,
+        stopped: (st == state::STOPPED).then(|| why.clone().unwrap_or_else(|| "stopped by the renderer".into())),
+        unsupported,
+        why: why.filter(|_| unsupported),
         gpu_ms: (gpu_us > 0).then(|| f64::from(gpu_us) / 1000.0),
     };
     REPORTS.lock().unwrap_or_else(PoisonError::into_inner).insert(id, report);
@@ -212,6 +322,8 @@ mod tests {
             enabled: true,
             revision: 0,
             owner: "system/crt".into(),
+            steps: Vec::new(),
+            hdr: false,
         }
     }
 
@@ -227,6 +339,41 @@ mod tests {
         // SAFETY: as above: count passes at passes.
         let ids: Vec<u64> = unsafe { core::slice::from_raw_parts(l.passes, 2) }.iter().map(|p| p.id).collect();
         assert_eq!(ids, [2, 1]);
+    }
+
+    #[test]
+    fn an_output_effect_is_an_entry_a_pass_with_its_images() {
+        use api::services::host::{Fill, StepInput};
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let step = |size, k: u8| PostStep {
+            code: format!("// pass {k}"),
+            spirv: vec![0x0723_0203, u32::from(k)].into(),
+            block: vec![k; 8],
+            size,
+            format: StepFormat::Rgba8,
+            inputs: vec![StepInput { from: InputFrom::Step(0), nearest: true, black_edge: true }],
+            fills: vec![(Fill::OutputSize, 4)],
+        };
+        let mut fx = pass(9, PostKind::Output, 0);
+        fx.point = PostPoint::Present;
+        fx.hdr = true;
+        fx.steps = vec![step(StepSize::Lines { lines: 240, max_scale: 0.5 }, 1), step(StepSize::Output, 2)];
+        publish(&[fx, pass(3, PostKind::Shader, 0)]);
+        // SAFETY: test: the list just published, valid until it is published twice more.
+        let l = unsafe { &*game_post_passes() };
+        assert_eq!(l.count, 3);
+        // SAFETY: as above: count passes at passes.
+        let ps = unsafe { core::slice::from_raw_parts(l.passes, 3) };
+        assert_eq!(ps.iter().map(|p| (p.id, p.kind, p.point)).collect::<Vec<_>>(), [(3, 3, 2), (9, 4, 3), (9, 4, 3)]);
+        assert_eq!((ps[1].step, ps[1].steps, ps[2].step, ps[1].hdr), (0, 2, 1, 1));
+        // SAFETY: as above: an output pass's out points into the published list's own steps.
+        let (a, b) = unsafe { (&*ps[1].out, &*ps[2].out) };
+        assert_eq!((a.size, a.lines, a.max_scale, a.format, a.ninputs, a.nfills), (2, 240, 0.5, 1, 1, 1));
+        assert_eq!((a.inputs[0].from, a.inputs[0].nearest, a.inputs[0].black_edge), (2, 1, 1));
+        assert_eq!((a.fills[0].what, a.fills[0].offset), (Fill::OutputSize.code(), 4));
+        assert_eq!(b.size, 0);
+        assert_eq!((ps[2].spirv_words, ps[2].block_len), (2, 8));
+        assert!(ps[0].out.is_null());
     }
 
     #[test]

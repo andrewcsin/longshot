@@ -496,6 +496,24 @@ declare module "longshot/testing" {
     readonly state: "waiting" | "running" | "stopped" | "unsupported";
     readonly reason: string | null;
     readonly gpuMs: number | null;
+    /** An output effect's (`at: "output"`, gfx.outputEffect): its passes in order (`shader` and `params` above are
+     *  its first pass's), whether it takes nits in HDR, and its order. */
+    readonly passes?: readonly FakeOutputPass[];
+    readonly hdr?: boolean;
+    readonly order?: number;
+  }
+
+  /** One pass of an output effect as the renderer would draw it. */
+  export interface FakeOutputPass {
+    readonly shader: string;
+    /** Its image's size as the mod gave it (`{ scale }`, `{ lines, maxScale? }`), null for the output's. */
+    readonly size: { readonly scale: number } | { readonly lines: number; readonly maxScale?: number } | null;
+    readonly format: "rgba16f" | "rgba8";
+    /** What it samples at each binding. */
+    readonly inputs: readonly { readonly from: "previous" | "picture" | number; readonly filter: "linear" | "nearest"; readonly edge: "clamp" | "black" }[];
+    readonly params: { readonly [name: string]: readonly number[] };
+    /** The params of its shader the renderer fills itself (`OutputSize`, `hdr`...). */
+    readonly fills: readonly string[];
   }
 
   /** A world shape as the mod set it (gfx.world). */

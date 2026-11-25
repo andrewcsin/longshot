@@ -8,9 +8,47 @@
 name = "gfx"
 since = "0.1"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders the renderer runs as a pass over the \
-picture at a point the mod names. A shader sees the picture and its params, nothing else, and nothing reads its output \
-back; and the mod's own glTF models (`model`), which its world layer (`gfx.world`) draws inside the scene with its \
-shapes."""
+picture at a point the mod names (`effect`), or as a chain of passes over the finished picture at present \
+(`outputEffect`). A shader sees the picture and its params, nothing else, and nothing reads its output back; and the \
+mod's own glTF models (`model`), which its world layer (`gfx.world`) draws inside the scene with its shapes."""
+ts_types = """
+/** What one of an output effect's passes samples at a binding (`OutputPass.inputs`). */
+export interface OutputInput {
+  /** The image: `"previous"` (the pass before's, the picture for the first: the default), `"picture"` (the picture the
+   *  effect is given), or the index of one of this effect's passes before this one. */
+  readonly from?: "previous" | "picture" | number;
+  /** `"linear"` (the default) or `"nearest"`. */
+  readonly filter?: "linear" | "nearest";
+  /** What it reads outside the image: `"clamp"`, its edge's pixel (the default), or `"black"`, opaque black. */
+  readonly edge?: "clamp" | "black";
+}
+/** The size of the image a pass draws: a share of the output's on each side, or a number of lines (as wide as the
+ *  output's aspect makes it), at most `maxScale` of the output's height. Left out: the output's size. */
+export type OutputSize = { readonly scale: number } | { readonly lines: number; readonly maxScale?: number };
+/** One pass of an output effect. */
+export interface OutputPass {
+  /** The GLSL file in the mod's folder, compiled beside it by `Longshot.exe mod shaders`. */
+  readonly shader: string;
+  /** Its image's size: left out, the output's. The last pass draws the output itself and takes none. */
+  readonly size?: OutputSize;
+  /** Its image's format: `"rgba16f"` (the default) or `"rgba8"` (8 bits a channel, 0 to 1). Not the last pass's. */
+  readonly format?: "rgba16f" | "rgba8";
+  /** What it samples at bindings 0 to 3, in order: left out, `[{ from: "previous" }]`. */
+  readonly inputs?: readonly OutputInput[];
+  /** Its params' first values, by name (0 when left out). */
+  readonly params?: EffectParams;
+}
+/** What `gfx.outputEffect` takes. */
+export interface OutputEffectOptions {
+  /** Its passes, 1 to 8, in the order they run. */
+  readonly passes: readonly OutputPass[];
+  /** Whether it takes linear light in nits while the game presents HDR (`true`); left out or `false`, it runs on the
+   *  SDR picture before the HDR expansion, and not while the game presents its own HDR. */
+  readonly hdr?: boolean;
+  /** Its place among the output effects: lower first, then the mods' load order (-100 to 100, 0 when left out). */
+  readonly order?: number;
+}
+"""
 
 [[function]]
 name = "effect"
@@ -26,6 +64,28 @@ template or its .spv is older than its .glsl. Effects run in the mods' load orde
 mod has at most 8 at once."""
 ts = "effect(options: EffectOptions): Effect"
 params = [{ name = "options", type = "value", doc = "`{ shader, at?, params? }`." }]
+returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
+throws = ["LimitError"]
+
+[[function]]
+name = "outputEffect"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = """Runs a chain of the mod's shaders over the finished picture from the next frame on, at present: after the \
+game's HUD, frame generation's made frames and the window's scaling, and before Longshot's own overlays (the Insert \
+menu, the mods' windows), as the display takes it. On the SDR picture each pass sees it as the display shows it, \
+sRGB-encoded 0 to 1; with `hdr: true`, while the game presents HDR, as linear light in nits (Rec. 2020). \
+`options.passes` (1 to 8) each name a GLSL file of the mod's folder (`shader`, compiled as `effect`'s), the size and \
+format of the image it draws (`size`, `format`; the last pass draws the output), what it samples at each binding \
+(`inputs`: the pass before's image, the picture or an earlier pass's, nearest or linear, its edge clamped or black) and \
+its first params (`params`). The renderer fills the params named `SourceSize`, `OutputSize`, `FinalViewportSize` \
+(vec4: width, height, 1/width, 1/height of the first input, the pass's image and the output), `hdr`, `paperWhite` and \
+`peakNits` (float) itself each frame. `options.order` (-100 to 100) places it among the output effects, then the \
+mods' load order. A pass's shader is refused with ArgumentError as `effect`'s is, or when it samples a binding \
+`inputs` does not give; the effect counts as one of the mod's 8."""
+ts = "outputEffect(options: OutputEffectOptions): Effect"
+params = [{ name = "options", type = "value", doc = "`{ passes, hdr?, order? }`." }]
 returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
 throws = ["LimitError"]
 

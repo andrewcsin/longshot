@@ -878,7 +878,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 } else {
                     "waiting"
                 });
-                e["reason"] = json!(r.stopped);
+                e["reason"] = json!(r.stopped.or(r.why.filter(|_| r.unsupported)));
                 e["gpuMs"] = json!(r.gpu_ms.filter(|g| *g > 0.0));
             }
             Ok(list)

@@ -18,9 +18,15 @@
 //  Native: the peak is the one the game is told (the HDR peak row, Longshot's answer to its display query), which its own
 //         light stays under; the grade is fitted under it. Light the game puts above it is not limited by the pass, as at 100%.
 // At contrast and exposure 1 nothing of it runs. Then PQ again.
+// HDR_NITS (hdr_nits_comp_spv.h): the light in nits written as it is, before PQ and the correction, into an RGBA16F image the
+// mods' output effects that take nits run over (gpu/vk/vk_effects.cpp); hdr_pq.comp encodes their image after them.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
+#ifdef HDR_NITS
+layout(binding = 1, rgba16f) uniform writeonly image2D dst;
+#else
 layout(binding = 1, rgb10_a2) uniform writeonly image2D dst;
+#endif
 layout(push_constant) uniform P {
     vec4 uv;          // the source's crop: x0, y0, x1, y1 (0 to 1)
     float white;      // paper white, nits
@@ -64,11 +70,13 @@ void main() {
     if (at.x >= size.x || at.y >= size.y) return;
     const vec2 t = (vec2(at) + 0.5) / vec2(size);
     const vec3 c = textureLod(src, mix(pc.uv.xy, pc.uv.zw, t), 0.0).rgb;
+#ifndef HDR_NITS
     // Native, ungraded and correction off: preserve the game's PQ codes.
     if (pc.mode >= 0.5 && pc.contrast == 1.0 && pc.exposure == 1.0 && !cv_enabled(int(pc.colour_vision))) {
         imageStore(dst, at, vec4(c, 1.0));
         return;
     }
+#endif
     vec3 nits;
     if (pc.mode < 0.5) {
         const vec3 lin = srgb_to_linear(clamp(c, 0.0, 1.0));
@@ -94,6 +102,10 @@ void main() {
     // light the game puts above the peak is left as at 100%)
     const float yn = dot(nits, Y2020);
     if (pc.mode < 0.5 && yn > pc.peak) nits *= pc.peak / yn;
+#ifdef HDR_NITS
+    imageStore(dst, at, vec4(nits, 1.0));
+#else
     if (cv_enabled(int(pc.colour_vision))) nits = cv_correct(max(nits, vec3(0.0)), int(pc.colour_vision), true, 10000.0);
     imageStore(dst, at, vec4(pq(max(nits, vec3(0.0))), 1.0));
+#endif
 }

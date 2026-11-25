@@ -9,14 +9,20 @@
 //! - the other mods' `cheats/` files, listed;
 //! - post-process passes of its own ([`Services::post_pass_add`]);
 //! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log.
+//!
+//! And, for any built-in mod, `longshot/gfx`'s output effects over the shaders it carries ([`ModApi::gfx`]): the
+//! script API's own code, a script mod's checks.
 
 use std::path::{Path, PathBuf};
 
 use crate::disk::EntryKind;
 use crate::error::{ApiError, ApiResult};
 
+use super::gfx::ShaderFiles;
 use super::host::{PostKind, PostPoint};
 use super::{LogLevel, ModApi, Services};
+use crate::bindings::EffectInfo;
+use crate::value::Handle;
 use crate::journal::Live;
 
 /// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
@@ -253,6 +259,45 @@ impl ModApi<'_> {
     /// Its pass taken off.
     pub fn post_pass_remove(&mut self, pass: u64) {
         self.services.post_pass_remove(self.id, pass);
+    }
+}
+
+/// A built-in mod's screen effects, through `longshot/gfx`'s own code (a script mod's `gfx.outputEffect`,
+/// `Effect.set`, `info` and `release`): the shaders are the ones it carries, its `effects/*.glsl` and the
+/// `.glsl.spv` `Longshot.exe mod shaders` compiled beside each, checked as a script mod's are.
+pub struct ModGfx<'m, 'a> {
+    api: &'m mut ModApi<'a>,
+}
+
+impl<'a> ModApi<'a> {
+    /// Its screen effects (`longshot/gfx`; the permission `gfx.shader` for each call that makes or changes one).
+    pub fn gfx(&mut self) -> ModGfx<'_, 'a> {
+        ModGfx { api: self }
+    }
+}
+
+impl ModGfx<'_, '_> {
+    /// `gfx.outputEffect(options)` over the shaders in `files` (path, bytes).
+    pub fn output_effect(&mut self, options: &serde_json::Value, files: &[(&str, &[u8])]) -> ApiResult<Handle> {
+        self.api.require("gfx.shader")?;
+        let a = &mut *self.api;
+        a.services.output_effect_make(a.main, a.id, options, ShaderFiles::Given(files))
+    }
+
+    /// `Effect.set(params)`.
+    pub fn set(&mut self, effect: Handle, params: &serde_json::Value) -> ApiResult<()> {
+        self.api.require("gfx.shader")?;
+        self.api.services.effect_params_set(self.api.id, effect, params)
+    }
+
+    /// `Effect.info()`.
+    pub fn info(&self, effect: Handle) -> ApiResult<EffectInfo> {
+        self.api.services.effect_info_of(self.api.id, effect)
+    }
+
+    /// `Effect.release()`.
+    pub fn release(&mut self, effect: Handle) {
+        self.api.services.effect_release(self.api.id, effect);
     }
 }
 

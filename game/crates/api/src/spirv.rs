@@ -8,7 +8,9 @@
 //!
 //! - SPIR-V 1.0 to 1.5, one entry point: a fragment shader named main, OriginUpperLeft, Logical GLSL450 memory;
 //! - capabilities Shader (and Matrix, ImageQuery, DerivativeControl), no extension, GLSL.std.450 alone;
-//! - resources: at most one combined image sampler, a 2D float image, at set 0 binding 0 (the picture); at most one
+//! - resources: at most [`INPUTS_MAX`] combined image samplers, each a 2D float image at set 0, bindings 0 to 3, one
+//!   each (binding 0 the picture; an output effect's pass reads its other inputs at 1 to 3, and a screen effect of
+//!   `gfx.effect` has binding 0 alone, which the gfx service holds it to: [`ShaderInfo::inputs`]); at most one
 //!   input, a vec2 at location 0 (uv), and gl_FragCoord; exactly one output, a vec4 at location 0; at most one push
 //!   constant block of float and vec2/3/4 members (the params), in 128 bytes. Private and function variables. Nothing
 //!   else;
@@ -25,6 +27,8 @@ use crate::services::host::{ShaderInfo, ShaderParam};
 pub const MAX_WORDS: usize = 1 << 16;
 /// Ids a module may name, at most.
 pub const MAX_IDS: u32 = 1 << 18;
+/// Samplers a shader reads, at most (an output effect's pass: its inputs, bindings 0 to 3).
+pub const INPUTS_MAX: usize = 4;
 /// Params a shader takes, at most.
 pub const PARAMS_MAX: usize = 16;
 /// Bytes of a param's name, with its NUL.
@@ -890,9 +894,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
     if outputs != 1 {
         return Err("the shader is to have one output, `layout(location = 0) out vec4 color`".into());
     }
-    if images > 1 {
-        return Err(format!("the shader declares more than the picture ({images} samplers): only `scene`"));
+    if images > INPUTS_MAX {
+        return Err(format!("the shader declares more than 4 inputs ({images} samplers)"));
     }
+    let mut inputs = 0u32;
     if pushes > 1 {
         return Err("the shader declares more than one params block".into());
     }
@@ -902,12 +907,16 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
         }
         match v.sc {
             sc::UNIFORM_CONSTANT => {
-                if !s.id(v.a).is_some_and(|t| t.op == op::TYPE_SAMPLED_IMAGE) || v.set != 1 || v.binding != 1 {
-                    return Err(
-                        "the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`, one sampler, no array"
-                            .into(),
-                    );
+                let bit = v.binding.checked_sub(1).filter(|b| *b < INPUTS_MAX as u32).map(|b| 1u32 << b);
+                if !s.id(v.a).is_some_and(|t| t.op == op::TYPE_SAMPLED_IMAGE)
+                    || v.set != 1
+                    || bit.is_none_or(|b| inputs & b != 0)
+                {
+                    return Err("the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`, one sampler, no \
+                                array (an output effect's pass reads its other inputs at bindings 1 to 3, one sampler each)"
+                        .into());
                 }
+                inputs |= bit.unwrap_or(0);
             }
             sc::OUTPUT => {
                 if v.location != 1 || v.builtin != 0 || s.float_vec(v.a) != Some(4) {
@@ -1024,7 +1033,7 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
         s.cost(fi)?;
     }
     let _ = loops;
-    Ok(ShaderInfo { params, block_bytes, source: source(words) })
+    Ok(ShaderInfo { params, block_bytes, inputs, source: source(words) })
 }
 
 /// The GLSL source a module made with glslang's `-g` keeps (`OpSource` and its `OpSourceContinued`), after the lines

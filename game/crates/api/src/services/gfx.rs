@@ -33,7 +33,11 @@ use crate::journal::LiveKey;
 use crate::value::{Handle, Json};
 
 use super::Services;
-use super::host::{PostKind, PostPass, PostPoint, ShaderInfo, WorldDraw, WorldDrawShape, WorldImage, WorldMesh};
+use super::gfx_output;
+use super::host::{
+    Fill, InputFrom, PostKind, PostPass, PostPoint, PostStep, ShaderInfo, StepFormat, StepInput, StepSize, WorldDraw,
+    WorldDrawShape, WorldImage, WorldMesh,
+};
 use super::slots::Slots;
 
 /// A shader's GLSL, at most.
@@ -65,17 +69,40 @@ const LINE_COLOR: u32 = 0xFFCC_00FF;
 const BILLBOARD_COLOR: u32 = 0xFFFF_FFFF;
 
 struct Effect {
-    /// Its shader's path in the mod's folder.
-    path: String,
     point: EffectPoint,
     enabled: bool,
     made: u64,
+    revision: u32,
+    live: LiveKey,
+    /// Its passes: one for `gfx.effect`'s, 1 to 8 for an output effect's.
+    steps: Vec<Step>,
+    /// An output effect's place among them, and whether it takes nits in HDR.
+    order: i32,
+    hdr: bool,
+}
+
+/// One pass of an effect: its shader, its params, and (an output effect's) its image and inputs.
+struct Step {
+    /// Its shader's path in the mod's folder.
+    path: String,
     spirv: Arc<[u32]>,
     info: ShaderInfo,
     block: Vec<u8>,
-    revision: u32,
     source: String,
-    live: LiveKey,
+    size: StepSize,
+    format: StepFormat,
+    inputs: Vec<StepInput>,
+    fills: Vec<(Fill, usize)>,
+}
+
+/// Where a mod's shader files are read from: its folder (a script mod's), or the files a built-in mod carries in its
+/// code, by path (its `effects/*.glsl` and their `.glsl.spv`, as `Longshot.exe mod shaders` made them).
+#[derive(Clone, Copy)]
+pub enum ShaderFiles<'f> {
+    /// The mod's folder.
+    Folder,
+    /// These files, by path.
+    Given(&'f [(&'f str, &'f [u8])]),
 }
 
 /// A system mod's own pass (the CRT filter, the colour-vision correction).
@@ -376,7 +403,36 @@ fn point_of(p: EffectPoint) -> PostPoint {
         EffectPoint::BeforeUpscale => PostPoint::BeforeUpscale,
         EffectPoint::AfterUpscale => PostPoint::AfterUpscale,
         EffectPoint::BeforeHud => PostPoint::Output,
+        EffectPoint::Output => PostPoint::Present,
     }
+}
+
+fn size_json(s: StepSize) -> serde_json::Value {
+    use serde_json::json;
+    match s {
+        StepSize::Output => serde_json::Value::Null,
+        StepSize::Scale(k) => json!({ "scale": f64::from(k) }),
+        StepSize::Lines { lines, max_scale } if max_scale > 0.0 => json!({ "lines": lines, "maxScale": f64::from(max_scale) }),
+        StepSize::Lines { lines, .. } => json!({ "lines": lines }),
+    }
+}
+
+/// A block's params by name, each its floats (the float's shortest decimal: 0.8 as the mod gave it, not the f32's
+/// 0.800000011...).
+fn params_json(info: &ShaderInfo, block: &[u8]) -> serde_json::Value {
+    let mut params = serde_json::Map::new();
+    for p in &info.params {
+        let floats: Vec<f64> = (0..p.components)
+            .map(|k| {
+                let at = p.offset + 4 * k;
+                block.get(at..at + 4).map_or(0.0, |b| {
+                    f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string().parse().unwrap_or(0.0)
+                })
+            })
+            .collect();
+        params.insert(p.name.clone(), serde_json::json!(floats));
+    }
+    serde_json::Value::Object(params)
 }
 
 impl Services {
@@ -425,31 +481,61 @@ impl Services {
 
     /// A mod's live effects as it made them, in their order: for a fake game's `game.gfx.effects` (`Longshot.exe mod
     /// test`). Each `{ id, shader, at, params, enabled }`: `id` the pass's (the handle's number, then its generation
-    /// in the low 32 bits, as the renderer is given it), `params` each param's floats by name, read from the block.
+    /// in the low 32 bits, as the renderer is given it), `params` each param's floats by name, read from the block. An
+    /// output effect's (`at: "output"`) has its first pass's `shader` and `params`, and `passes` (each `{ shader,
+    /// size, format, inputs, params, fills }`), `hdr` and `order`.
     pub fn effects_of(&self, id: &ModId) -> serde_json::Value {
         use serde_json::json;
         let g = self.gfx.borrow();
         let list = g.effects.iter().filter(|(_, o, _)| *o == id).map(|(h, _, e)| {
-            let mut params = serde_json::Map::new();
-            for p in &e.info.params {
-                let floats: Vec<f64> = (0..p.components)
-                    .map(|k| {
-                        let at = p.offset + 4 * k;
-                        // (the float's shortest decimal: 0.8 as the mod gave it, not the f32's 0.800000011...)
-                        e.block.get(at..at + 4).map_or(0.0, |b| {
-                            f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string().parse().unwrap_or(0.0)
+            let first = &e.steps[0];
+            let mut v = json!({
+                "id": u64::from(h.id) << 32 | u64::from(h.generation),
+                "shader": first.path,
+                "at": e.point.name(),
+                "params": params_json(&first.info, &first.block),
+                "enabled": e.enabled,
+            });
+            if e.point == EffectPoint::Output {
+                let passes: Vec<serde_json::Value> = e
+                    .steps
+                    .iter()
+                    .map(|st| {
+                        let inputs: Vec<serde_json::Value> = st
+                            .inputs
+                            .iter()
+                            .map(|i| {
+                                json!({
+                                    "from": match i.from {
+                                        InputFrom::Previous => json!("previous"),
+                                        InputFrom::Picture => json!("picture"),
+                                        InputFrom::Step(k) => json!(k),
+                                    },
+                                    "filter": if i.nearest { "nearest" } else { "linear" },
+                                    "edge": if i.black_edge { "black" } else { "clamp" },
+                                })
+                            })
+                            .collect();
+                        let fills: Vec<&str> = st
+                            .fills
+                            .iter()
+                            .filter_map(|(f, _)| Fill::ALL.iter().find(|(x, _, _)| x == f).map(|(_, n, _)| *n))
+                            .collect();
+                        json!({
+                            "shader": st.path,
+                            "size": size_json(st.size),
+                            "format": match st.format { StepFormat::Rgba16f => "rgba16f", StepFormat::Rgba8 => "rgba8" },
+                            "inputs": inputs,
+                            "params": params_json(&st.info, &st.block),
+                            "fills": fills,
                         })
                     })
                     .collect();
-                params.insert(p.name.clone(), json!(floats));
+                v["passes"] = json!(passes);
+                v["hdr"] = json!(e.hdr);
+                v["order"] = json!(e.order);
             }
-            json!({
-                "id": u64::from(h.id) << 32 | u64::from(h.generation),
-                "shader": e.path,
-                "at": e.point.name(),
-                "params": params,
-                "enabled": e.enabled,
-            })
+            v
         });
         serde_json::Value::Array(list.collect())
     }
@@ -600,31 +686,54 @@ impl Services {
         let g = self.gfx.get_mut();
         if g.dirty {
             g.dirty = false;
-            let mut list: Vec<(PostPoint, usize, u64, PostPass)> = Vec::new();
+            let mut list: Vec<(PostPoint, i32, u64, PostPass)> = Vec::new();
             for (h, owner, e) in g.effects.iter() {
+                let output = e.point == EffectPoint::Output;
+                // (an output effect's place: its order, then the load order; 2^16 mods at most in a load order)
+                let at = i32::try_from(place(owner)).unwrap_or(i32::MAX).min(0xFFFF);
+                let order = if output { e.order.saturating_mul(0x1_0000).saturating_add(at) } else { at };
+                let first = &e.steps[0];
+                let steps = if output {
+                    e.steps
+                        .iter()
+                        .map(|st| PostStep {
+                            code: st.source.clone(),
+                            spirv: Arc::clone(&st.spirv),
+                            block: st.block.clone(),
+                            size: st.size,
+                            format: st.format,
+                            inputs: st.inputs.clone(),
+                            fills: st.fills.clone(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 list.push((
                     point_of(e.point),
-                    place(owner),
+                    order,
                     e.made,
                     PostPass {
                         id: u64::from(h.id) << 32 | u64::from(h.generation),
-                        kind: PostKind::Shader,
+                        kind: if output { PostKind::Output } else { PostKind::Shader },
                         point: point_of(e.point),
-                        order: i32::try_from(place(owner)).unwrap_or(i32::MAX),
+                        order,
                         params: [0; 4],
-                        code: Some(e.source.clone()),
-                        spirv: Some(Arc::clone(&e.spirv)),
-                        block: e.block.clone(),
+                        code: (!output).then(|| first.source.clone()),
+                        spirv: (!output).then(|| Arc::clone(&first.spirv)),
+                        block: if output { Vec::new() } else { first.block.clone() },
                         enabled: e.enabled,
                         revision: e.revision,
                         owner: owner.to_string(),
+                        steps,
+                        hdr: e.hdr,
                     },
                 ));
             }
             for (pid, p) in &g.passes {
                 list.push((
                     p.point,
-                    place(&p.owner),
+                    i32::try_from(place(&p.owner)).unwrap_or(i32::MAX),
                     *pid,
                     PostPass {
                         id: *pid,
@@ -638,6 +747,8 @@ impl Services {
                         enabled: true,
                         revision: 0,
                         owner: p.owner.to_string(),
+                        steps: Vec::new(),
+                        hdr: false,
                     },
                 ));
             }
@@ -746,8 +857,69 @@ impl GfxApi for Services {
             Some(a) => a
                 .as_str()
                 .and_then(EffectPoint::by_name)
-                .ok_or_else(|| ApiError::argument("options.at is one of beforeUpscale, afterUpscale, beforeHud"))?,
+                .filter(|p| *p != EffectPoint::Output)
+                .ok_or_else(|| ApiError::argument("options.at is one of beforeUpscale, afterUpscale, beforeHud (an output effect is gfx.outputEffect's)"))?,
         };
+        let id = cx.mod_id.clone();
+        self.effect_room(&id)?;
+        let (spirv, info, source) = self.shader_load(&id, rel, ShaderFiles::Folder)?;
+        if info.inputs & !1 != 0 {
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: a screen effect samples the picture alone, `layout(set = 0, binding = 0) uniform sampler2D scene` (more inputs are an output effect's pass's: gfx.outputEffect)"
+            )));
+        }
+        let mut block = vec![0; info.block_bytes];
+        if let Some(p) = obj.get("params") {
+            apply_params(&info, p, &mut block)?;
+        }
+        let nparams = info.params.len();
+        let words = spirv.len() * 4;
+        let step = Step {
+            path: rel.to_owned(),
+            spirv,
+            info,
+            block,
+            source,
+            size: StepSize::Output,
+            format: StepFormat::Rgba16f,
+            inputs: vec![StepInput { from: InputFrom::Picture, nearest: false, black_edge: false }],
+            fills: Vec::new(),
+        };
+        let h = self.effect_insert(main, &id, point, vec![step], 0, false)?;
+        host_sys::log::info(&format!(
+            "mod runtime: {id}: effect {}: {rel} at {} ({nparams} params, {words} bytes of SPIR-V)",
+            h.id,
+            point.name(),
+        ));
+        Ok(h)
+    }
+
+    fn output_effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let o = options.to_value()?;
+        let id = cx.mod_id.clone();
+        self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
+    }
+}
+
+impl Services {
+    /// `LimitError` when the mod has its 8 effects, or the mods their 64.
+    fn effect_room(&self, id: &ModId) -> ApiResult<()> {
+        let g = self.gfx.borrow();
+        let mine = g.effects.count_of(id);
+        if mine >= FX_PER_MOD {
+            return Err(ApiError::limit(format!("the mod has {mine} effects already: release one first")));
+        }
+        if g.effects.len() >= FX_MAX {
+            return Err(ApiError::limit(format!("the mods have {} effects already", g.effects.len())));
+        }
+        Ok(())
+    }
+
+    /// A shader of the mod's, its `.glsl` and the `.glsl.spv` compiled beside it: its SPIR-V checked against the
+    /// effects' template, what the check found, and its source (the `.spv` keeps the source it was compiled from, which
+    /// is to be the `.glsl` as it is now).
+    fn shader_load(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<(Arc<[u32]>, ShaderInfo, String)> {
         if !path_ok(rel) {
             return Err(ApiError::argument(format!(
                 "{rel:.200}: not a path inside the mod's folder ('/'-separated, no '..')"
@@ -758,20 +930,19 @@ impl GfxApi for Services {
                 "{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv by Longshot.exe mod shaders: docs/modding/gfx.md)"
             )));
         }
-        let id = cx.mod_id.clone();
-        {
-            let g = self.gfx.borrow();
-            let mine = g.effects.count_of(&id);
-            if mine >= FX_PER_MOD {
-                return Err(ApiError::limit(format!("the mod has {mine} effects already: release one first")));
+        let read = |path: &str, limit: usize| -> Result<Vec<u8>, String> {
+            match files {
+                ShaderFiles::Folder => self.mod_file(id, path, limit),
+                ShaderFiles::Given(list) => match list.iter().find(|(p, _)| *p == path) {
+                    Some((_, b)) if b.len() <= limit => Ok(b.to_vec()),
+                    Some(_) => Err(format!("larger than {limit} bytes")),
+                    None => Err("not found".into()),
+                },
             }
-            if g.effects.len() >= FX_MAX {
-                return Err(ApiError::limit(format!("the mods have {} effects already", g.effects.len())));
-            }
-        }
-        let glsl = self.mod_file(&id, rel, GLSL_MAX).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
+        };
+        let glsl = read(rel, GLSL_MAX).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
         let spv_rel = format!("{rel}.spv");
-        let spv = self.mod_file(&id, &spv_rel, SPIRV_MAX_WORDS * 4).map_err(|why| {
+        let spv = read(&spv_rel, SPIRV_MAX_WORDS * 4).map_err(|why| {
             ApiError::argument(format!(
                 "{rel:.200}: not compiled ({why}): compile it with Longshot.exe mod shaders into {spv_rel:.200} beside it (docs/modding/gfx.md)"
             ))
@@ -782,7 +953,7 @@ impl GfxApi for Services {
         let words: Arc<[u32]> =
             spv.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         let Some(post) = self.hosts().post else {
-            return Err(ApiError::not_available("gfx.effect (no renderer takes effects)"));
+            return Err(ApiError::not_available("gfx effects (no renderer takes effects)"));
         };
         let info = post.check(&words).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
         // (compiled from the .glsl as it is now: the compiler keeps the source in the module)
@@ -798,66 +969,123 @@ impl GfxApi for Services {
                 "{rel:.200}: its .spv was compiled from another version of it: compile it again with Longshot.exe mod shaders (docs/modding/gfx.md)"
             )));
         }
-        let mut block = vec![0; info.block_bytes];
-        if let Some(p) = obj.get("params") {
-            apply_params(&info, p, &mut block)?;
-        }
-        let nparams = info.params.len();
+        Ok((words, info, source))
+    }
+
+    /// An effect listed (drawn from the next frame on) and kept in the journal: its handle.
+    fn effect_insert(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        point: EffectPoint,
+        steps: Vec<Step>,
+        order: i32,
+        hdr: bool,
+    ) -> ApiResult<Handle> {
+        let what = format!("a screen effect ({})", steps.first().map_or("", |s| s.path.as_str()));
         let h = {
             let mut g = self.gfx.borrow_mut();
             g.made += 1;
             let made = g.made;
-            let h = g
-                .effects
-                .insert(
-                    &id,
-                    Effect {
-                        path: rel.to_owned(),
-                        point,
-                        enabled: true,
-                        made,
-                        spirv: words.clone(),
-                        info,
-                        block,
-                        revision: 0,
-                        source,
-                        live: LiveKey::default(),
-                    },
-                )
-                .ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
+            let e = Effect { point, enabled: true, made, revision: 0, live: LiveKey::default(), steps, order, hdr };
+            let h = g.effects.insert(id, e).ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h
         };
-        host_sys::log::info(&format!(
-            "mod runtime: {id}: effect {}: {rel} at {} ({nparams} params, {} bytes of SPIR-V)",
-            h.id,
-            point.name(),
-            spv.len()
-        ));
         let owner = id.clone();
-        let live = self.live_add(main, &id, format!("a screen effect ({rel})"), move |s, _| {
+        let live = self.live_add(main, id, what, move |s, _| {
             s.effect_drop(&owner, h);
         });
-        if let Some(e) = self.gfx.borrow_mut().effects.get_mut(&id, h) {
+        if let Some(e) = self.gfx.borrow_mut().effects.get_mut(id, h) {
             e.live = live;
         }
         Ok(h)
+    }
+
+    /// `gfx.outputEffect`, for a script mod (its folder's shaders) and a built-in one (the shaders it carries): its
+    /// options checked, each pass's shader loaded and checked, its first params set.
+    pub fn output_effect_make(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        options: &serde_json::Value,
+        files: ShaderFiles<'_>,
+    ) -> ApiResult<Handle> {
+        let spec = gfx_output::spec_of(options)?;
+        self.effect_room(id)?;
+        let mut steps = Vec::with_capacity(spec.passes.len());
+        for (i, p) in spec.passes.iter().enumerate() {
+            let at = format!("options.passes[{i}] ({:.200})", p.shader);
+            let (spirv, info, source) = self.shader_load(id, &p.shader, files)?;
+            let fills = gfx_output::fills_of(&at, &info, p.inputs.len())?;
+            let mut block = vec![0; info.block_bytes];
+            if let Some(v) = &p.params {
+                let took = gfx_output::apply_known(&info, v, &mut block)?;
+                if let Some(k) = gfx_output::unknown(v, &took) {
+                    let names: Vec<&str> =
+                        info.params.iter().map(|p| p.name.as_str()).filter(|n| Fill::named(n).is_none()).collect();
+                    return Err(ApiError::argument(format!(
+                        "{at}: the shader has no param {k:?} (it has {})",
+                        if names.is_empty() { "none".into() } else { names.join(", ") }
+                    )));
+                }
+            }
+            steps.push(Step {
+                path: p.shader.clone(),
+                spirv,
+                info,
+                block,
+                source,
+                size: p.size,
+                format: p.format,
+                inputs: p.inputs.clone(),
+                fills,
+            });
+        }
+        let n = steps.len();
+        let first = steps[0].path.clone();
+        let h = self.effect_insert(main, id, EffectPoint::Output, steps, spec.order, spec.hdr)?;
+        host_sys::log::info(&format!(
+            "mod runtime: {id}: output effect {}: {n} passes from {first:.200} (order {}, {})",
+            h.id,
+            spec.order,
+            if spec.hdr { "nits in HDR" } else { "the SDR picture" }
+        ));
+        Ok(h)
+    }
+
+    /// An effect's params set by name, in every pass that has the name (`Effect.set`).
+    pub fn effect_params_set(&self, id: &ModId, this: Handle, v: &serde_json::Value) -> ApiResult<()> {
+        let mut g = self.gfx.borrow_mut();
+        let e = g.effects.get_mut(id, this).ok_or_else(|| ApiError::stale("effect"))?;
+        let mut next: Vec<Vec<u8>> = e.steps.iter().map(|s| s.block.clone()).collect();
+        if e.point == EffectPoint::Output {
+            let mut took = Vec::new();
+            for (st, b) in e.steps.iter().zip(next.iter_mut()) {
+                took.extend(gfx_output::apply_known(&st.info, v, b)?);
+            }
+            if let Some(k) = gfx_output::unknown(v, &took) {
+                return Err(ApiError::argument(format!("no pass of the effect has a param {k:?}")));
+            }
+        } else {
+            apply_params(&e.steps[0].info, v, &mut next[0])?;
+        }
+        let changed = e.steps.iter().zip(&next).any(|(s, b)| &s.block != b);
+        if changed {
+            for (s, b) in e.steps.iter_mut().zip(next) {
+                s.block = b;
+            }
+            e.revision = e.revision.wrapping_add(1);
+            g.dirty = true;
+        }
+        Ok(())
     }
 }
 
 impl EffectApi for Services {
     fn set(&self, cx: &mut CallCx<'_>, this: Handle, params: &Json) -> ApiResult<()> {
         let v = params.to_value()?;
-        let mut g = self.gfx.borrow_mut();
-        let e = g.effects.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("effect"))?;
-        let mut next = e.block.clone();
-        apply_params(&e.info, &v, &mut next)?;
-        if next != e.block {
-            e.block = next;
-            e.revision = e.revision.wrapping_add(1);
-            g.dirty = true;
-        }
-        Ok(())
+        self.effect_params_set(cx.mod_id, this, &v)
     }
 
     fn set_enabled(&self, cx: &mut CallCx<'_>, this: Handle, enabled: bool) -> ApiResult<()> {
@@ -872,8 +1100,20 @@ impl EffectApi for Services {
     }
 
     fn info(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<EffectInfo> {
+        self.effect_info_of(cx.mod_id, this)
+    }
+
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        self.effect_release(cx.mod_id, this);
+        Ok(())
+    }
+}
+
+impl Services {
+    /// What the renderer last did with a mod's effect (`Effect.info`).
+    pub fn effect_info_of(&self, id: &ModId, this: Handle) -> ApiResult<EffectInfo> {
         let g = self.gfx.borrow();
-        let e = g.effects.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("effect"))?;
+        let e = g.effects.get(id, this).ok_or_else(|| ApiError::stale("effect"))?;
         let report = self
             .hosts()
             .post
@@ -892,16 +1132,16 @@ impl EffectApi for Services {
             at: e.point,
             enabled: e.enabled,
             state,
-            reason: report.stopped,
+            reason: report.stopped.or(report.why.filter(|_| report.unsupported)),
             gpu_ms: report.gpu_ms.filter(|g| *g > 0.0),
         })
     }
 
-    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
-        if let Some(k) = self.effect_drop(cx.mod_id, this) {
+    /// A mod's effect taken off (`Effect.release`; a second release does nothing).
+    pub fn effect_release(&self, id: &ModId, this: Handle) {
+        if let Some(k) = self.effect_drop(id, this) {
             self.live_end(k);
         }
-        Ok(())
     }
 }
 
@@ -1159,6 +1399,7 @@ mod tests {
                 ShaderParam { name: "tint".into(), offset: 16, components: 3 },
             ],
             block_bytes: 32,
+            inputs: 1,
             source: None,
         };
         let mut b = vec![0; 32];

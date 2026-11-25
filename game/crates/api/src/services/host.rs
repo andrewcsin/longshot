@@ -69,7 +69,7 @@ pub trait ServedFiles: Send + Sync {
 }
 
 /// One post-process pass, as the gfx service describes it (`game.h`'s `GamePass`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PostPass {
     /// Stable while the pass lives.
     pub id: u64,
@@ -93,6 +93,127 @@ pub struct PostPass {
     pub revision: u32,
     /// The mod whose pass it is.
     pub owner: String,
+    /// An output effect's passes, in the order they run ([`PostKind::Output`]; empty for the other kinds).
+    pub steps: Vec<PostStep>,
+    /// An output effect takes linear light in nits while the game presents HDR (else it runs on the SDR picture
+    /// before the HDR expansion, and not at all while the game presents its own HDR).
+    pub hdr: bool,
+}
+
+/// One pass of an output effect (`gfx.outputEffect`'s `passes`), as the renderer draws it (`game.h`'s
+/// `GameOutStep`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostStep {
+    /// Its GLSL fragment source.
+    pub code: String,
+    /// Its SPIR-V, as [`PostSink::check`] took it.
+    pub spirv: Arc<[u32]>,
+    /// Its parameters block, laid out as its [`ShaderInfo`] says.
+    pub block: Vec<u8>,
+    /// The size of the image it draws (the last pass's is always the output's).
+    pub size: StepSize,
+    /// The format of that image (not the last pass's: the stage's).
+    pub format: StepFormat,
+    /// What it samples, binding by binding (binding 0 first).
+    pub inputs: Vec<StepInput>,
+    /// The params the renderer writes itself each frame: what, and its byte offset in the block.
+    pub fills: Vec<(Fill, usize)>,
+}
+
+/// The size of an output effect pass's image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StepSize {
+    /// The output picture's.
+    Output,
+    /// A share of the output's on each side (rounded, at least one pixel).
+    Scale(f32),
+    /// `lines` high, at most `max_scale` of the output's height when that is above 0 (rounded down, at least one
+    /// line); as wide as the output's aspect makes it (rounded to the nearest pixel, at least one).
+    Lines {
+        /// Its height, before the cap.
+        lines: u32,
+        /// The cap, a share of the output's height (0: none).
+        max_scale: f32,
+    },
+}
+
+/// The format of an output effect pass's image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepFormat {
+    /// Half floats: linear light or nits keep their range.
+    Rgba16f,
+    /// 8 bits a channel, 0 to 1: the SDR picture's own precision, a quarter of the memory.
+    Rgba8,
+}
+
+/// What a pass samples at one binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepInput {
+    /// The image.
+    pub from: InputFrom,
+    /// Sampled nearest (else linear).
+    pub nearest: bool,
+    /// Outside the image reads opaque black (else the edge's pixel).
+    pub black_edge: bool,
+}
+
+/// The image a pass samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFrom {
+    /// The pass before's (the picture for the first).
+    Previous,
+    /// The picture the effect is given.
+    Picture,
+    /// That pass's of the same effect, one before this one.
+    Step(u32),
+}
+
+/// A param the renderer writes into a pass's block each frame, by its name in the GLSL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    /// `SourceSize` (vec4): the first input's width, height and their reciprocals.
+    SourceSize,
+    /// `OutputSize` (vec4): this pass's image's.
+    OutputSize,
+    /// `FinalViewportSize` (vec4): the output picture's.
+    FinalViewportSize,
+    /// `hdr` (float): 1 while the pass sees linear light in nits, 0 on the SDR picture.
+    Hdr,
+    /// `paperWhite` (float): the nits SDR white is shown at (the Insert menu's HDR paper white; 80 in SDR).
+    PaperWhite,
+    /// `peakNits` (float): the display's peak the HDR picture is fitted under (the HDR peak row; 80 in SDR).
+    PeakNits,
+}
+
+impl Fill {
+    /// Every fill, with its name and its floats.
+    pub const ALL: [(Self, &'static str, usize); 6] = [
+        (Self::SourceSize, "SourceSize", 4),
+        (Self::OutputSize, "OutputSize", 4),
+        (Self::FinalViewportSize, "FinalViewportSize", 4),
+        (Self::Hdr, "hdr", 1),
+        (Self::PaperWhite, "paperWhite", 1),
+        (Self::PeakNits, "peakNits", 1),
+    ];
+
+    /// The fill a param of this name is, with the floats it must have.
+    #[must_use]
+    pub fn named(name: &str) -> Option<(Self, usize)> {
+        Self::ALL.iter().find(|(_, n, _)| *n == name).map(|(f, _, c)| (*f, *c))
+    }
+
+    /// `GameFill` of `game.h`.
+    #[must_use]
+    pub fn code(self) -> u32 {
+        match self {
+            Self::SourceSize => 1,
+            Self::OutputSize => 2,
+            Self::FinalViewportSize => 3,
+            Self::Hdr => 4,
+            Self::PaperWhite => 5,
+            Self::PeakNits => 6,
+        }
+    }
 }
 
 /// One parameter of a shader's block, by name.
@@ -113,6 +234,9 @@ pub struct ShaderInfo {
     pub params: Vec<ShaderParam>,
     /// The block's bytes.
     pub block_bytes: usize,
+    /// The samplers it declares, a bit for each binding (bit 0 the picture, `scene`): a screen effect of
+    /// `gfx.effect` has bit 0 alone, an output effect's pass up to 4.
+    pub inputs: u32,
     /// The GLSL source the SPIR-V keeps (glslang's `-g`), `None` when it keeps none.
     pub source: Option<String>,
 }
@@ -126,6 +250,8 @@ pub enum PostKind {
     ColourVision,
     /// A mod's GLSL effect.
     Shader,
+    /// A mod's output effect (`gfx.outputEffect`): its passes at present ([`PostPass::steps`]).
+    Output,
 }
 
 /// Where in the picture's making a pass runs.
@@ -137,6 +263,9 @@ pub enum PostPoint {
     AfterUpscale,
     /// On the finished picture, the HUD included.
     Output,
+    /// At present: after the HUD, frame generation and Longshot's overlays' place, on the picture as the display takes
+    /// it (an output effect's).
+    Present,
 }
 
 /// What the renderer reports of a shader pass (its compile, its GPU time).
@@ -146,8 +275,10 @@ pub struct PassReport {
     pub running: bool,
     /// It was stopped (over its budget, a compile error), and why.
     pub stopped: Option<String>,
-    /// It cannot run on this renderer.
+    /// It cannot run on this renderer, or not here now.
     pub unsupported: bool,
+    /// Why it is not drawn here now (with `unsupported`).
+    pub why: Option<String>,
     /// Its GPU time last frame, in milliseconds.
     pub gpu_ms: Option<f64>,
 }

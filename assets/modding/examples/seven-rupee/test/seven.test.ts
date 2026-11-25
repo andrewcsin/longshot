@@ -1,7 +1,7 @@
-// Seven Rupee's tests, run with `longshot-mod test` against the fake game: the content stage's names and files, then the
+// Seven Rupee's tests, run with `Longshot.exe mod test` on the game's engine over a fake game: the content stage's names and files, then the
 // grant by the item's id. The fake RomFS is the test's own (names only).
 
-import type { ContentPatch, FakeContent, FakeGame, Tests } from "@longshot/mod-tools";
+import type { ContentPatch, FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "M37444242";   // (the FNV-1a 32 of "local/seven-rupee")
 const RUPEE = `Obj_${WORD}_Rupee7`;

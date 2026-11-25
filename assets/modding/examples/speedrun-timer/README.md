@@ -19,20 +19,20 @@ second run starting from split 1, that 1/60 s frames add up, and the refusals wi
 `frame` event.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
-[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies, for `npm run check`. There is nothing to build: the game loads `src/` from this folder
+[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), for
+`Longshot.exe mod check --types`. There is nothing to build: the game loads `src/` from this folder
 and compiles it as it loads it.
 
-In this folder, after `npm install`:
+In this folder:
 
 ```sh
-npm test            # longshot-mod test: the tests in the fake game, compiling src/ and test/ on the fly
-npm run check       # longshot-mod check: mod.json, and the types with tsc --noEmit
-npm run pack        # longshot-mod pack: mod.json, src/ and assets into local.speedrun-timer_0.1.0.lsmod
+Longshot.exe mod test            # the tests, headless on the game's own engine over a fake game
+Longshot.exe mod check --types   # mod.json, lint, sites, assets, and the types with tsgo
+Longshot.exe mod pack            # mod.json, src/ and assets into local.speedrun-timer_0.1.0.lsmod
 ```
 
-Or from the root of a Longshot checkout, on Node 22 or later (after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform):
+Or from the root of a Longshot checkout:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/speedrun-timer
+Longshot.exe mod test assets/modding/examples/speedrun-timer
 ```

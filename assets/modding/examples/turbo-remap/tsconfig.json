@@ -1,20 +1,21 @@
 {
-  // The settings docs/modding/scripting.md recommends. tsc only checks (noEmit, longshot-mod check):
-  // the game compiles src/ itself as it loads it, one file at a time, as ES modules at ES2023 (with oxc, which compiles
-  // enums and namespaces too: no erasableSyntaxOnly).
+  // TypeScript 7's tsgo only checks (noEmit): the game compiles src/ itself as it loads it, one file at a time, as ES
+  // modules at ES2023. The API's types are in types/, written by `Longshot.exe mod types` (again after a Longshot
+  // update); `Longshot.exe mod check --types` runs tsgo with this file.
   "compilerOptions": {
-    "target": "ES2023",                 // the language QuickJS-ng runs in the game (spec 7.2)
-    "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game
-    "module": "NodeNext",               // ES modules, imports naming a file with .js (the game finds the .ts)
-    "moduleDetection": "force",         // every file is a module, as the game loads it
-    "moduleResolution": "NodeNext",
-    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "jsx": "react-jsx",
+    "jsxImportSource": "longshot/ui",
+    "types": [],
     "strict": true,
-    "isolatedModules": true,            // each file compiles alone, as the game compiles it
-    "verbatimModuleSyntax": true,       // a type-only import says so (import type), so nothing is left to guess
-    "resolveJsonModule": true,          // import t from "./t.json" with { type: "json" }, typed from the file
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
     "noEmit": true
   },
-  // longshot-env.d.ts: written by longshot-mod check (and dev, and types) from mod.json's "requires"
-  "include": ["src", "test", "longshot-env.d.ts"]
+  "include": ["src", "test", "types"]
 }

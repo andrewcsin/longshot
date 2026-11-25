@@ -19,10 +19,9 @@ What it shows:
 - **A shared event.** The library emits `counted` (`event("counted")` of `longshot/mods`) each time it counts for
   another mod, with the total; the dependent hears it as `"local/example-lib:counted"` and says so every tenth count.
   `caller()` tells the library a call is another mod's.
-- **Published declarations.** `longshot-mod types` writes the library's [`mod.d.ts`](lib/mod.d.ts) beside its
-  `mod.json` (with tsc), which declares `"mod:local/example-lib"` with each export returning a Promise; it is committed,
-  and `longshot-mod check` says when it is not what `types` writes now. The dependent's `tsconfig.json` includes it, so
-  its `count` is typed. `pack` puts it in the package and the portal publishes it with the release.
+- **Published declarations.** The library's [`mod.d.ts`](lib/mod.d.ts), beside its `mod.json`, declares
+  `"mod:local/example-lib"` with each export returning a Promise; it is written by hand (or from tsc's declaration
+  output) and committed. The dependent's `tsconfig.json` includes it, so its `count` is typed. `pack` puts it in the package and the portal publishes it with the release.
 - **The dependency decides what loads.** Before anything runs, it decides whether the dependent loads and that it
   loads after the library.
 - **A version bound.** A dependency takes one operator: `>= 1.1.0` is a lower bound. There is no upper bound in the same
@@ -45,8 +44,8 @@ What it shows:
   game) finds as `src/format.ts`: a `.js` name that is not there is its `.ts`. Its tests import the helper the same way
   (`../src/format.js`).
 - **Packing.** `tests/test_mod_examples.py` packs `lib/` and `dependent/` into `.lsmod` archives with Python's zipfile,
-  holding what `longshot-mod pack` puts in (`mod.json`, `src/`, the library's `mod.d.ts`, the README; not tests or
-  the npm and TypeScript files), as [packages.md](../../docs/packages.md#making-a-package) shows, and checks that Longshot's archive reader
+  holding what `Longshot.exe mod pack` puts in (`mod.json`, `src/`, the library's `mod.d.ts`, the README; not tests or
+  the TypeScript settings), as [packages.md](../../docs/packages.md#making-a-package) shows, and checks that Longshot's archive reader
   takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
@@ -62,16 +61,16 @@ The variant [`dependent-optional`](variants/dependent-optional.json) is for the 
 dependency the dependent's `import "mod:local/example-lib"` would be refused, as an optional dependency may not be
 running; such a mod calls `load("local/example-lib")` instead, which gives null without it.
 
-Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`, `typescript` in their devDependencies), with
-nothing to build: the game compiles `src/` as it loads it. After changing the library's exports, run `longshot-mod
-types` in `lib/` and commit its `mod.d.ts`.
+Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`), with nothing to build: the game compiles `src/`
+as it loads it. After changing the library's exports, update its `mod.d.ts` to match and commit it.
 
-Run the tests in each mod's folder after `npm install` (`npm test`; `npm run check` for the types), or from the root of a
-Longshot checkout on Node 22 or later, after `npm install` in assets/modding/packages/mod-tools (oxc-transform),, one mod at a time:
+Run the tests with `Longshot.exe mod test` in each mod's folder (`Longshot.exe mod check --types` for the types), or
+from the root of a Longshot checkout, one mod at a time; they run headless on the game's own engine over a fake game, no
+game needed:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/lib-and-dependent/lib
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/lib-and-dependent/dependent
+Longshot.exe mod test assets/modding/examples/lib-and-dependent/lib
+Longshot.exe mod test assets/modding/examples/lib-and-dependent/dependent
 ```
 
 and the manifest and package checks (they need a C compiler):

@@ -7,7 +7,7 @@ and a ping on the keybind setting `ping` (F7 until the player changes it). Both 
 voice played before its sound is ready waits for it. The game adds a Sound volume row to its page in the Mods tab.
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/sound-cues
+Longshot.exe mod test assets/modding/examples/sound-cues
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

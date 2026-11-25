@@ -20,11 +20,10 @@ life, drop, behaviour tree and a behaviour written in TypeScript.
   for one 3 s after Link enters a map, 8 m from him ([spawning](../../docs/actors.md#spawning): `spawn({ type:
   ":Brave", ... })`, the mod's own actor by its id, under `actors.spawn`); the game takes it with its map.
 
-`longshot-mod types --game <your dump>` writes `longshot-components.d.ts` and `longshot-ainb-schema.txt` from your own
-game, and the `components` above are then checked by TypeScript and the fake game, and the tree's new nodes by the fake
-game as the game checks them: they are made of your game files, so they stay out of git and out of the package.
+The types of the game's components and its tree schema, made from your own game, are not in the builder's tools yet;
+they would be made of your game files, so they stay out of git and out of the package.
 
-`longshot-mod test` runs [test/custom-enemy.test.ts](test/custom-enemy.test.ts) in the fake game: the content stage's
+`Longshot.exe mod test` runs [test/custom-enemy.test.ts](test/custom-enemy.test.ts) in the fake game: the content stage's
 files, then the component's dispatch. None of it has been run in the game yet: what a game run must confirm is in
 [docs/dev/reference/actor-components.md](../../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm),
 and for the tree's new nodes in

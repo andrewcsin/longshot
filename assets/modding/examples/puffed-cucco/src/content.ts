@@ -1,6 +1,6 @@
 // Puffed Cucco's content module (docs/modding/assets.md#animations): a cucco of its own whose idle clip ("Wait", a name
 // the cucco's animation state machine plays) is the mod's: its body puffing up and back each second. anims/puff.anim.bfres
-// is made by `longshot-mod anim anims/puff.gltf` from the mod's own glTF: a curve of one bone's scale, by the bone's name.
+// is made by `Longshot.exe mod anim anims/puff.gltf` from the mod's own glTF: a curve of one bone's scale, by the bone's name.
 
 import { actor, place } from "longshot/content";
 import log from "longshot/log";

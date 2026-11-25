@@ -30,7 +30,7 @@ Its tests ([test/hat.test.ts](test/hat.test.ts)) read what is attached from the 
 the root of a Longshot checkout:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/pot-hat
+Longshot.exe mod test assets/modding/examples/pot-hat
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

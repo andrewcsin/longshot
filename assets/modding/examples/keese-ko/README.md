@@ -21,7 +21,7 @@ Its tests ([test/ko.test.ts](test/ko.test.ts)) read the query's answers from the
 them from the root of a Longshot checkout:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/keese-ko
+Longshot.exe mod test assets/modding/examples/keese-ko
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

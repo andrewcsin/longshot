@@ -15,11 +15,11 @@ it is kept; a `Canvas` draws when it renders and sends its list only when it cha
 of the component around it, and past 10,000 commands the draw call throws; an `Image` whose file is not there fails and
 keeps its place, and an `Icon` name that is no icon is refused.
 
-Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
-`typescript`):
+Run them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake
+game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/ui-cases
+Longshot.exe mod test assets/modding/examples/ui-cases
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

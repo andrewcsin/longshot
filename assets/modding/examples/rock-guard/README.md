@@ -13,7 +13,7 @@ Its tests ([test/guard.test.ts](test/guard.test.ts)) deal hits with the fake gam
 from the root of a Longshot checkout:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/rock-guard
+Longshot.exe mod test assets/modding/examples/rock-guard
 ```
 
 Which actor a hit names in the game, and who the game says threw it, is read from the game's own links at each hit:

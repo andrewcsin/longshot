@@ -1,7 +1,7 @@
 // Site Event's tests, against the fake game: its sites.toml as the build reads it (game.sites), the site reached as the
 // game's threads would (game.sites.reach: a worker site's visits are told at the next frame).
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const infos = (game: FakeGame) => game.logs.filter((l) => l.level === "info").map((l) => l.text);
 

@@ -1,10 +1,10 @@
-// Link HUD's tests, run with `longshot-mod test` against the fake game, which applies the mod's UI batches with the
+// Link HUD's tests, run with `Longshot.exe mod test` on the game's engine over a fake game, which applies the mod's UI batches with the
 // game's rules and lets a test read the tree and act as the player (game.ui: lib/fake-ui.js). Map names are made up.
 // The UI shows from the end of the first frame (the batch is sent at the end of each frame's update), so a test steps
 // a frame before it reads; a change an effect makes (the window's list) shows a frame later. The rupee log starts closed:
 // its key (F7, the keybind setting "rupee_log") opens it, as the player would.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 function windowText(game: FakeGame) {
   const w = game.ui.window("rupee-log");

@@ -1,7 +1,7 @@
 // Puffed Cucco's tests against the fake game: its animation file named in the copy's AnimationResources, first.
 // UNCONFIRMED in the game: that the game plays the mod's "Wait" in place of its own (docs/dev/reference/assets.md).
 
-import type { FakeContent, FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "M594d9a2d";   // (the FNV-1a 32 of "local/puffed-cucco")
 const PUFFED = `Animal_${WORD}_PuffedCucco`;

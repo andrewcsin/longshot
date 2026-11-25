@@ -1,7 +1,7 @@
 // Rupee Alarm's tests against the fake game: its settings changed as the player changes them, the optional permission
 // asked for and answered, its timers in real and game time, and a hot reload that keeps what it was told.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const texts = (game: FakeGame) => game.logs.filter((l) => l.level !== "debug").map((l) => l.text);
 

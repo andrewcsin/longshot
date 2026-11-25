@@ -16,11 +16,11 @@ Its permissions: `actors.read` for the actors, and `state.read` for `useGame`, w
 Labels over each enemy in the world are [enemy-names](../enemy-names); this is the HUD's version.
 
 Its tests ([test/hud.test.ts](test/hud.test.ts)) place actors with the fake game's `setActor`, hit them with `damage`
-and take them away with `removeActor`. Run them from the root of a Longshot checkout (Node 22 or later, after `npm
-install` in this folder: TSX needs its `typescript`):
+and take them away with `removeActor`. Run them from the root of a Longshot checkout (no game needed: they run headless
+on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/enemy-hud
+Longshot.exe mod test assets/modding/examples/enemy-hud
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

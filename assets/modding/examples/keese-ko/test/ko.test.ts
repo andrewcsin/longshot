@@ -1,7 +1,7 @@
 // Keese KO's tests, against the fake game: Keese placed with setActor, and what the game's query answers from the next
 // frame read with game.answers("isDead").
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "a Keese within 2 m of Link is answered dead; the others keep the game's answer": async (game, assert) => {

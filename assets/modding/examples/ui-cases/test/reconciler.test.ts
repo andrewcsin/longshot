@@ -1,7 +1,7 @@
 // The reconciler's rules (docs/modding/ui.md), through the fake game's UI host (lib/fake-ui.js), which applies each
 // batch with the game's host's rules. Each test picks a case of src/main.tsx with the setting "case" before the mod starts.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const start = async (game: FakeGame, name: string) => {
   game.setSetting("case", name);

@@ -5,7 +5,7 @@ flips the left stick while the D-pad's down is held, and an action (the keybind 
 that taps A eight times a second while held, with `consume` so its chord does not also reach Link.
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/turbo-remap
+Longshot.exe mod test assets/modding/examples/turbo-remap
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

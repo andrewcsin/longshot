@@ -1,10 +1,10 @@
-// Discord Splits' tests, run with `longshot-mod test` against the fake game. The mod names system/discord in its
+// Discord Splits' tests, run with `Longshot.exe mod test` on the game's engine over a fake game. The mod names system/discord in its
 // dependencies, so the fake game runs this checkout's system/discord beside it (game/mods/discord), as the game runs
 // the one its build ships; game.systemMod("discord") reaches it, { off: true } is the player having switched it off.
 // A fake Discord app (game.discord(): the fake game's own) answers at Discord's endpoint, as the Discord app on the PC
 // does. Map names are made up: tests hold no game data.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const fakeDiscord = (game: FakeGame) => game.discord();
 

@@ -3,7 +3,7 @@
 // the mod's files and whether they decoded. The fake camera looks from (0, 1.6, 3) toward (0, 1, 0) unless a test sets it.
 
 import type { Vec3 } from "longshot";
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const fell = async (game: FakeGame, key: string, type: string, position: Vec3) => {
   game.setActor(key, { type, life: 8, maxLife: 8, position });

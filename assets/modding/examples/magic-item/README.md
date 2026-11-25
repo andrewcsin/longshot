@@ -10,7 +10,7 @@ An example of a new item with a behaviour of its own ([assets/modding/docs/conte
   every enemy within eight metres is thrown back (`setVelocity`), and the stone counts its uses in its state.
 - [src/main.ts](src/main.ts) imports it, which declares it.
 
-`longshot-mod test` runs [test/magic-item.test.ts](test/magic-item.test.ts) in the fake game. A copy of a bomb still
+`Longshot.exe mod test` runs [test/magic-item.test.ts](test/magic-item.test.ts) in the fake game. A copy of a bomb still
 behaves as a bomb (its fuse, its blast): what the game does with the copy is for a game run to show
 ([docs/dev/reference/actor-components.md](../../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm)).
 

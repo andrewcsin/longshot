@@ -5,9 +5,9 @@
 > Its `mod.json` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
 
 **It is TypeScript, as every example is, and its wrong calls are marked so**: it passes the API wrong types
-(`has(42)`, `flags.has()` with no argument, `player.set({ mana: 1 })`, an assignment to the frozen module), which `tsc`
-and the editor refuse, and those calls are exactly what its tests are for. Each carries a `// @ts-expect-error` saying
-what the types catch: `tsc` passes only while they still catch it, and the game, which strips the types and checks
+(`has(42)`, `flags.has()` with no argument, `player.set({ mana: 1 })`, an assignment to the frozen module), which the type
+check (`Longshot.exe mod check --types`) and the editor refuse, and those calls are exactly what its tests are for. Each carries a `// @ts-expect-error` saying
+what the types catch: the type check passes only while they still catch it, and the game, which strips the types and checks
 none, runs each wrong call as written. (An option `on()` does not have, `update.on(fn, { once: true })`, the
 types let through: `SubscribeOptions` is an empty object type, and the game's `ArgumentError` is what refuses it.)
 
@@ -40,11 +40,11 @@ fault above counts.
 tests show the check where it applies today, on the test's own `setPlayer` and `setState`; a mod-side case comes with
 the first function that takes a number.
 
-Run the tests from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test`
-here after `npm install`); the endless loop takes 2 s:
+Run the tests from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a
+fake game; or `Longshot.exe mod test` in this folder); the endless loop takes 2 s:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/misbehaving
+Longshot.exe mod test assets/modding/examples/misbehaving
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

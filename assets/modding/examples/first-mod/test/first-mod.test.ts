@@ -1,7 +1,7 @@
-// First Mod's tests, run with `longshot-mod test` against the fake game: no game needed. Map names are made up.
+// First Mod's tests, run with `Longshot.exe mod test` on the game's engine over a fake game: no game needed. Map names are made up.
 // The HUD shows from the end of the first frame, so a test steps a frame before it reads it.
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "logs the hearts once, then when they change": async (game, assert) => {

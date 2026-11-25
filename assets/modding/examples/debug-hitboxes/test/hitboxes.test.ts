@@ -3,7 +3,7 @@
 // shape that follows an actor at the actor's place). Actors a test places (game.setActor) are spawned at the next frame's
 // poll, so a box comes a frame after its enemy.
 
-import type { FakeGame, FakeWorldShape, Tests } from "@longshot/mod-tools";
+import type { FakeGame, FakeWorldShape, Tests } from "longshot/testing";
 
 const shapes = (game: FakeGame, kind: FakeWorldShape["kind"]) => game.gfx.world.shapes.filter((s) => s.kind === kind);
 

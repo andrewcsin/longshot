@@ -1,7 +1,7 @@
 // Turbo Remap's tests, against the fake game: the player's pad and keys are scripted, and game.input.gameReads is what
 // the game reads after the mod's filter, its consumed buttons and its presses.
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "L and R together reach the game as ZL": async (game, assert) => {

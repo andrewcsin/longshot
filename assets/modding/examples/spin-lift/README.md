@@ -15,11 +15,11 @@ What it shows:
   `actors.dropped` (put down or away, or dropped by the game), from the liftable component's state.
 
 Its tests ([test/spin.test.ts](test/spin.test.ts)) place actors with the fake game's `setActor` (a `rotation`, a `lift`
-state, `body: true` for a physics object) and read `actorWrites`. Run them from the root of a Longshot checkout (Node
-22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm install`):
+state, `body: true` for a physics object) and read `actorWrites`. Run them from the root of a Longshot checkout (no game
+needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/spin-lift
+Longshot.exe mod test assets/modding/examples/spin-lift
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

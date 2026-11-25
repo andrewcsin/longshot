@@ -14,11 +14,11 @@ What it shows:
 - `has()` per event, so a build that has items but not checks still logs items.
 
 Its tests ([test/items.test.ts](test/items.test.ts)) script the fake game's `checkPlace`, `takeItem` and `setHeld`. Run
-them from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here
-after `npm install`):
+them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake game;
+or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/item-tracker
+Longshot.exe mod test assets/modding/examples/item-tracker
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

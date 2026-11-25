@@ -1,8 +1,8 @@
-// Custom Enemy's tests, run with `longshot-mod test` against the fake game: the content stage's files for the new enemy
+// Custom Enemy's tests, run with `Longshot.exe mod test` on the game's engine over a fake game: the content stage's files for the new enemy
 // (its life and drop through the files its components name, its tree, its scripted component), then the component's
 // dispatch: an enemy below half its life runs from Link, and its state goes with it. The fake RomFS is the test's own.
 
-import type { ContentPatch, FakeContent, FakeGame, Tests } from "@longshot/mod-tools";
+import type { ContentPatch, FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "M08263cb7";   // (the FNV-1a 32 of "local/custom-enemy")
 const BRAVE = `Enemy_${WORD}_Brave`;
@@ -38,7 +38,6 @@ export default {
       { id: "Start", kind: "sequence", children: ["Hop", { command: 0 }] },
       { id: "Hop", class: "OneShotPhysicsRigidBodySetVelocityMps", inputs: { LinearVelocity: [0, 3, 0] } }]);
     assert.deepEqual(tree.patch, [{ op: "root", command: 0, to: "Start" }]);
-    // (with longshot-mod types --game's tree schema beside mod.json, the fake game checks the new nodes as the game does)
     assert.deepEqual(content(game).problems.filter((p) => p.startsWith("tree ")), []);
     assert.deepEqual(patch(game, "patches/texts-USen-0.json").texts, [{ op: "set", label: `${BRAVE}_Name`, text: "Brave Octorok" }]);
   },

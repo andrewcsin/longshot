@@ -1,6 +1,6 @@
 // Check Gift's tests, against the fake game: the grant's queue, its key, and a save loaded after a grant.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const gifts = (game: FakeGame) => game.logs.filter((l) => l.text.startsWith("gave")).map((l) => l.text);
 const A = "00a1b2c3d4e5f607";

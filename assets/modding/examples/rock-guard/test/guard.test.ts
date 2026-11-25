@@ -1,7 +1,7 @@
 // Rock Guard's tests, against the fake game: game.damage() deals a hit as the game does, with `source` (the key of
 // what hit) and `owner` (who threw it; left out, the source itself: a blow). The types are the test's own actors'.
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "an Octorok's rock takes half, another's thrown rock does not": async (game, assert) => {

@@ -21,8 +21,8 @@ What it shows:
   closes the window by its handle (`isOpen`, `open()`, `close()`); the window has no `focus: true`, so opening it never
   takes the input from the game, the title screen or the game's menus;
 - `onClose` as a notice: the player's close has hidden the window already, and the handle says closed;
-- `requires` for the three fields it reads and the action, and `longshot-env.d.ts` (`longshot-mod types`) so their types
-  drop `null`.
+- `requires` for the three fields it reads and the action, and `types/longshot-env.d.ts` (`Longshot.exe mod types`) so their
+  types drop `null`.
 
 Its tests ([test/hud.test.ts](test/hud.test.ts)) read the HUD and the window from the fake game's tree, check that an
 idle frame sends no batch and a change sends one op, open and close the window by its key (`game.input.holdKey("F7")`),
@@ -30,11 +30,9 @@ check that the game keeps its input while the window is open until the player cl
 back by a click outside (`game.ui.clickOutside`), press the window's buttons and the list's items, and close the window
 as the player (then the key opens it again).
 
-Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
-`typescript`):
+Run them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake
+game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/link-hud
+Longshot.exe mod test assets/modding/examples/link-hud
 ```
-
-or, in this folder after `npm install`, `npm test` (which compiles `src/` and `test/` on the fly).

@@ -14,11 +14,11 @@ What it shows:
 - `pending()`.
 
 Its tests ([test/gift.test.ts](test/gift.test.ts)) use the fake game's `checkPlace`, `saveGame` and `loadSlot`. Run them
-from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after
-`npm install`):
+from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake game; or
+`Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/check-gift
+Longshot.exe mod test assets/modding/examples/check-gift
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

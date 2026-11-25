@@ -15,7 +15,7 @@ Its game names are made of its id: `Obj_M37444242_Rupee7` and `Obj_M37444242_Luc
 `local/seven-rupee`), the same on every PC and at every start. The pot's position is a made-up point near the forest's
 other pots: stand where you want one and read `player.state().position` to choose your own.
 
-`longshot-mod test` runs `test/seven.test.ts` in the fake game, which runs the content module, checks the names and the
+`Longshot.exe mod test` runs `test/seven.test.ts` in the fake game, which runs the content module, checks the names and the
 files the game would make, then the grant.
 
 What a game run has to confirm is in [docs/dev/reference/content.md](../../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm).

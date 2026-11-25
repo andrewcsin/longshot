@@ -30,14 +30,14 @@ title, dropped when the mod is turned off, Discord not running, the Discord stat
 true)`).
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
-[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies, for `npm run check`. There is nothing to build: the game compiles `src/` as it loads
+[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), for
+`Longshot.exe mod check --types`. There is nothing to build: the game compiles `src/` as it loads
 it, as the fake game does in the tests.
 
-In this folder, after `npm install`:
+In this folder:
 
 ```sh
-npm test            # longshot-mod test: the tests in the fake game, compiling src/ and test/ on the fly
-npm run check       # longshot-mod check: mod.json, and the types with tsc --noEmit
-npm run pack        # longshot-mod pack: mod.json and src/ into local.discord-status_0.1.0.lsmod
+Longshot.exe mod test            # the tests, headless on the game's own engine over a fake game
+Longshot.exe mod check --types   # mod.json, lint, sites, assets, and the types with tsgo
+Longshot.exe mod pack            # mod.json and src/ into local.discord-status_0.1.0.lsmod
 ```

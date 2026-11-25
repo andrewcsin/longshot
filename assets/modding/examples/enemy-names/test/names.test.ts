@@ -2,7 +2,7 @@
 // so a label is mounted a frame after; game.ui.worlds() is each World root as the game's host places it this frame,
 // through the fake camera (game.camera: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 unless a test sets it).
 
-import type { FakeGame, Tests, UiWorld } from "@longshot/mod-tools";
+import type { FakeGame, Tests, UiWorld } from "longshot/testing";
 
 const labels = (game: FakeGame) => game.ui.worlds().map((w) => game.ui.text(w.root));
 // (the actor a World root follows, its handle's id and generation; null for a point)

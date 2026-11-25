@@ -1,7 +1,7 @@
-// Speedrun Timer's tests, run with `longshot-mod test` against the fake game. Area names are made up: tests hold no
+// Speedrun Timer's tests, run with `Longshot.exe mod test` on the game's engine over a fake game. Area names are made up: tests hold no
 // game data. Most steps use a frame time of 0.25 s, which adds up exactly, so the splits are known to the hundredth.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
 const quarter = { dt: 0.25 };

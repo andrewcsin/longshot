@@ -1,7 +1,7 @@
 // Worker Sum's tests, against the fake game. The fake game runs a worker's turns between the frame's rounds (in the
 // game it is a host thread), so an answer arrives in the frame the request was made in, the same every run.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 // (the mod's own lines: its worker's are the mod's too, marked with the worker's number, and the second test reads them)
 const texts = (game: FakeGame): string[] => game.logs.filter((l) => l.worker === undefined).map((l) => l.text);

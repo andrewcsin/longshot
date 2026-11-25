@@ -32,10 +32,11 @@ page.
 
 Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
 and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a Longshot
-checkout (Node 22 or later, after `npm install` in this folder: TSX needs its `typescript`):
+checkout (no game needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in
+this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/enemy-names
+Longshot.exe mod test assets/modding/examples/enemy-names
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

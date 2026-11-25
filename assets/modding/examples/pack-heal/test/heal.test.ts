@@ -2,7 +2,7 @@
 // the mod's setLife is taken then and made after the frame's update listeners (the game makes it at the actor's next
 // update), so the next frame's list shows it; game.actorWrites lists the writes made.
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 const at = (x: number) => ({ x, y: 0, z: 0 });
 

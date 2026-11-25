@@ -9,7 +9,7 @@ while the camera flies) and hides the game's HUD (`hideGameHud`); on a game buil
 that goes on, and its tests show both.
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/photo-mode
+Longshot.exe mod test assets/modding/examples/photo-mode
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

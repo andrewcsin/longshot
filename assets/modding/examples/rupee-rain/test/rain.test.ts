@@ -1,7 +1,7 @@
-// Rupee Rain's tests, run with `longshot-mod test` against the fake game. The switch and the map are made up: tests
+// Rupee Rain's tests, run with `Longshot.exe mod test` on the game's engine over a fake game. The switch and the map are made up: tests
 // hold no game data. With dt 0.25 a drop falls every second frame (0.5 s), the first at once.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const SWITCH = "example.rupee-rain";
 const rain = (game: FakeGame, rupees = 10) =>

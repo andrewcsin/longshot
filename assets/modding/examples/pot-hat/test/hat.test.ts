@@ -1,7 +1,7 @@
 // Pot Hat's tests, against the fake game: actors placed with setActor (Link's actor too, of type Player), a map entered
 // with enterMap (mapLoaded at the next frame), and what is attached read from game.attached.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
 const scene = (game: FakeGame) => game.enterMap("HyruleField_Child").setPlayer({ life: 12, position: { x: 0, y: 0, z: 0 } })

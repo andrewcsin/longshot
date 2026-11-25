@@ -2,7 +2,7 @@
 // so the map shows them a frame later. game.ui.canvas() reads the draw list as the game would draw it, game.ui.image() the
 // image as the game's host reads it (with its caps).
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const dotsOf = (game: FakeGame) => game.ui.canvas().filter((c) => c.op === "circle").slice(1);   // (the first circle is the map)
 

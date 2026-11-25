@@ -1,7 +1,7 @@
 // Red Cucco's tests against the fake game: the content stage's names and the files the game would make of its skin.
 // UNCONFIRMED in the game: that the copy shows the mod's image (docs/dev/reference/assets.md, what a game run must confirm).
 
-import type { FakeContent, FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "Mf949833e";   // (the FNV-1a 32 of "local/red-cucco")
 const RED = `Animal_${WORD}_RedCucco`;

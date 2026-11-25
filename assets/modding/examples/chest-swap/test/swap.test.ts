@@ -1,7 +1,7 @@
 // Chest Swap's tests, against the fake game: game.dropFor(location, item) is what a placement whose own drop is `item`
 // gives, with the rewards the game was last given (from the frame after the mod adds them).
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "the swaps reach the game at the end of the first frame": async (game, assert) => {

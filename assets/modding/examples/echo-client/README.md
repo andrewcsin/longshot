@@ -19,9 +19,10 @@ an echo, a server that closes, no server at all, a server on the player's own ne
 permission revoked, an oversize line, and the server hearing the mod stop (1001). No real network is reached.
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says, with
-nothing to build: the game compiles `src/` as it loads it. In this folder, after `npm install`: `npm test`, `npm run check`. From the root of a
-Longshot checkout on Node 22 or later, after `npm install` in assets/modding/packages/mod-tools (oxc-transform),:
+nothing to build: the game compiles `src/` as it loads it. In this folder: `Longshot.exe mod test`, `Longshot.exe mod
+check --types`. From the root of a Longshot checkout (the tests run headless on the game's own engine over a fake game,
+no game needed):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/echo-client
+Longshot.exe mod test assets/modding/examples/echo-client
 ```

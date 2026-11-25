@@ -1,7 +1,7 @@
 // Enemy HUD's tests, against the fake game: actors a test places (game.setActor) are spawned at the next frame's serial
 // point, after update, so the HUD (read at update) shows them a frame later.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const hudText = (game: FakeGame) => game.ui.text(game.ui.hud()[0]);
 

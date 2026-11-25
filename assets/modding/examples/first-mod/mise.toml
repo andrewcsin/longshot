@@ -1,5 +1,0 @@
-# The Node this mod's tools run on (longshot-mod, tsc, the fake game): `mise use node@26` wrote it, and mise puts that
-# Node on the PATH in this folder (docs/modding/getting-started.md). TypeScript is not here: it is pinned per mod in
-# package.json ("typescript": "7.0.2"), the version `longshot-mod check` checks the types with.
-[tools]
-node = "26"

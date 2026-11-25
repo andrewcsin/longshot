@@ -2,7 +2,7 @@
 // scripts (no real network is reached). The rules are the game's: only a declared and granted origin, wss: only for a
 // WebSocket, a server on the player's own network only with net.lan, and 1 MiB a message.
 
-import type { FakeGame, FakeServer, Tests } from "@longshot/mod-tools";
+import type { FakeGame, FakeServer, Tests } from "longshot/testing";
 
 const ORIGIN = "wss://echo.example.org";
 const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);

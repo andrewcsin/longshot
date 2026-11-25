@@ -14,10 +14,11 @@ What it shows:
 
 The two ids in [src/main.ts](src/main.ts) are made up for the example: a randomizer takes its places from the checks it
 hears (`items.checked`), never from the game's files. Its tests ([test/swap.test.ts](test/swap.test.ts)) ask the fake
-game's `dropFor()` what a place gives. Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm install`):
+game's `dropFor()` what a place gives. Run them from the root of a Longshot checkout (no game needed: they run headless
+on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/chest-swap
+Longshot.exe mod test assets/modding/examples/chest-swap
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

@@ -27,10 +27,11 @@ Its tests ([test/journal.test.ts](test/journal.test.ts)) script a load with `set
 `enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, the pause menu with `setGamePaused`, and texts with
 `showText` (after `allowTextShown()`, as the game cannot run `textShown` yet).
 
-In this folder, after `npm install`, `npm test`; or from the root of a Longshot checkout, on Node 22 or later (after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform):
+Run them with `Longshot.exe mod test` in this folder, or from the root of a Longshot checkout (they run headless on the
+game's own engine over a fake game, no game needed):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/map-journal
+Longshot.exe mod test assets/modding/examples/map-journal
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

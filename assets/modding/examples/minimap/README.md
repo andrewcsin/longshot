@@ -16,11 +16,11 @@ What it shows:
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and `useGame`), `ui.hud` for the HUD.
 
 Its tests ([test/minimap.test.ts](test/minimap.test.ts)) place Link and actors and read the draw list with the fake
-game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from the root of a Longshot checkout (Node 22
-or later, after `npm install` in this folder: TSX needs its `typescript`):
+game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from the root of a Longshot checkout (no game
+needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/minimap
+Longshot.exe mod test assets/modding/examples/minimap
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

@@ -13,11 +13,11 @@ What it shows:
   the game takes its sites at the next build (Restart to apply). Until then it is held back, and says why.
 
 Its tests ([test/site.test.ts](test/site.test.ts)) reach the site in the fake game (`game.sites.reach`). Run them from
-the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm
-install`):
+the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake game; or
+`Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/site-event
+Longshot.exe mod test assets/modding/examples/site-event
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

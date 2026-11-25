@@ -1,9 +1,9 @@
-// Example Library's tests, run with `longshot-mod test` against the fake game. The helper is a plain function, so
+// Example Library's tests, run with `Longshot.exe mod test` on the game's engine over a fake game. The helper is a plain function, so
 // the tests import it directly too: by its built name, ../src/format.js, which is src/format.ts until the build.
 // Calls from another mod are tested with the dependent beside it (game.addMod), and the library's event with a
 // stand-in that only listens (game.fakeMod).
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 import { count } from "../src/format.js";
 
 export default {

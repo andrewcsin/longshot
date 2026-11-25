@@ -1,11 +1,11 @@
 // The misbehaving test mod's tests: each misdeed becomes the fault the docs promise, and the fake game (and the test
 // runner) go on afterwards. Map names are the mod's own made-up ones.
 //
-// `longshot-mod test` hands each test a strict fake game, where a fault fails the frames() that met it: that is how
+// `Longshot.exe mod test` hands each test a strict fake game, where a fault fails the frames() that met it: that is how
 // the first tests see each fault's name. The last ones need the game's own rule (a mod that faults 3 times in a minute
 // is stopped), so they make a lenient game for the same mod.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 /** Runs body with the game started again as a lenient one (strict: false) for this mod, and stops it afterwards. */
 async function lenient(game: FakeGame, body: (g: FakeGame) => Promise<void>) {

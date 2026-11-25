@@ -5,7 +5,7 @@ guide](../../docs/settings.md) and the [dev mode guide](../../docs/dev.md):
 
 - its `settings` in `mod.json`: a toggle, a slider, a choice, a color, a text and a keybind, which the game draws in the
   mod's page of the Mods tab, read with `longshot/settings`' `get` and heard with `changed`;
-- `longshot-mod types` writes `longshot-env.d.ts` from them, so `settings.get("threshold")` is a `number` and
+- `Longshot.exe mod types` writes `types/longshot-env.d.ts` from them, so `settings.get("threshold")` is a `number` and
   `settings.get("nope")` does not compile;
 - an optional permission (`ui.hud`, for its badge) asked for with `permissions.request` when the player turns the badge
   on, and the answer awaited;
@@ -13,5 +13,5 @@ guide](../../docs/settings.md) and the [dev mode guide](../../docs/dev.md):
 - `dev.keep`, so a hot reload in dev mode does not tell the player again.
 
 ```sh
-longshot-mod test assets/modding/examples/rupee-alarm
+Longshot.exe mod test assets/modding/examples/rupee-alarm
 ```

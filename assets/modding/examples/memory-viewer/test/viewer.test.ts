@@ -1,7 +1,7 @@
 // Memory Viewer's tests, against the fake game's memory (game.memory: lib/fake-unsafe.js). Nothing here is the game's: the
 // parts and their bytes are made up.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const lines = (game: FakeGame) => game.ui.findAll(/^[0-9a-f]{10}$/).map((n) => game.ui.text(n));
 

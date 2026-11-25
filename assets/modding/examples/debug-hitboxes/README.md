@@ -19,11 +19,11 @@ shapes.
 
 Its tests ([test/hitboxes.test.ts](test/hitboxes.test.ts)) place Link and enemies with the fake game's `setPlayer` and
 `setActor`, and read `game.gfx.world.shapes` (the shapes as the mod set them) and `game.gfx.world.items()` (what the
-host hands the renderer: a box as its 12 edges at its enemy's place). Run them from the root of a Longshot checkout
-(Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm install`):
+host hands the renderer: a box as its 12 edges at its enemy's place). Run them from the root of a Longshot checkout (no
+game needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/debug-hitboxes
+Longshot.exe mod test assets/modding/examples/debug-hitboxes
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

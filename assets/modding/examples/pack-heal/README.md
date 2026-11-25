@@ -13,10 +13,11 @@ What it shows:
 - `died` with `list({ type })`, an actor's snapshot (`info()`) after its death, and `key` to tell actors apart.
 
 Its tests ([test/heal.test.ts](test/heal.test.ts)) place enemies with the fake game's `setActor`, defeat one with
-`damage()`, and read `actorWrites`. Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm install`):
+`damage()`, and read `actorWrites`. Run them from the root of a Longshot checkout (no game needed: they run headless on
+the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/pack-heal
+Longshot.exe mod test assets/modding/examples/pack-heal
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

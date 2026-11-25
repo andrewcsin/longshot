@@ -2,7 +2,7 @@
 // then enterMap), a save is saveGame, a flag's change is setFlag, and a text shown is showText (allowTextShown first,
 // as the game cannot run textShown yet).
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const LIFE = "PlayerStatus.Life";
 const RUPEES = "PlayerStatus.CurrentRupee";

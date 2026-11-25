@@ -19,7 +19,7 @@ Its tests ([test/tally.test.ts](test/tally.test.ts)) drive the fake game's save 
 (`new FakeGame({ storage: game.storageSnapshot() })`).
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/save-tally
+Longshot.exe mod test assets/modding/examples/save-tally
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:

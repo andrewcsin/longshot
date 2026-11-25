@@ -1,7 +1,7 @@
-// Heart Log's tests, run with `longshot-mod test` against the fake game (it compiles them, and src/, on the fly). Map
+// Heart Log's tests, run with `Longshot.exe mod test` on the game's engine over a fake game (it compiles them, and src/, on the fly). Map
 // names are made up: tests hold no game data.
 
-import type { FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeGame, Tests } from "longshot/testing";
 
 const hearts = (game: FakeGame): string[] => game.logs.filter((l) => l.text.startsWith("hearts:")).map((l) => l.text);
 

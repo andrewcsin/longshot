@@ -12,11 +12,11 @@ What it shows:
 - the Mods tab marks it **Unsafe**.
 
 Its tests ([test/viewer.test.ts](test/viewer.test.ts)) map made-up memory in the fake game (`game.memory.map`, `poke`).
-Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
-`typescript`):
+Run them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake
+game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/memory-viewer
+Longshot.exe mod test assets/modding/examples/memory-viewer
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

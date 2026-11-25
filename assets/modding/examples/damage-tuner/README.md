@@ -15,11 +15,11 @@ What it shows:
   settings yet (`NotAvailableError`).
 
 Its tests ([test/tuner.test.ts](test/tuner.test.ts)) deal hits with the fake game's `damage()` and read `rules`. Run
-them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
-`typescript`):
+them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake game;
+or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/damage-tuner
+Longshot.exe mod test assets/modding/examples/damage-tuner
 ```
 
 It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:

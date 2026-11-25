@@ -16,9 +16,10 @@ What it shows:
 Its tests ([test/sum.test.ts](test/sum.test.ts)) check the answers, the error, and that the worker's log lines are
 the mod's, marked with the worker's number.
 
-It is TypeScript, with nothing to build: the game compiles `src/` as it loads it. From the root of a Longshot
-checkout on Node 22 or later, after `npm install` in assets/modding/packages/mod-tools (oxc-transform),:
+It is TypeScript, with nothing to build: the game compiles `src/` as it loads it. Run the tests with
+`Longshot.exe mod test` in this folder, or from the root of a Longshot checkout (they run headless on the game's own
+engine over a fake game, no game needed):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/worker-sum
+Longshot.exe mod test assets/modding/examples/worker-sum
 ```

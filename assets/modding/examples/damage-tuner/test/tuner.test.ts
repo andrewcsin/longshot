@@ -1,7 +1,7 @@
 // Damage Tuner's tests, against the fake game: game.damage() deals a hit the way the game does where it writes a life,
 // with the rules the game was given (from the frame after the mod sets them), and game.rules shows them.
 
-import type { Tests } from "@longshot/mod-tools";
+import type { Tests } from "longshot/testing";
 
 export default {
   "the rules reach the game at the end of the first frame": async (game, assert) => {

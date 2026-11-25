@@ -15,7 +15,7 @@ Its tests ([test/ambush.test.ts](test/ambush.test.ts)) read what was spawned fro
 the root of a Longshot checkout:
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/octorok-ambush
+Longshot.exe mod test assets/modding/examples/octorok-ambush
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

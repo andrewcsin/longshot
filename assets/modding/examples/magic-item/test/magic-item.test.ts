@@ -1,7 +1,7 @@
-// Magic Item's tests, run with `longshot-mod test` against the fake game: the content stage's item and its component,
+// Magic Item's tests, run with `Longshot.exe mod test` on the game's engine over a fake game: the content stage's item and its component,
 // then a lift: the enemies near the stone are pushed away, the far ones and the stone's other copies are not.
 
-import type { FakeContent, FakeGame, Tests } from "@longshot/mod-tools";
+import type { FakeContent, FakeGame, Tests } from "longshot/testing";
 
 const WORD = "Mf4405914";   // (the FNV-1a 32 of "local/magic-item")
 const STONE = `Weapon_${WORD}_ShockStone`;

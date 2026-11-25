@@ -25,17 +25,15 @@ pace, that it stops when switched off, that it fills to 999 and never past it an
 waits outside play, that a write lands after update, and what it meets without `player.set` or without `state.write`. They read
 `game.writes`, the fake game's record of every write.
 
-Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in assets/modding/packages/mod-tools, which brings oxc-transform; or `npm test` here
-after `npm install`):
+Run them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake
+game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-node assets/modding/packages/mod-tools/bin/longshot-mod.js test assets/modding/examples/rupee-rain
+Longshot.exe mod test assets/modding/examples/rupee-rain
 ```
 
 It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
-
-or, in this folder after `npm install`, `npm test`.
 
 **Saves:** what it writes is the game's own rupee count, which the next save keeps. Play it on a save you do not mind.

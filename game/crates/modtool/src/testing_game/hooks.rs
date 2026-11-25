@@ -637,7 +637,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "audio" => {
             // (the mod's sounds and voices as the mixer holds them; a placed voice's actor by the test's key)
-            let (Some(s), Some(main)) = (services, main) else { return Ok(json!({ "plays": [], "voices": [], "sounds": [] })) };
+            let (Some(s), Some(main)) = (services, main) else {
+                return Ok(json!({ "plays": [], "voices": [], "sounds": [] }));
+            };
             let mut now = s.audio_of(main, &ModId::new(g.id.as_str()));
             for v in now["voices"].as_array_mut().into_iter().flatten() {
                 let key = v["actor"].as_u64().and_then(|a| g.world.actor_key(a));

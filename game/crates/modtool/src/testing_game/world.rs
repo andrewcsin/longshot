@@ -971,10 +971,10 @@ impl World {
         self.set_flag_hash(ls::FLAG_LOADING_BANC, &FlagValue::Bool(mode == Mode::Loading));
         host_sys::fake::write_u64(self.events + ls::EVENTMGR_EVENT.offset(), u64::from(mode == Mode::Movie));
         if mode == Mode::Title {
-            if let Some(FlagValue::Text(m)) = self.flag_hash(ls::FLAG_CURRENT_BANC) {
-                if !m.is_empty() {
-                    self.title_from = m;
-                }
+            if let Some(FlagValue::Text(m)) = self.flag_hash(ls::FLAG_CURRENT_BANC)
+                && !m.is_empty()
+            {
+                self.title_from = m;
             }
             self.set_map("");
         }

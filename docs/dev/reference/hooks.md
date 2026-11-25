@@ -451,6 +451,24 @@ as a code site does. A hooked slot costs each virtual call through it a host cal
 whether the site is on or not: measure a slot the game calls often before it lands. No site of the supported build's
 table is a `vslot` site yet, and none has run in the game.
 
+## Permissions
+
+What a mod may do at a site is rated by what a write can reach, not by who wrote the mod. Three tiers, each holding
+the ones below it (`api::manifest::permission::HOOK_TIERS`; a grant of `hooks.unsafe` passes a check of `hooks.change`):
+
+| Permission | Allows | Risk |
+|---|---|---|
+| `hooks.observe` | events and captures of arguments on the game's own sites | low |
+| `hooks.change` | filters, rules and handlers that change a core site's vetted scalar arguments | medium |
+| `hooks.unsafe` | a mod's own sites, data rules' values (`setValue`), field paths through pointers, captures of fields and strings | unsafe |
+
+`longshot/hooks`' `listen` and `sites` take the lowest tier in the schema; `api::services::hooks` checks each row's:
+a row of `sites.toml` naming one of the game's sites (`site = "items.pouchAdd"`) needs `hooks.observe` for an event and
+`hooks.change` for a filter, a site of the mod's own `hooks.unsafe`. The build takes a `sites.toml` whose rows all name
+the game's sites from a mod holding `hooks.observe` or above, one with a site of its own only with `hooks.unsafe`
+(`sites::modsites::table_tier`); `Longshot.exe mod check` says the same (`sites.permission`). Every mod's `sites.toml`
+is still its code: hashed and accepted in the Mods tab before a build takes it, whatever its tier.
+
 ## A mod's own sites (the unsafe tier)
 
 A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the

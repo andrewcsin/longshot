@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `62a20415464b18ed`).
+This guide describes API **0.1** (schema sha256 `39003c7170cceaa4`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -403,7 +403,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/gfx` | Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the upscaler (docs/modding/gfx.md), and the world layer, `gfx.world`: lines, boxes, circles and billboards drawn inside the 3D scene (docs/modding/world.md). | `effect`, `outputEffect`, `renderer`, `setReShadeSplit`, `model`, `world` | `gfx.shader`, `gfx.world`, `none` | [longshot/gfx](reference.md#longshotgfx) |
 | `longshot/memory` | The unsafe tier (spec 8.3, 12.4): the running game's memory by address. | `read`, `write`, `regions` | `memory.read`, `memory.write` | [longshot/memory](reference.md#longshotmemory) |
 | `longshot/romfs` | The game's own files (its RomFS) as the game is served them, the mods' layers included (spec 6.1, 12.5): read by path, with a size cap. | `read`, `size` | `romfs.read` | [longshot/romfs](reference.md#longshotromfs) |
-| `longshot/hooks` | The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by Restart to apply, heard here. | `listen`, `sites`, `setValue` | `hooks.unsafe` | [longshot/hooks](reference.md#longshothooks) |
+| `longshot/hooks` | The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by Restart to apply, heard here. | `listen`, `sites`, `setValue` | `hooks.observe`, `hooks.unsafe` | [longshot/hooks](reference.md#longshothooks) |
 | `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `modelOf`, `place`, `change`, `changeActor`, `text`, `flag`, `tree`, `messages`, `sound`, `patch`, `read` | `content.add`, `content.patch`, `content.read` | [longshot/content](reference.md#longshotcontent) |
 | `longshot/audio` | The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or placed in the world (at a point, or on an actor) and heard from the camera. | `load`, `setGroupVolume`, `duck`, `play`, `playAt`, `playOn` | `audio`, `audio.game` | [longshot/audio](reference.md#longshotaudio) |
 | `longshot/files` | The mod's own files, read-only and with no permission: its data beside its scripts (JSON, text, bytes), read off the game's thread, and the files it has (`list`, `exists`, `size`). | `text`, `bytes`, `json`, `textSync`, `bytesSync`, `list`, `exists`, `size` | `none` | [longshot/files](reference.md#longshotfiles) |
@@ -592,6 +592,8 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `exefs` | Changes the game's own code. Full access to the running game: only for mods you trust | unsafe |
 | `settings.host` | Can change every setting of the Insert menu | high, [system mods only](system-mods.md#system-only-permissions) |
 | `mods.host` | Can switch your mods on and off, change their settings and permissions, and restart the game | high, [system mods only](system-mods.md#system-only-permissions) |
+| `hooks.observe` | Can see what happens at places in the game's code Longshot names | low |
+| `hooks.change` | Can change values at places in the game's code Longshot names | medium |
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version`, the `frame`

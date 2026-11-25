@@ -24,6 +24,9 @@ pub const CODE_FILE_MAX: u64 = 64 << 20;
 pub const EXEFS: &str = "exefs";
 /// The permission a manifest mod's own sites need.
 pub const HOOKS_UNSAFE: &str = "hooks.unsafe";
+/// The hooks' tiers, lowest first (the mod API's `HOOK_TIERS`): each holds the ones before it. A `sites.toml` whose
+/// rows only hook the game's own sites by name needs the lowest; one with sites of the mod's own needs `hooks.unsafe`.
+pub const HOOK_TIERS: [&str; 3] = ["hooks.observe", "hooks.change", HOOKS_UNSAFE];
 
 /// A manifest mod found in the mods folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,9 +42,10 @@ pub struct ManifestMod {
 }
 
 impl ManifestMod {
-    /// Whether it holds `permission`.
+    /// Whether it holds `permission` (a hooks tier by itself or a tier above it).
     pub fn holds(&self, permission: &str) -> bool {
-        self.permissions.iter().any(|p| p == permission)
+        let above = HOOK_TIERS.iter().position(|t| *t == permission).map_or(&[][..], |i| &HOOK_TIERS[i..]);
+        self.permissions.iter().any(|p| p == permission || above.contains(&p.as_str()))
     }
 }
 

@@ -114,6 +114,15 @@ impl ModSite {
         Ok((mod_site(merged)?, located))
     }
 
+    /// The hooks tier its row needs at the build: a site of the mod's own `hooks.unsafe`; one of the game's sites by
+    /// name `hooks.observe` (a filter's listener needs `hooks.change`, which the game checks when it listens).
+    pub fn tier(&self) -> &'static str {
+        match self {
+            ModSite::Own { .. } => "hooks.unsafe",
+            ModSite::Engine { .. } => "hooks.observe",
+        }
+    }
+
     /// Its name in the mod's calls.
     pub fn name(&self) -> &str {
         match self {
@@ -281,6 +290,11 @@ pub fn parse_mod_table(text: &str, place: &str) -> Result<Vec<ModSite>, TableErr
         out.push(s);
     }
     Ok(out)
+}
+
+/// The hooks tier a mod's whole table needs at the build: the highest of its rows' ([`ModSite::tier`]).
+pub fn table_tier(rows: &[ModSite]) -> &'static str {
+    if rows.iter().any(|r| matches!(r, ModSite::Own { .. })) { "hooks.unsafe" } else { "hooks.observe" }
 }
 
 /// One line of the list: a site's row, or a whole mod's (`site` `None`: `*`, its note why it was left out).

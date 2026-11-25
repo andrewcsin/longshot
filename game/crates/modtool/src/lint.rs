@@ -508,7 +508,15 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
         );
     }
     for (perm, wheres) in &used {
-        let ok = if perm == "net" { has_net } else { declared.contains(perm.as_str()) };
+        // (a hooks tier is held by itself or a tier above it)
+        let tiers = api::manifest::permission::held_by(perm);
+        let ok = if perm == "net" {
+            has_net
+        } else if tiers.is_empty() {
+            declared.contains(perm.as_str())
+        } else {
+            tiers.iter().any(|p| declared.contains(p))
+        };
         if ok {
             continue;
         }

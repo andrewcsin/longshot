@@ -1,8 +1,9 @@
 //! The mods' own hook sites at the build (the unsafe tier: `sites::modsites`, docs/modding/unsafe.md): which
 //! manifest mods' `sites.toml` the lift is given, and the game folder's `mod_sites.txt`.
 //!
-//! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for
-//! `hooks.unsafe` and the player accepted its code as it is now (its hash in the trust file, the one the game's Mods
+//! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for the
+//! hooks tier its rows need (`hooks.unsafe` for a site of its own, `hooks.observe` at least when every row hooks one of
+//! the game's sites by name) and the player accepted its code as it is now (its hash in the trust file, the one the game's Mods
 //! tab keeps: `game_files::code_mods`). The build takes every accepted mod, on or off (a site nobody listens to costs
 //! one byte load), so switching such a mod needs no build. The lift places the taken ones (each whole or not at all)
 //! and lists what became of each; the mods left out before the lift get a whole-mod line (`*`, with why), so the
@@ -35,10 +36,20 @@ pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found
             continue;
         }
         let hash = code_mods::code_hash(&m.path, &code_mods::code_files(&m)).unwrap_or_default();
+        // (the tier its rows need: hooks.unsafe for a site of its own, hooks.observe when every row names one of the
+        // game's sites; a table the reader refuses needs the highest, and the lift says what is wrong with it)
+        let tier = std::fs::read_to_string(m.path.join(SITES))
+            .ok()
+            .and_then(|t| modsites::parse_mod_table(&t, SITES).ok())
+            .map_or(HOOKS_UNSAFE, |rows| modsites::table_tier(&rows));
         let why = if !choices.broken.is_empty() {
             choices.broken.clone()
-        } else if !m.holds(HOOKS_UNSAFE) {
-            "its mod.json does not ask for hooks.unsafe, which a mod's own sites need".to_string()
+        } else if !m.holds(tier) {
+            if tier == HOOKS_UNSAFE {
+                "its mod.json does not ask for hooks.unsafe, which a mod's own sites need".to_string()
+            } else {
+                format!("its mod.json asks for no hooks permission ({tier} at least), which its sites.toml needs")
+            }
         } else if hash.is_empty() {
             format!("its code cannot be read, or its {SITES} is over {} KB", code_mods::SITES_MAX >> 10)
         } else if !choices.is_accepted(&m.id, &hash) {
@@ -144,6 +155,27 @@ mod tests {
         assert_eq!(&lines[..2], &lift.lines().collect::<Vec<_>>()[..]);
         assert!(lines[2].starts_with("x/b\t") && lines[2].contains("\t*\t"));
         assert_eq!(list(&[], None), None, "no mod with sites: no list");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_table_naming_only_the_games_sites_needs_the_lowest_tier() {
+        let d = crate::scratch("modsites-tier");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        let table = b"format = 1\n[[site]]\nsite = \"items.pouchAdd\"\n";
+        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.observe"]}"#);
+        put("mods/a/sites.toml", table);
+        put("mods/b/mod.json", br#"{"id":"x/b","permissions":["state.read"]}"#);
+        put("mods/b/sites.toml", table);
+        let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
+        put("trust.json", format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}}]}}"#).as_bytes());
+        let found = collect(Some(&d), &mut |_| {});
+        assert!(found[0].text.is_some(), "hooks.observe is enough: {found:?}");
+        assert!(found[1].text.is_none() && found[1].why.contains("hooks.observe"), "{found:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

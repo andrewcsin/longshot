@@ -61,9 +61,14 @@ impl Grants {
         if permission::is_origin_permission(name) { permission::origin_name(name) } else { Some(name.to_owned()) }
     }
 
-    /// Whether it holds `name` (an origin compared normalized: `net:wss://x.org:443` granted is `net:wss://x.org`).
+    /// Whether it holds `name` (an origin compared normalized: `net:wss://x.org:443` granted is `net:wss://x.org`; a
+    /// hooks tier by itself or a tier above it, [`permission::held_by`]).
     #[must_use]
     pub fn has(&self, name: &str) -> bool {
+        let tiers = permission::held_by(name);
+        if !tiers.is_empty() {
+            return tiers.iter().any(|t| self.names.contains(*t));
+        }
         Self::key(name).is_some_and(|k| self.names.contains(&k))
     }
 
@@ -718,6 +723,17 @@ mod tests {
     use super::*;
     use crate::call::{Settled, Settlements};
     use crate::manifest::{Reader, parse};
+
+    #[test]
+    fn a_hooks_tier_holds_the_ones_below_it() {
+        let g = Grants::from_names(["hooks.change"]);
+        assert!(g.has("hooks.observe") && g.has("hooks.change"));
+        assert!(!g.has("hooks.unsafe"), "change does not hold unsafe");
+        let g = Grants::from_names(["hooks.unsafe"]);
+        assert!(g.has("hooks.observe") && g.has("hooks.change") && g.has("hooks.unsafe"));
+        let g = Grants::from_names(["hooks.observe"]);
+        assert!(!g.has("hooks.change") && !g.has("state.read"));
+    }
 
     fn man(perms: &str, optional: &str) -> ModManifest {
         let t = format!(

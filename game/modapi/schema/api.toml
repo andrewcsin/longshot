@@ -750,3 +750,21 @@ since = "0.1"
 system = true
 # (System only, as mods.inspect is: the loader refuses both for a player's mod. Added last, so no permission's number
 # moved.)
+
+[[permission]]
+name = "hooks.observe"
+risk = "low"
+told = "Can see what happens at places in the game's code Longshot names"
+since = "0.1"
+# (The hooks' lowest tier: events, and captures of a core site's arguments, never a change. hooks.change and
+# hooks.unsafe each hold it. Added last with hooks.change, so no permission's number moved: api::services::hooks checks
+# each row's tier, docs/dev/reference/hooks.md#permissions.)
+
+[[permission]]
+name = "hooks.change"
+risk = "medium"
+told = "Can change values at places in the game's code Longshot names"
+since = "0.1"
+host = "api::services::hooks (a filter's listener on one of the game's sites; rules and handlers that change a core site's arguments)"
+# (Rules and handlers that change a core site's vetted scalar arguments, and a serial site's filter. hooks.unsafe holds
+# it; it holds hooks.observe. Pointer field paths, a mod's own sites and captures of fields or strings stay unsafe.)

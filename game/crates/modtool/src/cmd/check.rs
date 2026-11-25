@@ -351,18 +351,20 @@ fn sites(m: &ModDir, report: &mut Report) {
     };
     match sites::modsites::parse_mod_table(&text, FILE) {
         Ok(rows) => {
+            let tier = sites::modsites::table_tier(&rows);
             if let Ok(man) = &m.manifest
-                && !man.asks("hooks.unsafe")
+                && !api::manifest::permission::held_by(tier).iter().any(|p| man.asks(p))
             {
+                let own = rows.iter().filter(|r| r.tier() == "hooks.unsafe").count();
+                let what = if own > 0 {
+                    format!("{own} site{} of the mod's own", if own == 1 { "" } else { "s" })
+                } else {
+                    format!("{} row{} naming the game's sites", rows.len(), if rows.len() == 1 { "" } else { "s" })
+                };
                 report.error(
                     "sites.permission",
                     Some(FILE),
-                    format!(
-                        "{} site{} of the mod's own, and mod.json does not ask for hooks.unsafe, the permission a \
-                         listener of them needs",
-                        rows.len(),
-                        if rows.len() == 1 { "" } else { "s" }
-                    ),
+                    format!("{what}, and mod.json does not ask for {tier}, the permission a listener of them needs"),
                 );
             }
         }
@@ -584,6 +586,14 @@ mod tests {
         let e = check_of(s.path());
         assert!(has(&e, &["sites.permission", "hooks.unsafe"]), "{e:#?}");
         assert!(!has(&e, &["sites sites.toml"]), "{e:#?}");
+        // (rows that only name the game's sites need the lowest tier, which hooks.change holds)
+        let named = "format = 1\n[[site]]\nsite = \"items.pouchAdd\"\n";
+        let s = test_mod("check-sites-named", json!({}), &[("sites.toml", named)]);
+        let e = check_of(s.path());
+        assert!(has(&e, &["sites.permission", "hooks.observe"]), "{e:#?}");
+        let s = test_mod("check-sites-named-ok", json!({"permissions": ["hooks.change"]}), &[("sites.toml", named)]);
+        let e = check_of(s.path());
+        assert!(!has(&e, &["sites.permission"]), "{e:#?}");
     }
 
     #[test]

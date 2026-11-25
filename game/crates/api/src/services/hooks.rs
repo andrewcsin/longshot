@@ -1,4 +1,5 @@
-//! `longshot/hooks` (hooks.c): a mod's own hook sites, the unsafe tier. A mod declares its sites in its `sites.toml`;
+//! `longshot/hooks` (hooks.c): hook sites, in three tiers (a row of the game's own sites heard `hooks.observe`, changed
+//! `hooks.change`; a site of the mod's own `hooks.unsafe`: [`Row::tier`]). A mod declares its sites in its `sites.toml`;
 //! the build gives each built one a slot of game-sites' pool and says what it did in the game folder's
 //! `mod_sites.txt` (a line a site: mod, hash, site, slot, thread, shape, at, can_return, rule, args, engine, note; a
 //! line `*` for a mod left out whole). [`Services::sites_read`] reads it once at start.
@@ -101,6 +102,16 @@ struct Row {
 impl Row {
     fn built(&self) -> bool {
         (self.slot.is_some() || !self.engine.is_empty()) && !self.refused
+    }
+
+    /// The hooks tier a listener of it needs (docs/dev/reference/hooks.md#permissions): one of the game's own sites
+    /// heard as an event `hooks.observe`, changed by a filter `hooks.change`; a site of the mod's own `hooks.unsafe`.
+    fn tier(&self) -> &'static str {
+        match (self.engine.is_empty(), self.shape) {
+            (false, Shape::Event) => "hooks.observe",
+            (false, _) => "hooks.change",
+            (true, _) => "hooks.unsafe",
+        }
     }
 }
 
@@ -1043,6 +1054,9 @@ impl HooksApi for Services {
         if !r.built() {
             return Err(Self::row_unknown(Some(r), site));
         }
+        if !self.holds(cx.mod_id, r.tier()) {
+            return Err(ApiError::permission(r.tier()));
+        }
         if r.shape == Shape::Data {
             return Err(ApiError::argument(format!(
                 "site {:?} is a data rule: it has no listener (setValue sets what it applies)",
@@ -1225,6 +1239,18 @@ mod tests {
         assert_eq!(h.rows[0].retired.len(), 1);
         game_sites::retire::reclaim();
         assert!(h.rows[0].retired[0].passed(), "no hook was in the chain");
+    }
+
+    #[test]
+    fn each_row_needs_the_tier_of_what_it_reaches() {
+        let text = "# mod_sites.txt 2: test\n\
+            a/x\tsha256:1\tpouch\t-\tserial\tevent\tafter\t0\t-\tx0:ptr:item\titems.pouchAdded\t\n\
+            a/x\tsha256:1\tgate\t-\tserial\tfilter\tafter\t0\t-\tx0:ptr:item\titems.pouchAdded\t\n\
+            a/x\tsha256:1\town\t3\tserial\tevent\tafter\t0\t-\t-\t-\t\n";
+        let (rows, bad) = read_list(text).unwrap();
+        assert_eq!(bad, 0);
+        let tiers: Vec<&str> = rows.iter().map(Row::tier).collect();
+        assert_eq!(tiers, ["hooks.observe", "hooks.change", "hooks.unsafe"]);
     }
 
     #[test]

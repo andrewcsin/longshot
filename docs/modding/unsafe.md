@@ -117,7 +117,9 @@ mod that exports or emits for its reviewer.
 A mod that needs a function the team has not named declares its own sites, in a `sites.toml` beside its `mod.json`, and
 holds `hooks.unsafe`. It is in the one format of every owner's sites, the game's own and the built-in mods' alike,
 read by the same reader ([hooks.md](../dev/reference/hooks.md#the-format)): a row a site, with what finds it in any game
-build (its signature) and, for each build you know, where it is there (a `builds.<build>` entry):
+build (its signature) and, for each build you know, where it is there (a `builds.<build>` entry). A mod whose rows only
+hook the game's own sites by name (`site = "items.pouchAdd"`) is not of the unsafe tier: it needs `hooks.observe` to hear
+them and `hooks.change` for a filter that changes them ([hooks.md](../dev/reference/hooks.md#permissions)).
 
 ```toml
 format = 1

@@ -1,9 +1,12 @@
-# The module "longshot/hooks": the mod's own sites (spec 8.3), the unsafe tier. A mod declares them in its sites.toml;
-# the build resolves them like the engine's (builder/crates/sites; Longshot.exe mod check and mod sites port read them
-# the same way), and the game says which it was built with (mod_sites.txt in the game folder). Game side:
-# api::services::hooks over game_sites::modsite; the fake game: game/crates/modtool/src/testing_game/
-# game.sites. The rule of who may change the outcome (docs/dev/reference/hooks.md): a listener runs only at a serial site; a
-# worker site's listener hears what was recorded at the next frame, and a data rule's value is the mod's to set.
+# The module "longshot/hooks": hook sites (spec 8.3), in three tiers (docs/dev/reference/hooks.md#permissions): a row
+# of sites.toml that hooks one of the game's own sites by name needs hooks.observe for an event and hooks.change for a
+# filter; the mod's own sites, and setValue, need hooks.unsafe. The thunk checks the lowest tier, the service each
+# row's. A mod declares its sites in its sites.toml; the build resolves them like the engine's (builder/crates/sites;
+# Longshot.exe mod check and mod sites port read them the same way), and the game says which it was built with
+# (mod_sites.txt in the game folder). Game side: api::services::hooks over game_sites::modsite; the fake game:
+# game/crates/modtool/src/testing_game/game.sites. The rule of who may change the outcome (docs/dev/reference/hooks.md):
+# a listener runs only at a serial site; a worker site's listener hears what was recorded at the next frame, and a data
+# rule's value is the mod's to set.
 
 [namespace]
 name = "hooks"
@@ -14,14 +17,17 @@ budget: as an event it reads the site's arguments; as a filter it may change the
 is called at the next frame's serial point with what each visit recorded (at most 256 a frame; more are counted and \
 dropped). A data rule site has no listener: `setValue` sets what the game applies. A row of `sites.toml` may also hook \
 one of the game's own sites by its name (`site = "items.pouchAdd"`), by the same rules: its thread, form and arguments \
-are that site's."""
+are that site's. What a mod may do is rated by what it can reach: `hooks.observe` hears the game's own sites, \
+`hooks.change` lets a filter change them, and `hooks.unsafe` (which holds both) hooks the mod's own sites and sets \
+data rules."""
 
 [[function]]
 name = "listen"
 since = "0.1"
-permission = "hooks.unsafe"
+permission = "hooks.observe"
 contexts = ["mod"]
-doc = """Listens to one of the mod's sites. The listener gets the site's named arguments (`args` in `sites.toml`): a \
+doc = """Listens to one of the mod's sites: one of the game's sites named in `sites.toml` needs `hooks.observe` (an \
+event) or `hooks.change` (a filter); a site of the mod's own needs `hooks.unsafe`. The listener gets the site's named arguments (`args` in `sites.toml`): a \
 frozen object for an event, a sealed draft for a filter, whose writable fields are written back to the game's \
 registers. A filter's answer (true or false) is the site's for forms that ask one (`can_return`, `branch`, `allow`, \
 `jump`). 64-bit integers come as digits, pointers as numbers. A site takes several listeners (at most 8 a mod), \
@@ -39,7 +45,7 @@ unknown_name = { list = "sites", param = "site" }
 [[function]]
 name = "sites"
 since = "0.1"
-permission = "hooks.unsafe"
+permission = "hooks.observe"
 contexts = ["mod"]
 doc = "The mod's own sites as this game was built with them: which resolved, why the others did not, and each one's place in its chain."
 returns = { type = "list<SiteInfo>", doc = "Each site of its `sites.toml`, in its order." }

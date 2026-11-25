@@ -13,6 +13,19 @@ pub const NET_ORIGIN: &str = "net:<origin>";
 /// What a manifest or a grant naming [`NATIVE`] is told.
 pub const NATIVE_GONE: &str = "native mods are no longer supported: a mod's own compiled code does not run in Longshot (a mod that needs native speed is a script with data rules or its own hook sites)";
 
+/// The hooks' tiers, lowest first (docs/dev/reference/hooks.md#permissions): each holds the ones before it, so a mod
+/// granted `hooks.unsafe` may do what `hooks.change` and `hooks.observe` allow.
+pub const HOOK_TIERS: [&str; 3] = ["hooks.observe", "hooks.change", "hooks.unsafe"];
+
+/// The permissions whose grant holds `name`: itself, and for a hooks tier every tier above it.
+#[must_use]
+pub fn held_by(name: &str) -> &'static [&'static str] {
+    match HOOK_TIERS.iter().position(|t| *t == name) {
+        Some(i) => &HOOK_TIERS[i..],
+        None => &[],
+    }
+}
+
 /// One permission as the prompt and the Mods tab tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Info {

@@ -56,6 +56,11 @@ pub enum Rule {
     Pages,
     /// The pages' background, drawn in pieces.
     Split,
+    /// A quarter of the area title card's large frame (or its shadow) on the left: on a wider screen drawn in three
+    /// strips that reach the picture's side ([`crate::title`]), on a narrower one drawn the screen's width.
+    TitleFrameLeft,
+    /// ... on the right.
+    TitleFrameRight,
 }
 
 /// One of the HUD's groups the Custom placement moves.
@@ -229,14 +234,14 @@ pub const RULES: &[(&str, &str, Rule)] = &[
     ("MapMenu_00", "N_MapIcon_00", Rule::KeepOrigin),
     ("MapMenu_00", "Pa_MapIcon_00", Rule::Keep),
     ("MapMenu_00", "Pa_WorldMap_00", Rule::Keep),
-    ("Location_00", "P_DecoFrameLT_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameLTSh_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameRT_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameRTSh_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameLB_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameLBSh_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameRB_00", Rule::Widen),
-    ("Location_00", "P_DecoFrameRBSh_00", Rule::Widen),
+    ("Location_00", "P_DecoFrameLT_00", Rule::TitleFrameLeft),
+    ("Location_00", "P_DecoFrameLTSh_00", Rule::TitleFrameLeft),
+    ("Location_00", "P_DecoFrameRT_00", Rule::TitleFrameRight),
+    ("Location_00", "P_DecoFrameRTSh_00", Rule::TitleFrameRight),
+    ("Location_00", "P_DecoFrameLB_00", Rule::TitleFrameLeft),
+    ("Location_00", "P_DecoFrameLBSh_00", Rule::TitleFrameLeft),
+    ("Location_00", "P_DecoFrameRB_00", Rule::TitleFrameRight),
+    ("Location_00", "P_DecoFrameRBSh_00", Rule::TitleFrameRight),
     // (the text box's choices: their column, at the canvas's right edge)
     ("MessageDialog_00", "N_BtnNum_00", Rule::HeldRight),
 ];

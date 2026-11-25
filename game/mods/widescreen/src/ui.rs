@@ -197,6 +197,18 @@ pub struct Shape {
     pub fade_planned: bool,
     /// ... and on a narrower screen its icon is placed as the HUD's.
     pub fade_icon_planned: bool,
+    /// The canvas units the area title card's large frame reaches out on each side, drawn in strips
+    /// ([`crate::title`]): the picture's whole extra half width on a wider screen, the HUD's move on a narrower one; 0
+    /// with the HUD layout at Middle 16:9 (the game's frame).
+    pub title_ex: f32,
+}
+
+/// How far the area title card's large frame reaches out on each side for a picture of ratio `r`, `ex` the HUD's side
+/// move: the whole extra half width on a wider screen (even where the HUD stays nearer the middle), the HUD's move on a
+/// narrower one.
+#[must_use]
+pub fn title_reach(r: f32, ex: f32) -> f32 {
+    if r > GAME * 1.001 { CANVAS_HALF * (r / GAME - 1.0) } else { ex }
 }
 
 impl Default for Shape {
@@ -214,6 +226,7 @@ impl Default for Shape {
             mwx: 1.0,
             menus: false,
             overlay: false,
+            title_ex: 0.0,
             fade_planned: false,
             fade_icon_planned: false,
         }
@@ -327,7 +340,7 @@ pub struct Ui {
     pub(crate) group_plan: [HudTransform; 3],
     /// The minimap's placement, packed.
     pub(crate) minimap_placement: i32,
-    last: Option<[u32; 13]>,
+    last: Option<[u32; 14]>,
     last_map_placement: i32,
     tab_layouts: Vec<u64>,
     s: Scratch,
@@ -452,6 +465,7 @@ impl Ui {
         }
         let overlay = ui.menus && keep_mask & KEEP_SYSTEM_OVERLAY == 0;
         let fade_free = keep_mask & KEEP_LOADING_FADE == 0;
+        let title_ex = if moves { title_reach(r, ui.ex) } else { 0.0 };
         if custom {
             self.viewport = (
                 if ui.qx > 0.0 { CANVAS_HALF / ui.qx } else { CANVAS_HALF },
@@ -487,6 +501,7 @@ impl Ui {
             flag(ui.menus),
             ui.mex,
             flag(overlay),
+            title_ex,
         ]
         .map(f32::to_bits);
         let mut line = None;
@@ -509,6 +524,7 @@ impl Ui {
                 overlay,
                 fade_planned: fade_free,
                 fade_icon_planned: fade_free && r > 0.0 && r < GAME * 0.999,
+                title_ex,
             };
             self.group_plan = [IDENTITY; 3];
             // (a list's width stays noted until its layout's thread puts it back)
@@ -707,7 +723,12 @@ impl Ui {
                 self.visit(c, depth + 1);
                 continue;
             }
-            if rule == Rule::Widen {
+            // (the title card's frame: across, its strips reach the picture's sides on a wider screen; the plan still
+            // places it up and down)
+            if matches!(rule, Rule::TitleFrameLeft | Rule::TitleFrameRight) && self.shape.ex > 0.0 {
+                continue;
+            }
+            if matches!(rule, Rule::Widen | Rule::TitleFrameLeft | Rule::TitleFrameRight) {
                 self.widen(c, depth);
                 continue;
             }

@@ -665,9 +665,30 @@ mod tests {
         ui.placed(&mut mem, ROOT, 0, Scope::default());
         ui.placed(&mut mem, HEARTS, ROOT, Scope::default());
         tick(&mut ui, &mem, 21.0 / 9.0, 0);
-        let wx = ui.shape().wx;
-        assert_eq!(ui.size(HEARTS), (Some(wx), None), "a frame corner drawn the screen's width");
+        assert_eq!(ui.size(HEARTS), (None, None), "a wider screen: the title frame's strips reach its sides instead");
+        assert!(ui.shape().title_ex > 0.0);
         assert_eq!(ui.size(0xdead), (None, None));
+        // (a narrower screen: the frame drawn the screen's width, and its strips' line shorter by the HUD's move)
+        tick(&mut ui, &mem, 4.0 / 3.0, 0);
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        ui.placed(&mut mem, HEARTS, ROOT, Scope::default());
+        tick(&mut ui, &mem, 4.0 / 3.0, 0);
+        let (wx, ex) = (ui.shape().wx, ui.shape().ex);
+        assert!(wx < 1.0 && ex < 0.0);
+        assert_eq!(ui.size(HEARTS), (Some(wx), None), "a frame corner drawn the screen's width");
+        assert_eq!(ui.shape().title_ex, ex);
+    }
+
+    #[test]
+    fn the_title_frame_reaches_the_pictures_side_unless_middle() {
+        let mut ui = Ui::new();
+        let mem = FakeMem::default();
+        tick(&mut ui, &mem, 32.0 / 9.0, 0);
+        assert_eq!(ui.shape().title_ex, 1920.0, "the whole extra half width, past the HUD's reach");
+        tick(&mut ui, &mem, 16.0 / 9.0, 0);
+        assert_eq!(ui.shape().title_ex, 0.0, "16:9: the game's frame");
+        tick(&mut ui, &mem, 21.0 / 9.0, crate::settings::HUD_LAYOUT_MIDDLE);
+        assert_eq!(ui.shape().title_ex, 0.0, "Middle 16:9: the game's frame");
     }
 
     #[test]

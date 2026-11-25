@@ -15,7 +15,7 @@ use oot::sysmods::widescreen as wide;
 
 use crate::panes::GameMem;
 use crate::state::{forced, ui_scales, with_ui};
-use crate::{bg, picture, screen};
+use crate::{bg, picture, screen, title};
 
 thread_local! {
     /// The parent the pane whose transform this thread is making multiplies by (0: none), from `ui.paneParent` or
@@ -148,15 +148,19 @@ fn pane_size(cx: &mut SiteCx<'_, '_>) -> i32 {
     cx.next()
 }
 
-/// `ui.pictureConstants`: the pause menu's background packed in pieces.
+/// `ui.pictureConstants`: the area title card's frame packed in strips, the pause menu's background in pieces.
 fn picture_constants(cx: &mut SiteCx<'_, '_>) -> i32 {
-    bg::constants(cx.guest());
+    if !title::constants(cx.guest()) {
+        bg::constants(cx.guest());
+    }
     cx.next()
 }
 
-/// `ui.pictureDraw`: its pieces drawn before the drawer's own.
+/// `ui.pictureDraw`: their strips and pieces drawn before the drawer's own.
 fn picture_draw(cx: &mut SiteCx<'_, '_>) -> i32 {
-    bg::draw(cx.guest());
+    if !title::draw(cx.guest()) {
+        bg::draw(cx.guest());
+    }
     cx.next()
 }
 

@@ -9,6 +9,7 @@
 //! - [`ui`], [`panes`], [`names`], [`hud`]: the HUD's planner (each present, [`present`]) and the game threads' side
 //!   of it;
 //! - [`bg`]: the pause menu's background in pieces (Ultrawide menus: Extended);
+//! - [`title`]: the area title card's frame in strips that reach the picture's sides;
 //! - [`screen`]: the HUD screens' update, which the host's wrap reaches ([`hud_update_begin`], [`hud_update_end`]),
 //!   and the HUD toggle ([`toggle_hud`]);
 //! - [`system_mod`]: the mod itself ([`ctor`]).
@@ -27,6 +28,7 @@ pub mod settings;
 pub mod sites;
 pub mod state;
 pub mod system_mod;
+pub mod title;
 pub mod ui;
 
 pub use panes::{GameMem, PaneMem, Scope};

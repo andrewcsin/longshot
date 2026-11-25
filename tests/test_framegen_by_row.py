@@ -27,6 +27,7 @@ framegen_maker_name, the options file's loading loop and ini_key) and vk_dlss.cp
     python -I -B tests/test_framegen_by_row.py --cxx clang++
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -247,7 +248,7 @@ def main():
     dlss_h = (VK / "vk_dlss.h").read_text(encoding="utf-8")
     framegen = (VK / "vk_framegen.cpp").read_text(encoding="utf-8")
     framegen_h = (VK / "vk_framegen.h").read_text(encoding="utf-8")
-    i18n = (VK / "menu_i18n.h").read_text(encoding="utf-8")
+    strings = sorted((ROOT / "game" / "mods" / "menu" / "strings").glob("*.json"))
 
     rowline = found(r'    \{TAB_GRAPHICS, "Frame generation by", &opts\.framegen_by, [^}]*\},', menu,
                     "no Frame generation by row on the Graphics tab")
@@ -273,14 +274,17 @@ def main():
           "a build without NVIDIA's SDK does not say so to the row")
     found(r"held = [^;]*dlss_fg_holds\(\)", block(framegen, "bool framegen_record("),
           "framegen_record: a set DLSS FG has no picture for is not the game's frame alone")
-    for table, body in re.findall(r'inline constexpr Entry (k\w+)\[\] = \{\n(.*?)\n\};', i18n, re.S):
+    for path in strings:   # (the menu mod's translations, keyed by the renderer's English: game/mods/menu/strings)
+        table = json.loads(path.read_text(encoding="utf-8"))
         for text in ("DLSS FG cannot run: %s", "DLSS FG paused",
                      "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
                      "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.",
                      "DLSS FG paused: the game's own menus, movies and loading screens draw no 3D to make frames from, so "
                      "only the game's own frames show."):
-            if '    {"%s", ' % text not in body:
-                fail("%s: %r is not translated" % (table, text))
+            if text not in table:
+                fail("%s: %r is not translated" % (path.name, text))
+    if not strings:
+        fail("game/mods/menu/strings: no translations")
 
     loop = found(r"\n +for \(Row& r : rows\) \{\n +if \(!r\.value \|\| r\.value == &opts\.game_lang \|\| (?:(?:\(r\.setting && r\.setting->unsaved\)) \|\| )?strcmp\(line, "
                  r"ini_key\(r\)\)\) continue;.*?\n +\}\n", menu, "the options file's loading loop over the rows is not where it was")

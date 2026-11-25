@@ -40,11 +40,11 @@ menu shows them, the places worked out already (below).
 | `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
 | `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below), `QUESTION` (the menu's own question, below) |
-| `label`, `help` | in the menu's language (`menu_i18n.h` stays the renderer's); `help` is the row's help line and its tooltip |
+| `label`, `help` | in English, which the menu mod shows in the menu's language (below); `help` is the row's help line and its tooltip |
 | `lo`, `hi`, `step`, `default_value` | its range, step and a fresh options file's value |
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
 | `verb` | what a button's press does, for a prompt; on a `CHOICE`, a press acts on the value chosen (Set time's Set), drawn as a button beside it |
-| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), in the menu's language; none for most rows |
+| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), in English; none for most rows |
 | `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
 
 Against an API `SettingDecl` (`game/crates/api/src/settings/decl.rs`): `key`, `kind`, `default`, `label`, `help`,
@@ -63,7 +63,7 @@ The Debug tools' rows (Mark position, Teleport, the inventory...) are the cheats
 (`game/mods/cheats`), declared in its `mod.json` and drawn as any mod's game rows: none is the renderer's.
 
 **A binding.** A control's inputs: two of the gamepad's, two keys and its toggle. Its state's `value` is 1 while they
-are its defaults; its `text` is `pad0\tpad1\tkey0\tkey1\ttoggle`, each the input's name in the menu's language (an empty
+are its defaults; its `text` is `pad0\tpad1\tkey0\tkey1\ttoggle`, each the input's name in English (an empty
 gamepad pair: a control of the keys alone; an empty toggle: none). `renderer_setting_set(key, MKWVK_BIND(slot, code))`
 binds one input (slot 0 and 1 the gamepad's, a code `lo ..= hi`; 2 and 3 the keys, a Windows virtual key; 4 the toggle,
 0 or 1; code -1 clears). An input another control uses is never taken silently: `renderer_setting_text(key, value |
@@ -88,8 +88,12 @@ presenter's own). `longshot/settings-host` gives them as `confirmTitle`, `confir
 every module's `after`, `before` and `order` once, the game's rows among them each by its own declaration's `section`
 (a system mod's `SettingDecl`), so there is one place that decides. The mod draws the list as it comes.
 
-**Translations and tooltips.** The renderer gives every text in the menu's language and moves the generation on when
-the language changes; a hint and a lock's reason come translated with the state.
+**Translations and tooltips.** The renderer gives every text in English, and the menu's language as a code:
+`renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE)` (`"pt-BR"`; Auto worked out to the game's language). It
+moves the generation on when the language changes. The menu mod shows each text in that language through
+[`longshot/i18n`](../../modding/i18n.md): `game/mods/menu/strings/<lang>.json`, keyed by the English text; a text made
+from a printf format (`"3 of 9"` from `"%d of %d"`, the formats listed in `src/formats.ts`) through the format's
+translation (`src/tr.ts`). What the renderer draws itself (the FPS counter, the start-up screen) is English.
 
 ## The system modules: `longshot/settings-host` and `longshot/mods-host`
 

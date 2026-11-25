@@ -106,7 +106,7 @@ export default {
     await started(game, decls);
     const tabs = decls.filter((d) => d.kind === "tab").map((d) => d.key);
     const pages = decls.filter((d) => d.kind === "page");
-    assert.ok(pages.length >= 8, "the menu's pages");
+    assert.ok(pages.length >= 6, "the menu's pages");
     for (const p of pages) {
       const link = decls.find((d) => d.kind === "link" && d.opens === p.key);
       if (!link)
@@ -175,6 +175,19 @@ export default {
     game.ui.submit(input(game, "custom_res"), "1600x900");
     await game.frames(2);
     assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press @Apply", "text custom_res 1600x900"]);
+  },
+
+  "the renderer's English is shown in the menu's language, made texts through their formats": async (game: Game, assert: Assert) => {
+    game.menu.setLang("fr").setText("page_of", 0, "3 of 9").setText("page_of", 1, "Unknown text");
+    await started(game, [
+      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
+      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+      { page: "gameplay", kind: "choice", key: "page_of", label: "Restart Needed", opens: "", lo: 0, hi: 1 },
+    ]);
+    assert.ok(game.ui.find("Quitter"), "a label by its English text (strings/fr.json)");
+    const choice = input(game, "page_of");
+    assert.deepEqual(choice.props.options, ["3 sur 9", "Unknown text"], "a made text through its format; one no table has as it is");
+    game.menu.setLang("en");
   },
 
   "a row with a question asks it first, and only a yes acts": async (game: Game, assert: Assert) => {

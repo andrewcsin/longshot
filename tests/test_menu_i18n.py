@@ -1,6 +1,7 @@
-"""gpu/vk/menu_i18n.h, the Insert menu's translations: every table's texts are the menu's own (vk_menu.cpp and its modules,
-gpu/vk/menu/, write each English text), every translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu
-joins pieces), and the language list holds what vk_menu_i18n.cpp expects. The controls and Automatic prompt hints
+"""The Insert menu's translations, the menu system mod's strings/<lang>.json (game/mods/menu, keyed by the renderer's English
+texts): every table's texts are the menu's own (vk_menu.cpp and its modules, gpu/vk/menu/, write each English text), every
+translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu joins pieces), and
+the Menu language row's list (vk_menu_i18n.cpp kLangs) has a table for each of its languages but English. The controls and Automatic prompt hints
 must remain present in every translated table. No game, no compiler.
 
 Run with: python -I tests/test_menu_i18n.py
@@ -38,14 +39,25 @@ RESHADE_STATUS = (
 )
 
 
+STRINGS = ROOT / "game" / "mods" / "menu" / "strings"
+
+
+def c_escaped(text):
+    """A text as a C string literal's body writes it (the menu's sources are read as such)"""
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+
+
 def tables():
-    src = (VK / "menu_i18n.h").read_text(encoding="utf-8")
+    """({code: [(english, translation)]}, [(code, name)]): the strings files, their texts as the sources write them, and
+    the Menu language row's languages"""
     out = {}
-    for name, body in re.findall(r'inline constexpr Entry (k\w+)\[\] = \{\n(.*?)\n\};', src, re.S):
-        pairs = re.findall(r'^    \{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\},$', body, re.M)
-        out[name] = pairs
-    # (English's row {"en", "English", nullptr, 0}; the others lang(code, name, table), whose count is the table's length)
-    langs = re.findall(r'^    (?:\{|lang\()"([\w-]+)", "((?:[^"\\]|\\.)*)", (\w+)(?:, (\d+)\}|\)),$', src, re.M)
+    for path in sorted(STRINGS.glob("*.json")):
+        table = json.loads(path.read_text(encoding="utf-8"))
+        out[path.stem] = [(c_escaped(en), c_escaped(tx)) for en, tx in table.items()]
+    src = (VK / "vk_menu_i18n.cpp").read_text(encoding="utf-8")
+    block = src[src.index("constexpr Lang kLangs[] = {"):]
+    block = block[:block.index("};")]
+    langs = re.findall(r'\{"([\w-]+)", "((?:[^"\\]|\\.)*)"\}', block)
     return out, langs
 
 
@@ -67,6 +79,9 @@ class MenuI18nTests(unittest.TestCase):
                     continue
                 self.menu.update(t for t in (s.get("label"), s.get("help"), s.get("defaultText")) if t)
                 self.menu.update(s.get("options", []) + [h for h in s.get("hints", []) if h])
+        # (the menu system mod's own words, which it translates through the same tables: game/mods/menu/src)
+        for path in sorted((ROOT / "game" / "mods" / "menu" / "src").glob("*.ts*")):
+            self.menu.update(c_strings(path.read_text(encoding="utf-8")))
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))
@@ -76,14 +91,10 @@ class MenuI18nTests(unittest.TestCase):
         self.menu.update(re.findall(r'\bkey\(p\.x[^,()]*, "((?:[^"\\\n]|\\.)+)"\)', ui))
 
     def test_languages(self):
-        self.assertEqual(self.langs[0], ("en", "English", "nullptr", "0"))
-        codes = [code for code, _, _, _ in self.langs]
+        self.assertEqual(self.langs[0], ("en", "English"))
+        codes = [code for code, _ in self.langs]
         self.assertEqual(len(codes), len(set(codes)), "a language listed twice")
-        for code, _, table, count in self.langs[1:]:
-            self.assertIn(table, self.tables, code)
-            # (tests/test_menu_i18n_count.py checks the counts as compiled)
-            self.assertEqual(count, "", "%s: a count written by hand, not lang()'s, its table's length" % code)
-        self.assertEqual(sorted(table for _, _, table, _ in self.langs[1:]), sorted(self.tables), "a table no language reads")
+        self.assertEqual(sorted(codes[1:]), sorted(self.tables), "a language with no strings file, or a file no language reads")
 
     def test_texts_are_the_menus(self):
         for table, pairs in self.tables.items():

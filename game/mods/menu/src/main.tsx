@@ -1,6 +1,7 @@
 // The Insert menu, a system mod (system/menu): its tabs, pages and rows, as the renderer declares them
-// (longshot/settings-host), drawn with the mods' UI as one settings page, which the menu hosts as its body while the Debug
-// tab's "Menu drawn by mods" row is on (docs/dev/reference/settings-declarations.md). The renderer keeps each row's effect;
+// (longshot/settings-host), drawn with the mods' UI as one settings page, which the Insert menu hosts as its body
+// (docs/dev/reference/settings-declarations.md). Every text is shown in the menu's language (host.ts, tr.ts: the renderer
+// gives them in English, strings/<lang>.json translates them). The renderer keeps each row's effect;
 // everything shown is drawn here: the tab strip, a section a heading, a Toggle, Choice, Slider, Button, TextInput or Text
 // a row (a binding a line of Choices, Keybinds, a Toggle and a Reset), each input's focusKey its row's key, so the focus
 // stays on a row as the page is drawn again. A row with a question (`confirm`) asks it first in the page's stead; an input
@@ -14,12 +15,13 @@
 import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
   Window, memo, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
-import * as host from "longshot/settings-host";
+import * as host from "./host.js";   // (longshot/settings-host, its texts in the menu's language)
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import log from "longshot/log";
 import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
   questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.js";
 import type { Asking, View } from "./view.js";
+import { tr } from "./tr.js";
 
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
@@ -124,9 +126,10 @@ function BindingRow({ d, s, ask }: RowProps) {
   const disabled = s.fixed || s.locked !== "";
   const bind = (slot: number, input: number | string | null) => {
     const question = host.bindQuestion(d.key, slot, input);
-    if (question)
-      ask(swapOf(d, b, question, slot, input));
-    else
+    if (question) {
+      const swap = swapOf(d, b, question, slot, input);
+      ask({ ...swap, yes: tr(swap.yes) });   // (its own words translated: the renderer's are already)
+    } else
       settle(d.key, host.bind(d.key, slot, input, false));
   };
   const onText = b.toggle === null ? "" : host.texts(d.key, [bindValue(BIND.toggle, 1)])[0] ?? "";
@@ -168,7 +171,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
   });
   if (!s)
     return null;
-  const unit = unitOf(d, s.value, (v) => host.texts(d.key, [v])[0] ?? "");
+  const unit = unitOf(d, s.value, (v) => host.raw.texts(d.key, [v])[0] ?? "");
   const values = unit === null ? valuesOf(d, CHOICES) : null;
   return (
     <Window id="tune" title={d.label} dock="bottom" passInput>
@@ -177,7 +180,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
           step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
           onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
-        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>Done</Text></Button>
+        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>{tr("Done")}</Text></Button>
       </Row>
     </Window>
   );
@@ -214,7 +217,7 @@ function SettingLineOf(props: RowProps): UiNode {
       }
       return <ChoiceRow {...props} />;
     case "slider": {
-      const unit = unitOf(d, s.value, (v) => host.texts(d.key, [v])[0] ?? "");
+      const unit = unitOf(d, s.value, (v) => host.raw.texts(d.key, [v])[0] ?? "");
       // (texts of its own (Native, Auto): a Slider showing them, when it has few enough values; else its numbers)
       const values = unit === null ? valuesOf(d, CHOICES) : null;
       if (unit === null && !values)
@@ -227,8 +230,8 @@ function SettingLineOf(props: RowProps): UiNode {
             onReset={() => settle(d.key, host.set(d.key, d.default))}
             onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
           {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
-          <Button focusKey={`@close:${d.key}`} disabled={disabled} help="Tune it over the game: the menu closes, this row stays at the screen's bottom."
-            onPress={() => tune(d)}><Text>Tune</Text></Button>
+          <Button focusKey={`@close:${d.key}`} disabled={disabled} help={tr("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
+            onPress={() => tune(d)}><Text>{tr("Tune")}</Text></Button>
         </Row>
       );
     }
@@ -242,7 +245,7 @@ function SettingLineOf(props: RowProps): UiNode {
         </Button>
       );
     case "text":
-      return <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder="None"
+      return <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={tr("None")}
         onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />;
     case "line":
       return <Text>{d.label}</Text>;
@@ -302,7 +305,7 @@ function Menu() {
     setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
-    return <SettingsPage><Text color="muted">Loading…</Text></SettingsPage>;
+    return <SettingsPage><Text color="muted">{tr("Loading…")}</Text></SettingsPage>;
   const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
   if (q) {
     const s = data.rows.get(q.key);
@@ -339,7 +342,7 @@ function Menu() {
               <Text color={a.yesDefault ? undefined : "danger"}>{a.yes}</Text>
             </Button>
             <Button focusKey="@no" autoFocus={!a.yesDefault} onPress={() => setView({ ...view, asking: null })}>
-              <Text>Cancel</Text>
+              <Text>{tr("Cancel")}</Text>
             </Button>
           </Row>
         </Section>

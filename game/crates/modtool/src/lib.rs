@@ -199,7 +199,8 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
             let a = crate::args::Args::parse("emulators", rest, &[], &[])?;
             a.at_most("emulators", 0)?;
             let getenv = |k: &str| std::env::var(k).ok();
-            let r = emulators::scan(&emulators::Places::here(&getenv));
+            let mods = crate::profile::dir_of(cx).ok().map(|d| d.join("mods"));
+            let r = emulators::scan(&emulators::Places::here(&getenv), mods.as_deref());
             for m in r["mods"].as_array().into_iter().flatten() {
                 out.line(format!(
                     "{}: {} ({})",

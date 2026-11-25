@@ -194,15 +194,79 @@ fn ryujinx_switches(data: &Path) -> (BTreeMap<PathBuf, bool>, BTreeMap<String, b
     (by_path, by_name)
 }
 
+/// The most files one mod's folders are read for.
+const ENTRIES_MAX: usize = 100_000;
+
+/// Every real file under `root` (no link followed), its path from `root` and its size, at most [`ENTRIES_MAX`].
+fn files_under(root: &Path) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((d, rel)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&d) else { continue };
+        for e in read.flatten() {
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+            let path = if rel.is_empty() { name_of(&e.path()) } else { format!("{rel}/{}", name_of(&e.path())) };
+            if m.is_dir() {
+                stack.push((e.path(), path));
+            } else if m.is_file() && out.len() < ENTRIES_MAX {
+                out.push((path, m.len()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What a mod's folder holds: romfs files and bytes, ExeFS patches (`.ips`, `.pchtxt`) and code modules (the other
+/// ExeFS files), cheat files.
+fn holds(folder: &Path) -> Value {
+    let romfs = files_under(&folder.join("romfs"));
+    let exefs = files_under(&folder.join("exefs"));
+    let is_patch = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        n.ends_with(".ips") || n.ends_with(".pchtxt")
+    };
+    let patches: Vec<&str> = exefs.iter().map(|(n, _)| n.as_str()).filter(|n| is_patch(n)).collect();
+    let modules: Vec<&str> = exefs.iter().map(|(n, _)| n.as_str()).filter(|n| !is_patch(n)).collect();
+    json!({"romfs_files": romfs.len(), "romfs_bytes": romfs.iter().map(|(_, s)| s).sum::<u64>(),
+           "patches": patches, "modules": modules, "cheats": files_under(&folder.join("cheats")).len()})
+}
+
+/// What says two mods are the same, as the launcher has it: the paths and sizes of every file in their `romfs/`,
+/// `exefs/` and `cheats/` (links left out) and the bytes' hash of the code and cheat files up to 1 MiB; `None` with
+/// no such file.
+pub fn fingerprint(folder: &Path) -> Option<String> {
+    let mut lines = Vec::new();
+    for top in ["romfs", "exefs", "cheats"] {
+        for (rel, size) in files_under(&folder.join(top)) {
+            let mut line = format!("{top}/{rel}\0{size}");
+            if top != "romfs" && size <= 1 << 20 {
+                let bytes = std::fs::read(folder.join(top).join(&rel)).unwrap_or_default();
+                line.push_str(&format!("\0{}", content::archive::sha256_hex(&bytes)));
+            }
+            lines.push(line);
+        }
+    }
+    lines.sort();
+    (!lines.is_empty()).then(|| content::archive::sha256_hex(lines.join("\n").as_bytes()))
+}
+
+/// The mods of a profile's mods/ folder by their fingerprint: (fingerprint, the folder's name).
+fn ours(mods: Option<&Path>) -> Vec<(String, String)> {
+    let Some(mods) = mods else { return Vec::new() };
+    folders(mods).iter().filter_map(|f| Some((fingerprint(f)?, name_of(f)))).collect()
+}
+
 fn name_of(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Every emulator on this PC and its mods for this game: `{emulators: [{name, data_folder, mod_folders, problem}],
-/// mods: [{emulator, name, folder, source, enabled, code}], looked: [folders]}`; `enabled` is null when the
-/// emulator's switch is not known. `mod import <folder>` imports one.
+/// mods: [{emulator, name, folder, source, enabled, code, romfs_files, romfs_bytes, patches, modules, cheats,
+/// already}], looked: [folders]}`; `enabled` is null when the emulator's switch is not known; `already` the profile's
+/// mods/ folder with the same files (by [`fingerprint`]), or null. `mod import <folder>` imports one.
 #[must_use]
-pub fn scan(places: &Places<'_>) -> Value {
+pub fn scan(places: &Places<'_>, mods_dir: Option<&Path>) -> Value {
     let mut groups: Vec<(PathBuf, Layout, Vec<&Emulator>)> = Vec::new();
     let mut looked: Vec<String> = Vec::new();
     for e in EMULATORS {
@@ -222,6 +286,7 @@ pub fn scan(places: &Places<'_>) -> Value {
         }
     }
     let (mut emulators, mut mods) = (Vec::new(), Vec::new());
+    let ours = std::cell::OnceCell::new();
     for (data, layout, programs) in groups {
         let folder_name = name_of(&data);
         // (the emulator the folder is named for first: Eden's folder is Eden's, its forks after it)
@@ -232,8 +297,19 @@ pub fn scan(places: &Places<'_>) -> Value {
             .join(" / ");
         let mut push = |name: String, folder: &Path, source: &Path, enabled: Option<bool>| {
             let code = real_dir(&folder.join("exefs"));
-            mods.push(json!({"emulator": display, "name": name, "folder": folder, "source": source,
-                             "enabled": enabled, "code": code}));
+            let print = fingerprint(folder);
+            let already = print.and_then(|p| {
+                ours.get_or_init(|| self::ours(mods_dir))
+                    .iter()
+                    .find(|(f, _)| *f == p)
+                    .map(|(_, n)| format!("mods/{n}"))
+            });
+            let mut m = json!({"emulator": display, "name": name, "folder": folder, "source": source,
+                               "enabled": enabled, "code": code, "already": already});
+            if let (Value::Object(m), Value::Object(h)) = (&mut m, holds(folder)) {
+                m.extend(h);
+            }
+            mods.push(m);
         };
         let seen = if layout == Layout::Yuzu {
             let config = [places.config().join(&folder_name).join("qt-config.ini"), data.join("config/qt-config.ini")]
@@ -302,7 +378,11 @@ mod tests {
         );
         s.write(".config/Ryujinx/mods/contents/0400486024dec000/Hud/romfs/h", "h");
         let env = |k: &str| (k == "HOME").then(|| home.clone());
-        let r = scan(&Places { getenv: &env, windows: false });
+        // (the profile has Grass already: imported, its files the same)
+        let mods = s.path().join("profile/mods");
+        s.write("profile/mods/local~grass/romfs/a.bin", "a");
+        s.write("profile/mods/local~grass/mod.json", "{}");
+        let r = scan(&Places { getenv: &env, windows: false }, Some(&mods));
         let names: Vec<&str> = r["emulators"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Eden / Lichii / Frizti (Fritchii) / Orchid / PokeDinner", "Ryujinx"]);
         let mods: Vec<(&str, Value, bool)> = r["mods"]
@@ -313,6 +393,11 @@ mod tests {
             .collect();
         // (by folder: the title id in capitals first)
         assert_eq!(mods, [("Speed", json!(false), true), ("Grass", json!(true), false), ("Hud", Value::Null, false)]);
+        let speed = &r["mods"][0];
+        assert_eq!((speed["patches"].clone(), speed["modules"].clone()), (json!(["p.ips"]), json!([])));
+        let grass = &r["mods"][1];
+        assert_eq!((grass["romfs_files"].as_u64(), grass["romfs_bytes"].as_u64()), (Some(1), Some(1)));
+        assert_eq!((grass["already"].as_str(), speed["already"].as_str()), (Some("mods/local~grass"), None));
         assert!(r["looked"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().ends_with("yuzu")));
     }
 }

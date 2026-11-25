@@ -66,9 +66,12 @@ own is declared with the generic kinds, and the renderer answers its state, a se
 are its defaults; its `text` is `pad0\tpad1\tkey0\tkey1\ttoggle`, each the input's name in the menu's language (an empty
 gamepad pair: a control of the keys alone; an empty toggle: none). `renderer_setting_set(key, MKWVK_BIND(slot, code))`
 binds one input (slot 0 and 1 the gamepad's, a code `lo ..= hi`; 2 and 3 the keys, a Windows virtual key; 4 the toggle,
-0 or 1; code -1 clears), taking it from any other control that had it, as the grid's Rebind does after its question.
+0 or 1; code -1 clears). An input another control uses is never taken silently: `renderer_setting_text(key, value |
+MKWVK_BIND_ASK)` is the question to ask first (`F7 is used by Jump.`, `""` when no other control uses it), a set of such
+an input returns -3 and changes nothing, and `value | MKWVK_BIND_SWAP` is the player's Swap: each control that used the
+input gets the slot's old input in its place (or loses it, when the slot had none).
 `renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
-defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`.
+defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
 
 **Places and order** are the renderer's, in the declarations' order: the menu model (`gpu/vk/menu_model.h`) works out
 every module's `after`, `before` and `order` once, the game's rows among them by `game/mods/game-settings`' `LAYOUT`,
@@ -90,7 +93,8 @@ A slider whose value's text is its number and a unit is a `Slider` with that `un
 Auto) is a `Choice` of its values' texts, which keeps the renderer's format. A `CHOICE` with a `verb` is the `Choice`
 and a `Button` on a line. A `BINDING` is a line of its label, a `Choice` for each gamepad input (the renderer's names of
 `lo ..= hi`), a `Keybind` for each key (its key's name back as a virtual key), a `Toggle` for its toggle and a Reset
-button, off while the control is at its defaults. A row with a `confirm` asks it first: the page gives way to a dialog
+button, off while the control is at its defaults; an input another control uses asks its question first, Swap (chosen
+first) or Cancel. A row with a `confirm` asks it first: the page gives way to a dialog
 of the question, a yes button (the row's verb, or its label) and Cancel, and only a yes presses (or turns the toggle on).
 
 ## Where it stands

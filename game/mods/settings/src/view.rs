@@ -42,6 +42,8 @@ pub struct Asking {
     pub question: String,
     /// The yes button's text: the row's verb, or its label.
     pub yes: String,
+    /// Yes is the answer chosen first (a binding's Swap); else Cancel is.
+    pub yes_default: bool,
     /// What a yes does.
     pub then: Then,
 }
@@ -270,6 +272,7 @@ fn asking(d: &Decl, then: Then) -> Asking {
         title: d.label.clone(),
         question: d.confirm.clone(),
         yes: if d.verb.is_empty() { d.label.clone() } else { d.verb.clone() },
+        yes_default: false,
         then,
     }
 }
@@ -410,10 +413,12 @@ pub fn build(decls: &[Decl], view: &View, src: &dyn Source) -> Built {
         let sec = t.node(root, "Section", &format!("\"title\":{}", js(&ask.title)));
         t.text(sec, &ask.question, "");
         let line = t.node(sec, "Row", "");
-        let yes = t.node(line, "Button", "\"focusKey\":\"@yes\",\"onPress\":true");
-        t.text(yes, &ask.yes, "\"color\":\"danger\"");
+        let (yes_focus, no_focus) =
+            if ask.yes_default { (",\"autoFocus\":true", "") } else { ("", ",\"autoFocus\":true") };
+        let yes = t.node(line, "Button", &format!("\"focusKey\":\"@yes\",\"onPress\":true{yes_focus}"));
+        t.text(yes, &ask.yes, if ask.yes_default { "" } else { "\"color\":\"danger\"" });
         t.act(yes, Action::Yes);
-        let no = t.node(line, "Button", "\"focusKey\":\"@no\",\"onPress\":true,\"autoFocus\":true");
+        let no = t.node(line, "Button", &format!("\"focusKey\":\"@no\",\"onPress\":true{no_focus}"));
         t.text(no, "Cancel", "");
         t.act(no, Action::No);
     } else if let Some((page, label)) = &view.page {

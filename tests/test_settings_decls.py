@@ -188,6 +188,24 @@ def declarations(cxx):
     return lines
 
 
+def binding_flags():
+    """A BINDING's question and Swap (MKWVK_BIND_ASK, MKWVK_BIND_SWAP) are the same bits for the renderer and the mod,
+    past MKWVK_BIND's slot, and binding_set takes another control's input only with Swap (never silently)"""
+    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    rs = (ROOT / "game" / "crates" / "host-sys" / "src" / "renderer_settings.rs").read_text(encoding="utf-8")
+    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    failures = []
+    for name in ("ASK", "SWAP"):
+        c = re.search(r"#define MKWVK_BIND_%s \(1 << (\d+)\)" % name, api)
+        r = re.search(r"pub const %s: i32 = 1 << (\d+);" % name, rs)
+        if not c or not r or c.group(1) != r.group(1) or int(c.group(1)) < 24:
+            failures.append("MKWVK_BIND_%s and host_sys bind::%s are not one bit past the slot" % (name, name))
+    take = block(menu, "int binding_take(")
+    if "if (!swap) return -3;" not in take or "HOS_REBIND_SWAP" not in take:
+        failures.append("binding_take takes an input in use without the player's Swap")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -213,6 +231,7 @@ def main():
         game = value.startswith("game:") or moved.get(value, "").startswith("game:")
         if not game and key not in keys:
             failures.append("FROZEN's %s (%s) is not declared" % (key, value))
+    failures += binding_flags()
     if len(keys) != len(rows):
         failures.append("a row's key is declared twice: %s" % sorted(k for k in keys if rows.count(k) > 1))
     for f in failures:

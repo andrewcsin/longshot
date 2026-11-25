@@ -6552,31 +6552,60 @@ bool binding_is_default(int i) {
     return !host->binding_is_default || ((!has_toggle(button) || toggle_on(button) == toggle_default(button)) &&
                                          host->binding_is_default(button));
 }
-/// An input bound to a control's slot, taken from the controls that had it (the host names them: approved as named)
-void binding_take(int set, int button, int slot, int code) {
+/// An input bound to a control's slot when no other control uses it, or the player said Swap: those that did get the
+/// slot's old input. 1 bound, -2 refused, -3 in use (nothing changed: MKWVK_BIND_ASK's question first)
+int binding_take(int set, int button, int slot, int code, bool swap) {
+    const uint64_t one = set == HOS_BIND_KEY ? HOS_REBIND_ONE_KEY : 0;
     uint64_t conflicts = 0;
-    if (!host->rebind_control(set, button, slot, code, 0, &conflicts) && conflicts)
-        host->rebind_control(set, button, slot, code, conflicts, &conflicts);
+    if (host->rebind_control(set, button, slot, code, one, &conflicts)) return 1;
+    if (!conflicts) return -2;   // (an input this slot cannot take)
+    if (!swap) return -3;
+    return host->rebind_control(set, button, slot, code, conflicts | one | HOS_REBIND_SWAP, &conflicts) ? 1 : -3;
 }
-/// MKWVK_BIND(slot, code) on control i: the input taken from any other control that had it (as the grid's Rebind). 1
-/// bound, -2 a slot this control has not
+/// A BINDING value's slot and code (MKWVK_BIND, its flags aside: -1 the code that clears)
+void binding_value(int value, int* slot, int* code) {
+    const int raw = value & 0xFFFF;
+    *slot = (int)((unsigned)value >> 16 & 0xFFu), *code = raw == 0xFFFF ? -1 : raw;
+}
+/// MKWVK_BIND(slot, code) on control i, MKWVK_BIND_SWAP when the player said Swap to MKWVK_BIND_ASK's question. 1 bound,
+/// -2 a slot this control has not, -3 an input another control uses (nothing changed)
 int binding_set(int i, int value) {
-    const int slot = (int)((unsigned)value >> 16), raw = value & 0xFFFF, code = raw == 0xFFFF ? -1 : raw;
+    int slot, code;
+    binding_value(value, &slot, &code);
+    const bool swap = value & MKWVK_BIND_SWAP;
     const int button = controls[i].button;
+    int done = 1;
     if (slot == 4) {
         if (!has_toggle(button)) return -2;
         toggle_set(button, code > 0);
     } else if (slot == 0 || slot == 1) {
         if (keys_only(i) || code >= HOS_PAD_N) return -2;
         if (code < 0) host->bind(HOS_BIND_PAD, button, slot, -1);
-        else binding_take(HOS_BIND_PAD, button, slot, code);
+        else done = binding_take(HOS_BIND_PAD, button, slot, code, swap);
         opts.pad_layout = detect_pad_layout();
     } else if (slot == 2 || slot == 3) {
         if (code <= 0) host->bind(HOS_BIND_KEY, button, slot - 2, 0);
-        else binding_take(HOS_BIND_KEY, button, slot - 2, code);
+        else done = binding_take(HOS_BIND_KEY, button, slot - 2, code, swap);
     } else return -2;
-    save();
-    return 1;
+    if (done == 1) save();
+    return done;
+}
+/// MKWVK_BIND_ASK's question for MKWVK_BIND(slot, code) on control i: "F7 is used by Jump." ("" no other control uses it)
+std::string binding_question(int i, int slot, int code) {
+    if (code < 0 || slot > 3 || (slot < 2 && keys_only(i))) return "";
+    const int set = slot < 2 ? HOS_BIND_PAD : HOS_BIND_KEY;
+    uint64_t conflicts = 0;
+    if (host->rebind_control(set, controls[i].button, slot & 1, code, HOS_REBIND_PROBE, &conflicts) || !conflicts) return "";
+    std::string names;
+    for (const auto& control : controls) {
+        if (!(conflicts >> control.button & 1)) continue;
+        if (!names.empty()) names += ", ";
+        names += i18n::tr(control.name);
+    }
+    const char* input = set == HOS_BIND_PAD ? i18n::tr(pad_name(code)) : key_name(code);
+    char text[1024];
+    snprintf(text, sizeof text, i18n::tr("%s is used by %s."), input, names.c_str());
+    return text;
 }
 /// Reset to defaults (the grid's last row, answered yes)
 void bindings_reset_all() {
@@ -6875,7 +6904,12 @@ void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     copy_text(out, cap, "");
     const DeclTarget to = decl_target(key);
     if (to.what == DeclTarget::Binding) {   // (the name of an input of MKWVK_BIND(slot, code))
-        const int slot = (int)((unsigned)value >> 16), raw = value & 0xFFFF, code = raw == 0xFFFF ? -1 : raw;
+        int slot, code;
+        binding_value(value, &slot, &code);
+        if (value & MKWVK_BIND_ASK) {
+            if (host && host->binding && host->rebind_control) copy_text(out, cap, binding_question(to.index, slot, code).c_str());
+            return;
+        }
         copy_text(out, cap, slot < 2 ? i18n::tr(pad_name(code)) : code > 0 ? key_name(code) : i18n::tr("None"));
         return;
     }

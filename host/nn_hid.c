@@ -847,13 +847,31 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
                 *conflicts |= UINT64_C(1) << i;
         }
     }
-    if (*conflicts && *conflicts != approved) {
+    const uint64_t rows = approved & ~(HOS_REBIND_PROBE | HOS_REBIND_SWAP | HOS_REBIND_ONE_KEY);
+    if ((approved & HOS_REBIND_PROBE) || (*conflicts && *conflicts != rows)) {
         ReleaseSRWLockExclusive(&input_bind_lock);
-        return 0;
+        return (approved & HOS_REBIND_PROBE) && !*conflicts;
+    }
+    /* Swap: each conflicting row's slot that had the input gets this slot's old one (none: the usual clearing). */
+    const int key_slot = (approved & HOS_REBIND_ONE_KEY) ? slot : 0;
+    const int old = set == HOS_BIND_PAD ? pad_bind[button][slot] : key_bind[button][key_slot];
+    const int swapped =
+        (approved & HOS_REBIND_SWAP) && *conflicts && (set == HOS_BIND_PAD ? old >= 0 : old > 0) && old != code;
+    if (swapped) {
+        if (set == HOS_BIND_PAD) AcquireSRWLockExclusive(&pad_bind_lock);
+        for (int i = 0; i < HOS_KEY_N; i++)
+            for (int k = 0; i != button && (*conflicts >> i & 1) && k < 2; k++)
+                if (set == HOS_BIND_PAD ? pad_bind[i][k] == code : key_bind[i][k] == code) {
+                    if (set == HOS_BIND_PAD) pad_bind[i][k] = old;
+                    else InterlockedExchange(&key_bind[i][k], old);
+                }
+        if (set == HOS_BIND_PAD) ReleaseSRWLockExclusive(&pad_bind_lock);
+        if (set == HOS_BIND_PAD) bind_one(set, button, slot, -1);   /* (so bind_one's own swap finds nothing to move) */
+        else InterlockedExchange(&key_bind[button][key_slot], 0);
     }
     if (set == HOS_BIND_PAD) {
         for (int i = 0; i < HOS_KEY_N; i++) {
-            if (!(*conflicts >> i & 1)) continue;
+            if (swapped || !(*conflicts >> i & 1)) continue;
             if (pad_bind[i][0] == code) {
                 const int alternate = pad_bind[i][1];
                 bind_one(HOS_BIND_PAD, i, 0, -1);
@@ -869,7 +887,10 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
         if (!shared && pad_bind[button][1 - slot] == code)
             bind_one(HOS_BIND_PAD, button, 1 - slot, -1);
         bind_one(set, button, slot, code);
-    } else {
+    } else if (approved & HOS_REBIND_ONE_KEY) {   /* (one key slot; the other loses the key if it had it) */
+        if (key_bind[button][1 - slot] == code) bind_one(set, button, 1 - slot, 0);
+        bind_one(set, button, slot, code);
+    } else {   /* (the Controls grid's one key cell: the key alone) */
         bind_one(set, button, 0, code);
         bind_one(set, button, 1, 0);
     }

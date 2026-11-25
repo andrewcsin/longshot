@@ -23,7 +23,7 @@ use api::services::ui::UiEvent;
 use api::services::ui::snapshot::{event, value};
 use host_sys::renderer_settings::{self as rs, Decl, State, bind};
 
-use view::{Action, Built, Source, Then, View};
+use view::{Action, Asking, Built, Source, Then, View};
 
 /// The mod's id.
 pub const ID: &str = "system/settings";
@@ -139,6 +139,20 @@ impl Settings {
         &self.view
     }
 
+    /// A binding's input set, asked first when another control uses it ("F7 is used by Jump."): Swap, the default,
+    /// gives that control this slot's old input; Cancel changes nothing. An input is never taken silently.
+    fn bind(&mut self, key: &str, value: i32) {
+        let question = rs::text(key, value | bind::ASK);
+        if question.is_empty() {
+            rs::set(key, value);
+            return;
+        }
+        let title = self.decls.iter().find(|d| d.key == key).map(|d| d.label.clone()).unwrap_or_default();
+        let then = Then::Set(value | bind::SWAP);
+        let yes = "Swap".to_owned();
+        self.view.asking = Some(Asking { key: key.to_owned(), title, question, yes, yes_default: true, then });
+    }
+
     /// One of the player's events on the tree drawn last, made: a value set, a press, a text, a page opened, a
     /// question asked or answered.
     pub fn apply(&mut self, e: &UiEvent) {
@@ -186,7 +200,7 @@ impl Settings {
             (Action::No, event::PRESS) => self.view.asking = None,
             (Action::Bind(key, slot, codes), event::CHANGE) => {
                 if let Some(&code) = number().and_then(index_of).and_then(|i| codes.get(i)) {
-                    rs::set(&key, bind::value(slot, u16::try_from(code).ok()));
+                    self.bind(&key, bind::value(slot, u16::try_from(code).ok()));
                 }
             }
             (Action::BindKey(key, slot), event::CHANGE) => {
@@ -194,7 +208,7 @@ impl Settings {
                 let name = e.text.as_deref().unwrap_or_default();
                 let code = host_sys::input::key_vk(name).and_then(|vk| u16::try_from(vk).ok());
                 if code.is_some() || name.is_empty() {
-                    rs::set(&key, bind::value(slot, code));
+                    self.bind(&key, bind::value(slot, code));
                 }
             }
             (Action::BindToggle(key), event::CHANGE) => {

@@ -149,6 +149,13 @@ pub mod bind {
     pub const KEY: [u16; 2] = [2, 3];
     /// The toggle (a code: 0 off, 1 on).
     pub const TOGGLE: u16 = 4;
+    /// Or'd into a value for [`text`](super::text): the question to ask before it is set when another control uses
+    /// the input (`"F7 is used by Jump."`, in the menu's language), `""` when none does. A [`set`](super::set) of an
+    /// input in use without [`SWAP`] changes nothing and returns `-3`.
+    pub const ASK: i32 = 1 << 25;
+    /// Or'd into a value for [`set`](super::set): the player said Swap: each control that used the input gets the
+    /// slot's old input in its place (or loses it, when the slot had none).
+    pub const SWAP: i32 = 1 << 24;
 
     /// The value that binds `code` to `slot` (`None`: clears the slot).
     #[must_use]

@@ -157,6 +157,7 @@ fn the_players_changes_go_to_the_renderer_by_key() {
         title: "Restart".into(),
         question: "Restart now?".into(),
         yes: "Restart".into(),
+        yes_default: false,
         then: Then::Press,
     };
     let restart = node_of(&s, &Action::Ask(ask.clone()));
@@ -345,6 +346,52 @@ fn a_binding_is_a_line_of_its_inputs_and_binds_by_slot() {
             format!("set bind_a {}", bind::value(4, Some(1))),
             "press bind_a".to_owned(),
         ]
+    );
+}
+
+/// An input another control uses is never taken silently: "F7 is used by Jump.", Swap (the default) sets it with
+/// SWAP, Cancel sets nothing; an input no other control uses is set at once.
+#[test]
+fn a_binding_asks_before_it_takes_another_controls_input() {
+    host_sys::fake::reset();
+    let decls = vec![
+        decl("", Kind::Page, "controls_page", "Controls"),
+        Decl { lo: -1, hi: 2, ..decl("controls_page", Kind::Binding, "bind_a", "A") },
+    ];
+    host_sys::fake::settings::put(decls);
+    host_sys::fake::settings::put_state(
+        "bind_a",
+        State { value: 0, shown: true, text: "A\tNone\tSpace\tNone\t".into(), ..State::default() },
+    );
+    let f7 = bind::value(bind::KEY[0], Some(0x76));
+    host_sys::fake::settings::put_text_of("bind_a", f7 | bind::ASK, "F7 is used by Jump.");
+    let mut s = Settings::new();
+    s.refresh();
+    let renderer = super::Renderer;
+    s.view = View { page: Some(("controls_page".into(), "Controls".into())), ..View::default() };
+    assert!(s.redraw(&renderer).is_some());
+    let key = node_of(&s, &Action::BindKey("bind_a".into(), bind::KEY[0]));
+    // (F6: nobody's; F7: Jump's, asked)
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("F6")));
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("F7")));
+    let ask = s.view().asking.clone().expect("the question");
+    assert_eq!((ask.title.as_str(), ask.question.as_str(), ask.yes.as_str()), ("A", "F7 is used by Jump.", "Swap"));
+    assert_eq!((ask.then, ask.yes_default), (Then::Set(f7 | bind::SWAP), true));
+    assert!(s.redraw(&renderer).is_some());
+    let ops = s.built().ops.clone();
+    assert!(ops.contains("F7 is used by Jump."));
+    assert!(ops.contains("\"focusKey\":\"@yes\",\"onPress\":true,\"autoFocus\":true"));
+    // (Cancel: nothing set; asked again, Swap)
+    s.apply(&ev(node_of(&s, &Action::No), event::PRESS, value::NONE, 0.0, None));
+    assert!(s.view().asking.is_none());
+    assert!(s.redraw(&renderer).is_some());
+    let key = node_of(&s, &Action::BindKey("bind_a".into(), bind::KEY[0]));
+    s.apply(&ev(key, event::CHANGE, value::TEXT, 0.0, Some("F7")));
+    assert!(s.redraw(&renderer).is_some());
+    s.apply(&ev(node_of(&s, &Action::Yes), event::PRESS, value::NONE, 0.0, None));
+    assert_eq!(
+        host_sys::fake::settings::asked(),
+        [format!("set bind_a {}", bind::value(bind::KEY[0], Some(0x75))), format!("set bind_a {}", f7 | bind::SWAP),]
     );
 }
 

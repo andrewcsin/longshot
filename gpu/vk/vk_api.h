@@ -151,6 +151,11 @@ enum { HOS_PAD_TOUCHPAD = 31 };
    (button and slot unused). */
 enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_SPRINT_ON, HOS_BIND_SPRINT_BEGIN, HOS_BIND_SPRINT_TOGGLE };
 enum { HOS_SPRINT_AUTO_KEY = 1, HOS_SPRINT_AUTO_B = 2, HOS_SPRINT_AUTO_PAD = 4, HOS_SPRINT_AUTO_LS_SHIFT = 3 };
+/* rebind_control's approved flags, above every row's bit (HOS_REBIND_ONE_KEY: a key binds that slot alone, else slot 0
+   with the second key cleared, as the Controls grid's one key cell) */
+#define HOS_REBIND_ONE_KEY (UINT64_C(1) << 61)
+#define HOS_REBIND_PROBE (UINT64_C(1) << 62)
+#define HOS_REBIND_SWAP (UINT64_C(1) << 63)
 /* (longshot) the controller faces of the button prompts (host/prompts.c): the Switch, then builder/crates/build-assets/src/prompts/faces.rs FACES' order,
    then the keyboard's (builder/crates/build-assets/src/prompts/keys.rs: the keys bound, not the pad inputs); the Button prompts row's value is one more (0
    Auto) */
@@ -237,6 +242,12 @@ typedef struct MkwVkSettingDecl {
 /* A BINDING's value for renderer_setting_set and renderer_setting_text: slot 0 and 1 the gamepad's (code a HOS_PAD_*
    position, lo..hi), 2 and 3 the keys (a Windows key code), 4 its toggle (0 or 1); code -1 clears the slot */
 #define MKWVK_BIND(slot, code) ((int)(((unsigned)(slot) << 16) | ((unsigned)(code) & 0xFFFFu)))
+/* Or'd into a BINDING's value. MKWVK_BIND_ASK, for renderer_setting_text: the question to ask first when another control
+   uses the input ("F7 is used by Jump.", in the menu's language), "" when none does. A renderer_setting_set of an input
+   in use returns -3 and changes nothing unless MKWVK_BIND_SWAP says the player chose Swap: each control that used it
+   then gets the slot's old input in its place (or loses it, when the slot had none). */
+#define MKWVK_BIND_SWAP (1 << 24)
+#define MKWVK_BIND_ASK (1 << 25)
 /* A row as it is now (renderer_setting_state) */
 typedef struct MkwVkSettingState {
     int value;             /* its value (TOGGLE 0 or 1, CHOICE and SLIDER lo..hi) */
@@ -462,7 +473,10 @@ typedef struct MkwVkHost {
     /* Version 43: restore one control's default bindings. Returns 0 if another row owns a needed input. */
     int (*reset_binding)(int button);
     /* Version 43: apply the Controls menu's rebind only if the conflicting rows match approved.
-       On conflict, return 0 and report a bit per affected HOS_KEY_* or HOS_SW_* row. */
+       On conflict, return 0 and report a bit per affected HOS_KEY_* or HOS_SW_* row.
+       HOS_REBIND_PROBE in approved: only report the conflicts (1 none, 0 some), change nothing. HOS_REBIND_SWAP: each
+       conflicting row gets the slot's old input where it had the new one (cleared when the slot had none).
+       HOS_REBIND_ONE_KEY: HOS_BIND_KEY sets that slot alone. */
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     /* Version 44: whether the row's bindings match its current reset defaults. */
     int (*binding_is_default)(int button);

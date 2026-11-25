@@ -227,8 +227,8 @@ What stands in for something not in this tree yet, or binds what will move:
   position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
   The Mods tab's (`system/mods-tab`, `longshot-game/src/mods_tab`) is `longshot-game`'s own, as it reads the
-  loader's tab: the Mods tab on the mods' UI, in the Settings mod's tree
-  (`docs/dev/reference/settings-declarations.md`). None of it has run in the game.
+  loader's tab: the Mods tab on the mods' UI, in the Settings mod's tree, drawn by the menu while its Menu drawn by
+  mods row is on (`docs/dev/reference/settings-declarations.md`). None of it has run in the game.
 - `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
   copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the
   examples are not carried yet, so `new` says the game has no SDK and `where` lists none (`LONGSHOT_SDK` naming a

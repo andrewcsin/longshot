@@ -39,6 +39,14 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
 /// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput is
 /// typed by the menu's own field (modui_settings_text below); a Keybind is bound in windows, not here yet. 1 when a key was used
 bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok);
+/// The menu's Back (Esc, B, a right click) on the settings page drawn focused last: its control whose focusKey is "@no" (a
+/// question's Cancel) or "@back" (a page's Back) pressed. False when it has neither: the menu closes, as on its own tabs
+bool modui_settings_back();
+/// The menu's tab keys (LB and RB, Q and E) on that page: its first Tabs moved to the tab before (dir < 0) or after, wrapping,
+/// a change to the mod (or the renderer's own choice for an uncontrolled one). False when the page has no Tabs
+bool modui_settings_tab(int dir);
+/// The help of that page's focused control ("" none): the menu's help box shows it
+const char* modui_settings_help();
 /// The settings page's focused control (the page drawn focused last) is a TextInput: true, with its text now and its
 /// maxLength (0 the default). The menu types it in its own field (vk_menu.cpp mods_settings_type)
 bool modui_settings_text(std::string* text, int* max_length);

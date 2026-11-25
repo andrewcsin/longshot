@@ -127,6 +127,7 @@ debug	toggle	astc_as_rgba8	ASTC as RGBA8
 debug	choice	intel_shader_compiles	Intel shader compiles	
 debug	toggle	intel_quick_compute_builds	Intel quick compute builds	
 debug	button	weak_laptop	Set up for a weak laptop	
+debug	toggle	menu_mod_ui	Menu drawn by mods	
 debug	heading	input_recording	Input recording	
 debug	button	record_input	Record input	
 debug	link	play_recording	Play recording	recordings

@@ -131,13 +131,24 @@ Not on it yet, the old drawing's still: a folder's cheats and a mod's screen eff
 page and its debug page opened from the tab, a Commands argument's value, a key rebound on the Keybinds page, and
 the permission prompt (drawn over everything by the menu).
 
+## Hosting: the Menu drawn by mods row
+
+The Debug tab's **Menu drawn by mods** row (`menu_mod_ui`, off by default; `gpu/vk/menu/mod_ui_menu.cpp`) makes the
+Insert menu host the Settings mod's tree as its body, its Mods tab the Mods tab mod's, instead of drawing its own: the
+two drawings compared in the game before the old one goes. The menu keeps its frame (the banner without its tab
+strip, opening and closing, the help box with the focused control's help, the prompts) and gives the tree its keys
+(`vk_menu.cpp` `menu_host_draw`, `menu_host_tick`): Up, Down, Left, Right and Enter as on a mod's settings page
+(`modui_settings_input`), a `TextInput` typed in the menu's field, the tab keys to its `Tabs` (`modui_settings_tab`),
+Back to its `@no` (a question's Cancel) or `@back` control (`modui_settings_back`), else the menu closes. The focused
+control is kept in view as the page scrolls. The row is drawn in the hosted tree's Debug tab too, to turn it off.
+
 ## Where it stands
 
 The declarations are complete: every row of every page the menu draws. The mod draws them as its settings page (the
-`settings` surface) in the Mods tab, beside the C++ menu that still draws them, so the two can be
+`settings` surface), in the Mods tab or as the menu's body, beside the C++ menu that still draws them, so the two can be
 compared in the game.
-Every row is a generic kind, and the mod draws each. The Mods tab is on the mods' UI (`system/mods-tab`), drawn in the
-Settings mod's page. Still to do, in order: the Insert menu hosting the mod's tree as its body; the generic primitives the rows still
+Every row is a generic kind, and the mod draws each. The Mods tab is on the mods' UI (`system/mods-tab`), and the menu
+hosts both as its body behind the Menu drawn by mods row. Still to do, in order: the generic primitives the rows still
 want (a `Keybind` that takes a gamepad's input too, and a key bound on a settings page at all; a multi-line text area,
 an image preview, a slider with its own value texts); the Mods tab's lines still the old drawing's alone (above); then
 the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer (opening and closing,

@@ -174,6 +174,7 @@ float drawn_ox = 0, drawn_oy = 0;      // (where the virtual space's (0, 0) was,
 float drawn_w = 0, drawn_h = 0;        // (the picture they were drawn on, pixels)
 std::vector<int64_t> rects_told;       // (the windows' places last told to the window's thread: post_rects)
 bool settings_focused = false;         // (the focusables are the settings page's, drawn focused: modui_settings_input)
+int settings_root = -1;                // (the settings page drawn focused last: its root's node index)
 float drawn_scale = 1;                 // (pixels per virtual px, as last drawn)
 
 // ---- World roots behind the scene (vk_world_depth.h: the scene's depth at each root's point, a frame or more late) ----
@@ -2070,6 +2071,47 @@ bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok) {
     return ok;
 }
 
+bool modui_settings_back() {
+    if (!snap || !settings_focused) return false;
+    for (const char* k : {"@no", "@back"})   // (a question's Cancel first: it is over the page)
+        for (const Focusable& f : focusables)
+            if (f.fkey == k && f.type == MKWVK_UI_BUTTON) {
+                activate(f);
+                return true;
+            }
+    return false;
+}
+
+bool modui_settings_tab(int dir) {
+    if (!snap || !settings_focused || settings_root < 0 || (uint32_t)settings_root >= snap->nnodes || !dir) return false;
+    std::vector<int> todo{settings_root};   // (the first Tabs of the page, in reading order)
+    while (!todo.empty()) {
+        const int i = todo.front();
+        todo.erase(todo.begin());
+        const MkwVkUiNode& n = snap->nodes[i];
+        if (n.type == MKWVK_UI_TABS) {
+            int count = 0;
+            for (int c = n.first; c >= 0; c = snap->nodes[c].next) count++;
+            if (count < 2) return false;
+            const uint64_t key = key_of(i);
+            const int now = (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) ? n.selected : tab_sel.count(key) ? tab_sel[key] : 0;
+            const int to = ((now + (dir < 0 ? -1 : 1)) % count + count) % count;
+            if (!(n.flags & MKWVK_UI_FLAG_HAS_SELECTED)) tab_sel[key] = to;
+            if (wants(key, MKWVK_UI_WANT_CHANGE)) change_number(key, to);
+            return true;
+        }
+        for (int c = n.first; c >= 0; c = snap->nodes[c].next) todo.push_back(c);
+    }
+    return false;
+}
+
+const char* modui_settings_help() {
+    if (!snap || !settings_focused) return "";
+    const int cur = focused_index();
+    const int node = cur >= 0 ? node_of(focusables[(size_t)cur].key) : -1;
+    return node >= 0 && snap->nodes[node].help ? snap->nodes[node].help : "";
+}
+
 /// The settings page's focused TextInput (the page drawn focused last), its node's index; -1 none
 static int settings_text_node() {
     if (!snap || !settings_focused || focusables.empty()) return -1;
@@ -2142,6 +2184,7 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     draw_node(d, sf->root, ui::kInk, false);
     if (!take) return;
     settings_focused = true;
+    settings_root = sf->root;
     if (!focusables.empty() && focused_index() < 0) {   // (the focus: kept, found again by its focusKey, autoFocus, the first)
         int pick = -1;
         for (size_t i = 0; i < focusables.size() && pick < 0 && !focus_fkey.empty(); i++)

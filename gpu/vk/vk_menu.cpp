@@ -3846,6 +3846,55 @@ void mods_action_help(const GameModsSnapshot* m, char kind, std::string& title, 
     }
 }
 
+// ---- (longshot) the Insert menu's body drawn by the mods' UI: the Settings system mod's tree (game/mods/settings, its tabs and
+// rows from the renderer's declarations) and, in its Mods tab, the Mods tab system mod's (game/crates/longshot-game/src/mods_tab),
+// hosted while the Menu drawn by mods row is on (gpu/vk/menu/mod_ui_menu.cpp), so the two drawings can be compared in the
+// game before the old one goes. The menu keeps its frame: the banner, opening and closing, the help box, the prompts; the
+// keys go to the tree (vk_modui.h modui_settings_*): Up, Down, Left, Right and Enter as on a mod's own settings page, a
+// TextInput typed in the menu's field, the tab keys to its Tabs, Back to its "@no" or "@back" control (else the menu
+// closes). docs/dev/reference/settings-declarations.md ----
+constexpr const char* kHostedMod = "system/settings";
+float host_scroll = 0;   // (the hosted page's scroll, virtual px: the focused control kept in view, the wheel)
+bool menu_hosted() { return opts.menu_mod_ui != 0 && modui_has_settings(kHostedMod); }
+bool mods_settings_type();   // (below: Enter on a TextInput, typed in the menu's field)
+void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
+    const float s = c.s, bar_top = ui::prompt_bar_top(c);
+    float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
+    const bool typing = editing == &mods_settings_field;
+    const char* hint = typing ? (edit_why ? edit_why : "Type it: Enter sets it, Esc puts it back.") : mods_settings_note;
+    const char* help = modui_settings_help();
+    if (narrow) {
+        const float help_h = (bottom - hh) * 0.4f;
+        bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
+        help_box(c, hx0, hx1, bottom + 8 * s, "", help, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
+    } else {
+        help_box(c, hx0, hx1, kHelpCentre, "", help, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
+    }
+    const float top = hh + 24 * s;
+    c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
+    float content = 0;
+    modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
+    modui_draw_settings(c, kHostedMod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
+    c.d->PopClipRect();
+    const float view = (bottom - top) / (c.s / 1.5f);
+    host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
+    const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
+                                      {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
+    ui::prompt_bar(c, prompt_list, 5);
+}
+/// The hosted body's keys (menu_tick, the menu open): true when one was used. Back that the tree does not take is left in
+/// press[5], for the menu to close
+bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel) {
+    bool used = false;
+    if (press[1] || press[2] || press[3] || press[4] || press[5]) mods_settings_note = nullptr;
+    if (tab_left || tab_right) used |= modui_settings_tab(tab_left ? -1 : 1);
+    if (press[7] && mods_settings_type()) used = true;
+    else if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) used = true;
+    if (press[5] && modui_settings_back()) press[5] = false, used = true;
+    if (wheel) host_scroll = std::max(0.0f, host_scroll - wheel * 60.0f), used = true;
+    return used;
+}
+
 /// The Mods tab's rows and help, under the tab strip (draw_options): the page shown (the list, a mod's page, its Permissions)
 /// in the tab's rows, its help box beside them
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
@@ -4147,6 +4196,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
 void draw_options(ui::Ctx& c) {
     const float s = c.s, hh = banner_h(c);
     ui::banner(c, hh);
+    const bool hosted = menu_hosted();   // (the body the mods' UI draws: its own tab strip, not the banner's)
     // the tabs in the banner: dark ink on the tan, the shown one light on a dark inset; the tab keys at their ends (a click there
     // is the previous or the next tab)
     float tw[TAB_COUNT], total = 0;
@@ -4155,14 +4205,14 @@ void draw_options(ui::Ctx& c) {
     float x = (c.w - total) * 0.5f;
     const float ty = hh * 0.5f + s;
     const char* const keys[2] = {c.pad ? "L" : "Q", c.pad ? "R" : "E"};
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 && !hosted; i++) {
         const float cw = 23 * s, cx = i ? x + total + 18 * s : x - 18 * s - cw;
         const bool hover = hover_tab == TAB_COUNT + i;
         c.d->AddRectFilled(ImVec2(cx, ty - 11.5f * s), ImVec2(cx + cw, ty + 11.5f * s), hover ? ui::kKeyCapHi : ui::kKeyCap, 4 * s);
         ui::text_mid_centre(c, c.f.strong, 13 * s, cx + cw * 0.5f, ty, ui::kInk, keys[i]);
         hits.add(i ? cx - 10 * s : 0, 0, i ? c.w : cx + cw + 10 * s, hh, i ? menu_hit::kTabNext : menu_hit::kTabPrev, -1);
     }
-    for (int i = 0; i < TAB_COUNT; i++) {
+    for (int i = 0; i < TAB_COUNT && !hosted; i++) {
         // (the Motion page: under Controls; the FPS counter details: under Gameplay)
         if (!tab_shown(i)) continue;   // (the Mods tab without mods)
         const bool shown = i == (page_parent(cur_tab) >= 0 ? page_parent(cur_tab) : cur_tab);
@@ -4221,6 +4271,10 @@ void draw_options(ui::Ctx& c) {
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
+    if (hosted) {
+        menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
+        return;
+    }
     if (cur_tab == TAB_MODS) {   // (the Mods tab: its own rows, from the host)
         draw_mods(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
@@ -7769,6 +7823,14 @@ void menu_tick() {
             if (!drag_state.deferred) save();
             drag_state.cancel();
             press[5] = false, changed = true;
+        }
+        if (menu_hosted() && page == 0) {   // (the body drawn by the mods' UI: its keys are the tree's, menu_host_tick)
+            if (pending) pending = nullptr;
+            cur_tab = TAB_GRAPHICS;   // (no page of the menu's own is open under it: Back closes the menu)
+            const int wheel = ptr.wheel;   // (the page's scroll alone: it changes no value)
+            if (menu_host_tick(press, tab_left, tab_right, wheel)) changed = true;
+            for (int k : {1, 2, 3, 4, 7}) press[k] = false;
+            tab_left = tab_right = false;
         }
         if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)

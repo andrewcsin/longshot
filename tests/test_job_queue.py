@@ -232,6 +232,61 @@ class Environment(unittest.TestCase):
         self.assertEqual(q.cpu_text({0, 1, 2, 5}), "0-2,5")
         self.assertEqual(q.cpu_sets(s, domains=[frozenset({0})]), (None, None))   # (one L3 domain: no pinning)
 
+    @staticmethod
+    def made_up_topology(d):
+        """A 4-core, 8-thread, 2-complex machine written to `d` as sysfs would have it: cores 0-3, the second thread
+        of each at +4, complex A 0-1,4-5 and complex B 2-3,6-7 (so the layout is stated, not this PC's)."""
+        complexes = {0: "0-1,4-5", 1: "2-3,6-7"}
+        siblings = {0: "0,4", 4: "0,4", 1: "1,5", 5: "1,5", 2: "2,6", 6: "2,6", 3: "3,7", 7: "3,7"}
+        for c in range(8):
+            for sub, name, text in (("cache/index3", "shared_cpu_list", complexes[0 if c in (0, 1, 4, 5) else 1]),
+                                    ("topology", "thread_siblings_list", siblings[c])):
+                os.makedirs(os.path.join(d, "cpu%d" % c, sub), exist_ok=True)
+                with open(os.path.join(d, "cpu%d" % c, sub, name), "w") as f:
+                    f.write(text + "\n")
+        return d
+
+    def test_cpu_sets_never_pins_a_core_twice(self):
+        """The default timing set may not hold both threads of one physical core: a timed run's threads on the two
+        threads of a core halve each other. Skips where the machine has no such shape (one L3 domain, no SMT)."""
+        if os.name == "nt" or not os.path.isdir("/sys/devices/system/cpu/cpu0/topology"):
+            self.skipTest("no sysfs topology to read")
+        if len(q.l3_domains()) < 2:
+            self.skipTest("one L3 domain: the queue does not pin")
+        timing, _ = q.cpu_sets(dict(q.DEFAULTS))
+        if not timing:
+            self.skipTest("no pinning on this machine")
+        cores = {}
+        for c in timing:
+            with open("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list" % c) as f:
+                cores.setdefault(frozenset(q.cpu_list(f.read().strip())), []).append(c)
+        twice = sorted(v for v in cores.values() if len(v) > 1)
+        self.assertEqual(twice, [], "the timing set pins both threads of a core: %s" % twice)
+
+    def test_cpu_sets_one_thread_per_core_layout(self):
+        """The default timing set is one thread of each physical core: a timed run's threads on the two threads of one
+        core halve each other (measured: 0-7 against 0-7,16-23 on a 5950X, 5 % of the frame rate)."""
+        s = dict(q.DEFAULTS)
+        with tempfile.TemporaryDirectory() as d:
+            self.made_up_topology(d)
+            self.assertEqual(q.l3_domains(d), [frozenset({0, 1, 4, 5}), frozenset({2, 3, 6, 7})])
+            small = mock.patch.object(q.os, "cpu_count", lambda: 8)
+            affinity = mock.patch.object(q.os, "sched_getaffinity", lambda pid: set(range(8)), create=True)
+            with small, affinity:
+                timing, other = q.cpu_sets(s, sysfs=d)
+                self.assertEqual(timing, {0, 1})            # (not 0,1,4,5: no core twice, so no sibling at all)
+                for a, b in ((0, 4), (1, 5)):
+                    self.assertFalse({a, b} <= timing, "core %d-%d is pinned twice" % (a, b))
+                self.assertEqual(other, {2, 3, 4, 5, 6, 7})
+                # a set asked for by name is taken as it is: the siblings can be had back on purpose
+                named = dict(s, LONGSHOT_QUEUE_TIMING_CPUS="0-1,4-5")
+                self.assertEqual(q.cpu_sets(named, sysfs=d)[0], {0, 1, 4, 5})
+                # a build's timing keeps the whole domain (it wants threads, not latency)
+                self.assertEqual(q.cpu_sets(s, sysfs=d, one_per_core=False)[0], {0, 1, 4, 5})
+                # a CPU whose topology cannot be read is kept, never dropped on a guess
+                os.remove(os.path.join(d, "cpu4", "topology", "thread_siblings_list"))
+                self.assertEqual(q.cpu_sets(s, sysfs=d)[0], {0, 1, 4})
+
 
 class InsideAJob(unittest.TestCase):
     """A process inside a job never queues again, whatever reached it: a ticket of its own would wait for jobs that wait for

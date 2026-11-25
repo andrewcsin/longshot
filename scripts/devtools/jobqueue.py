@@ -173,18 +173,43 @@ def l3_domains(sysfs="/sys/devices/system/cpu"):
     return sorted(groups, key=min)
 
 
-def cpu_sets(s, domains=None):
-    """(the timed run's CPUs, everyone else's while it runs), or (None, None): no pinning"""
+def one_thread_per_core(cpus, sysfs="/sys/devices/system/cpu"):
+    """`cpus` cut to one thread of each physical core: the lowest-numbered thread of each. A CPU whose topology cannot
+    be read is kept, so a machine that reports no siblings pins exactly the set it was given."""
+    taken, out = set(), set()
+    for c in sorted(cpus):
+        try:
+            with open(os.path.join(sysfs, "cpu%d" % c, "topology", "thread_siblings_list")) as f:
+                threads = frozenset(cpu_list(f.read().strip()))
+        except (OSError, ValueError):
+            out.add(c)
+            continue
+        if threads & taken:
+            continue   # (a sibling of a core this set already holds: those two threads would halve each other)
+        taken |= threads
+        out.add(c)
+    return out
+
+
+def cpu_sets(s, domains=None, sysfs="/sys/devices/system/cpu", one_per_core=True):
+    """(the timed run's CPUs, everyone else's while it runs), or (None, None): no pinning
+
+    A set named in LONGSHOT_QUEUE_TIMING_CPUS is taken as it is. The default — the first L3 domain — is cut to one
+    thread of each physical core (one_thread_per_core): a timed run's threads on the two threads of one core fight
+    over that core, and on a 5950X that cost 5 % of the frame rate (0-7 against 0-7,16-23). Asking for the siblings
+    back is LONGSHOT_QUEUE_TIMING_CPUS=0-7,16-23. A build's timing (timing-cpu) keeps the whole domain."""
     usable = set(range(os.cpu_count() or 1))
     if hasattr(os, "sched_getaffinity"):
         usable = set(os.sched_getaffinity(0)) | usable
     timing = cpu_list(s["LONGSHOT_QUEUE_TIMING_CPUS"]) & usable
     other = cpu_list(s["LONGSHOT_QUEUE_OTHER_CPUS"]) & usable
     if not timing:
-        domains = l3_domains() if domains is None else domains
+        domains = l3_domains(sysfs) if domains is None else domains
         if len(domains) < 2:
             return None, None
         timing = set(domains[0]) & usable
+        if one_per_core:
+            timing = one_thread_per_core(timing, sysfs)
     if not other:
         other = usable - timing
     if not timing or not other:
@@ -804,7 +829,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
           "cmd": " ".join(cmd), "cwd": cwd}
     lock = os.path.join(qdir, ".lock")
     said, last_idle, child, job, scoped = None, 0.0, None, None, False
-    noise = Noise(cpu_sets(s)[1], noise_file)
+    noise = Noise(cpu_sets(s, one_per_core=mode != "timing-cpu")[1], noise_file)
     if cpu == "heavy":
         free = common.disk_free_gb(cwd)
         if free is not None and free < number(s, "LONGSHOT_QUEUE_MIN_DISK_GB"):
@@ -852,7 +877,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
         if said:
             say("%s starts (%s, waited %.0f s)" % (name, mode, me["waited"]))
         env = job_env(environ, name, mode, s, me["pid"], desc)
-        timing_cpus, other_cpus = cpu_sets(s)
+        timing_cpus, other_cpus = cpu_sets(s, one_per_core=mode != "timing-cpu")
         pre = None
         if cpu == "quiet" and timing_cpus and hasattr(os, "sched_setaffinity"):
             pre = lambda: os.sched_setaffinity(0, timing_cpus)

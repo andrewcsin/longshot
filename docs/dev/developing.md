@@ -187,6 +187,11 @@ screen, so a screenshot or a stream says which change it is (default: the job's 
 | `timing-cpu` | A measured build | GPU runs on the other CPUs |
 | `profile` | A profile recorded in the game | As `timing` |
 
+- **A timed run gets one thread of each physical core.** The pin is the first L3 domain (a Ryzen's core complex) cut to
+  one thread per core, read from `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list`; two of a run's threads on
+  the two threads of one core halve each other. `LONGSHOT_QUEUE_TIMING_CPUS=0-7,16-23` names a set exactly, siblings
+  included, and `timing-cpu` (a build's own time) keeps the whole domain.
+
 - **Measure with `timing`, run everything else with `shared`.** Keep each GPU job short: a long batch holds the queue.
 - **A timed run says when the PC was busy.** While it measures, the queue samples every 2 s what the run's own processes
   stalled on (CPU, memory and disk: its job's cgroup), the other CPUs' use, builds outside the queue and jobs beside it.

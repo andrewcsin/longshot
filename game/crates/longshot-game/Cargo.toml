@@ -13,6 +13,8 @@ host-sys.workspace = true
 oot.workspace = true
 game-sites.workspace = true
 api.workspace = true
+# (UI2's thread and its C frame: game/DESIGN.md, "The mods' UI in Rust")
+game-ui.workspace = true
 profile-mods.workspace = true
 content.workspace = true
 script.workspace = true

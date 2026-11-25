@@ -162,6 +162,7 @@ pub fn hosts() -> Hosts {
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
         in_place: Some(Arc::new(InPlaceVisits)),
         ui: Some(Arc::new(crate::ui::Sink)),
+        ui2: crate::ui2::sink(),
         icons: Some(Arc::new(crate::textures::ItemIcons)),
         drawn: drawn(),
         mods_tab: Some(Arc::new(crate::mods_host::Game)),

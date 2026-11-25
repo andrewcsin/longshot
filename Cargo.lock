@@ -3024,6 +3024,7 @@ dependencies = [
  "api",
  "content",
  "game-sites",
+ "game-ui",
  "guest",
  "host-sys",
  "oot",

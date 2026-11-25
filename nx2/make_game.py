@@ -2730,6 +2730,71 @@ def fetch_fsr_runtime(a):
              "--fetch-fsr-runtime and put AMD's DLLs beside the game yourself (the readme)." % e)
 
 
+def fsr4up_folder(work):
+    """Where --build-fsr-linux keeps fsr4up-vk's sources and what it builds: fsr4up-vk in the work folder"""
+    return os.path.join(work, "fsr4up-vk")
+
+
+def build_fsr_linux(a, work):
+    """--build-fsr-linux (with --fsr, Linux): a native FSR 4.1.2 library made on this PC from AMD's own DLL with fsr4up-vk
+    (nx2/fsr4_linux.py says what and why), once AMD's license was accepted. AMD's DLL and fsr4up-vk's sources come from
+    their own repositories at scripts/fetch.py's pinned commits, each file by its SHA-256; the builder's own compiler,
+    sysroot and Vulkan headers build it, so nothing is installed. Returns (library, sources, stamp) for
+    place_fsr_linux, which runs once the game folder is whole. Off unless asked: --fsr alone downloads and builds nothing"""
+    import build
+    import fsr4_linux
+    if not getattr(a, "accept_amd_license", False):
+        fail("AMD FSR 4 for Linux needs AMD's license accepted first (--accept-amd-license).")
+    ffx, up = ffx_script(), fetch_script().FSR4UP
+    print(fsr4_linux.NOTICE, flush=True)
+    print(ffx.notice, flush=True)
+    print(up.notice, flush=True)
+    src = os.path.join(fsr4up_folder(work), "src-" + up.commit[:12])
+    try:
+        ffx.fetch(ffx_folder(), say=lambda line: print(line, flush=True))
+        up.fetch(src, say=lambda line: print(line, flush=True))
+    except (OSError, ValueError) as e:
+        fail("AMD FSR 4 for Linux: its files could not be downloaded (%s). Check the connection and build again, or leave "
+             "out --build-fsr-linux." % e)
+    dll = os.path.join(ffx_folder(), "amd_fidelityfx_upscaler_vk.dll")
+    cxx = build.toolchain.need(build.toolchain.find("clang++"))
+    version = subprocess.run([cxx, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    stamp = fsr4_linux.stamp_text(up.commit, fsr4_linux.sha256(dll), version.splitlines()[0] if version else cxx)
+    made = os.path.join(fsr4up_folder(work), fsr4_linux.LIBRARY)
+    mark = made + ".stamp"
+    if os.path.isfile(made) and os.path.isfile(mark) and open(mark, encoding="utf-8").read() == stamp:
+        print("AMD FSR 4 for Linux: the library the last build made from the same files: not made again", flush=True)
+        return made, src, stamp
+    vulkan = build.vulkan_headers(work)[0]
+    if not vulkan:
+        fail("AMD FSR 4 for Linux: no Vulkan headers to build it with (the renderer's own: RX_CPM or LONGSHOT_VULKAN_HEADERS).")
+    try:
+        made = fsr4_linux.build(src, dll, fsr4up_folder(work), cxx, build.target(), os.path.join(vulkan, "include"),
+                                say=lambda line: print(line, flush=True))
+    except RuntimeError as e:
+        fail("AMD FSR 4 for Linux: %s\nBuild again without --build-fsr-linux to go on without it." % e)
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(stamp)
+    return made, src, stamp
+
+
+def place_fsr_linux(made, out):
+    """(AMD FSR 4, --build-fsr-linux) The library build_fsr_linux made into the game folder, where gpu/vk/vk_fsr4.cpp looks,
+    with fsr4up-vk's notices and AMD's license beside it. A library the player put there themselves is left alone"""
+    import fsr4_linux
+    so, src, stamp = made
+    if fsr4_linux.foreign(out):
+        print("AMD FSR 4 for Linux: %s in %s is not this builder's: left as it is (delete it to get fsr4up-vk's)"
+              % (fsr4_linux.LIBRARY, out), flush=True)
+        return None
+    if fsr4_linux.current(out, stamp):
+        return os.path.join(out, fsr4_linux.LIBRARY)
+    dst = fsr4_linux.install(so, src, os.path.join(ffx_folder(), "LICENSE-AMD-FSR-SDK.md"), out, stamp)
+    print("AMD FSR 4 for Linux: %s (made on this PC by fsr4up-vk from AMD's DLL; it carries AMD's shaders and data, under "
+          "AMD's license beside it)" % dst, flush=True)
+    return dst
+
+
 def place_fsr_runtime(out):
     """(AMD FSR 4, --fetch-fsr-runtime) AMD's runtime into the game folder, where gpu/vk/vk_fsr4.cpp looks. Returns the folder,
     or None when nothing was fetched"""
@@ -2863,7 +2928,11 @@ def parse_args():
     p.add_argument("--no-fsr", action="store_true", help="with --update: build without AMD FSR 4 even if the folder had it")
     p.add_argument("--fetch-fsr-runtime", action="store_true",
                    help="with --fsr (Windows): download AMD's FSR runtime (scripts/fetch.py fsr) and put it in the game folder")
-    p.add_argument("--accept-amd-license", action="store_true", help="AMD's FSR SDK license, accepted (with --fetch-fsr-runtime)")
+    p.add_argument("--accept-amd-license", action="store_true",
+                   help="AMD's FSR SDK license, accepted (with --fetch-fsr-runtime or --build-fsr-linux)")
+    p.add_argument("--build-fsr-linux", action="store_true",
+                   help="with --fsr (Linux): make a native FSR 4 library on this PC from AMD's DLL with fsr4up-vk, an "
+                        "independent project that is not AMD's, and put it in the game folder (nx2/fsr4_linux.py)")
     # (Intel XeSS: every Windows build has it, and it runs once Intel's libxess.dll is beside the game. gpu/vk/vk_xess.cpp)
     p.add_argument("--fetch-xess-runtime", action="store_true",
                    help="(Windows) download Intel's XeSS library (scripts/fetch.py xess) and put it in the game folder")
@@ -3128,8 +3197,13 @@ def main(a=None):
         if getattr(a, "fetch_fsr_runtime", False) and not LINUX:
             fetch_fsr_runtime(a)
         elif getattr(a, "fetch_fsr_runtime", False):
-            print("--fetch-fsr-runtime: AMD publishes this runtime for Windows only; on Linux see the readme "
-                  "(amd_fidelityfx_upscaler_vk.so)", flush=True)
+            print("--fetch-fsr-runtime: AMD publishes this runtime for Windows only; on Linux --build-fsr-linux makes a "
+                  "library from it on this PC (amd_fidelityfx_upscaler_vk.so: the readme)", flush=True)
+        # (before the long build: a missing license flag or a failed download stops here, not after the game compiled)
+        if getattr(a, "build_fsr_linux", False) and LINUX:
+            a.fsr_linux_made = build_fsr_linux(a, work)
+        elif getattr(a, "build_fsr_linux", False):
+            print("--build-fsr-linux: for a Linux build; a Windows build takes AMD's own DLLs (--fetch-fsr-runtime)", flush=True)
         open(os.path.join(out, FSR_MARK), "w").close()
     else:
         if os.path.isfile(os.path.join(out, FSR_MARK)):
@@ -3605,6 +3679,8 @@ def main(a=None):
         os.remove(patch_list)
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
+    if getattr(a, "fsr_linux_made", None):
+        place_fsr_linux(a.fsr_linux_made, out)
     if getattr(a, "fetch_xess_runtime", False):
         place_xess_runtime(out)
     PHASES.part("swap and runtimes")

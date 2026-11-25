@@ -44,6 +44,7 @@ build, which downloads only what is missing or changed. How players turn them on
 |---|---|---|---|
 | DLSS | `--fetch-ngx-sdk --accept-nvidia-license`, or `LONGSHOT_NGX_SDK=<sdk folder>` for an SDK you fetched. Both runtimes (`nvngx_dlss`, `nvngx_dlssg`) go into the game folder's `ngx` | `LONGSHOT_NGX_SDK`, else `work/ngx-sdk` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
 | FSR 4 | `--fsr --fetch-fsr-runtime --accept-amd-license` (Windows): FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md` | `LONGSHOT_FFX_SDK`, else `work/ffx-sdk` | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
+| FSR 4, Linux | `--fsr --build-fsr-linux --accept-amd-license`: `amd_fidelityfx_upscaler_vk.so`, built on the PC from the same AMD DLL with fsr4up-vk ([below](#fsr-4-on-linux)), with `LICENSE-AMD-FSR-SDK.md`, `LICENSE-FSR4UP-VK.txt` and `THIRD-PARTY-FSR4UP-VK.md` | AMD's DLL as above; fsr4up-vk's sources and the built library in the work folder's `fsr4up-vk` | as above |
 | XeSS | `--fetch-xess-runtime --accept-intel-license` (Windows): `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices | `LONGSHOT_XESS_SDK`, else `work/xess-sdk` | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
 
 - A game folder that already holds other versions of AMD's or Intel's files (a newer SDK put there by hand) keeps
@@ -51,12 +52,37 @@ build, which downloads only what is missing or changed. How players turn them on
 - `--fsr` is kept by a rebuild with `--update`; `--no-fsr` takes it out. XeSS is in every Windows build and runs once
   `libxess.dll` is there.
 - On Linux both fetch flags only say there is nothing to fetch: AMD publishes no Linux FSR 4 runtime (a Vulkan
-  `amd_fidelityfx_upscaler_vk.so` put beside the game stands in), and there is no XeSS for Linux.
+  `amd_fidelityfx_upscaler_vk.so` beside the game stands in: the player's own, or the one `--build-fsr-linux` makes),
+  and there is no XeSS for Linux.
 - `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the environment or a
   `HOS_ENV_FILE` file. `RX_VK_DLSS_DIR` is the one path `longshot_env.txt` takes ([switches](switches.md#longshot_envtxt)).
 - Never put NGX's core, `_nvngx.dll`, beside the game: it comes with NVIDIA's driver. Without `nvngx_dlssg.dll` in a
   folder above, frame generation takes the driver's own copy, which may be older (one that makes 1 frame at most, or
   refuses every set).
+
+### FSR 4 on Linux
+
+AMD ships FSR 4 for Vulkan as a Windows DLL only. `--build-fsr-linux` (`nx2/fsr4_linux.py`, with `--fsr` and
+`--accept-amd-license`; off unless asked) makes the Linux library on the player's PC:
+
+1. AMD's `amd_fidelityfx_upscaler_vk.dll` and license from AMD's repository, at `scripts/fetch.py`'s `FSR` pin: the
+   file a Windows build fetches.
+2. [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s sources at one commit (`FSR4UP`), each file by its SHA-256. It is
+   an independent MIT implementation of FSR 4.1.2's API for Linux, not AMD's.
+3. Its `tools/setup.py`, which reads AMD's SPIR-V shaders and network data out of the DLL as data.
+4. One compile and link with the builder's own clang++, sysroot and Vulkan headers: no CMake and nothing to install,
+   so it works in the AppImage on SteamOS too.
+5. The library, its stamp (`.longshot_fsr4up`: fsr4up-vk's commit, the DLL's SHA-256, the compiler), fsr4up-vk's license
+   and notices and AMD's license into the game folder.
+
+Why it is built there and not shipped: the library carries AMD's shaders and data, which are AMD's to distribute, and
+nothing made from AMD's file is in Longshot's repository, its releases or a download. Why it may be built at all: AMD's
+FSR SDK license (`docs/license.md`, saved as `LICENSE-AMD-FSR-SDK.md`) lists
+`Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_vk.dll` among the files "subject to the following license", the MIT
+one, not under the binary-only terms the file opens with. The builder says what it is about to do and stops without
+`--accept-amd-license`. A library in the game folder without the stamp is the player's own and is left alone; with the
+stamp it is built again only when one of its three inputs changed. To move to a newer fsr4up-vk, change `FSR4UP_COMMIT`
+and its table's SHA-256s together (`tests/test_fsr4_linux.py` checks the table against the build's commands).
 
 ## What an engine gets
 

@@ -31,8 +31,13 @@ whether each started, and why not.
   ASCII: for a game folder such as `~/Games/Longshot-Café`, the menu says so; copy `libnvidia-ngx-dlss*.so.*` from its
   `ngx` folder into `~/.local/share/longshot/ngx`.
 - **AMD FSR 4** (Windows): turn on **FSR 4** in the launcher's build settings. It shows AMD's license first, then
-  fetches AMD's two DLLs into the game folder. On Linux, put a Vulkan FSR 4 library (`amd_fidelityfx_upscaler_vk.so`)
-  beside the game yourself: AMD publishes none for Linux.
+  fetches AMD's two DLLs into the game folder. AMD publishes no FSR 4 library for Linux. There, the builder can make
+  one on your PC: `--fsr --build-fsr-linux --accept-amd-license` on
+  [its command line](#the-builder-from-the-command-line) downloads AMD's Windows DLL from AMD's repository and builds
+  `amd_fidelityfx_upscaler_vk.so` from it with [fsr4up-vk](https://github.com/auz466/fsr4up-vk), an independent project
+  that is not AMD's and that AMD does not support. The library holds AMD's shaders and network data, so it stays in
+  your game folder, with AMD's license and fsr4up-vk's notices beside it: don't pass it on without them. A library you
+  put beside the game yourself is used as it is and never replaced.
   **FSR 4 model** (`fsr4_model=0` or `1`; `RX_VK_FSR4_MODEL=auto` or `lite` for one run) chooses AMD's network: **Auto**
   keeps AMD's own pick for the GPU (FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Halo, the RDNA 2 model on RX 6000, Lite
   on Strix Point and Van Gogh). **Lite (INT8)** forces the Lite network, on Windows with an AMD GPU and the

@@ -20,8 +20,9 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
     python -I scripts/fetch.py fsr [--accept-amd-license] [--game <game folder>] [<folder>]
         AMD's FSR runtime for Vulkan (FSR SDK 2.4: FSR 4.1.2), for AMD FSR 4 (gpu/vk/vk_fsr4.cpp), into <folder> (default
         sdk/ffx in the development folder): amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll and
-        LICENSE-AMD-FSR-SDK.md. Windows only: AMD publishes the runtime for Windows alone (Linux takes a Vulkan FSR 4 library
-        of its own: the readme)
+        LICENSE-AMD-FSR-SDK.md. Windows only: AMD publishes the runtime for Windows alone. Linux takes a Vulkan FSR 4 library
+        of its own, which nx2/make_game.py --build-fsr-linux makes on the player's PC from this same DLL and FSR4UP's
+        sources below (nx2/fsr4_linux.py)
     python -I scripts/fetch.py xess [--accept-intel-license] [--game <game folder>] [<folder>]
         Intel's XeSS Super Resolution library (libxess.dll 2.0.2.68), for Intel XeSS (gpu/vk/vk_xess.cpp), into <folder>
         (default sdk/xess in the development folder), from the commit third_party/xess's headers come from
@@ -52,6 +53,7 @@ TRIES = 3      # (a download cut off is made again, this many times in all)
 # Launcher's App/ViewModels/SettingsStepViewModel.cs, which names the same commits)
 DLSS_COMMIT = "9981c6350dc58c0ce21f024fd65e31e851c31689"   # (v310.9.16)
 FSR_COMMIT = "7539ae8b6568ad29ed78a753404351daf3b5cca7"    # (tag v2.4.0: FSR 4.1.2, FSR 3.1.6)
+FSR4UP_COMMIT = "bef010431d775de1d07e1145d387798ecf84c47b"  # (fsr4up-vk, 2026-11-16: FSR 4.1.2 for Linux, from FSR_COMMIT's DLL)
 XESS_COMMIT = "de0fb9c1c510661c571164e1418ceca8101dab69"   # (main after the v3.0.2 release: libxess.dll 2.0.2.68)
 
 
@@ -295,6 +297,36 @@ FSR SDK license (saved as LICENSE-AMD-FSR-SDK.md beside them):
         ("Kits/FidelityFX/docs/license.md",
          "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb", "LICENSE-AMD-FSR-SDK.md"),
     ])
+
+# (fsr4up-vk's sources, for a Linux FSR 4 library built on the player's PC from AMD's DLL above: nx2/fsr4_linux.py, which
+# says what is made and why. Only what that build reads, each file by its SHA-256; AMD's license is the one asked for, since
+# what the library carries is AMD's)
+FSR4UP = Runtime(
+    tag="fsr4up-vk", vendor="AMD", flag="--accept-amd-license", repo="auz466/fsr4up-vk", commit=FSR4UP_COMMIT,
+    license_path="LICENSE", default="fsr4up-vk", release="fsr4up-vk " + FSR4UP_COMMIT[:7],
+    notice="""\
+AMD FSR 4 on Linux: this downloads the sources of fsr4up-vk, an independent Vulkan implementation of FSR 4.1.2 that is
+not AMD's (MIT):
+  %s""",
+    files=[(path, digest, path) for path, digest in (
+        ("src/fsr4up.cpp", "da0c77910101ce773869e9e176c5e98ea2b9688f73efcf4f11a334e1d017c877"),
+        ("src/assets.S", "96793b9657bd700c19e41932e672ac8a458b1f047fa7759d123d3c96f376aa82"),
+        ("tools/setup.py", "c6c60d3200bb5850a63d1d0be0abe4a54c2c3d4742fcb1ae08b0872057729d2e"),
+        ("tools/carve.py", "0dd334c52ce0191e6fef32eed24bc4c082e32fc84abfbbd654156c52134f14b9"),
+        ("tools/reflect.py", "fa2099433afe78ba8ee82d53a36219945b18a4a1adf51fcc02743789f049f101"),
+        ("data/model.json", "0c7b678814148208a9e638bc6ac255618eff475ebaa6d812f2ff8ab01ca4f12f"),
+        ("third_party/amd-fidelityfx-api/ffx/api/include/ffx_api.h",
+         "4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf"),
+        ("third_party/amd-fidelityfx-api/ffx/api/include/ffx_api_types.h",
+         "53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c"),
+        ("third_party/amd-fidelityfx-api/ffx/api/include/vk/ffx_api_vk.h",
+         "09ac1855bc4c2f711243d6982909385072ca3f8d30db44d1a82ee5bd637832ad"),
+        ("third_party/amd-fidelityfx-api/ffx/upscalers/include/ffx_upscale.h",
+         "13091e7fe5fd9c82b1fb7c044b9f08f664d9653f599d2ea500738709236fca4d"),
+        ("third_party/amd-fidelityfx-api/LICENSE.md", "562b4c82ca28f9a3dca40414d3e05ad3cd3323e56c2b5709da44dba8c81b4c52"),
+        ("LICENSE", "cd6b12adcb7529641653ad714a92b275b8487b07bea42e0d35f47f8cb36b6cf3"),
+        ("THIRD_PARTY_NOTICES.md", "146eca9641dd75b4d91d111a893f5d83663ff157a2e6db05b8134caddfc2cc94"),
+    )])
 
 XESS = Runtime(
     tag="xess-sdk", vendor="Intel", flag="--accept-intel-license", repo="intel/xess", commit=XESS_COMMIT,

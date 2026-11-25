@@ -919,7 +919,7 @@
           "gpu/vk/vk_dlss.h": "12969de0237a188c676c636044d20b5f060f52a9d558d571cab3d8cfcee2f69f",
           "gpu/vk/vk_draw.h": "eee2886a9783bf86e968f35447c9dd131e3606b0fee123abb8c5c7f42cd6ee61",
           "gpu/vk/vk_fps.h": "baae20a869887249e31948e9359d43953d9f7dd7699c6cbcbb78feddea5d3b2e",
-          "gpu/vk/vk_framegen.h": "c7393e911b46f394875cb361d55bc00124e5445d6d825a9bd2c0fd3edb4249e2",
+          "gpu/vk/vk_framegen.h": "84029145fe561c21cd2d7c009e829e4a8663cf6f3501ac6398419fcb9c81c270",
           "gpu/vk/vk_fsr3.h": "d5e4c0a8ad391e8db3812287c14ee331699fe939af446e18e832d3d719826b3e",
           "gpu/vk/vk_fsr3fi.h": "9fbcdd19069b4a0c3318ba832e256662fff51f9a516d71eab209fd43e337e0b1",
           "gpu/vk/vk_fsr4.h": "aa0996107132a4f900afbe7771305620ddcd6cf2e5b1d0eadbde6cd1f7115e6e",

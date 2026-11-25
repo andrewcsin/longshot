@@ -162,6 +162,7 @@ oxc_allocator = { version = "=0.157.0", default-features = false }
 oxc_ast = { version = "=0.157.0", default-features = false }
 oxc_codegen = { version = "=0.157.0", default-features = false, features = ["sourcemap"] }
 oxc_diagnostics = { version = "=0.157.0", default-features = false }
+oxc_isolated_declarations = { version = "=0.157.0", default-features = false }
 oxc_parser = { version = "=0.157.0", default-features = false, features = ["regular_expression"] }
 oxc_semantic = { version = "=0.157.0", default-features = false }
 oxc_span = { version = "=0.157.0", default-features = false }
@@ -227,6 +228,7 @@ oxc_data_structures = { git = "https://github.com/oxc-project/oxc", tag = "crate
 oxc_diagnostics = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 oxc_ecmascript = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 oxc_estree = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_isolated_declarations = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 oxc_parser = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 oxc_regular_expression = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 oxc_semantic = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }

@@ -708,7 +708,7 @@ schema, against those the manifest declares, with `scan.rs`'s reading of the sou
 TypeScript 7's `tsgo --noEmit`. `pack` writes the `.lsmod` after checking its names against the game's rules for an
 archive's names (`content::archive`; [packages](packages.md)). There is no `build`: the game compiles `src/` itself.
 `types` writes the mod's `types/` from the API's declarations and its manifest's `requires` and `settings`; a
-library's `mod.d.ts` is not made by the builder's tools yet. The rest of the spec's loop is [the tools](tools.md).
+library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc's). The rest of the spec's loop is [the tools](tools.md).
 
 ## Adding to the API
 

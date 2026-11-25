@@ -18,6 +18,7 @@ pub mod args;
 pub mod bridge;
 mod cmd;
 mod components;
+mod declarations;
 pub mod cx;
 pub mod error;
 pub mod files;
@@ -53,8 +54,9 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
 
   Making a mod:
     init [folder] [--id OWNER.NAME]     a new mod: manifest, src/main.ts, tsconfig.json, the API types
-    types [folder] [--game]             the API types (types/longshot.d.ts) refreshed; --game: the types of your
-                                        own game's actor components and tree nodes (never commit or ship them)
+    types [folder] [--game] [--lib]     the API types (types/longshot.d.ts) refreshed; --game: the types of your
+                                        own game's actor components and tree nodes (never commit or ship them);
+                                        --lib: a library's mod.d.ts, from its exports
     check [folder] [--types]            manifest, TypeScript, lint, sites, assets, permissions (--types: tsgo too)
     format [folder] [--check]           the sources formatted with oxc's formatter
     test [folder] [--filter TEXT] [--echo]

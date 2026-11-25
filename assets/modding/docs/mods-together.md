@@ -58,8 +58,9 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   [system mod](#system-mods-as-libraries) is imported, as it is always there. Only the names in the library's `exports` can be
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
 - **The published types.** The library's `mod.d.ts` beside its `mod.json` declares the module `"mod:<id>"` with each
-  export's return type wrapped in `Promise`, as dependents see it. The builder's tools do not write it yet: write it by
-  hand, or from tsc's declaration output. Commit it: `Longshot.exe mod pack` packs it. The portal publishes it with the
+  export's return type wrapped in `Promise`, as dependents see it. `Longshot.exe mod types --lib`
+  ([tools](tools.md#types)) writes it from the exports' types; write each export's parameter and return types (what
+  a declaration cannot say from the code alone is named, and nothing is written). Commit it: `Longshot.exe mod pack` packs it. The portal publishes it with the
   release (spec 9.8).
 
 What a call can be refused with: `ModCallError`, whose `mod` is the mod called and whose `reason` says why:

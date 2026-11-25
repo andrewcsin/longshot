@@ -42,7 +42,11 @@ miniz_oxide.workspace = true
 # compiler's parser; mod vendor: where a package import leads, found with oxc's resolver)
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
+# (mod types --lib: a library's mod.d.ts from its modules' isolated declarations, printed by the compiler's own
+#  code generator)
+oxc_codegen.workspace = true
 oxc_diagnostics.workspace = true
+oxc_isolated_declarations.workspace = true
 oxc_parser.workspace = true
 oxc_resolver.workspace = true
 oxc_semantic.workspace = true

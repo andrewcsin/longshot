@@ -15,7 +15,7 @@ writes (with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` for TSX
 mod](getting-started.md) builds step by step, whole.
 `types/` is not committed: `Longshot.exe mod types` (and `mod check --types`) writes it, `types/longshot-env.d.ts` from
 `"requires"` and `"settings"`. lib-and-dependent's library commits its published declarations, `mod.d.ts`, written by
-hand (the builder's tools do not make it yet). The two test mods, **misbehaving and ui-cases**, pass the API wrong
+`Longshot.exe mod types --lib`. The two test mods, **misbehaving and ui-cases**, pass the API wrong
 things on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsgo` checks that
 they still refuse it, and the game, which checks no types, runs the call as written.
 

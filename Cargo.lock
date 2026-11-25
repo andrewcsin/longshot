@@ -3082,6 +3082,7 @@ dependencies = [
  "game-sites",
  "getrandom 0.2.17",
  "host-sys",
+ "image 0.1.0",
  "launcher-profile",
  "miniz_oxide 0.8.9",
  "mod-format",
@@ -3090,7 +3091,9 @@ dependencies = [
  "oot",
  "oxc_allocator",
  "oxc_ast",
+ "oxc_codegen",
  "oxc_diagnostics",
+ "oxc_isolated_declarations",
  "oxc_parser",
  "oxc_resolver",
  "oxc_semantic",
@@ -3912,6 +3915,23 @@ checksum = "c448ca664753487e107221c172cb54ac55b500d6a8d7d126507a837f626c1f26"
 dependencies = [
  "nonmax",
  "serde",
+]
+
+[[package]]
+name = "oxc_isolated_declarations"
+version = "0.157.0"
+source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
+dependencies = [
+ "bitflags 2.13.2",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_diagnostics",
+ "oxc_ecmascript",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

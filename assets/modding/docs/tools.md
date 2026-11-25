@@ -110,8 +110,14 @@ They are made of the game's files: **never commit or ship them** (the mod's `.gi
 [`pack`](#pack) leaves them out); write them again after a game update. With `--game` the result also has `"game":
 {"actors", "types", "trees"}`.
 
-Not in the builder's tools yet: a library's `mod.d.ts` (write it by hand, or with tsc's declaration output, and commit
-it: [mods together](mods-together.md)).
+`--lib` also writes a library's published declarations, `mod.d.ts` beside mod.json ([mods
+together](mods-together.md)): `declare module "mod:<id>"` with each name of `"exports"` as the entry module exports it
+(through `export ... from` and `export *`), each return type `R` as `Promise<Awaited<R>>`, its JSDoc kept, and the
+imports of other packages its types need. The types come from oxc's isolated declarations, what a declaration file
+can say of a module from its text alone, without TypeScript: write each export's parameter types, and its return type
+unless it returns a literal. An export whose types cannot be said, a name the entry does not export or one that is not
+a function is listed (`not ok - ...`), nothing is written and the command fails; the result has `"problems"`. Commit
+`mod.d.ts`: it ships.
 
 ### check
 

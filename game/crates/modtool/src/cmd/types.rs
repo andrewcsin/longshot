@@ -1,14 +1,18 @@
-//! `mod types [folder] [--game]`: the API's types in the mod's folder written again (`types/longshot.d.ts`, the test
-//! API's `types/longshot-testing.d.ts`, and the mod's own of them, `types/longshot-env.d.ts`: [`crate::apitypes`]),
-//! after a Longshot update or a change of `mod.json`'s `requires` or `settings`. A file that already says the same is
-//! left as it is.
+//! `mod types [folder] [--game] [--lib]`: the API's types in the mod's folder written again (`types/longshot.d.ts`,
+//! the test API's `types/longshot-testing.d.ts`, and the mod's own of them, `types/longshot-env.d.ts`:
+//! [`crate::apitypes`]), after a Longshot update or a change of `mod.json`'s `requires` or `settings`. A file that
+//! already says the same is left as it is.
 //!
 //! `--game`: also the types made from the player's own game ([`crate::components`]: its actor components and its
 //! behaviour trees' node classes), beside `mod.json`, read where the builder has the game's files (`mod data`'s
 //! way). They are the player's alone: never committed or packed.
 //!
+//! `--lib`: also a library's published declarations, `mod.d.ts` beside `mod.json` ([`crate::declarations`]), made of
+//! its exports' types with oxc's isolated declarations; each export whose types cannot be said from its text is a
+//! problem, and then nothing is written and the command fails.
+//!
 //! The result (`--output json`): `{"api": "<API version>", "files": [{"file", "written"}]}`, with `--game` also
-//! `"game": {"actors", "types", "trees"}`.
+//! `"game": {"actors", "types", "trees"}`, with `--lib` also `"problems": [...]`.
 
 use std::ffi::OsString;
 
@@ -19,11 +23,11 @@ use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
 use crate::moddir::{self, ModDir};
 use crate::out::Out;
-use crate::{apitypes, components};
+use crate::{apitypes, components, declarations};
 
 /// Runs `mod types`.
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("types", args, &["--game"], &[])?;
+    let a = Args::parse("types", args, &["--game", "--lib"], &[])?;
     let dir = moddir::folder(a.at_most("types", 1)?);
     let m = ModDir::open(&dir)?;
     let mut written = apitypes::write(&dir, m.manifest.as_ref().ok())?;
@@ -31,12 +35,40 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         out.line(if *w { format!("wrote {rel}") } else { format!("{rel}: up to date") });
     }
     let mut result = json!({"api": api::bindings::API_VERSION});
+    let mut problems = Vec::new();
+    if a.has("--lib") {
+        match declarations::of_mod(&dir, m.manifest()?)? {
+            Ok(text) => {
+                let w = apitypes::write_if_changed(&dir, declarations::FILE, &text)?;
+                out.line(if w {
+                    format!("wrote {}", declarations::FILE)
+                } else {
+                    format!("{}: up to date", declarations::FILE)
+                });
+                written.push((declarations::FILE, w));
+            }
+            Err(p) => {
+                for p in &p {
+                    out.line(format!("not ok - {p}"));
+                }
+                problems = p;
+            }
+        }
+        result["problems"] = json!(problems);
+    }
     if a.has("--game") {
         let game = game_types(&dir, cx, out, &mut written);
         result["game"] = game?;
     }
     result["files"] = written.iter().map(|(f, w)| json!({"file": f, "written": w})).collect();
     out.result(result);
+    if !problems.is_empty() {
+        return Err(Error::Failed(format!(
+            "{} not written: {} problem(s) with the exports' types (above)",
+            declarations::FILE,
+            problems.len()
+        )));
+    }
     match &m.manifest {
         Ok(_) => Ok(()),
         Err(e) => Err(Error::Failed(format!(
@@ -115,6 +147,30 @@ mod tests {
         .expect("an archive");
         v.write("romfs/Pack/Actor/Fake.pack.zs", build_assets::zs::compress(&pack));
         v.write("romfs/AI/Fake.ainb", "not a tree");
+    }
+
+    #[test]
+    fn a_librarys_declarations_are_written() {
+        let s = Scratch::new("types-lib");
+        s.write(
+            "mod.json",
+            r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
+                "entry": "src/main.ts", "game": {"builds": ["*"]}, "exports": ["add"]}"#,
+        );
+        s.write("src/main.ts", "export function add(a: number, b: number): number { return a + b; }\n");
+        let dir = s.path().to_string_lossy().into_owned();
+        let b = FakeBuilder::new("types-lib");
+        let (r, text) = b.run(&["types", &dir, "--lib"]);
+        assert!(r.is_ok(), "{text}");
+        assert!(text.contains("wrote mod.d.ts"), "{text}");
+        let d = std::fs::read_to_string(s.path().join("mod.d.ts")).expect("written");
+        assert!(d.contains("export function add(a: number, b: number): Promise<Awaited<number>>;"), "{d}");
+        assert!(crate::files::ships("mod.d.ts"));
+        s.write("src/main.ts", "export function add(a, b) { return a + b; }\n");
+        let (r, text) = b.run(&["types", &dir, "--lib"]);
+        assert!(matches!(r, Err(crate::Error::Failed(_))), "{text}");
+        assert!(text.contains("not ok - add: src/main.ts:1:"), "{text}");
+        assert!(std::fs::read_to_string(s.path().join("mod.d.ts")).expect("kept").contains("Promise<Awaited<number>>"));
     }
 
     #[test]

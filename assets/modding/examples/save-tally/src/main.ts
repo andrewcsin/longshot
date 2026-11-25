@@ -13,7 +13,7 @@
 // with a slot loaded, and each time `save.loaded` fires. TypeScript, compiled by the game as it loads it.
 
 import type { Value } from "longshot";
-import { flags, update } from "longshot/game";
+import { flags, state, update } from "longshot/game";
 import { global, profile, save } from "longshot/storage";
 import log from "longshot/log";
 
@@ -51,6 +51,10 @@ migrateSave();              // (a slot may be loaded already when the mod starts
 save.loaded.on(migrateSave); // (fires before that frame's update, so update sees the new shape)
 
 update.on((e) => {
+  // (the title screen has no playthrough: the game's flags still hold the last save's there, which are no goal done
+  // now, and storage.save is empty until a slot is loaded)
+  if (state().mode === "title")
+    return;
   const firstDone = numbersByName(save.get("firstDone"));
   let changed = false;
   for (const name of GOALS) {

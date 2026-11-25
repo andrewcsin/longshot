@@ -18,29 +18,51 @@
 //! - [`textures`]: texture packs and recipes (`gfx.textures`) worked out at the start, for the renderer.
 
 pub mod bindings;
+#[cfg(feature = "runtime")]
 pub mod call;
+#[cfg(feature = "runtime")]
 pub mod claims;
+#[cfg(feature = "runtime")]
 pub mod disk;
+#[cfg(feature = "runtime")]
 pub mod error;
+#[cfg(feature = "runtime")]
 pub mod journal;
 pub mod json;
+#[cfg(feature = "runtime")]
 pub mod loader;
 pub mod manifest;
 pub mod mods;
+#[cfg(feature = "runtime")]
 pub mod perms;
+#[cfg(feature = "runtime")]
 pub mod profiles;
+#[cfg(feature = "runtime")]
 pub mod script;
+#[cfg(feature = "runtime")]
 pub mod services;
 pub mod settings;
+#[cfg(feature = "runtime")]
 pub mod spirv;
+#[cfg(feature = "runtime")]
 pub mod storage;
+#[cfg(feature = "runtime")]
 pub mod store_disk;
+#[cfg(feature = "runtime")]
 pub mod system;
+#[cfg(feature = "runtime")]
 pub mod textures;
+#[cfg(feature = "runtime")]
 pub mod value;
+#[cfg(feature = "runtime")]
 pub mod watch;
 
+#[cfg(feature = "runtime")]
 pub use call::{CallCx, Context, ModId, Promise};
+#[cfg(feature = "runtime")]
 pub use error::{ApiError, ApiResult, ErrorClass};
-pub use mods::{Manifest, Mod, ModCx, ModError};
+pub use mods::Manifest;
+#[cfg(feature = "runtime")]
+pub use mods::{Mod, ModCx, ModError};
+#[cfg(feature = "runtime")]
 pub use value::{CallbackId, Handle, Json, Value};

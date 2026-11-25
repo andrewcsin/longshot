@@ -6,8 +6,10 @@
 
 use std::borrow::Cow;
 
+#[cfg(feature = "runtime")]
 use game_sites::MainThread;
 
+#[cfg(feature = "runtime")]
 use crate::call::ModId;
 use crate::settings::decl::SettingDecl;
 
@@ -46,6 +48,7 @@ pub struct Manifest {
 }
 
 /// Why a native mod did not start.
+#[cfg(feature = "runtime")]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModError {
     /// An API call it made at start failed.
@@ -57,6 +60,7 @@ pub enum ModError {
 }
 
 /// What a native mod is given each time it is called: the main thread's token, its id, and the API.
+#[cfg(feature = "runtime")]
 pub struct ModCx<'a> {
     /// Proof that it runs on the main thread, at the acquire phase.
     pub main: &'a MainThread,
@@ -66,6 +70,7 @@ pub struct ModCx<'a> {
     pub api: crate::services::ModApi<'a>,
 }
 
+#[cfg(feature = "runtime")]
 impl ModCx<'_> {
     /// Its settings.
     pub fn settings(&mut self) -> crate::services::ModSettings<'_> {
@@ -92,6 +97,7 @@ impl ModCx<'_> {
 }
 
 /// A system mod written in Rust.
+#[cfg(feature = "runtime")]
 pub trait Mod: Send + 'static {
     /// Its manifest.
     fn manifest(&self) -> &Manifest;
@@ -106,4 +112,5 @@ pub trait Mod: Send + 'static {
 }
 
 /// A native mod's constructor, as the compile-time list holds it.
+#[cfg(feature = "runtime")]
 pub type ModCtor = fn() -> Box<dyn Mod>;

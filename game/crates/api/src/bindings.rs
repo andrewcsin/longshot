@@ -35,4 +35,8 @@
 //! schema's lists are the same.
 #![allow(missing_docs, clippy::all, clippy::pedantic)]
 
+#[cfg(feature = "runtime")]
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+// (the manifest's reader alone: `Risk` and `Permission`)
+#[cfg(not(feature = "runtime"))]
+include!(concat!(env!("OUT_DIR"), "/permissions.rs"));

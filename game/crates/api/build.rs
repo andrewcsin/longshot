@@ -1,5 +1,5 @@
 //! Makes the API's bindings from the schema (`game/modapi/schema/*.toml`): `$OUT_DIR/bindings.rs`, included by
-//! `src/bindings.rs`, and the table of the system mods' folders (`game/mods`): `$OUT_DIR/system_mods.rs`, included by
+//! `src/bindings.rs` (and `$OUT_DIR/permissions.rs`, their permissions alone, without the feature `runtime`), and the table of the system mods' folders (`game/mods`): `$OUT_DIR/system_mods.rs`, included by
 //! `src/system.rs`. The schema crate reads and checks both and writes the Rust.
 
 use std::path::PathBuf;
@@ -17,6 +17,9 @@ fn main() {
     };
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out.join("bindings.rs"), schema::emit::rust(&schema)).expect("bindings.rs is written");
+    // (without the feature `runtime`, the manifest's reader alone: the permissions' part of the bindings)
+    std::fs::write(out.join("permissions.rs"), schema::emit::rust_permissions(&schema))
+        .expect("permissions.rs is written");
     let table = match schema::emit::system_mods_rust(&schema) {
         Ok(t) => t,
         Err(e) => panic!("the system mods' table: {e}"),

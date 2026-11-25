@@ -8,13 +8,15 @@
 //! picture and for the Insert menu's own palette (what the row's `menu_colour_vision_changed` hook told it before).
 //! Turning the mod off takes the pass away through the journal.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 
 use api::error::ApiResult;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::services::ModApi;
 use api::services::host::{PostKind, PostPoint};
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::SettingValue;
 
 /// The mod's id.
 pub const ID: &str = "system/colour-vision";
@@ -29,34 +31,6 @@ pub const ORDER: i32 = 90;
 
 /// The modes, as the row shows them (0 Off).
 pub const MODES: [&str; 4] = ["Off", "Protan (red-green)", "Deutan (red-green)", "Tritan (blue-yellow)"];
-
-/// The mod's setting: the Graphics tab's Accessibility section's one row. It had no `HOS_OPT_*` number (it was the
-/// renderer's own), so no `legacy_id`.
-#[must_use]
-pub fn settings() -> Vec<SettingDecl> {
-    vec![SettingDecl {
-        key: Cow::Borrowed(KEY),
-        kind: SettingKind::Choice { choices: Cow::Borrowed(&MODES), hints: Cow::Borrowed(&[]) },
-        default: SettingValue::Int(0),
-        label: Cow::Borrowed("Colour vision correction"),
-        help: Cow::Borrowed(
-            "Recolours the picture for red-green or blue-yellow colour vision deficiency. Changes apply immediately.",
-        ),
-        section: Section {
-            tab: Cow::Borrowed("graphics"),
-            heading: Cow::Borrowed("accessibility"),
-            order: 0,
-            after: None,
-            before: None,
-        },
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: None,
-        shown_if: None,
-        format: Format::PLAIN,
-    }]
-}
 
 /// The pass's parameters for the row's value, `None` for Off (and for a value outside the row's range, which the
 /// renderer read as Off).
@@ -162,21 +136,17 @@ impl Default for ColourVision {
     }
 }
 
-/// The mod's manifest: no permission (its pass is a system mod's own), its one setting, on unless the player turns it
-/// off.
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/colour-vision/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Colour vision"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&[]),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Owned(settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 impl Mod for ColourVision {
@@ -212,6 +182,7 @@ pub fn ctor() -> Box<dyn Mod> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::settings::Store;
 
     #[derive(Default)]
     struct Fake {
@@ -259,10 +230,28 @@ mod tests {
 
     #[test]
     fn the_row_keeps_its_key() {
-        let s = settings();
+        let s = manifest().settings.into_owned();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].key, KEY);
         assert_eq!(s[0].store, Store::Options);
         assert_eq!(s[0].section.heading, "accessibility");
+        assert!(
+            matches!(&s[0].kind, api::settings::SettingKind::Choice { choices, .. } if choices.as_ref() == MODES),
+            "the row's choices are the modes the pass takes"
+        );
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 1] = [KEY];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

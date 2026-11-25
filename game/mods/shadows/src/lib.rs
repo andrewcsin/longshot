@@ -15,6 +15,7 @@
 //! is gone.
 
 pub mod hooks;
+pub mod layout;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -26,7 +27,6 @@ use api::settings::SettingValue;
 use game_sites::SiteCx;
 use guest::GuestCtx;
 use hooks::{self as game, FitMode, ShadowRes, SteadyFit};
-use oot::layout::sysmods::shadows as layout;
 
 /// The mod's id.
 pub const ID: &str = "system/shadows";

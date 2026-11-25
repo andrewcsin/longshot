@@ -25,11 +25,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::layout;
 use game_sites::{SiteCx, SiteFn};
 use guest::GuestCtx;
 use oot::call;
 use oot::flags::{FlagKind, GameData};
-use oot::layout::sysmods::voice as layout;
 
 /// Whether the saved option is followed: on while the mod runs, off (the game's own answer, as shipped) otherwise.
 /// Set on any thread; the site reads it with one relaxed load at each hit, so a change shows at the next.
@@ -84,7 +84,7 @@ pub fn voice_written(g: &mut GuestCtx<'_>, callee: u64, follow: bool, watch: &Op
     let hash = g.x(layout::HASH_REG);
     let ours = g.w(layout::HASH_REG) == layout::VOICE_OPTION;
     let lr = g.lr();
-    match call::sysmods::callee(g, callee, &[mgr, hash], lr) {
+    match call::callee(g, callee, &[mgr, hash], lr) {
         Ok(answer) => g.set_x(layout::ANSWER_REG, answer),
         Err(e) => {
             // (the game's function is the site's own: it cannot be missing; were it, "not written" is the game's

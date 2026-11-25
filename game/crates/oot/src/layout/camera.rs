@@ -49,8 +49,8 @@ mod tests {
 
     #[test]
     fn the_projection_is_seads() {
-        // (near, far, then the angle; the ratio 0x10 after the angle: sine, cosine, tangent between)
+        // (near, far, then the angle; the ratio 0x10 after it, sine, cosine and tangent between: the widescreen mod's
+        // layout checks that one)
         assert_eq!(PROJECTION_NEAR.offset() + 8, PROJECTION_ANGLE.offset());
-        assert_eq!(PROJECTION_ANGLE.offset() + 0x10, crate::layout::sysmods::wide::PROJECTION_RATIO.offset());
     }
 }

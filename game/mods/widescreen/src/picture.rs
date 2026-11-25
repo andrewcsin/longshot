@@ -1,5 +1,5 @@
 //! The picture's size and shape for the screen (the widescreen part of `host/hos_main.c`'s boot, over
-//! `oot::sysmods::widescreen`'s size math), and the values every widescreen site reads (`hos_wide_out`,
+//! [`crate::wide`]'s size math), and the values every widescreen site reads (`hos_wide_out`,
 //! `hos_wide_scene`, `hos_wide_ratio`, `hos_wide_squeeze`, `hos_wide_margin`, `hos_wide_keep_mask`).
 //!
 //! The host decides the shape the screen asks for (the monitor's, `HOS_ASPECT`, the Aspect ratio row: `oot`'s
@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use oot::sysmods::widescreen::{output_own_shape, size_words, wide_clamp, wide_size};
+use crate::wide::{output_own_shape, size_words, wide_clamp, wide_size};
 
 /// 16:9, the game's shape.
 pub const SIXTEEN_NINE: f64 = 16.0 / 9.0;
@@ -148,7 +148,7 @@ pub fn present_mask(renderer: u32, forced: Option<u32>, ratio: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oot::sysmods::widescreen::WIDE_MAX_PX;
+    use crate::wide::WIDE_MAX_PX;
 
     #[test]
     fn a_16_9_screen_has_the_games_picture() {
@@ -248,7 +248,7 @@ mod tests {
         }
         // (HOS_WIDE_MAX_PX at 3840 x 2160's pixels, the cap before: 21:9 at the 4K output below native, and 48:9 at
         // 1440 at its aligned 6528 x 1224)
-        let old_cap = oot::sysmods::widescreen::wide_max_px(Some("8294400"));
+        let old_cap = crate::wide::wide_max_px(Some("8294400"));
         let capped = [
             ("2.3704", (3840, 2160), "4416x1864 3312x1398 2.3691 0.7504 0.1248"),
             ("5.333333", (2560, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),

@@ -4,16 +4,16 @@
 //! right.
 //!
 //! A picture's draw is made in two steps: its record is packed into the frame's constants, which its drawer keeps,
-//! and the drawer draws with them later (`oot::sysmods::widescreen::PictureSite`, `draw_piece`). For the background
+//! and the drawer draws with them later (`crate::wide::PictureSite`, `draw_piece`). For the background
 //! the record is packed three times here, each with a piece; the drawer keeps the left half's, and the other two are
 //! drawn just before it, at its draw.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::wide::has_draw_picture;
+use crate::wide::{PictureRecord, PictureSite, draw_piece, drawer_packed};
 use guest::GuestCtx;
-use oot::call::sysmods::has_draw_picture;
-use oot::sysmods::widescreen::{PictureRecord, PictureSite, draw_piece, drawer_packed};
 
 use crate::names::Rule;
 use crate::state::{MENUS_FAST, with_ui};
@@ -166,7 +166,7 @@ pub(crate) fn draw(g: &mut GuestCtx<'_>) {
     if !MENUS_FAST.load(Ordering::Acquire) {
         return;
     }
-    let (drawer, with) = oot::sysmods::widescreen::draw_site(g);
+    let (drawer, with) = crate::wide::draw_site(g);
     let (menus, generation) = with_ui(|ui| (ui.shape.menus, ui.menu_generation));
     if !menus {
         return;

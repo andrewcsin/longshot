@@ -13,6 +13,7 @@
 //! switch is gone.
 
 pub mod hooks;
+pub mod layout;
 
 use std::sync::atomic::Ordering;
 

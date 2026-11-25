@@ -9,9 +9,9 @@ use api::script::{SiteCode, SiteRuntime};
 use game_sites::snapshot::{self, Layout};
 use game_sites::{Handler, SiteCx, SiteId, chain};
 use host_sys::fake;
-use oot::layout::sysmods::shadows as layout;
 use script::sites::Sites;
 use sysmod_shadows::hooks::{FitMode, SteadyFit};
+use sysmod_shadows::layout;
 
 const NATIVE: u64 = 0x9000_0000;
 const SCRIPT: u64 = 0x9100_0000;

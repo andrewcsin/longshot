@@ -1,5 +1,5 @@
 //! The mod at its hook sites (`host/oot_wide_sites.c`): each after one of the game's instructions, over
-//! `oot::sysmods::widescreen`'s register logic, with the values the picture and the planner publish. Every value is
+//! [`crate::wide`]'s register logic, with the values the picture and the planner publish. Every value is
 //! 0 for a 16:9 picture, so the game runs as shipped then.
 //!
 //! The sites and what each does come from NX2navi's recomp/patches-v111.txt, where they are credited to Ivan0xFF (MIT,
@@ -9,9 +9,9 @@
 
 use std::cell::Cell;
 
+use crate::layout as at;
+use crate::wide;
 use game_sites::{SiteCx, SiteFn};
-use oot::layout::sysmods::wide as at;
-use oot::sysmods::widescreen as wide;
 
 use crate::panes::GameMem;
 use crate::state::{forced, ui_scales, with_ui};

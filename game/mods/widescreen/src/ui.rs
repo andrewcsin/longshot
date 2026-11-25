@@ -19,8 +19,8 @@
 
 use std::collections::HashMap;
 
-use oot::layout::sysmods::wide::{CANVAS_HALF, CANVAS_HALF_Y};
-use oot::sysmods::widescreen::{HUD_FULL, HUD_MAX, UiShape};
+use crate::layout::{CANVAS_HALF, CANVAS_HALF_Y};
+use crate::wide::{HUD_FULL, HUD_MAX, UiShape};
 
 use crate::hud::{DEFAULT_PLACEMENT, HudTransform, IDENTITY, hud_transform};
 use crate::names::{Class, Group, LayoutKind, Rule};

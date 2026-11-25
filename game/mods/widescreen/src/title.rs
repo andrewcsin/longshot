@@ -13,10 +13,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::wide::has_draw_picture;
+use crate::wide::{PictureSite, draw_piece, drawer_packed};
 use guest::GuestCtx;
-use oot::call::sysmods::has_draw_picture;
 use oot::mem;
-use oot::sysmods::widescreen::{PictureSite, draw_piece, drawer_packed};
 
 use crate::names::Rule;
 use crate::state::with_ui;
@@ -272,7 +272,7 @@ pub(crate) fn constants(g: &mut GuestCtx<'_>) -> bool {
 /// At `ui.pictureDraw`, the start of a picture's draw (the drawer x0, what it draws with x1): a prepared quarter's
 /// second and third strips before the drawer draws its first. Whether the drawer was one of them.
 pub(crate) fn draw(g: &mut GuestCtx<'_>) -> bool {
-    let (drawer, with) = oot::sysmods::widescreen::draw_site(g);
+    let (drawer, with) = crate::wide::draw_site(g);
     let pieces = {
         let mut t = table();
         let Some(i) = t.slots.iter().position(|x| x.drawer != 0 && x.drawer == drawer) else { return false };

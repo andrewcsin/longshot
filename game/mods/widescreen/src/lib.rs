@@ -5,7 +5,7 @@
 //!
 //! - [`picture`]: the picture for the screen's shape, set by the host's start ([`set_picture`]), and the values the
 //!   sites read;
-//! - [`sites`]: the hook sites `wide.*` and `ui.*`, over `oot::sysmods::widescreen`'s register logic;
+//! - [`sites`]: the hook sites `wide.*` and `ui.*`, over [`crate::wide`]'s register logic;
 //! - [`ui`], [`panes`], [`names`], [`hud`]: the HUD's planner (each present, [`present`]) and the game threads' side
 //!   of it;
 //! - [`bg`]: the pause menu's background in pieces (Ultrawide menus: Extended);
@@ -19,6 +19,7 @@
 
 pub mod bg;
 pub mod hud;
+pub mod layout;
 pub mod log;
 pub mod names;
 pub mod panes;
@@ -30,6 +31,7 @@ pub mod state;
 pub mod system_mod;
 pub mod title;
 pub mod ui;
+pub mod wide;
 
 pub use panes::{GameMem, PaneMem, Scope};
 pub use picture::{Picture, set_picture};

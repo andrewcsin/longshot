@@ -36,7 +36,7 @@
 
 use guest::GuestCtx;
 
-use oot::layout::sysmods::shadows as layout;
+use crate::layout;
 use oot::mem;
 
 /// The Shadow resolution row.

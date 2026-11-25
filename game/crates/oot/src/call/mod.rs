@@ -42,7 +42,6 @@ pub mod songs;
 pub mod spawn;
 pub mod state;
 pub mod state_tap;
-pub mod sysmods;
 pub mod texts;
 pub mod travel;
 pub mod video;
@@ -137,6 +136,13 @@ pub fn at(caller: &mut impl Caller, location: Location, args: &[u64]) -> Result<
 pub fn at_sp(caller: &mut impl Caller, location: Location, sp: u64, args: &[u64]) -> Result<u64, GameCallError> {
     let f = func(location)?;
     Ok(caller.call_at(f, sp, args)?)
+}
+
+/// A replace site's own function (`callee`, the `hos_site_callee` its hook stored) called with the site's arguments
+/// and its link register as the game's caller had it: its x0.
+pub fn callee(caller: &mut impl Caller, callee: u64, args: &[u64], lr: u64) -> Result<u64, GameCallError> {
+    let f = fixed(GameFn(callee), "the site's own function")?;
+    Ok(caller.call_with(f, CallOpts { lr: Some(lr), ..CallOpts::default() }, args)?.x0)
 }
 
 #[cfg(test)]

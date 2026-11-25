@@ -12,6 +12,7 @@
 //! reads stop counting when it stops.
 
 pub mod hooks;
+pub mod layout;
 pub mod log;
 pub mod machine;
 pub mod settings;

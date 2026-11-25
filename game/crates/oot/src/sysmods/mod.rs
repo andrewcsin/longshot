@@ -18,14 +18,12 @@
 //! |---|---|
 //! | Field of view (`host/oot_fov.c`) | [`fov`] |
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
-//! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
 
 use crate::layout::sysmods::shared as layout;
 use crate::mem;
 
 pub mod damage;
 pub mod fov;
-pub mod widescreen;
 
 /// Whether an event (a conversation, a cutscene) is running: the event manager has an active event, the field the
 /// game's `SeqQueryIsEventRunning` reads. No event manager reads as none.

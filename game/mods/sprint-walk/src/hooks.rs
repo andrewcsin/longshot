@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use game_sites::ValueId;
 use guest::GuestCtx;
 
-use oot::layout::sysmods::sprint as layout;
+use crate::layout;
 use oot::mem;
 
 /// Whether `link` is the Link the player controls. Link's class has one more instance the player does not control:

@@ -18,16 +18,19 @@
 //! What is here: the sizes and the HUD's scales as numbers ([`wide_size`], [`UiShape`]), each site's register logic as
 //! a function of the values it reads, the game's layouts and panes ([`Layout`], [`Pane`]), the pause menu
 //! background's record and its pack and draw ([`PictureRecord`]), and the HUD screens' projections. The plan itself
-//! (which pane moves where) is the Widescreen mod's.
+//! (which pane moves where) is the planner's ([`crate::panes`]). This was the core's ([`crate::wide`]): the
+//! mod's own now, as the core names no mod.
 
 #![allow(clippy::float_cmp, reason = "the C compares the game's floats exactly: the UI projection, a ratio it stored")]
 
 use guest::GuestCtx;
 
-use crate::call::{self, Caller, GameCallError};
-use crate::layout::sysmods::wide as layout;
-use crate::locations::Location;
-use crate::mem;
+use guest::CallOpts;
+use oot::call::{self, Caller, GameCallError};
+use oot::locations::Location;
+use oot::mem;
+
+use crate::layout;
 
 // ---- the picture's size (host/hos_wide_size.h) ----
 
@@ -842,7 +845,7 @@ impl PictureSite {
     pub fn pack(&self, caller: &mut impl Caller) -> Result<Option<[u64; 3]>, GameCallError> {
         let a = layout::INFO_PACK_A.read(self.info).unwrap_or(0);
         let b = layout::INFO_PACK_B.read(self.info).unwrap_or(0);
-        call::sysmods::pack_picture(caller, self.record, a, b, self.out)?;
+        pack_picture(caller, self.record, a, b, self.out)?;
         Ok(self.packed())
     }
 
@@ -877,7 +880,7 @@ pub fn draw_site(g: &GuestCtx<'_>) -> (u64, u64) {
 pub fn draw_piece(caller: &mut impl Caller, drawer: u64, with: u64, packed: [u64; 3]) -> Result<(), GameCallError> {
     let own = drawer_packed(drawer);
     set_drawer_packed(drawer, packed);
-    let r = call::sysmods::draw_picture(caller, drawer, with);
+    let r = draw_picture(caller, drawer, with);
     if let Some(own) = own {
         set_drawer_packed(drawer, own);
     }
@@ -930,6 +933,31 @@ pub fn restore_projection(screen: u64, saved: [u32; 4]) {
     for (s, i) in saved.into_iter().zip(layout::HUD_PROJECTION_SCALES) {
         let _ = mem::write::<u32>(p, 4 * i, s);
     }
+}
+
+// ---- the pause menu background's calls into the game
+
+/// f_8154f1c0(record, a, b): packs the picture's record at `record` into the frame's constants, which it writes at
+/// `out` (its x8: three words). `a` and `b` are what the picture draws with's +0x18 and +0x20.
+///
+/// On the game's thread that draws (a site's context): the record is on that thread's stack.
+pub fn pack_picture(caller: &mut impl Caller, record: u64, a: u64, b: u64, out: u64) -> Result<(), GameCallError> {
+    let f = call::fixed(layout::BG_PACK, "the picture record's pack (f_8154f1c0)")?;
+    caller.call_with(f, CallOpts { x8: Some(out), ..CallOpts::default() }, &[record, a, b])?;
+    Ok(())
+}
+
+/// f_81550720(drawer, with): draws the drawer with the constants it keeps (at its +0x48).
+pub fn draw_picture(caller: &mut impl Caller, drawer: u64, with: u64) -> Result<(), GameCallError> {
+    let f = call::fixed(layout::BG_DRAW, "the picture's draw (f_81550720)")?;
+    caller.call(f, &[drawer, with])?;
+    Ok(())
+}
+
+/// Whether this build has the picture's draw (the pieces are drawn only then).
+#[must_use]
+pub fn has_draw_picture() -> bool {
+    layout::BG_DRAW.exists()
 }
 
 #[cfg(test)]

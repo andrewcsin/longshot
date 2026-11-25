@@ -4,10 +4,10 @@
 //!
 //! A 2D layout pane's final transform is made only when the pane is marked for it; what the plan moves is its
 //! translation, and its children follow, since theirs are made from it. The panes' memory is reached through
-//! [`PaneMem`]: [`GameMem`] is the game's (over `oot::sysmods::widescreen`), and the tests give their own.
+//! [`PaneMem`]: [`GameMem`] is the game's (over [`crate::wide`]), and the tests give their own.
 
-use oot::layout::sysmods::wide::{DIRTY_RECT, DIRTY_TRANSFORM};
-use oot::sysmods::widescreen::{Layout, Pane, guest_is};
+use crate::layout::{DIRTY_RECT, DIRTY_TRANSFORM};
+use crate::wide::{Layout, Pane, guest_is};
 
 use crate::hud::{HudTransform, IDENTITY};
 use crate::names::{Class, LayoutKind, Names, Rule};
@@ -51,7 +51,7 @@ pub trait PaneMem {
     fn layout_panes(&self, layout: u64) -> Vec<u64>;
 }
 
-/// The game's panes, over `oot::sysmods::widescreen`.
+/// The game's panes, over [`crate::wide`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GameMem;
 

@@ -543,10 +543,18 @@ fn properties() -> J {
     ])
 }
 
-/// The schema as the file is written: pretty, with a line break at the end.
+/// The schema as the file is written: pretty, every object's keys sorted, with a line break at the end.
 #[must_use]
 pub fn text() -> String {
-    let mut s = serde_json::to_string_pretty(&schema()).unwrap_or_default();
+    render(schema())
+}
+
+/// `v` as the file is written. Its objects' keys are sorted here: the order of a `serde_json` map is its insertion
+/// order when another crate of the build turns on `serde_json`'s `preserve_order`, sorted when none does, so without
+/// this the file would depend on which crates are built together.
+fn render(mut v: J) -> String {
+    v.sort_all_objects();
+    let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
     s.push('\n');
     s
 }

@@ -216,3 +216,27 @@ fn the_website_serves_this_schema() {
         path.display()
     );
 }
+
+/// The file is the same whichever order the schema's objects keep their keys in (insertion order with `serde_json`'s
+/// `preserve_order`, which a workspace build turns on, sorted without it): built in reverse, it renders the same.
+#[test]
+fn the_text_is_the_same_in_either_key_order() {
+    fn reversed(v: &J) -> J {
+        match v {
+            J::Object(m) => J::Object(m.iter().rev().map(|(k, v)| (k.clone(), reversed(v))).collect()),
+            J::Array(a) => J::Array(a.iter().map(reversed).collect()),
+            other => other.clone(),
+        }
+    }
+    assert_eq!(render(reversed(&schema())), text());
+    // (and sorted in the file, whichever the build: the top level's properties, by where the text names them)
+    let text = text();
+    let from = text.find("\n  \"properties\": {").expect("the top level's properties");
+    let properties = schema()["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let mut at: Vec<(usize, &str)> = properties
+        .iter()
+        .map(|k| (text[from..].find(&format!("\n    \"{k}\": ")).expect("a property at the top level"), k.as_str()))
+        .collect();
+    at.sort_unstable();
+    assert!(at.windows(2).all(|w| w[0].1 < w[1].1), "{at:?}");
+}

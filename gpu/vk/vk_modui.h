@@ -50,6 +50,13 @@ const char* modui_settings_help();
 /// The name of that page's focused control ("" none): its label, else its title, else its first Text's (a Button's words).
 /// The menu's help box shows it as its title, as the menu's own rows name themselves there
 std::string modui_settings_title();
+/// The next modui_draw_settings' first Tabs (in reading order) has its strip on the menu's banner, not in the page: no
+/// room is kept for it there, and modui_draw_settings_tab_bar draws it after the page (the menu's own tabs, as its own
+/// drawing has them). For that drawing alone
+void modui_settings_tabs_away(bool away);
+/// That strip, of the page drawn focused last, centred in (x0, y0)-(x1, y1) (the banner, pixels) with the tab keys' caps
+/// at its ends; its titles chosen by a click. False when that page had none (nothing drawn: the menu draws its own)
+bool modui_draw_settings_tab_bar(ui::Ctx& c, float x0, float y0, float x1, float y1);
 /// (12) Delete on that page's focused input: its default asked for (an onReset). False when it takes none
 bool modui_settings_reset();
 /// (12) That page's focused control is a Keybind that takes a gamepad's button (pad)

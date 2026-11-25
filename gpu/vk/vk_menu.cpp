@@ -3878,8 +3878,10 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
     float content = 0;
     modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
+    modui_settings_tabs_away(true);   // (its tabs on the banner, as the menu's own: drawn after the page, unclipped)
     if (const char* mod = hosted_mod()) modui_draw_settings(c, mod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
     c.d->PopClipRect();
+    modui_draw_settings_tab_bar(c, 0, 0, c.w, hh);
     // (the help after the page: the focused row is the page's drawing's, the overlay's windows drawn first clear it)
     // (as the menu's own rows: the focused control's name its title, then its help and the hint; a box with nothing to say
     // is not drawn: a control with no name, help or hint, or none focused)
@@ -4252,7 +4254,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
 void draw_options(ui::Ctx& c) {
     const float s = c.s, hh = banner_h(c);
     ui::banner(c, hh);
-    const bool hosted = menu_hosted();   // (the body the mods' UI draws: its own tab strip, not the banner's)
+    const bool hosted = menu_hosted();   // (the body the mods' UI draws: its Tabs' strip on the banner instead, menu_host_draw)
     // the tabs in the banner: dark ink on the tan, the shown one light on a dark inset; the tab keys at their ends (a click there
     // is the previous or the next tab)
     float tw[TAB_COUNT], total = 0;

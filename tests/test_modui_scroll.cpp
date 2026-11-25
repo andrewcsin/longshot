@@ -49,7 +49,7 @@ int main() {
         lay.place(0, modui::Rect{0, 0, 800, h}, modui::Rect{0, 0, 1920, 1080});
     };
     {
-        modui::Layout lay(snap, tm, modui::Inputs{scroll.data(), nullptr});
+        modui::Layout lay(snap, tm, modui::Inputs{scroll.data(), nullptr, -1});
         lay_out(lay);
         const modui::Laid& s = lay.out[0];
         CHECK(std::fabs(s.view.h - 300) < 0.01f);
@@ -59,7 +59,7 @@ int main() {
         scroll[0] = std::clamp(s.offset + modui::reveal_delta(row.y, row.h, s.view.y, s.view.h), 0.0f, modui::scroll_most(s));
     }
     {
-        modui::Layout lay(snap, tm, modui::Inputs{scroll.data(), nullptr});
+        modui::Layout lay(snap, tm, modui::Inputs{scroll.data(), nullptr, -1});
         lay_out(lay);
         const modui::Laid& s = lay.out[0];
         const modui::Rect row = lay.out[1 + kSelected].box;

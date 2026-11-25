@@ -49,10 +49,11 @@ struct TextMeasure {
 };
 
 /// The renderer's own state that layout reads, by node index (null: all 0): a Scroll's (or List's) offset, an uncontrolled
-/// Tabs' selected tab
+/// Tabs' selected tab; and the Tabs whose strip is not in its box (strip_away)
 struct Inputs {
     const float* scroll = nullptr;
     const int* tab = nullptr;
+    int strip_away = -1;   // (a Tabs whose strip is drawn elsewhere, the menu's banner: no room kept for it; -1 none)
 };
 
 struct Laid {

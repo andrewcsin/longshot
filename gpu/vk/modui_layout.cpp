@@ -291,7 +291,7 @@ void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h
         break;
     }
     case MKWVK_UI_TABS: {
-        for (int c = n.first; c >= 0; c = s_.nodes[c].next) {
+        for (int c = node == in_.strip_away ? -1 : n.first; c >= 0; c = s_.nodes[c].next) {   // (its strip's titles)
             float a = 0, b = 0;
             const char* t = s_.nodes[c].title ? s_.nodes[c].title : "";
             measure_text(m_, t, strlen(t), kTextBody, true, 0, &a, &b);
@@ -302,8 +302,9 @@ void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h
         sel = count ? std::clamp(sel, 0, count - 1) : 0;
         const int shown = child_at(s_, node, sel);
         float a = 0, b = 0;
-        if (shown >= 0) measure(shown, iw, unlimited(ih) ? kInf : ih - kTabStrip - gap, &a, &b);
-        cw = std::max(cw, a), ch = kTabStrip + gap + b;
+        const float strip = node == in_.strip_away ? 0 : kTabStrip + gap;   // (its strip drawn elsewhere: no room for it)
+        if (shown >= 0) measure(shown, iw, unlimited(ih) ? kInf : ih - strip, &a, &b);
+        cw = std::max(cw, a), ch = strip + b;
         break;
     }
     default: {   // (the flex containers: Row, Column, Scroll, List, Section, Tab, Button, Badge and the surfaces)
@@ -393,8 +394,8 @@ void Layout::place(int node, Rect r, Rect clip) {
         sel = count ? std::clamp(sel, 0, count - 1) : 0;
         o.tab = sel;
         const int shown = child_at(s_, node, sel);
-        if (shown >= 0)
-            place(shown, Rect{in.x, in.y + kTabStrip + gap, in.w, std::max(0.0f, in.h - kTabStrip - gap)}, clip);
+        const float strip = node == in_.strip_away ? 0 : kTabStrip + gap;
+        if (shown >= 0) place(shown, Rect{in.x, in.y + strip, in.w, std::max(0.0f, in.h - strip)}, clip);
         return;
     }
     default: break;

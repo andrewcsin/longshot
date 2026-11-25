@@ -1070,7 +1070,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     static std::string told_display;
     if (!opts.hdr) told = -1;
     if (opts.hdr) {
-        const bool headset_on = headset::wanted();   // (its picture is the game's SDR one)
+        const bool headset_on = headset::on();   // (its picture is the game's SDR one)
         for (const auto& f : formats)
             if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
                 f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && !headset_on)

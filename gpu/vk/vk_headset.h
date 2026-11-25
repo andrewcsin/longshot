@@ -11,11 +11,9 @@
 
 namespace mkwvk::headset {
 
-/// The headset's session is there: from start() until it is closed or lost
+/// The headset's session is there: from start() until it is closed or lost. All the rest of the renderer asks
 extern std::atomic<bool> on_flag;
 inline bool on() { return __builtin_expect(on_flag.load(std::memory_order_relaxed), 0); }
-/// The row is on and the runtime answered: decided before the instance is made, taken back where a later step of the start fails
-bool wanted();
 
 /// Before vkCreateInstance and before vkCreateDevice: what the runtime asks for, added to want (have: what the PC's Vulkan offers)
 void instance_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& have);

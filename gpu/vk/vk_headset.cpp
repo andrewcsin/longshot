@@ -40,6 +40,9 @@ std::atomic<bool> on_flag{false};
 namespace {
 namespace rules = headset_rules;
 
+// (the row is on and the runtime answered: from instance_extensions until a step of the start fails or the headset is over)
+std::atomic<bool> wanted{false};
+
 #define XR_CALLS(X)                                                                                                         \
     X(xrDestroyInstance) X(xrGetInstanceProperties) X(xrGetSystem) X(xrGetSystemProperties) X(xrPollEvent)                  \
     X(xrGetVulkanInstanceExtensionsKHR) X(xrGetVulkanDeviceExtensionsKHR) X(xrGetVulkanGraphicsDeviceKHR)                   \
@@ -63,7 +66,6 @@ struct Screen {
 };
 
 struct State {
-    std::atomic<bool> wanted{false};
     XrInstance instance = XR_NULL_HANDLE;
     XrSystemId system = XR_NULL_SYSTEM_ID;
     XrSession session = XR_NULL_HANDLE;
@@ -114,7 +116,7 @@ void let_go() {
     if (s.session) held(xrDestroySession, s.session);
     if (s.instance) xrDestroyInstance(s.instance);
     s.session = XR_NULL_HANDLE, s.instance = XR_NULL_HANDLE;
-    s.wanted = false;
+    wanted = false;
 }
 /// The start gives up: the headset is off for this run
 bool give_up(const char* why, int result = 0) {
@@ -131,15 +133,19 @@ bool asked() {
     if (FILE* f = fopen(options_path().c_str(), "r")) {
         char line[80];
         while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "headset=", 8)) yes = atoi(line + 8) != 0;
+            if (!strncmp(line, "headset=", 8)) {
+                yes = atoi(line + 8) != 0;
+                break;
+            }
         fclose(f);
     }
     return yes;
 }
 
 PFN_xrGetInstanceProcAddr open_loader() {
-#ifdef _WIN32
+#ifdef _WIN32   // (no system library there: in the executable's folder, then the game folder, as Intel's XeSS library)
     HMODULE m = LoadLibraryExA("openxr_loader.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!m) m = LoadLibraryExA((game_folder_path() + "openxr_loader.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     return m ? (PFN_xrGetInstanceProcAddr)(void*)GetProcAddress(m, "xrGetInstanceProcAddr") : nullptr;
 #else
     void* m = dlopen("libopenxr_loader.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -153,7 +159,11 @@ bool connect() {
     const PFN_xrGetInstanceProcAddr proc = open_loader();
     PFN_xrCreateInstance create = nullptr;
     if (!proc || XR_FAILED(proc(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&create)) || !create)
-        return give_up("the OpenXR loader (openxr_loader.dll, libopenxr_loader.so.1) cannot be opened");
+#ifdef _WIN32
+        return give_up("the OpenXR loader (openxr_loader.dll) is not in the game folder, or cannot be opened");
+#else
+        return give_up("the OpenXR loader (libopenxr_loader.so.1) is not installed, or cannot be opened");
+#endif
     const char* const ext = XR_KHR_VULKAN_ENABLE_EXTENSION_NAME;
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strcpy(ci.applicationInfo.applicationName, "Longshot");
@@ -163,7 +173,11 @@ bool connect() {
     ci.enabledExtensionNames = &ext;
     if (const XrResult r = create(&ci, &s.instance); XR_FAILED(r)) {
         s.instance = XR_NULL_HANDLE;
-        return give_up("the OpenXR runtime cannot be reached; the sandbox may keep it out (HOS_SANDBOX=0 runs without)", (int)r);
+#ifdef _WIN32
+        return give_up("no OpenXR runtime is active, or it cannot be reached", (int)r);
+#else
+        return give_up("no OpenXR runtime is active, or the sandbox keeps it out (docs/dev/reference/headset.md)", (int)r);
+#endif
     }
     bool all = true;
 #define XR_LOAD(f) all = XR_SUCCEEDED(proc(s.instance, #f, (PFN_xrVoidFunction*)&f)) && f && all;
@@ -288,6 +302,7 @@ bool make_screen(Screen& c, uint32_t w, uint32_t h) {
     return true;
 }
 
+/// (the driver's own call: vk_headset_picture.cpp's goes through the recorder)
 void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to) {
     const VkImageMemoryBarrier2 b = layout_change(image, from, to);
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -313,6 +328,7 @@ bool submit_and_wait() {
     while (r == VK_TIMEOUT && !s.closing.load(std::memory_order_relaxed));
     if (r == VK_SUCCESS) return true;
     s.pool = VK_NULL_HANDLE;   // (the GPU may still be at it: not destroyed)
+    if (r == VK_TIMEOUT) return s.over = true, false;   // (the game closes)
     return ok(r, "vkWaitForFences");
 }
 
@@ -501,31 +517,28 @@ void run() {
 
 }  // namespace
 
-bool wanted() { return st().wanted; }
-
 // doc: docs/dev/reference/headset.md#off
 void instance_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& have) {
-    State& s = st();
-    s.wanted = asked() && connect() && add_names(xrGetVulkanInstanceExtensionsKHR, s.instance_exts, want, have);
+    wanted = asked() && connect() && add_names(xrGetVulkanInstanceExtensionsKHR, st().instance_exts, want, have);
 }
 
 void device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& have) {
+    if (!wanted) return;
     State& s = st();
-    if (!s.wanted) return;
     VkPhysicalDevice theirs = VK_NULL_HANDLE;
     const XrResult r = xrGetVulkanGraphicsDeviceKHR(s.instance, s.system, dev.instance, &theirs);
-    if (XR_FAILED(r) || theirs != dev.physical) return (void)give_up("the runtime drives another GPU than the game's", (int)r);
+    if (XR_FAILED(r) || theirs != dev.physical) return (void)give_up("the runtime drives another GPU than the game's (choose it in GPU device)", (int)r);
     add_names(xrGetVulkanDeviceExtensionsKHR, s.device_exts, want, have);
 }
 
 void start() {
-    State& s = st();
-    if (!s.wanted || !make_session()) return;
+    if (!wanted || !make_session()) return;
     on_flag.store(true, std::memory_order_relaxed);
-    s.thread = std::thread(run);
+    st().thread = std::thread(run);
 }
 
 void close() {
+    if (!on()) return;
     State& s = st();
     if (!s.thread.joinable() || s.closing.exchange(true)) return;
     if (s.ended.get_future().wait_for(kCloseWait) == std::future_status::ready) return s.thread.join();

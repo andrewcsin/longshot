@@ -58,8 +58,6 @@
 #include "vk_xfer.h"
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
-#include "colour_vision.h"
-#include "vk_colour_vision.h"
 
 #include "vk_internal.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -5568,7 +5566,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         }
         direct_scale = tex && !dev.offscreen &&
                        (opts.upscale || opts.sharpness || dev.hdr || wide_sides_possible() || fx_output_on());
-        if (tex && !dev.offscreen && (direct_scale || colour_vision::enabled(menu_colour_vision_mode()))) {
+        if (tex && !dev.offscreen && direct_scale) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;
             direct_view = texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &sampled_format);
@@ -6640,19 +6638,16 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // image: a blit converts from the image's own format, not the picture's)
     const bool native_pq = present_native_pq.load(std::memory_order_relaxed);
     const VkImage scaled = allow_scale && src && view ? framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
-    // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
-    const int colour = menu_colour_vision_mode();
-    const bool correct_sdr = src && !dev.hdr && colour_vision::enabled(colour);
+    // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is.
+    // The mods' output effects (the CRT filter's, Colour vision's) are in `scaled` already, and in the HDR pass's nits
+    // (source_srgb: an sRGB view of the game's picture, which the scale pass and the output effects read decoded, as the
+    // SDR CRT filter always did; the game presents UNORM pictures, which they read as the display shows them)
+    (void)source_srgb;
     const VkImage hdr_image = dev.hdr && src && view
-        ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, native_pq, colour)
-                  : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, native_pq, colour))
+        ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, native_pq)
+                  : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, native_pq))
         : VK_NULL_HANDLE;
-    const bool corrected = correct_sdr && index < dev.swap_views.size() && colour_vision_sdr(
-        f.cmd, scaled ? framegen_scaled_view() : view, scaled ? rect.w : sw, scaled ? rect.h : sh,
-        scaled ? nullptr : crop, dst, dev.swap_views[index], rect, colour, !scaled && source_srgb);
-    if (corrected) {
-        trace_route = 4;
-    } else if (hdr_image) {
+    if (hdr_image) {
         trace_route = 3;
         full_barrier(f.cmd);
         blit_crop_to_rect(f.cmd, hdr_image, rect.w, rect.h, nullptr, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
@@ -6716,16 +6711,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }
     }
-    const bool applied_colour = corrected || (hdr_image && colour_vision::enabled(colour));
-    static int last_colour = 0;
-    if (src && applied_colour && colour != last_colour)
-        logf("vk: colour vision mode %d applied in %s", colour, dev.hdr ? "HDR" : "SDR");
-    last_colour = applied_colour ? colour : 0;
-    if (src && colour_vision::enabled(colour) && !applied_colour) {
-        static bool warned;
-        if (!warned) warned = true, logf("vk: colour vision correction unavailable for this presentation route");
-    }
-    menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height, applied_colour ? colour : 0);   // (longshot) Dear ImGui's overlays, over all of it
+    // (longshot) Dear ImGui's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
+    // setting, menu_colour_vision_mode) while its output effect corrects the picture under them
+    menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
+                fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.

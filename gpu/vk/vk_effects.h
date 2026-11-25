@@ -32,6 +32,9 @@ bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_forma
 
 /// Whether any output effect is on (a relaxed load): present takes the window's scaling pass's path for them
 bool fx_output_on();
+/// Whether an output effect of the mod of that id was drawn in the last 3 frames (the Insert menu's palette follows the
+/// Colour vision mod's while its effect corrects the picture)
+bool fx_output_ran_of(const char* mod);
 /// What an output effect's pass is told of the frame at present: its stage (MKWVK_FX_STAGE_SDR, the SDR picture as the
 /// display takes it, sRGB-encoded; MKWVK_FX_STAGE_NITS, linear light in nits, Rec. 2020), how the game presents
 /// (MKWVK_FX_PRESENT_*), and the Insert menu's HDR paper white and peak (nits)

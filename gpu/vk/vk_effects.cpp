@@ -567,6 +567,17 @@ const char* not_drawable(const Texture* t, VkFormat view_format) {
 bool fx_any() { return any_on.load(std::memory_order_relaxed); }
 bool fx_output_on() { return any_out.load(std::memory_order_relaxed); }
 
+bool fx_output_ran_of(const char* mod) {
+    if (!mod || !any_out.load(std::memory_order_relaxed)) return false;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const uint64_t now = texture_frame_no();
+    for (const Effect& ef : s.fx)
+        if (ef.e.point == MKWVK_FX_OUTPUT && ef.ran && now - ef.ran <= 3 && !std::strncmp(ef.e.mod, mod, MKWVK_FX_MOD - 1))
+            return true;
+    return false;
+}
+
 void fx_poll() {
     if (!host || host->version < 55 || !host->game_post_passes || !host->game_post_report) return;
     const GamePassList* l = host->game_post_passes();

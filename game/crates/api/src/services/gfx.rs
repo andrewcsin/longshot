@@ -1,11 +1,12 @@
-//! `longshot/gfx` (gfx.c, gfx_world.c): a mod's screen effects and the world layer, and the post-process passes of
-//! Longshot's own system mods (the colour-vision correction; the CRT filter is an output effect of its mod's).
+//! `longshot/gfx` (gfx.c, gfx_world.c): a mod's screen effects, its output effects and the world layer.
 //!
-//! **Passes.** Every pass, a mod's GLSL effect or output effect or a system mod's colour-vision pass, is kept here and published
-//! whole to the renderer through [`PostSink`] (`longshot-game::post`) when anything changed, at the frame's end: by
-//! point, then load order, then the order made. An effect's shader is a `.glsl` of the mod's folder and the
-//! `.glsl.spv` compiled beside it by `Longshot.exe mod shaders` (docs/modding/gfx.md), checked by the renderer's template
-//! ([`PostSink::check`]) and held to the source it was compiled from; its params are set by name into its block.
+//! **Effects.** Every effect, a mod's GLSL effect at a point of the gameplay upscale or an output effect of passes at
+//! present (Longshot's own CRT filter and colour-vision correction are output effects of their system mods'), is kept
+//! here and published whole to the renderer through [`PostSink`] (`longshot-game::post`) when anything changed, at the
+//! frame's end: by point, then order and load order, then the order made. A shader is a `.glsl` of the mod's folder (or
+//! one a built-in mod carries) and the `.glsl.spv` compiled beside it by `Longshot.exe mod shaders`
+//! (docs/modding/gfx.md), checked by the renderer's template ([`PostSink::check`]) and held to the source it was
+//! compiled from; its params are set by name into its block.
 //!
 //! **The world layer.** A mod's shapes (lines, boxes, circles, billboards), checked and capped (2,000 shapes and 16,384
 //! primitives a mod), published whole through [`WorldSink`] at the frame's end when any changed; a shape that follows
@@ -106,16 +107,6 @@ pub enum ShaderFiles<'f> {
     Given(&'f [(&'f str, &'f [u8])]),
 }
 
-/// A system mod's own pass (the colour-vision correction).
-struct SystemPass {
-    owner: ModId,
-    kind: PostKind,
-    point: PostPoint,
-    order: i32,
-    params: [i32; 4],
-    live: LiveKey,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Line,
@@ -195,8 +186,6 @@ impl Shape {
 /// The gfx service's state.
 pub(crate) struct GfxService {
     effects: Slots<Effect>,
-    passes: Vec<(u64, SystemPass)>,
-    next_pass: u64,
     made: u64,
     dirty: bool,
     shapes: Slots<Shape>,
@@ -209,8 +198,6 @@ impl Default for GfxService {
     fn default() -> Self {
         Self {
             effects: Slots::new(HandleType::Effect, FX_MAX),
-            passes: Vec::new(),
-            next_pass: 1 << 32,
             made: 0,
             dirty: false,
             shapes: Slots::new(HandleType::WorldShape, 1 << 20),
@@ -562,57 +549,6 @@ impl Services {
         self.disk.read_inside(&root, rel, limit).map_err(|e| e.to_string())
     }
 
-    /// A system mod's post-process pass (the colour vision): its id. Drawn from the next frame on
-    /// until [`Services::post_pass_remove`] or the mod's stop.
-    pub fn post_pass_add(
-        &self,
-        main: &MainThread,
-        id: &ModId,
-        kind: PostKind,
-        point: PostPoint,
-        order: i32,
-        params: [i32; 4],
-    ) -> u64 {
-        let pid = {
-            let mut g = self.gfx.borrow_mut();
-            g.next_pass += 1;
-            g.next_pass
-        };
-        let owner = id.clone();
-        let live = self.live_add(main, id, format!("a post-process pass ({kind:?})"), move |s, _| {
-            s.pass_drop(&owner, pid);
-        });
-        let mut g = self.gfx.borrow_mut();
-        g.passes.push((pid, SystemPass { owner: id.clone(), kind, point, order, params, live }));
-        g.dirty = true;
-        pid
-    }
-
-    /// A system mod's pass's parameters changed.
-    pub fn post_pass_set(&self, id: &ModId, pass: u64, params: [i32; 4]) -> bool {
-        let mut g = self.gfx.borrow_mut();
-        let Some((_, p)) = g.passes.iter_mut().find(|(k, p)| *k == pass && &p.owner == id) else { return false };
-        if p.params != params {
-            p.params = params;
-            g.dirty = true;
-        }
-        true
-    }
-
-    /// A system mod's pass taken off.
-    pub fn post_pass_remove(&self, id: &ModId, pass: u64) {
-        if let Some(k) = self.pass_drop(id, pass) {
-            self.live_end(k);
-        }
-    }
-
-    fn pass_drop(&self, id: &ModId, pass: u64) -> Option<LiveKey> {
-        let mut g = self.gfx.borrow_mut();
-        let i = g.passes.iter().position(|(k, p)| *k == pass && &p.owner == id)?;
-        g.dirty = true;
-        Some(g.passes.remove(i).1.live)
-    }
-
     fn effect_drop(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut g = self.gfx.borrow_mut();
         let e = g.effects.remove(id, h)?;
@@ -693,7 +629,7 @@ impl Services {
                 let output = e.point == EffectPoint::Output;
                 // (an output effect's place: its order, then the load order; 2^16 mods at most in a load order)
                 let at = i32::try_from(place(owner)).unwrap_or(i32::MAX).min(0xFFFF);
-                let order = if output { e.order.saturating_mul(0x1_0000).saturating_add(at) } else { at };
+                let key = if output { e.order.saturating_mul(0x1_0000).saturating_add(at) } else { at };
                 let first = &e.steps[0];
                 let steps = if output {
                     e.steps
@@ -713,14 +649,13 @@ impl Services {
                 };
                 list.push((
                     point_of(e.point),
-                    order,
+                    key,
                     e.made,
                     PostPass {
                         id: u64::from(h.id) << 32 | u64::from(h.generation),
                         kind: if output { PostKind::Output } else { PostKind::Shader },
                         point: point_of(e.point),
-                        order,
-                        params: [0; 4],
+                        order: key,
                         code: (!output).then(|| first.source.clone()),
                         spirv: (!output).then(|| Arc::clone(&first.spirv)),
                         block: if output { Vec::new() } else { first.block.clone() },
@@ -730,29 +665,6 @@ impl Services {
                         steps,
                         hdr: e.hdr,
                         when: e.when,
-                    },
-                ));
-            }
-            for (pid, p) in &g.passes {
-                list.push((
-                    p.point,
-                    i32::try_from(place(&p.owner)).unwrap_or(i32::MAX),
-                    *pid,
-                    PostPass {
-                        id: *pid,
-                        kind: p.kind,
-                        point: p.point,
-                        order: p.order,
-                        params: p.params,
-                        code: None,
-                        spirv: None,
-                        block: Vec::new(),
-                        enabled: true,
-                        revision: 0,
-                        owner: p.owner.to_string(),
-                        steps: Vec::new(),
-                        hdr: false,
-                        when: OutputWhen::Always,
                     },
                 ));
             }

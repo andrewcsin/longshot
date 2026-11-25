@@ -1,12 +1,18 @@
 //! Colour vision, a system mod: the picture recoloured for red-green or blue-yellow colour vision deficiency (ported
 //! from `gpu/vk/menu/colour_vision.cpp`).
 //!
-//! The renderer recolours; this mod decides whether and how. Its setting keeps the Insert menu's key,
-//! `colour_vision`, so players' `longshot_options.ini` reads the same. While a mode is chosen the mod holds one
-//! post-process pass of kind [`PostKind::ColourVision`] at the output point, its first parameter the mode (1 Protan,
-//! 2 Deutan, 3 Tritan) as `game/game.h` says; Off holds none. The renderer reads the mode from that pass for the
-//! picture and for the Insert menu's own palette (what the row's `menu_colour_vision_changed` hook told it before).
-//! Turning the mod off takes the pass away through the journal.
+//! The mod recolours the picture itself, as an output effect of `longshot/gfx` (docs/modding/gfx.md#output-effects),
+//! the code a script mod's `gfx.outputEffect` reaches: one pass, `effects/correct.glsl` (compiled beside it by
+//! `Longshot.exe mod shaders` and carried in the mod's code), at present after the CRT filter (`sysmod-crt`'s order -10)
+//! and before Longshot's overlays. It takes nits (`hdr: true`): on the SDR picture it decodes the display's colours to
+//! light, corrects them in Rec. 709 and encodes them again; while the game presents HDR it corrects the light in nits
+//! (Rec. 2020) before PQ, as the renderer's HDR pass did, Native HDR included. Its param `mode` is the row's (1 Protan,
+//! 2 Deutan, 3 Tritan), set in place when the row changes; Off holds no effect.
+//!
+//! Its setting keeps the Insert menu's key, `colour_vision`, so players' `longshot_options.ini` reads the same (why it
+//! is a Rust mod: a script mod's settings have no options-file line or Insert-menu place). The renderer reads the same
+//! setting for the Insert menu's own palette (`menu_colour_vision_mode`), which is drawn after every output effect.
+//! Turning the mod off takes the effect away through the journal.
 
 use std::sync::LazyLock;
 
@@ -14,9 +20,9 @@ use api::manifest::native;
 
 use api::error::ApiResult;
 use api::mods::{Manifest, Mod, ModCx, ModError};
-use api::services::ModApi;
-use api::services::host::{PostKind, PostPoint};
 use api::settings::SettingValue;
+use api::value::Handle;
+use serde_json::json;
 
 /// The mod's id.
 pub const ID: &str = "system/colour-vision";
@@ -24,109 +30,76 @@ pub const ID: &str = "system/colour-vision";
 /// The row's key.
 pub const KEY: &str = "colour_vision";
 
-/// Where the pass runs: on the finished picture, as the renderer's present did.
-pub const POINT: PostPoint = PostPoint::Output;
-/// Its order there: after the CRT filter (`sysmod-crt`'s order 10), recolouring what was made.
-pub const ORDER: i32 = 90;
+/// Its place among the output effects: after the CRT filter (`sysmod-crt`'s -10), recolouring what was made.
+pub const ORDER: i32 = 10;
 
 /// The modes, as the row shows them (0 Off).
 pub const MODES: [&str; 4] = ["Off", "Protan (red-green)", "Deutan (red-green)", "Tritan (blue-yellow)"];
 
-/// The pass's parameters for the row's value, `None` for Off (and for a value outside the row's range, which the
-/// renderer read as Off).
+/// The shaders the mod carries, by path: `effects/correct.glsl` and the `.glsl.spv` `Longshot.exe mod shaders` made.
+pub const SHADERS: [(&str, &[u8]); 2] = [
+    ("effects/correct.glsl", include_bytes!("../effects/correct.glsl")),
+    ("effects/correct.glsl.spv", include_bytes!("../effects/correct.glsl.spv")),
+];
+
+/// The mode for the row's value, `None` for Off (and for a value outside the row's range, which the renderer read as
+/// Off).
 #[must_use]
-pub fn params(mode: i64) -> Option<[i32; 4]> {
-    let mode = i32::try_from(mode).ok().filter(|m| (1..MODES.len() as i32).contains(m))?;
-    Some([mode, 0, 0, 0])
+pub fn mode_of(value: i64) -> Option<u32> {
+    u32::try_from(value).ok().filter(|m| (1..MODES.len() as u32).contains(m))
 }
 
-/// What the mod asks of the renderer's passes (the API's, or a test's).
-pub trait PassHost {
-    /// A pass of its own added: its id.
-    fn add(&mut self, params: [i32; 4]) -> ApiResult<u64>;
-    /// Its pass's parameters changed: `false` when the pass is not its any more.
-    fn set(&mut self, pass: u64, params: [i32; 4]) -> bool;
-    /// Its pass taken off.
-    fn remove(&mut self, pass: u64);
-}
-
-struct ApiPasses<'m, 'a> {
-    api: &'m mut ModApi<'a>,
-}
-
-impl PassHost for ApiPasses<'_, '_> {
-    fn add(&mut self, params: [i32; 4]) -> ApiResult<u64> {
-        self.api.post_pass_add(PostKind::ColourVision, POINT, ORDER, params)
-    }
-
-    fn set(&mut self, pass: u64, params: [i32; 4]) -> bool {
-        self.api.post_pass_set(pass, params)
-    }
-
-    fn remove(&mut self, pass: u64) {
-        self.api.post_pass_remove(pass);
-    }
-}
-
-/// The one pass the mod holds, or none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PassSlot {
-    pass: Option<u64>,
-}
-
-impl PassSlot {
-    /// The pass it holds.
-    #[must_use]
-    pub fn pass(&self) -> Option<u64> {
-        self.pass
-    }
-
-    /// Made what `want` says: added, changed or taken off. A pass the renderer no longer holds as the mod's is added
-    /// again.
-    pub fn apply(&mut self, host: &mut dyn PassHost, want: Option<[i32; 4]>) -> ApiResult<()> {
-        match (self.pass, want) {
-            (None, None) => {}
-            (Some(p), None) => {
-                host.remove(p);
-                self.pass = None;
-            }
-            (Some(p), Some(params)) => {
-                if !host.set(p, params) {
-                    self.pass = None;
-                    self.pass = Some(host.add(params)?);
-                }
-            }
-            (None, Some(params)) => self.pass = Some(host.add(params)?),
-        }
-        Ok(())
-    }
-
-    /// Forgotten (the journal took the pass off at the mod's stop).
-    pub fn forget(&mut self) {
-        self.pass = None;
-    }
+/// The output effect for a mode (`gfx.outputEffect`'s options).
+#[must_use]
+pub fn options(mode: u32) -> serde_json::Value {
+    json!({
+        "passes": [{ "shader": "effects/correct.glsl", "params": { "mode": mode } }],
+        "hdr": true,
+        "order": ORDER,
+    })
 }
 
 /// Colour vision.
 #[derive(Debug)]
 pub struct ColourVision {
     manifest: Manifest,
-    slot: PassSlot,
+    /// Its effect, and the mode it has.
+    effect: Option<(Handle, u32)>,
 }
 
 impl ColourVision {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { manifest: manifest(), slot: PassSlot::default() }
+        Self { manifest: manifest(), effect: None }
     }
 
     fn update(&mut self, cx: &mut ModCx<'_>) -> ApiResult<()> {
-        let mode = match cx.settings().get(KEY)? {
+        let want = mode_of(match cx.settings().get(KEY)? {
             SettingValue::Int(v) => v,
             _ => 0,
-        };
-        self.slot.apply(&mut ApiPasses { api: &mut cx.api }, params(mode))
+        });
+        match (self.effect, want) {
+            (None, None) => {}
+            (Some((h, _)), None) => {
+                self.effect = None;
+                cx.api.gfx().release(h);
+            }
+            (Some((h, now)), Some(m)) => {
+                if now != m {
+                    // (a mode is a param: the same effect, from the next frame)
+                    if cx.api.gfx().set(h, &json!({ "mode": m })).is_ok() {
+                        self.effect = Some((h, m));
+                    } else {
+                        cx.api.gfx().release(h);
+                        self.effect = None;
+                        self.effect = Some((cx.api.gfx().output_effect(&options(m), &SHADERS)?, m));
+                    }
+                }
+            }
+            (None, Some(m)) => self.effect = Some((cx.api.gfx().output_effect(&options(m), &SHADERS)?, m)),
+        }
+        Ok(())
     }
 }
 
@@ -155,21 +128,21 @@ impl Mod for ColourVision {
     }
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        self.slot.forget();
+        self.effect = None;
         self.update(cx)?;
         Ok(())
     }
 
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
         if key == KEY {
-            // (a refused pass leaves the picture as it is; the next change tries again)
+            // (a refused effect leaves the picture as it is; the next change tries again)
             let _ = self.update(cx);
         }
     }
 
     fn stop(&mut self, _cx: &mut ModCx<'_>) {
-        // (the journal takes the pass off after this)
-        self.slot.forget();
+        // (the journal takes the effect off after this)
+        self.effect = None;
     }
 }
 
@@ -184,48 +157,39 @@ mod tests {
     use super::*;
     use api::settings::Store;
 
-    #[derive(Default)]
-    struct Fake {
-        next: u64,
-        passes: Vec<(u64, [i32; 4])>,
-    }
-
-    impl PassHost for Fake {
-        fn add(&mut self, params: [i32; 4]) -> ApiResult<u64> {
-            self.next += 1;
-            self.passes.push((self.next, params));
-            Ok(self.next)
-        }
-        fn set(&mut self, pass: u64, params: [i32; 4]) -> bool {
-            self.passes.iter_mut().find(|(p, _)| *p == pass).map(|(_, v)| *v = params).is_some()
-        }
-        fn remove(&mut self, pass: u64) {
-            self.passes.retain(|(p, _)| *p != pass);
-        }
-    }
-
     #[test]
     fn each_mode_and_off() {
-        assert_eq!(params(0), None);
-        assert_eq!(params(1), Some([1, 0, 0, 0]));
-        assert_eq!(params(3), Some([3, 0, 0, 0]));
-        assert_eq!(params(4), None);
-        assert_eq!(params(-2), None);
+        assert_eq!(mode_of(0), None);
+        assert_eq!(mode_of(1), Some(1));
+        assert_eq!(mode_of(3), Some(3));
+        assert_eq!(mode_of(4), None);
+        assert_eq!(mode_of(-2), None);
     }
 
     #[test]
-    fn the_slot_follows_the_row() {
-        let mut host = Fake::default();
-        let mut slot = PassSlot::default();
-        slot.apply(&mut host, params(2)).unwrap();
-        assert_eq!(host.passes, [(1, [2, 0, 0, 0])]);
-        slot.apply(&mut host, params(3)).unwrap();
-        assert_eq!(host.passes, [(1, [3, 0, 0, 0])]);
-        host.passes.clear();
-        slot.apply(&mut host, params(1)).unwrap();
-        assert_eq!(host.passes, [(2, [1, 0, 0, 0])], "gone from under it: added again");
-        slot.apply(&mut host, params(0)).unwrap();
-        assert!(host.passes.is_empty() && slot.pass().is_none());
+    fn its_effect_is_one_pass_in_nits_after_the_crt() {
+        let o = options(2);
+        assert_eq!(o["passes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(o["passes"][0]["shader"], "effects/correct.glsl");
+        assert_eq!(o["passes"][0]["params"]["mode"], 2);
+        assert_eq!(o["hdr"], true, "corrected in nits while the game presents HDR, Native included");
+        assert_eq!(o["order"], ORDER);
+    }
+
+    // (after the CRT filter's, sysmod-crt's ORDER -10: it recolours what the CRT made)
+    const _: () = assert!(ORDER > -10);
+
+    #[test]
+    fn its_shader_is_in_the_template_and_compiled_from_its_source() {
+        let [(glsl, src), (spv, words)] = SHADERS;
+        assert_eq!(format!("{glsl}.spv"), spv);
+        let w: Vec<u32> = words.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let info = api::spirv::check(&w).unwrap_or_else(|e| panic!("{glsl}: {e}"));
+        let kept = info.source.as_deref().map(|s| s.replace("\r\n", "\n"));
+        assert_eq!(kept.as_deref(), Some(String::from_utf8_lossy(src).replace("\r\n", "\n").as_str()));
+        let names: Vec<&str> = info.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["OutputSize", "hdr", "mode"]);
+        assert_eq!(info.inputs, 1);
     }
 
     #[test]
@@ -237,8 +201,9 @@ mod tests {
         assert_eq!(s[0].section.heading, "accessibility");
         assert!(
             matches!(&s[0].kind, api::settings::SettingKind::Choice { choices, .. } if choices.as_ref() == MODES),
-            "the row's choices are the modes the pass takes"
+            "the row's choices are the modes the effect takes"
         );
+        assert!(manifest().permissions.contains(&"gfx.shader"), "its effect needs gfx.shader");
     }
 }
 

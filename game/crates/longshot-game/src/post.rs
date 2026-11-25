@@ -1,6 +1,6 @@
-//! The post-process passes the renderer draws (`game.h`'s `game_post_passes`): the colour-vision
-//! correction, and mods' GLSL effects, as the API's gfx service publishes them (game/DESIGN.md, "The post-process
-//! interface"), and what the renderer reports back of each shader pass (`game_post_report`).
+//! The post-process passes the renderer draws (`game.h`'s `game_post_passes`): mods' GLSL effects and output effects
+//! (Longshot's CRT filter and colour-vision correction among them), as the API's gfx service publishes them
+//! (game/DESIGN.md, "The post-process interface"), and what the renderer reports back of each (`game_post_report`).
 //!
 //! The list is published whole. The renderer reads it from its own thread at any time, and keeps the pointer until
 //! it sees a new generation; so the list stays valid until the generation has changed twice: the one before the
@@ -27,7 +27,6 @@ pub struct GamePass {
     kind: u32,
     point: u32,
     order: i32,
-    params: [i32; 4],
     code: *const c_char,
     code_len: u32,
     spirv: *const u32,
@@ -139,7 +138,6 @@ struct Lists {
 /// `GamePassKind` of a kind.
 fn kind_code(k: PostKind) -> u32 {
     match k {
-        PostKind::ColourVision => 2,
         PostKind::Shader => 3,
         PostKind::Output => 4,
     }
@@ -172,7 +170,6 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
             kind: kind_code(p.kind),
             point: point_code(p.point),
             order: p.order,
-            params: p.params,
             code: core::ptr::null(),
             code_len: 0,
             spirv: core::ptr::null(),
@@ -344,13 +341,12 @@ mod tests {
             kind,
             point: PostPoint::Output,
             order,
-            params: [0; 4],
             code: None,
             spirv: None,
             block: Vec::new(),
             enabled: true,
             revision: 0,
-            owner: "system/colour-vision".into(),
+            owner: "local/sepia".into(),
             steps: Vec::new(),
             hdr: false,
             when: OutputWhen::Always,
@@ -360,7 +356,7 @@ mod tests {
     #[test]
     fn lists_are_sorted_by_point_then_order_and_the_one_before_is_kept() {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        publish(&[pass(1, PostKind::Shader, 10), pass(2, PostKind::ColourVision, 0)]);
+        publish(&[pass(1, PostKind::Shader, 10), pass(2, PostKind::Shader, 0)]);
         let first = game_post_passes();
         publish(&[]);
         // SAFETY: test: the list before the current one is still kept, so the old pointer is valid.

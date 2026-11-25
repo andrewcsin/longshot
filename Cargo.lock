@@ -5763,6 +5763,7 @@ name = "sysmod-colour-vision"
 version = "0.1.0"
 dependencies = [
  "api",
+ "serde_json",
 ]
 
 [[package]]

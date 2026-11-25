@@ -6,7 +6,7 @@
 // (vk_api.h, version 49).
 //
 // Also this file: the rest of the renderer's way to the game side (the options file's game lines, the Debug tab's actions, the
-// post-process passes the game asks for), vk_menu.h's "the game side".
+// colour vision mode the menu's palette follows), vk_menu.h's "the game side".
 //
 // The rows are what the game side lists when the menu is built (once, at its first use). Built for its layout alone
 // (MENU_LAYOUT_ONLY: tests/menu_model_fixture.py), with no game side, the module describes nothing.
@@ -116,18 +116,12 @@ std::string menu_game_options_value(const char* key) {
     return v;
 }
 
-GamePasses menu_game_passes() {
-    GamePasses p;
-    const GamePassList* list = host && host->game_post_passes ? host->game_post_passes() : nullptr;
-    for (uint32_t i = 0; list && list->passes && i < list->count; i++) {
-        const GamePass& pass = list->passes[i];
-        if (!pass.enabled) continue;
-        if (pass.kind == GAME_PASS_COLOUR_VISION) p.colour_vision = std::clamp((int)pass.params[0], 0, 3);
-    }
-    return p;
+int menu_colour_vision_mode() {
+    // (the Colour vision mod's setting, its key the options file's line: its output effect corrects the picture, and the
+    // Insert menu, drawn after every output effect, corrects its own palette by the same mode. No row: the mod is off)
+    int mode = 0;
+    return menu_game_setting("colour_vision", &mode) && mode >= 1 && mode <= 3 ? mode : 0;
 }
-
-int menu_colour_vision_mode() { return menu_game_passes().colour_vision; }
 #endif
 
 MENU_MODULE(game) {

@@ -156,12 +156,6 @@ void menu_game_options_load(const char* key, const char* value);
 bool menu_game_options_has(const char* key);
 const char* menu_game_options_key(int i);   // (index 0 takes a new list; nullptr past the last)
 std::string menu_game_options_value(const char* key);
-/// The post-process passes the game asks for this frame (game_post_passes): colour vision's correction (0 off, 1 Protan,
-/// 2 Deutan, 3 Tritan). Any thread
-struct GamePasses {
-    int colour_vision = 0;
-};
-GamePasses menu_game_passes();
 const int* menu_damage_taken_row();   // (gpu/vk/menu/debug_tools.cpp's Damage taken row's value: the Debug tools' panel finds it so)
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 
@@ -171,7 +165,8 @@ void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off
 int menu_vsync();
-/// The colour correction the presentation draws now (the Colour vision system mod's pass: menu_game_passes)
+/// The colour correction the Insert menu's palette takes now: the Colour vision system mod's mode (its `colour_vision`
+/// setting; 0 Off, 1 Protan, 2 Deutan, 3 Tritan; 0 with the mod off). Its output effect corrects the picture. Any thread
 int menu_colour_vision_mode();
 /// (longshot) The Threaded rendering row as this run resolved it, once, at the start (threaded_rendering.h's rule: On, or what
 /// Auto picks for this PC), in its two halves: menu_render_thread, the render thread (On; Auto from 4 cores when buffer pools

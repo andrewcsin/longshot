@@ -152,7 +152,9 @@ crt.info();                // { at: "output", ... }
   page in the Mods tab lists it with its switch, as `effect`'s.
 
 The example mod [scanlines](../examples/scanlines) is two passes, an image of the mod's size, both kinds of input and
-`hdr`, with its tests.
+`hdr`, with its tests. Longshot's own CRT filter and Colour vision are output effects of their system mods, through this same
+API: `game/mods/crt` (a raster of the mod's size, then one of four libretro filters, the SDR picture only) and
+`game/mods/colour-vision` (one pass, in nits in HDR).
 
 ## The renderer's state
 

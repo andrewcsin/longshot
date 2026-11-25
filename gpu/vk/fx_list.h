@@ -1,8 +1,8 @@
 // (longshot) The mods' screen effects taken from the game side's post-process passes (game/game.h game_post_passes): each
 // GAME_PASS_SHADER pass, in the list's order, as the renderer's MkwVkEffect (mod_gfx.h) with its SPIR-V, and each output
 // effect (GAME_PASS_OUTPUT_FX: its passes listed together under its id, one entry each) with its passes' SPIR-V, images and
-// inputs. The game side's other passes (the CRT filter, colour vision) are the Insert menu's (gpu/vk/menu/game_rows.cpp),
-// not these. No Vulkan:
+// inputs (the CRT filter's and colour vision's are output effects of their system mods'). A pass of a kind it does not know
+// is no effect. No Vulkan:
 // gpu/vk/vk_effects.cpp takes the list once a present when its generation moved, and tests/test_gfx_effects.py runs it.
 #pragma once
 

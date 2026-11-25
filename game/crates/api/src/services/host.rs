@@ -68,7 +68,8 @@ pub trait ServedFiles: Send + Sync {
     fn served(&self, rel: &str) -> Option<PathBuf>;
 }
 
-/// One post-process pass, as the gfx service describes it (`game.h`'s `GamePass`).
+/// One post-process pass, as the gfx service describes it (`game.h`'s `GamePass`): a mod's effect, at a point of the
+/// gameplay upscale or at present.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostPass {
     /// Stable while the pass lives.
@@ -79,8 +80,6 @@ pub struct PostPass {
     pub point: PostPoint,
     /// Lower first at one point.
     pub order: i32,
-    /// Its parameters, by kind.
-    pub params: [i32; 4],
     /// A shader's GLSL fragment source.
     pub code: Option<String>,
     /// A shader's SPIR-V, as glslang compiled it and [`PostSink::check`] took it.
@@ -276,8 +275,6 @@ pub struct ShaderInfo {
 /// A pass's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostKind {
-    /// The colour-vision correction (a system mod's).
-    ColourVision,
     /// A mod's GLSL effect.
     Shader,
     /// A mod's output effect (`gfx.outputEffect`): its passes at present ([`PostPass::steps`]).

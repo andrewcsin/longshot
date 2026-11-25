@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 59   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 60   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -23,7 +23,8 @@ extern "C" {
                                   game_world_models; 57: the Insert menu's settings as declarations, MkwVkRenderer's
                                   renderer_setting_*; 58: output effects,
                                   GamePass's step/steps/hdr/out and GAME_PASS_OUTPUT_FX at GAME_PASS_PRESENT; 59: the world
-                                  drawn for them, GamePass.when and GAME_FILL_WORLD_DRAWN) */
+                                  drawn for them, GamePass.when and GAME_FILL_WORLD_DRAWN; 60: no CRT or colour-vision
+                                  pass kinds (output effects of their mods'), GamePass without params) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -510,7 +511,8 @@ typedef struct MkwVkHost {
        in place by key (gpu/vk/menu/game_rows.cpp): their rows (valid until settings_generation has changed twice), a value
        by key as an int, a set as the player's, a value's text and its hint. The options file's lines: each line read handed
        over, and the game's own lines to write back (gpu/vk/vk_menu.cpp's load and save). A Debug tab action (the menu's
-       code: game_cheat_action). The post-process passes to draw this frame (the CRT filter, colour vision: game_post_passes).
+       code: game_cheat_action). The post-process passes to draw this frame (the mods' screen and output effects:
+       game_post_passes).
        Any thread. Version 48's game_menu_rows (game/menu/rows.c) is gone: those rows are system mods' settings */
     uint64_t (*game_settings_generation)(void);
     int (*game_setting_count)(void);

@@ -690,8 +690,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
 (`gpu/vk/vk_effects.cpp`); `tests/test_gfx_effects.py` checks them.
 
 1. **No effect, nothing runs.** `fx_poll` (once a present, beside `temporal_idle`) asks `game_post_passes` (MkwVkHost
-   version 55) and, until a mod's effect has been listed once, only compares the list's generation (the colour-vision
-   system mod's pass is not an effect). The dispatch path asks `fx_any()`, one relaxed load, before it looks for the upscale's picture
+   version 55) and, until a mod's effect has been listed once, only compares the list's generation. The dispatch path asks `fx_any()`, one relaxed load, before it looks for the upscale's picture
    or input; `upscale_picture` is looked for only with FSR 3.1 interpolation, ReShade, an effect on or a world layer to
    draw. `RX_VK_FX=0` keeps every effect off for an A/B.
 2. **Nothing but checked SPIR-V reaches a driver.** The game side checks a shader against the template when the mod makes
@@ -911,9 +910,9 @@ cheats mod's rows and Damage taken with its own actions, by their values through
 Inventory's items, are declared to the Settings system mod as generic rows
 ([settings declarations](settings-declarations.md)): no row there is drawn by code of its own. The menu's options file hands the game side every line
 it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
-post-process passes (`game_post_passes`): the CRT filter is the CRT system mod's output effect ([screen
-effects](#screen-effects)), and Colour vision the colour-vision system mod's pass, which the renderer's own
-colour-vision code draws (`menu_game_passes`).
+post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
+output effects ([screen effects](#screen-effects)); the menu's own palette follows the colour-vision mod's setting
+(`menu_colour_vision_mode`) while its effect runs.
 
 ### The core's rows and the checks
 

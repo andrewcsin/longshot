@@ -68,9 +68,9 @@ VkImageView framegen_scaled_view();   // final scaled or output effects' view fo
 /// (longshot) The HDR10 picture of src's crop at dw x dh (the Insert menu's HDR), GENERAL; null: none (the SDR picture then;
 /// Native's scaled picture, else black: present_image).
 /// pq: src is the game's own HDR10 picture (Native), its PQ codes as they are at 100% contrast, else graded and written again;
-/// else the SDR picture, expanded. colour_vision: the Colour vision correction row's mode (0 Off), applied after grading
+/// else the SDR picture, expanded. The mods' output effects that take nits run over its light before PQ (vk_effects.h)
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
-                     bool pq, int colour_vision = 0);
+                     bool pq);
 /// Each present: ultrawide's menus (the Insert menu's setting to the game's side, the sides blurred or black while a menu shows)
 void wide_sides_tick();
 /// Whether ultrawide's menu sides can show at all: Ultrawide with a margin and the Insert menu's setting on

@@ -1,4 +1,4 @@
-//! What a native system mod reaches past the script API (the cheats mod, the colour vision): each
+//! What a native system mod reaches past the script API (the cheats mod): each
 //! call refuses any mod that is not a system mod.
 //!
 //! - memory written and read at once, in order (a cheat's writes land in the frame they run, never queued), every
@@ -7,7 +7,6 @@
 //! - the player's buttons as raw `HidNpadButton` bits (the order Atmosphere's cheats test);
 //! - the game's build id, and whether mods were on at the start (Safe start: off);
 //! - the other mods' `cheats/` files, listed;
-//! - post-process passes of its own ([`Services::post_pass_add`]);
 //! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log.
 //!
 //! And, for any built-in mod, `longshot/gfx`'s output effects over the shaders it carries ([`ModApi::gfx`]): the
@@ -19,7 +18,6 @@ use crate::disk::EntryKind;
 use crate::error::{ApiError, ApiResult};
 
 use super::gfx::ShaderFiles;
-use super::host::{PostKind, PostPoint};
 use super::{LogLevel, ModApi, Services};
 use crate::bindings::{EffectInfo, RendererState};
 use crate::value::Handle;
@@ -242,23 +240,6 @@ impl ModApi<'_> {
     pub fn cheat_files(&self) -> ApiResult<Vec<CheatFile>> {
         self.system_only("other mods' cheats")?;
         Ok(self.services.cheat_files(self.id.as_str()))
-    }
-
-    /// A post-process pass of its own (the colour vision): its id (a system mod's only). Taken off
-    /// at its stop, or by [`ModApi::post_pass_remove`].
-    pub fn post_pass_add(&mut self, kind: PostKind, point: PostPoint, order: i32, params: [i32; 4]) -> ApiResult<u64> {
-        self.system_only("a post-process pass")?;
-        Ok(self.services.post_pass_add(self.main, self.id, kind, point, order, params))
-    }
-
-    /// Its pass's parameters changed: `false` when it is not its.
-    pub fn post_pass_set(&mut self, pass: u64, params: [i32; 4]) -> bool {
-        self.services.post_pass_set(self.id, pass, params)
-    }
-
-    /// Its pass taken off.
-    pub fn post_pass_remove(&mut self, pass: u64) {
-        self.services.post_pass_remove(self.id, pass);
     }
 }
 

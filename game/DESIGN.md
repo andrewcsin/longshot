@@ -284,28 +284,54 @@ from npm is vendored into the mod (`mod vendor`). A new tool goes into `modtool`
 
 ## The post-process interface
 
-The renderer draws post-process passes; the game decides which. `game/game.h`:
+The renderer draws post-process passes; the game decides which. Every one is a mod's: a screen effect at a point of the
+gameplay upscale (`gfx.effect`) or an output effect at present (`gfx.outputEffect`), Longshot's own CRT filter and
+colour-vision correction among the latter. `game/game.h`:
 
 ```c
-typedef enum { GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
-typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2 } GamePassPoint;
+typedef enum { GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
+typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2, GAME_PASS_PRESENT = 3 } GamePassPoint;
 typedef struct {
     uint64_t id;                 /* stable while the pass lives */
     uint32_t kind, point;        /* GamePassKind, GamePassPoint */
     int32_t order;               /* lower first at one point */
-    int32_t params[4];           /* colour vision: mode (1..3) */
-    const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
-    uint32_t code_len;
+    const char *code;            /* its GLSL fragment source (UTF-8) */
+    const uint32_t *spirv;       /* its SPIR-V, checked against the effects' template */
+    const uint8_t *block;        /* its params' push constant block */
+    /* ... */
+    uint32_t step, steps, hdr, when;   /* GAME_PASS_OUTPUT_FX: one entry a pass, listed together under the effect's id */
+    const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's image (size, format), its inputs, the renderer's params */
 } GamePass;
 typedef struct { uint64_t generation; uint32_t count; const GamePass *passes; } GamePassList;
 /* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice. */
 const GamePassList *game_post_passes(void);
 ```
 
-The colour-vision system mod publishes a `ColourVision` pass through `api::gfx::PostPass`; a mod's GLSL effect is a
-`Shader` pass, and an output effect (`gfx.outputEffect`) an `Output` one with its passes. The CRT filter is an output
-effect of its own mod's (`game/mods/crt`: its shaders in its folder, through the public `longshot/gfx`); the renderer
-keeps no CRT code.
+The CRT and colour-vision system mods (`game/mods/crt`, `game/mods/colour-vision`) are output effects through the public
+`longshot/gfx` (`ModApi::gfx`, the code a script mod's `gfx.outputEffect` reaches), their shaders in their folders
+(`effects/*.glsl`, compiled by `Longshot.exe mod shaders` and carried in their code). They stay Rust mods only because
+their settings are Insert-menu rows with options-file lines (`crt_filter`, `crt_lines`, `colour_vision`, frozen in
+`tests/test_menu_ini_keys.py`), which a script mod's settings have not. The renderer has no CRT or colour-vision pass,
+and no fixed pass kind of a system mod's.
+
+**What stays the engine's**, and why:
+
+- **Present and capture routing** (`gpu/vk/vk_replay.cpp`'s present, the headless frames and shots, the bridge's
+  captures; `vk_framegen.cpp` `framegen_scale`): where the finished picture goes is the renderer's, and it routes through
+  the output effects generically (`fx_output_on`, `fx_output_any`, `fx_output_run`), not by any mod's setting. A mod
+  cannot place a pass at the swapchain itself, nor change what a shot or the bridge captures: it gets the stage.
+- **The HDR pass's nits stage** (`framegen_hdr`: `hdr_encode.comp`'s `HDR_NITS` variant, the output effects that take
+  nits, `hdr_pq.comp`): the SDR-to-HDR expansion, the contrast grade, Native's decode and the PQ encode are the
+  renderer's HDR rows'. Colour vision's correction in nits is no longer fused into it: it is the mod's pass over the
+  nits image, so Expanded and Native HDR are corrected by the same shader the SDR picture is.
+- **The Insert menu's own palette correction** (`vk_imgui.cpp`, `gpu/vk/colour_vision.h`'s CPU `correct_srgb`): the
+  menu is drawn after every output effect, by the renderer, so no mod's pass can reach it; it reads the colour-vision
+  mod's `colour_vision` setting (`menu_colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
+- **Bypassing an SDR effect on Native HDR**: an output effect without `hdr` is not run on the game's own PQ codes
+  (`unsupported`, saying so); the CRT mod reads `gfx.renderer().nativeHdr` to put its "Bypassed: Native HDR" hint on
+  its row (`ModSettings::set_hints`).
+- **A picture the game presents in an sRGB format** reaches the scale pass and the output effects decoded (as it reached
+  the renderer's CRT filter); the game presents UNORM pictures, which they see as the display shows them.
 
 ## Still to port (now built)
 
@@ -1408,7 +1434,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, each placed by its declaration |
 | the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings, each placed by its declaration |
-| `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
+| `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and an output effect each, their shaders in their folders, through the public `longshot/gfx`); the renderer's CRT and colour-vision passes are gone ([The post-process interface](#the-post-process-interface)) |
 
 ### The mod API (Phase 5's tip, `2596a0e3`)
 

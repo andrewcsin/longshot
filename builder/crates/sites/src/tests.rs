@@ -840,6 +840,29 @@ fn apply_resolves_and_places_and_checks_the_host() {
 }
 
 #[test]
+fn a_site_only_a_built_in_mod_defines_is_read_and_placed() {
+    // (the read stage's hook check, build-driver's clashes::refuse, and the lift both read the tables through
+    // Tables::load: a site defined in game/mods/<name>/sites.toml alone, not the core's table, is the game's all the
+    // same; with the mod's folder gone, the location names a site nothing defines)
+    let fx = Fx::new().func(F, &[NOP, NOP, 0xd100_43ff, 0x9100_43fd, 0xf940_0c08, RET]);
+    let image = fx.image();
+    let (defs, locs) = split(&table(&[&site(&[("signature_offset", Some("0x8"))])]));
+    let t = TempTables::new("mod-only", "format = 2\n", &locs, "HOS_SITE(test_step, \"test.step\")\n");
+    let own = t.0.join("mods").join("skip");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("sites.toml"), &defs).unwrap();
+    let tables = Tables::new(&t.0);
+    let host = tables.host().unwrap();
+    let loaded = load(&tables, crate::table::tests::BUILD, host.as_ref()).unwrap().unwrap();
+    assert_eq!(loaded.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["test.step"]);
+    let (s, _) = apply(&tables, &image, &fx.plan).unwrap().unwrap();
+    assert_eq!(s[0].name, "test.step");
+    std::fs::remove_dir_all(&own).unwrap();
+    let e = load(&tables, crate::table::tests::BUILD, host.as_ref()).unwrap_err().to_string();
+    assert!(e.contains("does not define it"), "{e}");
+}
+
+#[test]
 fn the_outcome_lines_are_the_worker_sites_that_change_the_outcome() {
     // (a branch site on a worker thread: an engine feature's, and the host's HOS_SITE_OUTCOME lines must name exactly it,
     // so the host refuses it a callback set at run time)

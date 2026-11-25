@@ -68,7 +68,7 @@ again with `accept_key`. The repo format is in the modding spec's chapter 15.
 | `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`*, *`unsafe`* (bool: unsafe-tier mods too), *`fits`* (bool: only what fits this game's API) | `{total, page, mods: [Summary]}` | yes |
 | `tags` | *`source`* | `{tags: [{name, mods}], categories: [{name, mods}]}` | yes |
 | `details` | `id`, *`source`* | `Details` | yes |
-| `installed` | *`profile`* | `[{id, name, version, sha256, on, source, pinned, update}]`: `pinned` the version it is pinned at or null; `update` the newest release the mod's source has (`{version, sha256}`) or null (a pinned mod: null) | yes |
+| `installed` | *`profile`* | `{format: 1, game, mods: [...]}`, every mod the profile's next start sees as the game's loader reads it (its manifest, state, trust, warning, build), each with its entry's `sha256`, `source`, `pinned` (the version it is pinned at, or null) and `update` (the newest release the mod's source has, `{version, sha256}`, or null; a pinned mod: null): `docs/modding/tools.md`, "What the game will do" | yes |
 | `check_updates` | *`refresh`* (bool) | `[{id, from, to: {version, sha256}, source}]` | yes |
 | `resolve` | `mods`: `[{id, version?}]` | `{order: [id], missing: [{id, needs, range}], conflicts: [{a, b, why}], api: [{id, wants}]}`: the load order and what keeps a set from loading (the loader's own rules) | yes |
 

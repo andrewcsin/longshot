@@ -495,7 +495,7 @@ but what `settings --set` and `--reset` change. A launcher shows them and keeps 
 | Command | What it does |
 |---|---|
 | `installed` | Every mod the next start sees: the profile's (its `mods/` and the store's), Longshot's built-in ones, then the profile's entries whose files are not there |
-| `resolve` | The load order at the next start, why each mod that is on does not load, and where each one's dependencies stand |
+| `resolve [--on ID]... [--off ID]...` | The load order at the next start, why each mod that is on does not load, and where each one's dependencies stand; with `--on` and `--off`, as if those mods were switched so (a preview: nothing is written) |
 | `build-state` | The code and ExeFS patches the last build put into the game, against what the mods have now |
 | `settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]` | A mod's declared settings with their values; `--set` and `--reset` (every key, or those named) change them as the Mods tab does |
 
@@ -507,7 +507,8 @@ build (`game.builds`), and its release when the version folder has no `longshot_
 Each result is a document with `"format": 1`; within a format, keys are only ever added. `game` is `{"profile",
 "version_dir", "folder", "stamp", "built"}`.
 
-- `installed`: `{"format", "game", "mods": [...]}`, in the list's order (the system mods first). Each mod: `{"id",
+- `installed`: `{"format", "game", "mods": [...]}` (the mod operations' `installed` too: the game's Mods tab, `serve`
+  and the command line read the same document), in the list's order (the system mods first). Each mod: `{"id",
   "name", "version", "kind", "system", "native", "required", "on", "live", "folder", "state", "why", "load_order",
   "manifest", "manifest_problem", "code_hash", "trust", "warning", "build", "sha256", "source", "pinned", "update",
   "path"}`.
@@ -532,7 +533,8 @@ Each result is a document with `"format": 1`; within a format, keys are only eve
   - `sha256`, `source`, `pinned`, `update`, `path`: the profile's entry, as the mod operations' `installed` has them
     (`null` for a mod the profile has no entry of). `pinned` is the version it is pinned at, and a pinned mod's
     `update` is `null`.
-- `resolve`: `{"format", "game", "order", "off", "needs"}`. `order`: the ids that load, in load order. `off`: each mod
+- `resolve`: `{"format", "game", "switched", "order", "off", "needs"}`. `switched`: `--on` and `--off` as
+  `[{"id", "on"}]` (`[]` without them); a mod the profile has no entry of is read as if it had `{"id", "on"}`. `order`: the ids that load, in load order. `off`: each mod
   that is on and does not load, `{"id", "reason", "other", "text"}`: the resolver's reason (`not-installed`,
   `version-not-installed`, `api`, `longshot`, `dependency-missing`, `dependency-disabled`, `dependency-failed`,
   `dependency-version`, `incompatible`, `claim`, `cycle`) or the loader's own (`broken`: its `mod.json` is refused or
@@ -554,8 +556,9 @@ Each result is a document with `"format": 1`; within a format, keys are only eve
   folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A `--set` value is JSON (`true`, `3`,
   `"#ff0000"`, `{"key": "F1", "pad": null}`), else text. Refused: `bad_args` (not one of its values), `not_found`,
   `refused` (a setting of scope `save` follows the save slot; one of `store` `run` lives for a run alone), and
-  `game_running` while the game plays the profile (it keeps its settings in memory and would write over them: change
-  them in its Mods tab). `--user DIR`: the game's user folder (default the one the game chooses: `%APPDATA%\Longshot`,
+  `game_running` while the game plays the profile: the game's own Mods tab and Insert menu edit its settings live,
+  holding them in memory and writing them over a change made beside it, so a running game's settings are changed
+  there. `--user DIR`: the game's user folder (default the one the game chooses: `%APPDATA%\Longshot`,
   `$XDG_DATA_HOME/longshot` or `~/.local/share/longshot`).
 
 ## serve

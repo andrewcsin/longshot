@@ -787,12 +787,15 @@ fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> 
     Ok(out)
 }
 
+/// `installed`: the document of every mod the profile's next start sees ([`crate::cmd::state::installed_document`]),
+/// each with its entry's source, pin and update; the same for the game's Mods tab, `mod serve` and the command line.
 fn installed(a: &InstalledArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
-    let dir = match &a.profile {
-        Some(p) => PathBuf::from(p),
-        None => env.profile_dir()?,
+    let dir = a.profile.as_ref().map(PathBuf::from).or_else(|| env.cx.profile_dir.clone());
+    let entries = match &dir {
+        Some(d) => installed_list(env, d)?,
+        None => Vec::new(),
     };
-    Ok(Value::Array(installed_list(env, &dir)?))
+    Ok(crate::cmd::state::installed_document(env.cx, dir, &entries))
 }
 
 fn check_updates(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {

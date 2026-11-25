@@ -7,7 +7,7 @@
 //! - the files as the game reads them: the system's, with the builder's mod store laid over them
 //!   ([`api::store_disk::StoreDisk`]), behind a disk that writes nothing ([`ReadOnly`]);
 //! - the game folder the profile's next start plays ([`Places`]): `builds/<stamp>` of the version folder for the
-//!   profile's code mods' stamp (`build_driver::play::mods_stamp`'s rule), else `builds/default`; its `system_mods/`,
+//!   profile's code mods' stamp (`game_files::code_mods::mods_stamp`, the builder's play's own rule), else `builds/default`; its `system_mods/`,
 //!   `mod_sites.txt`, `exefs_patches.txt` and `exefs_modules.txt` are what the last build of that folder left;
 //! - the profile (`--profile`): its `profile.json`, `mods/` and `trust.json`, and its `settings.ini` (the options
 //!   file: a system mod's old switch);
@@ -22,10 +22,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use api::disk::{Disk, DiskError, Entry, EntryKind, OsDisk};
-use api::loader::{Loader, LoaderConfig, Package, Packages};
+use api::loader::{Loader, LoaderConfig};
 use api::manifest::Version;
 use api::settings::OptionsFile;
-use api::system::{SystemEntry, SystemTable};
+
+use game_files::code_mods;
 
 use crate::cx::BuilderCx;
 
@@ -51,15 +52,13 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    /// The places of the builder's context.
-    pub(crate) fn of(cx: &BuilderCx<'_>) -> Self {
-        let profile = cx.profile_dir.clone();
-        let stamp = profile.as_deref().and_then(mods_stamp);
+    /// The places of the builder's context, for the profile at `profile` (`None`: no profile, the system mods alone).
+    pub(crate) fn of(cx: &BuilderCx<'_>, profile: Option<PathBuf>) -> Self {
+        let stamp = profile.as_deref().and_then(code_mods::mods_stamp);
         let (game_dir, built) = match &cx.version_dir {
             Some(v) => {
-                let builds = v.join("builds");
-                let want = builds.join(stamp.as_deref().unwrap_or("default"));
-                if want.is_dir() { (want, true) } else { (builds.join("default"), false) }
+                let want = code_mods::game_folder(v, stamp.as_deref());
+                if want.is_dir() { (want, true) } else { (code_mods::game_folder(v, None), false) }
             }
             None => (cx.cache_dir.join("no-game-folder"), false),
         };
@@ -91,15 +90,6 @@ impl Places {
     }
 }
 
-/// The code mods' stamp of the profile at `profile`: the game folder's name its next play builds into (the builder's
-/// `build_driver::play::mods_stamp`, the same reading of the same files: `profile_mods::stamp` of the code mods
-/// `game_files::code_mods` finds), `None` when no mod's code is taken.
-fn mods_stamp(profile: &Path) -> Option<String> {
-    let layout = profile_mods::Layout::new(profile);
-    let stamp = profile_mods::stamp(&layout, &game_files::code_mods::found(Some(profile)), &[]);
-    (!stamp.mods.is_empty()).then(|| stamp.hash.get(..16).unwrap_or(&stamp.hash).to_owned())
-}
-
 /// A profile's mods as the game's next start makes them.
 pub(crate) struct ModsState {
     /// Where they were read.
@@ -125,15 +115,30 @@ fn switch(name: &str) -> Option<String> {
     SWITCHES.with(|s| s.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()))
 }
 
-/// Reads the profile's mods as the game's next start would: the loader's scan, writing nothing.
+/// Reads the profile's mods (`--profile`) as the game's next start would: the loader's scan, writing nothing.
 pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
-    let places = Places::of(cx);
+    read_with(cx, cx.profile_dir.clone(), &[])
+}
+
+/// [`read`] for the profile at `profile`, as if each mod of `switched` were switched as it says (`mod resolve --on
+/// --off`: its `profile.json` read with those switches, an entry `{"id", "on"}` added for a mod it does not name; the
+/// file itself is never written).
+pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: &[(String, bool)]) -> ModsState {
+    let places = Places::of(cx, profile);
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
-    let disk: Arc<dyn Disk> = Arc::new(ReadOnly(Arc::new(api::store_disk::StoreDisk::new(os, &places.store))));
+    let mut base: Arc<dyn Disk> = Arc::new(api::store_disk::StoreDisk::new(os, &places.store));
+    if let Some(p) = places.profile.as_deref().filter(|_| !switched.is_empty()) {
+        let path = p.join(profile_mods::FILE);
+        let text = std::fs::read(&path).ok();
+        if let Some(bytes) = switched_list(text.as_deref(), switched) {
+            base = Arc::new(Overlay { inner: base, path, bytes });
+        }
+    }
+    let disk: Arc<dyn Disk> = Arc::new(ReadOnly(base));
     let release = places.version_dir.as_deref().and_then(crate::handle::resolve::longshot_release);
     let cfg = LoaderConfig {
         disk,
-        packages: Arc::new(ArchivePackages),
+        packages: Arc::new(api::loader::ArchivePackages),
         options: Arc::new(IniFile::open(&places.options)),
         game_dir: places.game_dir.clone(),
         profile: places.profile.clone(),
@@ -144,7 +149,7 @@ pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
         api: crate::handle::resolve::api_version(),
         game_build: None,
         features: Vec::new(),
-        system_table: system_table(),
+        system_table: api::system::table(),
         native: crate::native::registry(),
         safe_start: false,
         switch,
@@ -162,22 +167,75 @@ pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
     ModsState { places, loader }
 }
 
-/// The build's table of its script system mods (the game's `longshot_game::runtime::system_table`, from the table
-/// `api`'s build script made).
-pub(crate) fn system_table() -> SystemTable {
-    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED};
-    let mods: Vec<SystemEntry> = SYSTEM_MODS
-        .iter()
-        .map(|m| SystemEntry {
-            name: m.name.into(),
-            sha256: m.sha256.into(),
-            on: m.flags & SYSTEM_ON != 0,
-            always: m.flags & SYSTEM_ALWAYS != 0,
-            required: m.flags & SYSTEM_REQUIRED != 0,
-            legacy_switch: m.legacy_switch.map(Into::into),
-        })
-        .collect();
-    SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
+/// A `profile.json`'s text with each of `switched`'s mods switched as it says (an entry `{"id", "on"}` added for one it
+/// does not name). `None` when it is not a JSON object (the game reads it as it is: nothing is previewed).
+fn switched_list(text: Option<&[u8]>, switched: &[(String, bool)]) -> Option<Vec<u8>> {
+    let mut v: serde_json::Value = match text {
+        Some(t) => serde_json::from_slice(t.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(t)).ok()?,
+        None => serde_json::json!({"v": 1}),
+    };
+    let o = v.as_object_mut()?;
+    let mods = o.entry("mods").or_insert_with(|| serde_json::json!([]));
+    let list = mods.as_array_mut()?;
+    for (id, on) in switched {
+        match list.iter_mut().find(|e| e["id"] == id.as_str()) {
+            Some(e) => e["on"] = (*on).into(),
+            None => list.push(serde_json::json!({"id": id, "on": on})),
+        }
+    }
+    serde_json::to_vec(&v).ok()
+}
+
+/// A disk with one file's bytes in place of what the disk has (a previewed `profile.json`).
+struct Overlay {
+    inner: Arc<dyn Disk>,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Disk for Overlay {
+    fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, DiskError> {
+        if path == self.path {
+            return if self.bytes.len() > limit { Err(DiskError::TooLarge(limit)) } else { Ok(self.bytes.clone()) };
+        }
+        self.inner.read(path, limit)
+    }
+    fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, DiskError> {
+        if root.join(rel) == self.path {
+            return self.read(&self.path, limit);
+        }
+        self.inner.read_inside(root, rel, limit)
+    }
+    fn list(&self, dir: &Path) -> Option<Vec<Entry>> {
+        self.inner.list(dir)
+    }
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        if path == self.path { Some(EntryKind::File) } else { self.inner.kind(path) }
+    }
+    fn meta(&self, path: &Path) -> Option<(u64, u64)> {
+        self.inner.meta(path)
+    }
+    fn host_path(&self, path: &Path) -> PathBuf {
+        self.inner.host_path(path)
+    }
+    fn write_atomic(&self, _path: &Path, _data: &[u8]) -> bool {
+        false
+    }
+    fn write_in_place(&self, _path: &Path, _data: &[u8]) -> bool {
+        false
+    }
+    fn rename(&self, _from: &Path, _to: &Path) -> bool {
+        false
+    }
+    fn remove_file(&self, _path: &Path) -> bool {
+        false
+    }
+    fn remove_dir(&self, _path: &Path) -> bool {
+        false
+    }
+    fn make_dirs(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// A disk that reads and never writes: every write answers that it was not made.
@@ -219,41 +277,6 @@ impl Disk for ReadOnly {
     }
     fn make_dirs(&self, _path: &Path) -> bool {
         false
-    }
-}
-
-/// The loader's packages over the content layer's archive reader, as the game opens them (`longshot_game::packages`).
-struct ArchivePackages;
-
-struct ArchivePackage(content::archive::Archive);
-
-impl Package for ArchivePackage {
-    fn has_manifest(&self) -> bool {
-        self.0.has_manifest()
-    }
-
-    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
-        let i = self.0.find(name).ok_or_else(|| format!("{name} is not in the package"))?;
-        self.0.read(i, limit).map_err(|e| e.to_string())
-    }
-
-    fn names(&self) -> Vec<String> {
-        (0..self.0.count())
-            .filter(|&i| !self.0.is_folder(i))
-            .filter_map(|i| self.0.name(i).map(str::to_owned))
-            .collect()
-    }
-
-    fn unpack(&self, _cache: &Path) -> Result<PathBuf, String> {
-        Err("the tools read a package in place: it is unpacked when the game starts it".into())
-    }
-}
-
-impl Packages for ArchivePackages {
-    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String> {
-        content::archive::Archive::open(path, None)
-            .map(|a| Box::new(ArchivePackage(a)) as Box<dyn Package>)
-            .map_err(|e| e.to_string())
     }
 }
 

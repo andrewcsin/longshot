@@ -118,7 +118,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
     installed                           every mod the next start sees (the profile's, the built-in ones): its
                                         manifest, state, trust, warning and build, with its updates and pins
-    resolve                             the load order at the next start, what keeps a mod off, what each needs
+    resolve [--on ID]... [--off ID]...  the load order at the next start, what keeps a mod off, what each needs;
+                                        --on/--off: as if those mods were switched so (nothing written)
     build-state                         the code and ExeFS patches the last build put in, and what waits for one
     settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]
                                         a mod's declared settings and their values; changed as the Mods tab does
@@ -194,10 +195,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "search" => cmd::install::run(Op::Search, rest, cx, out),
         "details" => cmd::install::run(Op::Details, rest, cx, out),
         "installed" => cmd::install::run(Op::Installed, rest, cx, out),
-        "resolve" => {
-            crate::args::Args::parse("resolve", rest, &[], &[])?.at_most("resolve", 0)?;
-            cmd::state::resolve_cmd(cx, out)
-        }
+        "resolve" => cmd::state::resolve_cmd(rest, cx, out),
         "build-state" => {
             crate::args::Args::parse("build-state", rest, &[], &[])?.at_most("build-state", 0)?;
             cmd::state::build_state(cx, out)

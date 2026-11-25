@@ -173,24 +173,12 @@ fn trust_of(st: &ModsState) -> Option<Trust> {
     st.places.profile.as_deref().and_then(|p| Trust::read(p).ok())
 }
 
-/// `mod installed`: `{format, game, mods}`, every mod the next start would see (the profile's, the built-in ones), in
-/// its list's order, each with what the profile's entry says of it (its source, pin and update) when it has one, then
-/// the profile's entries whose files are not there (`state` `missing`).
-pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let entries: Vec<Value> = if cx.profile_dir.is_some() {
-        match crate::cmd::install::perform(cx, ops::Op::Installed(ops::InstalledArgs::default())) {
-            Ok(Value::Array(a)) => a,
-            Ok(_) => Vec::new(),
-            // (the game reads what it can of a profile.json that is not a list: its mods are still shown)
-            Err(e) => {
-                out.line(format!("the profile's entries are not read: {e}"));
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    let st = mods_state::read(cx);
+/// The `installed` document, `{format, game, mods}`: every mod the next start of the profile at `profile` would see
+/// (the profile's, the built-in ones), in its list's order, each with what the profile's entry (of `entries`, the
+/// service's) says of it (its source, pin and update) when it has one, then the profile's entries whose files are not
+/// there (`state` `missing`).
+pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, entries: &[Value]) -> Value {
+    let st = mods_state::read_with(cx, profile, &[]);
     let snapshot = st.loader.tab().snapshot(false);
     let trust = trust_of(&st);
     let order = order_ids(&st);
@@ -206,7 +194,8 @@ pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     }
     for e in entries.iter().filter(|e| !st.loader.rows().iter().any(|r| e["id"] == r.id.as_str())) {
         let mut v = json!({
-            "id": e["id"], "name": e["name"], "version": e["version"], "kind": if e["path"].is_string() { "manual" } else { "source" },
+            "id": e["id"], "name": e["name"], "version": e["version"],
+            "kind": if e["path"].is_string() { "manual" } else { "source" },
             "system": false, "native": false, "required": false, "on": e["on"], "live": false, "folder": null,
             "state": "missing", "why": "its files are not there: the builder fetches a source mod again at Play",
             "load_order": null, "manifest": null, "manifest_problem": null, "code_hash": null, "trust": null,
@@ -217,13 +206,21 @@ pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
         }
         mods.push(v);
     }
-    for m in &mods {
+    json!({"format": FORMAT, "game": st.places.json(), "mods": mods})
+}
+
+/// `mod installed`: the `installed` operation's document ([`installed_document`]), a line a mod for a person.
+pub(crate) fn installed(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let r = crate::cmd::install::perform(cx, ops::Op::Installed(ops::InstalledArgs::default()))?;
+    for m in r["mods"].as_array().into_iter().flatten() {
         let on = if m["on"] == true { "" } else { " [off]" };
+        let pinned = if m["pinned"].is_string() { " [pinned]" } else { "" };
+        let up = m["update"]["version"].as_str().map(|v| format!(" (update: {v})")).unwrap_or_default();
         let state = m["state"].as_str().unwrap_or_default();
         let ver = m["version"].as_str().unwrap_or("-");
-        out.line(format!("{} {ver}{on}: {state}{}", m["id"].as_str().unwrap_or_default(), why_of(m)));
+        out.line(format!("{} {ver}{on}{pinned}{up}: {state}{}", m["id"].as_str().unwrap_or_default(), why_of(m)));
     }
-    out.result(json!({"format": FORMAT, "game": st.places.json(), "mods": mods}));
+    out.result(r);
     Ok(())
 }
 
@@ -241,8 +238,25 @@ fn why_of(m: &Value) -> String {
 /// feature, build or claim the reason names; `text` the Mods tab's words. `needs`: for each manifest mod that is on,
 /// its dependencies on other mods, `[{dep: {kind, id, range}, state, have}]`, `state` `loads`, `wrong-version`,
 /// `missing`, `off` or `wont-load`, `have` the version that loads, else the newest there.
-pub(crate) fn resolve_cmd(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let st = mods_state::read(cx);
+///
+/// `--on ID` and `--off ID` (each as often as needed) preview it: the resolution as if those mods were switched so
+/// (`switched`, the same list back; nothing is written). A launcher's "switch on what it needs" asks this way.
+pub(crate) fn resolve_cmd(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("resolve", rest, &[], &["--on", "--off"])?;
+    a.at_most("resolve", 0)?;
+    let mut switched: Vec<(String, bool)> = Vec::new();
+    for (flag, on) in [("--on", true), ("--off", false)] {
+        for id in a.values(flag) {
+            if switched.iter().any(|(s, _)| s == id) {
+                return Err(Error::Usage(format!("mod resolve: {id} is named twice")));
+            }
+            switched.push((id.to_owned(), on));
+        }
+    }
+    if !switched.is_empty() && cx.profile_dir.is_none() {
+        return Err(Error::Usage("mod resolve --on/--off: a profile's mods are switched (--profile)".into()));
+    }
+    let st = mods_state::read_with(cx, cx.profile_dir.clone(), &switched);
     let res = st.loader.resolved();
     let order = order_ids(&st);
     let mut off = Vec::new();
@@ -290,7 +304,10 @@ pub(crate) fn resolve_cmd(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
             }
         }
     }
-    out.result(json!({"format": FORMAT, "game": st.places.json(), "order": order, "off": off, "needs": needs}));
+    let switched: Vec<Value> = switched.iter().map(|(id, on)| json!({"id": id, "on": on})).collect();
+    out.result(json!({
+        "format": FORMAT, "game": st.places.json(), "switched": switched, "order": order, "off": off, "needs": needs,
+    }));
     Ok(())
 }
 

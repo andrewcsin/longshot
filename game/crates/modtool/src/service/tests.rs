@@ -88,6 +88,11 @@ fn hash(files: &[(String, Vec<u8>)]) -> String {
     crate::hash::of_files(borrowed(files))
 }
 
+/// `a/hud`'s entry of an `installed` document.
+fn hud(inst: &Value) -> &Value {
+    inst["mods"].as_array().and_then(|m| m.iter().find(|e| e["id"] == "a/hud")).unwrap_or(&Value::Null)
+}
+
 /// A test's world: the builder (its cache), a profile and the fake network.
 struct World {
     b: FakeBuilder,
@@ -361,8 +366,8 @@ fn update_and_remove() {
         plan: false,
     }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
-    assert_eq!(inst[0]["update"]["version"], "1.1.0");
-    assert_eq!(inst[0]["source"], "https://site.example/longshot-repo.json");
+    assert_eq!(hud(&inst)["update"]["version"], "1.1.0");
+    assert_eq!(hud(&inst)["source"], "https://site.example/longshot-repo.json");
     let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("1.0.0"), Some("1.1.0")));
     assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.1.0".into(), hash: hash(&two) }));
@@ -714,7 +719,7 @@ fn a_pinned_mod_stays_at_its_version() {
     assert_eq!(r["moved"]["to"], "1.0.0");
     assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&one) }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
-    assert_eq!((inst[0]["pinned"].as_str(), inst[0]["update"].is_null()), (Some("1.0.0"), true));
+    assert_eq!((hud(&inst)["pinned"].as_str(), hud(&inst)["update"].is_null()), (Some("1.0.0"), true));
     assert_eq!(w.cli(Op::CheckUpdates(SourcesArgs::default())), json!([]));
     let e = w.op(
         Caller::Cli,
@@ -724,7 +729,7 @@ fn a_pinned_mod_stays_at_its_version() {
     assert_eq!(w.op(Caller::Game, Op::Unpin(crate::ops::IdArgs { id: "a/hud".into() })).unwrap_err().code, "refused");
     w.cli(Op::Unpin(crate::ops::IdArgs { id: "a/hud".into() }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
-    assert_eq!((inst[0]["pinned"].is_null(), inst[0]["update"]["version"].as_str()), (true, Some("1.1.0")));
+    assert_eq!((hud(&inst)["pinned"].is_null(), hud(&inst)["update"]["version"].as_str()), (true, Some("1.1.0")));
 }
 
 #[test]

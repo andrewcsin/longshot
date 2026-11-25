@@ -243,3 +243,42 @@ fn the_user_folder_is_the_games() {
         assert_eq!(super::user_dir(env(&[])), None);
     }
 }
+
+#[test]
+fn resolve_previews_switches_and_writes_nothing() {
+    let (s, b) = fixture("state-resolve-preview");
+    s.write("profile/mods/lib2/mod.json", r#"{"id": "me/lib2", "name": "Lib2", "version": "2.1.0"}"#);
+    s.write(
+        "profile/mods/needer/mod.json",
+        r#"{"id": "me/needer", "name": "Needer", "version": "1.0.0", "dependencies": ["me/lib2 >= 2.0.0"]}"#,
+    );
+    let before = std::fs::read(s.path().join("profile/profile.json")).unwrap();
+    // (me/needer and me/lib2 are not in the list: off; switched on together, both load, lib2 first)
+    let r = result(&b, &["resolve", "--on", "me/needer", "--on", "me/lib2", "--off", "me/lib"]);
+    assert_eq!(
+        r["switched"],
+        json!([{"id": "me/needer", "on": true}, {"id": "me/lib2", "on": true}, {"id": "me/lib", "on": false}])
+    );
+    let order: Vec<&str> = r["order"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let (lib2, needer) = (order.iter().position(|i| *i == "me/lib2"), order.iter().position(|i| *i == "me/needer"));
+    assert!(lib2.is_some() && needer.is_some() && lib2 < needer, "{order:?}");
+    assert!(!order.contains(&"me/lib"), "switched off: {order:?}");
+    let good = r["off"].as_array().unwrap().iter().find(|o| o["id"] == "me/good").expect("me/good is off");
+    assert_eq!(good["reason"], "dependency-disabled", "its dependency, switched off");
+    assert_eq!(r["needs"]["me/needer"][0]["state"], "loads");
+    // (needer alone: its dependency is off)
+    let r = result(&b, &["resolve", "--on", "me/needer"]);
+    assert_eq!(r["needs"]["me/needer"][0]["state"], "off");
+    assert_eq!(std::fs::read(s.path().join("profile/profile.json")).unwrap(), before, "nothing written");
+    let (e, _) = b.run(&["resolve", "--on", "me/x", "--off", "me/x"]);
+    assert!(matches!(e, Err(crate::Error::Usage(_))));
+}
+
+#[test]
+fn the_installed_operation_is_the_same_document() {
+    let (_s, b) = fixture("state-installed-op");
+    let cli = result(&b, &["installed"]);
+    let op = b.with(|cx| crate::cmd::install::perform(cx, crate::ops::Op::Installed(Default::default()))).unwrap();
+    assert_eq!(op["format"], 1);
+    assert_eq!(op["mods"], cli["mods"]);
+}

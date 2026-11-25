@@ -49,7 +49,7 @@ struct VkSurfaceFormatKHR { VkFormat format; VkColorSpaceKHR colorSpace; };
 /* ENUM */
 struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; } dev;
 struct Options { int hdr = 1, hdr_white = 200, hdr_peak = 1000; } opts;
-namespace headset { bool is = false; bool wanted() { return is; } }   // (vk_headset.h)
+namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 int windows_says = -1;   // (system_hdr_on's answer: 1 on, 0 off, -1 not known)
 const char* windows_display = "Screen A";   // (and the display it names)
 int system_hdr_on(std::string* display) {

@@ -69,12 +69,12 @@ void picture_setup(VkFormat format, uint32_t max_w, uint32_t max_h) {
     State& s = st();
     s.format = format, s.max_w = max_w, s.max_h = max_h;
 }
-void picture_wanted(bool yes) { st().wanted.store(yes, std::memory_order_relaxed); }
+void picture_wanted(bool yes) { st().wanted.store(yes, std::memory_order_release); }
 
 // doc: docs/dev/reference/headset.md#the-picture
 void present(VkCommandBuffer cmd, const Source& src, uint64_t value) {
     State& s = st();
-    if (!s.wanted.load(std::memory_order_relaxed)) return;
+    if (!s.wanted.load(std::memory_order_acquire)) return;   // (and picture_setup's are there)
     const PresentSourceRect from = present_source_rect(src.w, src.h, src.crop);
     if (!from.w || !from.h) return;
     const PresentAspect aspect{host && host->aspect_ratio ? host->aspect_ratio() : 0.0f};

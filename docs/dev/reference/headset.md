@@ -8,19 +8,21 @@ game by `tests/test_headset_rules.py`). `gpu/vk/vk_headset.h` is all the rest of
 ## Off
 
 With the row off the options file's `headset=` line is read once and nothing else is done: no OpenXR library is opened, no
-extension is asked for, no thread is started, and every call is one test (`headset::on()`, `headset::wanted()`). The row is
-read at the start, before the Vulkan instance is made, so a change takes a restart.
+extension is asked for, no thread is started, and every call is one test. The row is read at the start, before the Vulkan
+instance is made, so a change takes a restart. A run with no window starts the headset too: turn the row off for timing.
 
 ## The start
 
-1. Before the instance: the OpenXR loader (`openxr_loader.dll` beside the game, `libopenxr_loader.so.1` of the system) is
-   opened by name, then the active runtime, then its headset. The instance extensions it asks for are added.
-2. Before the device: the GPU it drives must be the game's, and the device has every extension it asks for.
+1. Before the instance: the OpenXR loader (`openxr_loader.dll` in the executable's folder or the game folder,
+   `libopenxr_loader.so.1` of the system: [the player's](../../user/advanced.md#headset), never shipped) is opened by name,
+   then the active runtime, then its headset. The instance extensions it asks for are added.
+2. Before the device: the GPU it drives must be the game's, and the device has every extension it asks for. With more than
+   one GPU the player chooses the headset's in **GPU device**: the game does not move to it by itself.
 3. `start`: the session on the replay's own device and queue, then the thread.
 
 A step that fails turns the headset off for the run, with one warn line that names it (`vk: headset: ...: off this run`).
-The [sandbox](sandbox.md) has no rule for OpenXR runtimes: one that lives in the home folder, or that is spoken to through
-a socket, cannot be reached with it on. The line says so.
+On Linux the [sandbox](sandbox.md) has no rule for OpenXR runtimes: one that lives in the home folder, or that is spoken to
+through a socket, cannot be reached with it on, and looks like no runtime.
 
 ## The picture
 

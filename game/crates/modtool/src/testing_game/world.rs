@@ -636,7 +636,7 @@ impl World {
             host_sys::fake::write_u64(a[3], request);
             let fl = |at: u64, n: usize| -> Vec<f32> {
                 let b = host_sys::fake::read(at, 4 * n);
-                b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+                b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
             };
             let p = fl(a[2] + ls2::PLACE_POS, 3);
             let r = fl(a[2] + ls2::PLACE_ROT, 9);
@@ -663,7 +663,7 @@ impl World {
         // (the transform setter: 3 rows of 4, the rotation then the position)
         f(self, Location::spawn_setMatrix, |a| {
             let b = host_sys::fake::read(a[1], 48);
-            let m: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let m: Vec<f32> = b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
             let pos = [m[3], m[7], m[11]];
             let bytes: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
             host_sys::fake::write(a[0] + la::POS.offset(), &bytes);
@@ -695,7 +695,10 @@ impl World {
         }
         // (the play clock, whole seconds of play, as the game's own counts them)
         self.play_ns += FRAME_NS;
-        self.set_flag_hash(ls2::F_PLAY_CLOCK, &FlagValue::UInt(u32::try_from(self.play_ns / 1_000_000_000).unwrap_or(0)));
+        self.set_flag_hash(
+            ls2::F_PLAY_CLOCK,
+            &FlagValue::UInt(u32::try_from(self.play_ns / 1_000_000_000).unwrap_or(0)),
+        );
         oot::spawn::fake_link_update(self.link_sp);
         for actor in SPAWN_DELETES.with_borrow_mut(std::mem::take) {
             if let Some((key, _)) = self.actors.iter().find(|(_, a)| a.address == actor).cloned() {
@@ -1223,6 +1226,11 @@ impl World {
         }
         let v = host_sys::fake::read(a.life + la::LIFE_PARAM_VALUE.offset(), 4);
         Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    }
+
+    /// The test's key of the actor at `address`.
+    pub fn actor_key(&self, address: u64) -> Option<String> {
+        self.actors.iter().find(|(_, a)| a.address == address).map(|(k, _)| k.clone())
     }
 
     /// The actor gone from the game (deleted: its class is gone at once, the list removes it at its next poll).

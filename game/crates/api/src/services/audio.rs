@@ -49,6 +49,50 @@ pub(crate) struct AudioService {
     view: Option<([f64; 3], [f64; 3])>,
 }
 
+impl Services {
+    /// A mod's sounds and voices as the mixer holds them, for a fake game's `game.audio` (`Longshot.exe mod test`):
+    /// `{ sounds: [{ path, state, duration, failure }], voices: [{ id, sound, volume, pan, pitch, loop, gain, side,
+    /// waiting, at, actor }] }`; `actor` is a placed voice's actor's address, `at` its point.
+    pub fn audio_of(&self, main: &MainThread, id: &ModId) -> serde_json::Value {
+        use serde_json::json;
+        let a = self.audio.borrow();
+        let sounds: Vec<serde_json::Value> = a
+            .mixer
+            .sounds_of(id.as_str())
+            .into_iter()
+            .map(|(_, path, st)| {
+                let (state, duration, failure) = match st {
+                    super::audio_mix::SoundState::Loading => ("loading", None, String::new()),
+                    super::audio_mix::SoundState::Ready { seconds } => ("ready", seconds, String::new()),
+                    super::audio_mix::SoundState::Failed(why) => ("failed", None, why),
+                };
+                json!({ "path": path, "state": state, "duration": duration, "failure": failure })
+            })
+            .collect();
+        let voices: Vec<serde_json::Value> = a
+            .mixer
+            .voices_of(id.as_str())
+            .into_iter()
+            .map(|v| {
+                let (at, actor) = match a.placed.get(&v.id).map(|p| p.place) {
+                    Some(Place::At(p)) => (json!({ "x": p[0], "y": p[1], "z": p[2] }), serde_json::Value::Null),
+                    Some(Place::On(h)) => (
+                        serde_json::Value::Null,
+                        oot::actors::find(main, oot::actors::Handle { id: h.id, generation: h.generation })
+                            .map_or(serde_json::Value::Null, |x| json!(x.address)),
+                    ),
+                    None => (serde_json::Value::Null, serde_json::Value::Null),
+                };
+                json!({
+                    "id": v.id, "sound": v.sound, "volume": v.volume, "pan": v.pan, "pitch": v.pitch, "loop": v.looped,
+                    "gain": v.gain, "side": v.side, "waiting": v.waiting, "at": at, "actor": actor,
+                })
+            })
+            .collect();
+        json!({ "sounds": sounds, "voices": voices })
+    }
+}
+
 impl AudioService {
     /// The handles of voices that ended (on their own, or stopped and faded) given back: one look at the mixer.
     fn voices_sweep(&mut self) {

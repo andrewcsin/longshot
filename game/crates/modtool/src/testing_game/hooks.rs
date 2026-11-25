@@ -209,7 +209,9 @@ fn copy_store(g: &Game, from: i64, to: i64) {
 
 /// A list of bytes.
 fn names_u8(v: &J) -> Vec<u8> {
-    v.as_array().map_or_else(Vec::new, |b| b.iter().map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok()).unwrap_or(0)).collect())
+    v.as_array().map_or_else(Vec::new, |b| {
+        b.iter().map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok()).unwrap_or(0)).collect()
+    })
 }
 
 /// A lift state by the schema's name (`LiftState`).
@@ -583,7 +585,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     None => {
                         let Some(actor) = g.world.actor(k) else { continue };
                         let listed = main.and_then(|m| {
-                            (0..oot::actors::count(m)).filter_map(|i| oot::actors::at(m, i)).find(|a| a.address == actor.address)
+                            (0..oot::actors::count(m))
+                                .filter_map(|i| oot::actors::at(m, i))
+                                .find(|a| a.address == actor.address)
                         });
                         let key = listed.as_ref().map(|a| format!("{}.{}", a.handle.id, a.handle.generation));
                         let pos = listed.as_ref().and_then(|a| a.pos).unwrap_or([0.0; 3]);
@@ -630,6 +634,17 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let at = a["at"].as_u64().ok_or("memory.peek(address, length): the address")?;
             let n = usize::try_from(a["length"].as_u64().unwrap_or(0)).unwrap_or(0);
             Ok(g.memory.peek(at, n).map_or(J::Null, |b| json!(b)))
+        }
+        "audio" => {
+            // (the mod's sounds and voices as the mixer holds them; a placed voice's actor by the test's key)
+            let (Some(s), Some(main)) = (services, main) else { return Ok(json!({ "plays": [], "voices": [], "sounds": [] })) };
+            let mut now = s.audio_of(main, &ModId::new(g.id.as_str()));
+            for v in now["voices"].as_array_mut().into_iter().flatten() {
+                let key = v["actor"].as_u64().and_then(|a| g.world.actor_key(a));
+                v["actor"] = json!(key);
+            }
+            now["plays"] = J::Array(g.plays.clone());
+            Ok(now)
         }
         "rewards" => {
             // (the rewards the game was given, by placement id: what each place drops now)

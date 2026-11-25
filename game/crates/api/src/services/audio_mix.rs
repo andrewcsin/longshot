@@ -103,6 +103,29 @@ pub enum SoundState {
     Failed(String),
 }
 
+/// A voice as [`Mixer::voices_of`] shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceView {
+    /// Its id.
+    pub id: u64,
+    /// Its sound's path, `None` released.
+    pub sound: Option<String>,
+    /// Its volume, side, pitch and loop as played (or set since).
+    pub volume: f64,
+    /// See `volume`.
+    pub pan: f64,
+    /// See `volume`.
+    pub pitch: f64,
+    /// See `volume`.
+    pub looped: bool,
+    /// The gain its place gives it (1 unplaced).
+    pub gain: f64,
+    /// The side its place gives it, -1 (left) to 1 (0 unplaced).
+    pub side: f64,
+    /// It waits for its sound.
+    pub waiting: bool,
+}
+
 /// A voice's parameters as played.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Play {
@@ -1045,6 +1068,46 @@ impl Mixer {
         }
         self.shared.relive(s);
         Ok(id)
+    }
+
+    /// A mod's sounds not released, in the order made: each its id, its path, and its state (a fake game's
+    /// `game.audio.sounds`: `Longshot.exe mod test`).
+    #[must_use]
+    pub fn sounds_of(&self, owner: &str) -> Vec<(u64, String, SoundState)> {
+        let ids: Vec<(u64, String)> = {
+            let s = self.lock();
+            let mut v: Vec<(u64, String)> =
+                s.sounds.iter().filter(|(_, x)| x.owner == owner).map(|(k, x)| (*k, x.path.clone())).collect();
+            v.sort_unstable_by_key(|(k, _)| *k);
+            v
+        };
+        ids.into_iter().filter_map(|(k, p)| Some((k, p, self.sound_state(k)?))).collect()
+    }
+
+    /// A mod's voices that play (or wait), in order: each its id, its sound's path, its volume, side, pitch and loop,
+    /// the gain and side its place gives it, and whether it waits for its sound (a fake game's `game.audio.voices`).
+    #[must_use]
+    pub fn voices_of(&self, owner: &str) -> Vec<VoiceView> {
+        let s = self.lock();
+        let mut out: Vec<VoiceView> = s
+            .voices
+            .iter()
+            .filter(|(_, v)| v.owner == owner && v.heard())
+            .map(|(k, v)| VoiceView {
+                id: *k,
+                sound: s.sounds.get(&v.sound).map(|x| x.path.clone()),
+                // (each the f32's shortest decimal: 0.8 as the mod gave it)
+                volume: v.volume.to_string().parse().unwrap_or(0.0),
+                pan: v.pan.to_string().parse().unwrap_or(0.0),
+                pitch: v.pitch.to_string().parse().unwrap_or(0.0),
+                looped: v.looped,
+                gain: if v.placed { f64::from(v.place_gain) } else { 1.0 },
+                side: if v.placed { f64::from(v.place_pan) } else { 0.0 },
+                waiting: v.state == VState::Waiting,
+            })
+            .collect();
+        out.sort_unstable_by_key(|v| v.id);
+        out
     }
 
     /// The voices that play (or wait for their sound), in order: one lock for all.

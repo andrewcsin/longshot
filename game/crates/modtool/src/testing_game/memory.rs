@@ -52,9 +52,9 @@ impl FakeMemory {
 
     /// The part holding `[addr, addr + len)` wholly, and the offset in it.
     fn find(p: &[Part], addr: u64, len: u64) -> Option<(usize, usize)> {
-        p.iter().position(|x| addr >= x.at && addr.checked_add(len).is_some_and(|e| e <= x.at + x.bytes.len() as u64)).map(
-            |i| (i, usize::try_from(addr - p[i].at).unwrap_or(usize::MAX)),
-        )
+        p.iter()
+            .position(|x| addr >= x.at && addr.checked_add(len).is_some_and(|e| e <= x.at + x.bytes.len() as u64))
+            .map(|i| (i, usize::try_from(addr - p[i].at).unwrap_or(usize::MAX)))
     }
 }
 

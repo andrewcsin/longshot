@@ -798,6 +798,13 @@
       get spawned() { return call("spawned"); },
       dropFor(location, item) { return call("dropFor", { location, item }); },
       get rewards() { return call("rewards"); },
+      get audio() {
+        return {
+          get plays() { return call("audio").plays; },
+          get voices() { return call("audio").voices.map(({ id, at, actor, ...v }) => v); },
+          get sounds() { return call("audio").sounds; },
+        };
+      },
       get memory() {
         const m = {
           map(address, sizeOrBytes, { kind = "data" } = {}) {

@@ -5,12 +5,19 @@
 use serde_json::{Value as J, json};
 
 /// The game's camera as a test sets it, and the view last drawn.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Camera {
     /// The game's own view: eye, target, vertical field of view in degrees (`None`: none, a title screen or a load).
     pub game: Option<([f64; 3], [f64; 3], f64)>,
     /// The view drawn at the last frame: eye, target, degrees, overridden.
     pub drawn: Option<([f64; 3], [f64; 3], f64, bool)>,
+}
+
+impl Default for Camera {
+    /// The game's camera until a test sets one: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees.
+    fn default() -> Self {
+        Self { game: Some(([0.0, 1.6, 3.0], [0.0, 1.0, 0.0], FOV)), drawn: None }
+    }
 }
 
 /// The game's default field of view, degrees (what a camera set without one has).

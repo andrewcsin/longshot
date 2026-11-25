@@ -79,6 +79,9 @@ pub struct Game {
     pub post: Arc<super::gfx::FakePost>,
     /// The game's memory as the host maps it (`game.memory`).
     pub memory: Arc<super::memory::FakeMemory>,
+    /// Every voice the mod started (`game.audio.plays`), and the voices seen so far.
+    pub plays: Vec<serde_json::Value>,
+    pub voices_seen: BTreeSet<u64>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
     /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
@@ -202,6 +205,8 @@ impl Session {
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
+            decode: Some(Arc::new(api::services::ogg::Ogg)),
+            streams: Some(Arc::new(api::services::ogg::Ogg)),
             drawn: api::services::host::Drawn { prompts: false, effects: true, world: true, models: true },
             ..Default::default()
         });
@@ -247,6 +252,8 @@ impl Session {
             drawn,
             post,
             memory,
+            plays: Vec::new(),
+            voices_seen: BTreeSet::new(),
             disk: Arc::clone(&disk),
             restart_wanted: false,
             log_from: 0,
@@ -481,6 +488,7 @@ impl Session {
             g.input.after_frame(n);
             g.camera.build();
         }
+        self.audio_frame(n);
         let id = self.game.borrow().id.clone();
         for (gone, why) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
@@ -489,6 +497,34 @@ impl Session {
             }
         }
         self.step("frame", &serde_json::json!({ "frame": n }).to_string());
+    }
+
+    /// The frame's sound, as the host's mixer thread makes it: the files loaded decoded (the decoding thread waited
+    /// for, so a file is ready at the end of the frame it was loaded in), a frame's samples mixed (voices play on and
+    /// end), and the voices the mod started noted (`game.audio.plays`).
+    fn audio_frame(&mut self, n: u64) {
+        let mixer = self.services.audio_mixer();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !mixer.idle() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut pcm = vec![0i16; 800 * 2];
+        mixer.mix(&mut pcm, 2);
+        let id = ModId::new(self.game.borrow().id.as_str());
+        let now = self.services.audio_of(&self.main, &id);
+        let mut g = self.game.borrow_mut();
+        for v in now["voices"].as_array().into_iter().flatten() {
+            let vid = v["id"].as_u64().unwrap_or(0);
+            if !g.voices_seen.insert(vid) {
+                continue;
+            }
+            let actor = v["actor"].as_u64().and_then(|a| g.world.actor_key(a));
+            let play = serde_json::json!({
+                "frame": n, "sound": v["sound"], "volume": v["volume"], "pan": v["pan"], "pitch": v["pitch"],
+                "loop": v["loop"], "at": v["at"], "actor": actor,
+            });
+            g.plays.push(play);
+        }
     }
 
     /// The mod's log lines written since the last call, to `echo`.

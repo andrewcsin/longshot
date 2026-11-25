@@ -430,6 +430,44 @@ def test_rt_refresh(d):
     check("...untouched", (d / "not-a-runtime" / "precious.txt").read_bytes() == b"mine")
 
 
+def test_logs_beside(d):
+    """A runtime's logs/ is a link to a folder beside the tree (packs.logs_beside, <runtime>.logs): the game's logs, traces and
+    profile folders land there (host/game_layout.c, host/profiling.c), so the tree is deleted whole and its evidence stays, as a
+    run folder's session/ and shots/ do. A refresh keeps both; a real logs/ of an older tree is never moved"""
+    base_dir, game = fake_base(d)
+    write(game / "logs" / "longshot_log.txt", b"the base's log")
+    rt = d / "rt"
+    packs_main(["rt", str(base_dir), str(rt)])
+    check("the base's log is in the runtime through a link, not a folder of the runtime's",
+          os.path.islink(rt / "logs") and (rt / "logs" / "longshot_log.txt").read_bytes() == b"the base's log")
+    beside = Path(os.path.realpath(rt / "logs"))
+    check("the link leads beside the runtime (%s)" % beside, beside == rt.parent / (rt.name + ".logs"))
+    write(rt / "logs" / "profile-20260101-000000" / "all.txt", b"a profile")
+    packs_main(["rt", str(base_dir), str(rt)])
+    check("a refresh keeps the link and what the run wrote",
+          os.path.islink(rt / "logs") and (beside / "profile-20260101-000000" / "all.txt").exists())
+    write(rt / "logs" / "longshot_log.txt", b"this run's log")
+    shutil.rmtree(rt)   # (a reclaim that deletes the tree whole)
+    check("the tree deleted whole leaves its evidence", (beside / "profile-20260101-000000" / "all.txt").exists() and
+          (beside / "longshot_log.txt").read_bytes() == b"this run's log")
+    check("...and nothing of the tree", not rt.exists())
+    packs_main(["rt", str(base_dir), str(rt)])
+    check("a runtime made again finds the evidence it had", (beside / "profile-20260101-000000" / "all.txt").exists())
+    old = d / "old"
+    write(old / "logs" / "theirs.txt", b"an older runtime's log")
+    check("a real logs/ is left where it is", packs.logs_beside(str(old)) is None and (old / "logs" / "theirs.txt").exists())
+    check("...and no folder is made beside it", not (d / "old.logs").exists())
+    gone = d / "gone"
+    gone.mkdir()
+    try:
+        os.symlink(str(d / "gone.logs"), str(gone / "logs"))
+    except OSError:
+        print("  skipped: a link whose folder went (this account cannot make one)")
+    else:
+        check("a link whose folder went is made again",
+              packs.logs_beside(str(gone)) == str(d / "gone.logs") and (gone / "logs").is_dir())
+
+
 def test_resolves_inside(d):
     """The check made where each file is written: a folder link inside the runtime that leads out is outside"""
     rt, out = d / "rt", d / "out"
@@ -616,6 +654,7 @@ def test_warm(d):
     check("a log is not a cache", not (game / "logs").exists() and not (game / "cache" / "longshot_log.txt").exists())
     check("a module is never copied back", (game / packs.GAME).read_bytes() == b"base game")
     check("the warm-up's runtime is gone", not (base_dir / "warm-runtime").exists())
+    check("...and the logs it wrote beside it, as its old logs/ went", not (base_dir / "warm-runtime.logs").exists())
     b = json.loads((base_dir / "base.json").read_text())
     check("base.json records the warm-up (%s)" % b.get("warmed"),
           b.get("warmed", {}).get("files") == ["longshot_programs.bin", "longshot_vk_pipelines_play_1.bin"])
@@ -893,7 +932,8 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue),
+                        ("refresh", test_rt_refresh), ("beside", test_logs_beside), ("json", test_json),
+                        ("cargo-lock", test_builder_lock_not_held_across_the_queue),
                         ("run-env", test_run_other_commands_get_the_dev_folders)):
             (d / name).mkdir()
             t(d / name)

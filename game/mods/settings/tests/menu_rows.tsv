@@ -102,7 +102,7 @@ nfc	button	remove_tag	Remove tag
 nfc	button	scan_tag	Scan tag on controller	
 debug	toggle	debug_tools	Debug tools	
 debug	toggle	@Heart protection	Heart protection	
-debug	toggle	autosave:	Autosave:	
+debug	toggle	autosave:	Autosave	
 debug	choice	damage_taken	Damage taken	
 debug	toggle	@No-clip flight	No-clip flight	
 debug	button	@Mark position	Mark position	

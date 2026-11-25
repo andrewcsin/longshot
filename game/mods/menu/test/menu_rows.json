@@ -724,7 +724,7 @@
 "page": "debug",
 "kind": "toggle",
 "key": "autosave:",
-"label": "Autosave:",
+"label": "Autosave",
 "opens": ""
 },
 {

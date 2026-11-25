@@ -45,7 +45,7 @@ MENU_MODULE(debug_tools) {
               .unsaved = true,
               .sync = MENU_HOOK([] { return game_value("debug_tools", opts.debug_tools); })}, menu::first())
         .row({.key = "autosave:",
-              .label = "Autosave:",
+              .label = "Autosave",
               .help = "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually.",
               .kind = menu::Kind::Toggle,
               .value = &opts.transition_autosave,

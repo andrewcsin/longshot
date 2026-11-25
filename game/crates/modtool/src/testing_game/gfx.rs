@@ -6,7 +6,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use api::services::gfx::WORLD_CIRCLE_SEGMENTS;
-use api::services::host::{WorldDraw, WorldDrawShape, WorldSink};
+use api::services::host::{PassReport, PostPass, PostSink, ShaderInfo, WorldDraw, WorldDrawShape, WorldSink};
 use serde_json::{Value as J, json};
 
 /// The last list published.
@@ -88,5 +88,41 @@ impl FakeWorld {
             }
         }
         J::Array(out)
+    }
+}
+
+/// The fake renderer's post-process passes (`gfx.effect`): it takes the lists the gfx service publishes, checks a
+/// mod's shader with the renderer's own check (`api::spirv`), and reports each pass as a test says
+/// (`game.gfx.report`).
+#[derive(Default)]
+pub struct FakePost {
+    reports: Mutex<std::collections::HashMap<u64, PassReport>>,
+}
+
+impl PostSink for FakePost {
+    fn publish(&self, _passes: &[PostPass]) {}
+
+    fn report(&self, id: u64) -> Option<PassReport> {
+        self.reports.lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
+    }
+
+    fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String> {
+        api::spirv::check(spirv)
+    }
+}
+
+impl FakePost {
+    /// What the renderer says of the pass `id`: `{ state: "waiting" | "running" | "stopped" | "unsupported", reason,
+    /// gpuMs }`.
+    pub fn set_report(&self, id: u64, a: &J) {
+        let state = a["state"].as_str().unwrap_or("running");
+        let reason = a["reason"].as_str().map(str::to_owned);
+        let r = PassReport {
+            running: state == "running",
+            stopped: (state == "stopped").then(|| reason.unwrap_or_else(|| "stopped by the renderer".into())),
+            unsupported: state == "unsupported",
+            gpu_ms: a["gpuMs"].as_f64(),
+        };
+        self.reports.lock().unwrap_or_else(PoisonError::into_inner).insert(id, r);
     }
 }

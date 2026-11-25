@@ -811,7 +811,17 @@
         return self();
       },
       get gfx() {
+        const effects = () => call("gfxEffects");
         return {
+          get effects() { return effects(); },
+          report(effect, report = {}) {
+            call("gfxReport", { id: effect.id, report });
+            return this;
+          },
+          info(id) {
+            const e = effects().find((x) => x.id === id);
+            return e ? { at: e.at, enabled: e.enabled, state: e.state, reason: e.reason, gpuMs: e.gpuMs } : null;
+          },
           world: {
             get shapes() { return call("gfxShapes"); },
             items() { return call("gfxItems"); },

@@ -75,6 +75,8 @@ pub struct Game {
     pub net: super::net::Net,
     /// What the fake renderer was given of the world layer.
     pub drawn: Arc<super::gfx::FakeWorld>,
+    /// The fake renderer's passes.
+    pub post: Arc<super::gfx::FakePost>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
     /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
@@ -191,10 +193,12 @@ impl Session {
         services.set_log_rings(rings.clone());
         let renderer = Arc::new(FakeRenderer::default());
         let drawn = Arc::new(super::gfx::FakeWorld::default());
+        let post = Arc::new(super::gfx::FakePost::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
-            drawn: api::services::host::Drawn { prompts: false, effects: false, world: true, models: true },
+            post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
+            drawn: api::services::host::Drawn { prompts: false, effects: true, world: true, models: true },
             ..Default::default()
         });
         let worker_disk = Arc::clone(&disk);
@@ -237,6 +241,7 @@ impl Session {
             content: None,
             net: super::net::Net::default(),
             drawn,
+            post,
             disk: Arc::clone(&disk),
             restart_wanted: false,
             log_from: 0,

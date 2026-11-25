@@ -65,6 +65,8 @@ const LINE_COLOR: u32 = 0xFFCC_00FF;
 const BILLBOARD_COLOR: u32 = 0xFFFF_FFFF;
 
 struct Effect {
+    /// Its shader's path in the mod's folder.
+    path: String,
     point: EffectPoint,
     enabled: bool,
     made: u64,
@@ -416,6 +418,37 @@ impl Services {
                 "pixels": (s.kind == Kind::Billboard && s.pixels).then_some(s.size),
                 "visible": s.visible,
                 "follow": s.follow.map(|f| json!({ "id": f.id, "generation": f.generation })),
+            })
+        });
+        serde_json::Value::Array(list.collect())
+    }
+
+    /// A mod's live effects as it made them, in their order: for a fake game's `game.gfx.effects` (`Longshot.exe mod
+    /// test`). Each `{ id, shader, at, params, enabled }`: `id` the pass's (the handle's number, then its generation
+    /// in the low 32 bits, as the renderer is given it), `params` each param's floats by name, read from the block.
+    pub fn effects_of(&self, id: &ModId) -> serde_json::Value {
+        use serde_json::json;
+        let g = self.gfx.borrow();
+        let list = g.effects.iter().filter(|(_, o, _)| *o == id).map(|(h, _, e)| {
+            let mut params = serde_json::Map::new();
+            for p in &e.info.params {
+                let floats: Vec<f64> = (0..p.components)
+                    .map(|k| {
+                        let at = p.offset + 4 * k;
+                        // (the float's shortest decimal: 0.8 as the mod gave it, not the f32's 0.800000011...)
+                        e.block.get(at..at + 4).map_or(0.0, |b| {
+                            f32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string().parse().unwrap_or(0.0)
+                        })
+                    })
+                    .collect();
+                params.insert(p.name.clone(), json!(floats));
+            }
+            json!({
+                "id": u64::from(h.id) << 32 | u64::from(h.generation),
+                "shader": e.path,
+                "at": e.point.name(),
+                "params": params,
+                "enabled": e.enabled,
             })
         });
         serde_json::Value::Array(list.collect())
@@ -779,6 +812,7 @@ impl GfxApi for Services {
                 .insert(
                     &id,
                     Effect {
+                        path: rel.to_owned(),
                         point,
                         enabled: true,
                         made,

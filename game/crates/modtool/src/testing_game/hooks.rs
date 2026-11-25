@@ -540,6 +540,32 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "gfxShapes" => Ok(services.map_or(J::Array(Vec::new()), |s| s.world_shapes_of(&ModId::new(g.id.as_str())))),
         "gfxItems" => Ok(g.drawn.items()),
+        "gfxEffects" => {
+            // (each with what its handle's info() says of the renderer's report, as the gfx service reads it)
+            let mut list = services.map_or(J::Array(Vec::new()), |s| s.effects_of(&ModId::new(g.id.as_str())));
+            for e in list.as_array_mut().into_iter().flatten() {
+                use api::services::host::PostSink;
+                let r = g.post.report(e["id"].as_u64().unwrap_or(0)).unwrap_or_default();
+                let enabled = e["enabled"].as_bool().unwrap_or(false);
+                e["state"] = json!(if r.unsupported {
+                    "unsupported"
+                } else if r.stopped.is_some() {
+                    "stopped"
+                } else if r.running && enabled {
+                    "running"
+                } else {
+                    "waiting"
+                });
+                e["reason"] = json!(r.stopped);
+                e["gpuMs"] = json!(r.gpu_ms.filter(|g| *g > 0.0));
+            }
+            Ok(list)
+        }
+        "gfxReport" => {
+            let id = a["id"].as_u64().ok_or("gfx.report(effect): an effect of game.gfx.effects")?;
+            g.post.set_report(id, &a["report"]);
+            Ok(J::Null)
+        }
         "netPush" => super::net::Net::push(a).map(|()| J::Null),
         "grants" => {
             let grants = services.map(|s| s.grants_of(g.id.as_str())).unwrap_or_default();

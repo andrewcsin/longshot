@@ -103,21 +103,20 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     (id: a mod's id, owner/name; default the mod.json of --mod DIR, else of the folder here)
 
   Mod sources and the store:
-    source add <url> | list | remove <url> | refresh
-    install <id> [--version V] [--source URL]
-    update [id]
-    remove <id>
     show <id>[@version]                 a version in the store: its files, source, hash and dates
     serve                               the mod operations as JSON lines on stdin and stdout (for a launcher)
     source add <url> [--path DIR] [--follow-branch] [--accept-key KEY] [--yes]
                                         a source: a git repository (a repo, or one mod), a longshot-repo.json or
                                         an .lsmod (https://); what it is is shown, --yes adds it
     source list [--refresh] | remove <url> | refresh | order <url>...
+    tags [--source URL]                 the tags and categories the sources' mods have
     search [words] [--tag T] [--sort relevance|name|updated] [--page N] [--per-page N] [--source URL]
+           [--unsafe] [--fits]          --unsafe: unsafe-tier mods too; --fits: only what fits this game
     details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
     installed                           the profile's mods, with their updates and pins
     pin <id> <version> | unpin <id>     keep a mod at a version (updates leave it), or let it move again
-    install <id> [--version V] [--source URL] [--sha256 HASH]
+    install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]
+                                        with the dependencies it needs; --plan: only list what it would fetch
     update [id] [--refresh]             one mod, or every mod with an update
     remove <id> [--all-profiles]
     add <file.lsmod | folder>           a mod of your own, copied into the profile's mods/
@@ -180,6 +179,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "details" => cmd::install::run(Op::Details, rest, cx, out),
         "installed" => cmd::install::run(Op::Installed, rest, cx, out),
         "pin" => cmd::install::run(Op::Pin, rest, cx, out),
+        "tags" => cmd::install::run(Op::Tags, rest, cx, out),
         "unpin" => cmd::install::run(Op::Unpin, rest, cx, out),
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),

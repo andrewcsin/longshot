@@ -24,6 +24,7 @@ pub(crate) enum Op {
     Installed,
     Pin,
     Unpin,
+    Tags,
     Add,
     Import,
     Gc,
@@ -145,6 +146,21 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.line(format!("{} ({}), from {}", s(&r, "name"), s(&r, "id"), s(&r, "source")));
             for v in r["versions"].as_array().into_iter().flatten() {
                 out.line(format!("  {} {}", s(v, "version"), s(v, "sha256")));
+            }
+            out.result(r);
+        }
+        Op::Tags => {
+            let a = Args::parse("tags", args, &[], &["--source"])?;
+            a.at_most("tags", 0)?;
+            let r = perform(cx, ops::Op::Tags(ops::TagsArgs { source: a.value("--source").map(str::to_owned) }))?;
+            for (k, label) in [("categories", "categories"), ("tags", "tags")] {
+                let names: Vec<String> = r[k]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|t| format!("{} ({})", t["name"].as_str().unwrap_or_default(), t["mods"]))
+                    .collect();
+                out.line(format!("{label}: {}", if names.is_empty() { "none".to_owned() } else { names.join(", ") }));
             }
             out.result(r);
         }

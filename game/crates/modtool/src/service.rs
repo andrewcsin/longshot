@@ -17,7 +17,7 @@ use crate::cx::BuilderCx;
 use crate::net::{Net, Watch};
 use crate::ops::{
     Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RemoveArgs,
-    SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
+    SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
 };
 use crate::profile::{self, Pin, Profile};
 use crate::repo::{self, Release, RepoMod};
@@ -90,6 +90,7 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
             source_order(&a, env)
         }
         Op::Search(a) => search(&a, env),
+        Op::Tags(a) => tags(&a, env),
         Op::Details(a) => details(&a, env),
         Op::Installed(a) => {
             if a.profile.is_some() {
@@ -362,6 +363,29 @@ fn relevance(m: &RepoMod, text: &str) -> u32 {
         };
     }
     score.max(1)
+}
+
+fn tags(a: &TagsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    use std::collections::BTreeMap;
+    let place = env.place();
+    let list = place.read()?;
+    let only = a.source.as_deref().map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;
+    let (mut tags, mut categories) = (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new());
+    for o in sources::offered(&place, &list.sources) {
+        if only.as_deref().is_some_and(|u| o.source.spec() != u) {
+            continue;
+        }
+        for t in &o.m.tags {
+            *tags.entry(t.to_lowercase()).or_default() += 1;
+        }
+        for c in &o.m.categories {
+            *categories.entry(c.to_lowercase()).or_default() += 1;
+        }
+    }
+    let list = |m: BTreeMap<String, u64>| {
+        m.into_iter().map(|(name, mods)| json!({"name": name, "mods": mods})).collect::<Vec<_>>()
+    };
+    Ok(json!({"tags": list(tags), "categories": list(categories)}))
 }
 
 fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {

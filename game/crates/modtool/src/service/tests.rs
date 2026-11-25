@@ -718,3 +718,18 @@ fn a_pinned_mod_stays_at_its_version() {
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
     assert_eq!((inst[0]["pinned"].is_null(), inst[0]["update"]["version"].as_str()), (true, Some("1.1.0")));
 }
+
+#[test]
+fn tags_and_categories_across_the_sources() {
+    let w = World::new("tag-counts");
+    let r = |h: char| release("1.0.0", &h.to_string().repeat(64), "https://cdn.example/x.lsmod");
+    let one = json!([{"id": "a/hud", "tags": ["HUD", "ui"], "categories": ["ui"], "releases": [r('1')]}]);
+    let two = json!([{"id": "b/map", "tags": ["ui"], "categories": ["maps"], "releases": [r('2')]}]);
+    w.serve_repo("https://one.example/longshot-repo.json", 1, &one);
+    w.serve_repo("https://two.example/longshot-repo.json", 2, &two);
+    w.add("https://one.example/longshot-repo.json");
+    w.add("https://two.example/longshot-repo.json");
+    let t = w.cli(Op::Tags(crate::ops::TagsArgs::default()));
+    assert_eq!(t["tags"], json!([{"name": "hud", "mods": 1}, {"name": "ui", "mods": 2}]));
+    assert_eq!(t["categories"], json!([{"name": "maps", "mods": 1}, {"name": "ui", "mods": 1}]));
+}

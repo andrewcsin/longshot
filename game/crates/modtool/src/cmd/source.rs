@@ -36,8 +36,10 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         "list" | "refresh" => {
             let a = Args::parse(&cmd, rest, &["--refresh"], &[])?;
             a.at_most(&cmd, 0)?;
-            let refresh = sub == "refresh" || a.has("--refresh");
-            let r = super::install::perform(cx, Op::Sources(SourcesArgs { refresh }))?;
+            let r = super::install::perform(
+                cx,
+                Op::Sources(SourcesArgs { refresh: sub == "refresh" || a.has("--refresh") }),
+            )?;
             say_list(out, &r);
             out.result(r);
         }

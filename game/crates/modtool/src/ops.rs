@@ -41,6 +41,8 @@ pub enum Op {
     SourceOrder(SourceOrder),
     /// The mods the sources offer, matching a query.
     Search(SearchArgs),
+    /// The tags and categories the sources' mods have, each with how many mods.
+    Tags(TagsArgs),
     /// One mod's details: its manifest, readme, media, releases, licences and vendored packages.
     Details(DetailsArgs),
     /// The profile's mods, each with the newest release its source has.
@@ -79,6 +81,7 @@ pub const HOOK_OPS: &[&str] = &[
     "source_remove",
     "source_order",
     "search",
+    "tags",
     "details",
     "installed",
     "check_updates",
@@ -255,6 +258,15 @@ pub struct Pick {
     /// Only the plan: every mod an install would fetch (the release and the dependencies it needs), nothing done.
     #[serde(default)]
     pub plan: bool,
+}
+
+/// `tags`' arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagsArgs {
+    /// Only this source's mods.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// `pin`'s arguments.

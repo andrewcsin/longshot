@@ -72,17 +72,30 @@ struct SoftwareMmaTypes {
     Sirit::Id f16x2{};   // (the Dot2 form's: a word's two f16 as the dot product takes them)
 };
 
-/// (longshot) B through workgroup memory (see above): tile is a Workgroup variable holding 16 u32x4 a subgroup (the array, or with
-/// block the first member of a Block struct, as workgroup memory with an explicit layout has it), subgroup_id the SubgroupId input.
-/// The subgroups must be 32 lanes and full; the caller adds the variables to the entry point
+/// (longshot) B through workgroup memory (see above): tile is a Workgroup array variable holding 16 u32x4 a subgroup, subgroup_id
+/// the SubgroupId input. The subgroups must be 32 lanes and full; the caller adds the variables to the entry point
 struct SoftwareMmaStagedB {
     Sirit::Id tile, subgroup_id;
     Sirit::Id u32_pointer, u32x4_pointer;   // (Workgroup pointers)
-    bool block = false;
 };
 /// (longshot) A subgroup's tile: its 32 lanes' two B words each, as u32x4
 inline constexpr uint32_t kSoftwareMmaTileVectors = 16;
 inline constexpr uint32_t kSoftwareMmaTileBytes = kSoftwareMmaTileVectors * 16;
+/// (longshot) B through workgroup memory's indices, written once for the emitter (Ops over SPIR-V ids, DefineSoftwareMma) and for
+/// tests/test_mma_software.py (Ops over plain numbers: every lane must read the words the shuffles hand it). The subgroup's tile
+/// starts at u32x4 SubgroupId * kSoftwareMmaTileVectors; lane l stores its B word w at u32x4 tile + l / 2, component 2 (l % 2) + w;
+/// it loads its four runs j at u32x4 tile + 4 (l % 4) + j; and B's word from lane 8 (l % 4) + from (from 0-7), half upper, is
+/// component software_tile_component(from, upper) of run software_tile_run(from). Ops: imm, add, and_, shl, shr
+template <class Ops, class V>
+V software_tile_base(Ops& o, V subgroup_id) { return o.shl(subgroup_id, 4); }
+template <class Ops, class V>
+V software_tile_own(Ops& o, V tile, V lane) { return o.add(tile, o.shr(lane, 1)); }
+template <class Ops, class V>
+V software_tile_half(Ops& o, V lane) { return o.shl(o.and_(lane, 1), 1); }
+template <class Ops, class V>
+V software_tile_columns(Ops& o, V tile, V lane) { return o.add(tile, o.shl(o.and_(lane, 3), 2)); }
+constexpr uint32_t software_tile_run(uint32_t from) { return from / 2; }
+constexpr uint32_t software_tile_component(uint32_t from, uint32_t upper) { return from % 2 * 2 + upper; }
 
 /// The function (A: 4 words, B: 2, C: 2) -> D: 2 words, as the console's fragments hold them, two f16 a word. lane_variable is the
 /// SubgroupLocalInvocationId input; quad: OpGroupNonUniformQuadBroadcast may be used (the caller adds GroupNonUniformQuad), else
@@ -166,22 +179,30 @@ inline Sirit::Id DefineSoftwareMma(Sirit::Module& m, const SoftwareMmaTypes& t, 
     // (staged: the subgroup's tile, word 2 l + w lane l's B word w, so lanes 8i..8i+7, the ones this lane's columns 2i and 2i + 1
     // come from, are its u32x4 4i..4i+3: those four, in order. The barrier before the stores keeps the previous multiply's loads
     // before them)
+    struct TileOps {   // (software_tile_*'s arithmetic as SPIR-V)
+        Sirit::Module& m;
+        Id u32;
+        Id imm(uint32_t v) { return m.Constant(u32, v); }
+        Id add(Id a, Id b) { return m.OpIAdd(u32, a, b); }
+        Id and_(Id a, uint32_t b) { return m.OpBitwiseAnd(u32, a, imm(b)); }
+        Id shl(Id a, uint32_t b) { return m.OpShiftLeftLogical(u32, a, imm(b)); }
+        Id shr(Id a, uint32_t b) { return m.OpShiftRightLogical(u32, a, imm(b)); }
+    };
     const auto load_b_from_tile = [&] {
+        TileOps o{m, u32ty};
         const Id semantics = imm(0x108);   // (AcquireRelease | WorkgroupMemory)
         const auto barrier = [&] { m.OpControlBarrier(subgroup(), subgroup(), semantics); };
         const auto element = [&](Id pointer, Id index, auto... rest) {
-            return staged->block ? m.OpAccessChain(pointer, staged->tile, imm(0), index, rest...)
-                                 : m.OpAccessChain(pointer, staged->tile, index, rest...);
+            return m.OpAccessChain(pointer, staged->tile, index, rest...);
         };
         const Id lane = and_(m.OpLoad(u32ty, lane_variable), 31);
-        // (the subgroup's tile starts at u32x4 SubgroupId * kSoftwareMmaTileVectors, 16)
-        const Id tile = m.OpShiftLeftLogical(u32ty, m.OpLoad(u32ty, staged->subgroup_id), imm(4));
-        const Id own = add(tile, m.OpShiftRightLogical(u32ty, lane, imm(1)));
-        const Id half = m.OpShiftLeftLogical(u32ty, and_(lane, 1), imm(1));
+        const Id tile = software_tile_base(o, m.OpLoad(u32ty, staged->subgroup_id));
+        const Id own = software_tile_own(o, tile, lane);
+        const Id half = software_tile_half(o, lane);
         barrier();
         for (uint32_t w = 0; w < 2; ++w) m.OpStore(element(staged->u32_pointer, own, add(half, imm(w))), inputs[4 + w]);
         barrier();
-        const Id columns = add(tile, m.OpShiftLeftLogical(u32ty, and_(lane, 3), imm(2)));
+        const Id columns = software_tile_columns(o, tile, lane);
         std::array<Id, 4> runs;
         for (uint32_t j = 0; j < 4; ++j) runs[j] = m.OpLoad(t.u32x4, element(staged->u32x4_pointer, add(columns, imm(j))));
         return runs;
@@ -217,7 +238,7 @@ inline Sirit::Id DefineSoftwareMma(Sirit::Module& m, const SoftwareMmaTypes& t, 
                 std::array<Id, 2> bs;   // (B's column 2i + col, from lane 8i + component + 4 col)
                 for (uint32_t col = 0; col < 2; ++col) {
                     const uint32_t from = component + col * 4;
-                    bs[col] = pair(staged ? m.OpCompositeExtract(u32ty, b_runs[from / 2], from % 2 * 2 + upper)
+                    bs[col] = pair(staged ? m.OpCompositeExtract(u32ty, b_runs[software_tile_run(from)], software_tile_component(from, upper))
                                           : m.OpGroupNonUniformShuffle(u32ty, subgroup(), inputs[4 + upper],
                                                                        add(warp_base, add(col_base, imm(from)))));
                 }

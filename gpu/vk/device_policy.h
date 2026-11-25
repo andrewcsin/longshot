@@ -443,8 +443,8 @@ struct DevicePolicy {
     // (vk_coopmat.cpp), step 7
     bool mma_unroll_try = false;
     // RADV: the software matrix multiplies' B through a workgroup memory tile a subgroup instead of 16 shuffles (measured on the
-    // Steam Deck, where the shuffles are ds_bpermute_b32 through the LDS anyway), where compute subgroups are pinned to 32 lanes
-    // and full and a test shader on the device gives the shuffles' words. RX_VK_MMA_STAGE_B. Site (vk_coopmat.cpp
+    // Steam Deck, where the shuffles are ds_bpermute_b32 through the LDS anyway), where compute subgroups can be pinned to 32
+    // lanes (sg32_stages: not GCN's, nor Vega's) and are full and a test shader on the device gives the shuffles' words. RX_VK_MMA_STAGE_B. Site (vk_coopmat.cpp
     // software_stage_b_wanted, choose_staged_b), step 7
     bool mma_stage_b_try = false;
     // Mesa's Intel driver, with dynamic indexing of storage buffer arrays: the tables searched in loops, as Mesa inlines
@@ -646,7 +646,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // (corrected: GCN by the one definition, radv_gcn. To go back: f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32))
     p.batch_submits = f.radv() && !f.radv_gcn() && !(f.rdna4() && f.discrete());
     p.mma_unroll_try = f.radv() || (f.rdna4() && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY);
-    p.mma_stage_b_try = f.radv();
+    p.mma_stage_b_try = f.radv() && (f.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT);
     p.global_table_loop = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && f.storage_buffer_array_dynamic_indexing;
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
     p.fsr4_tune = f.amd();

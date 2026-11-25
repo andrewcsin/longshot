@@ -478,20 +478,13 @@ bool create_device() {
     optional(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, dev.device_fault);
     optional(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, dev.coop_matrix);
     // (longshot) f16 pair dot products into f32 (v_dot2_f32_f16 on RADV): the software multiplies' Dot2 form, vk_coopmat.cpp
-    // choose_software_form. Asked for only where that form can be tried: where the unrolled forms are (vk_coopmat.cpp
-    // software_unroll_wanted: RADV and AMD RDNA 4 on AMD's proprietary driver, RX_VK_MMA_UNROLL over it), as whether the
+    // choose_software_form. Asked for only where that form can be tried, by its own rules (software_dot2_extension_wanted:
+    // RADV and AMD RDNA 4 on AMD's proprietary driver, RX_VK_MMA_UNROLL and RX_VK_MMA_DOT2 over them), as whether the
     // multiplies run in software (no cooperative matrices, or their tests failing) is known only once the device is made.
-    // RX_VK_MMA_DOT2=0: not asked for. Only with Vulkan headers that have it (1.4.345 does)
+    // Only with Vulkan headers that have it (1.4.345 does)
 #ifdef VK_VALVE_shader_mixed_float_dot_product
-    {
-        const char* unroll_env = getenv("RX_VK_MMA_UNROLL");
-        const bool unrolled = unroll_env ? !env_value_off(unroll_env)
-                                         : fadd_driver.driverID == VK_DRIVER_ID_MESA_RADV ||
-                                               (fadd_driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY &&
-                                                is_rdna4(dev.props.vendorID, dev.props.deviceID, dev.props.deviceName));
-        if (unrolled && env_on_or("RX_VK_MMA_DOT2", true))
-            optional(VK_VALVE_SHADER_MIXED_FLOAT_DOT_PRODUCT_EXTENSION_NAME, dev.mixed_dot_f16);
-    }
+    if (software_dot2_extension_wanted(fadd_driver.driverID, dev.props))
+        optional(VK_VALVE_SHADER_MIXED_FLOAT_DOT_PRODUCT_EXTENSION_NAME, dev.mixed_dot_f16);
 #endif
     // (longshot) the GPU's own float add on storage buffers: the game's RED/ATOM.ADD.F32 become one OpAtomicFAddEXT instead
     // of a compare-exchange loop, which gives up after CAS_LOOP_MAX_TRIES attempts and loses that add (eden

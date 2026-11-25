@@ -120,7 +120,7 @@ std::vector<uint32_t> build_shader(const std::function<void(TestShader&)>& body)
 
 // one dispatch of a 32-lane shader over words (in and out), groups of 32 lanes
 bool run_shader(const std::vector<uint32_t>& code, std::vector<uint32_t>& data, uint32_t groups = 1,
-                const char* what = "cooperative matrix test") {
+                const char* what = "cooperative matrix test", bool full_subgroups = false) {
     const VkDeviceSize size = data.size() * 4;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
@@ -175,6 +175,10 @@ bool run_shader(const std::vector<uint32_t>& code, std::vector<uint32_t>& data, 
         if (extern_guarded_shader_module(&smi, &module) != VK_SUCCESS) module = VK_NULL_HANDLE;
         cpi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
         if (dev.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT) cpi.stage.pNext = &lanes;
+        // (full_subgroups: as vk_draw.cpp pin_subgroup gives a pinned program whose workgroup is whole subgroups, the one a
+        // test with workgroup memory tiles a subgroup stands for)
+        if (full_subgroups && (dev.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT) && dev.vk13.computeFullSubgroups)
+            cpi.stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
         cpi.layout = layout;
         pr = module ? extern_guarded_compute(VK_NULL_HANDLE, &cpi, &pipeline) : VK_ERROR_INITIALIZATION_FAILED;
     }
@@ -459,19 +463,11 @@ namespace {
 // game's networks have them, against the same form's words through shuffles.
 constexpr uint32_t kSoftwareTestLanes = 32 * 256;
 constexpr uint32_t kSoftwareStagedLanes = 128;   // (a staged test workgroup: four 32-lane subgroups)
-// (the explicit layout's test: the program's own workgroup memory, a word an invocation, which each writes before the multiply and
-// reads after it: a tile laid over it changes D)
-constexpr uint32_t kSoftwareStagedOwnBytes = 4 * kSoftwareStagedLanes;
 
 /// lane gid (workgroup * 32 + lane): D of words [8 gid, 8 gid + 8) (A 4, B 2, C 2) through the form's function, to words
 /// 8 * kSoftwareTestLanes + 2 gid. staged: B through a workgroup memory tile per subgroup (mma_software.h SoftwareMmaStagedB), in
-/// workgroups of kSoftwareStagedLanes. block_layout (with staged): the layout emit_spirv_warp.cpp DefineSoftwareMatrixFunction gives a
-/// program with an explicit workgroup layout and its own workgroup memory: an Aliased Block of kSoftwareStagedOwnBytes standing for
-/// the program's own bytes, and the tiles a Block member at that offset, Aliased over it (SPV_KHR_workgroup_memory_explicit_layout:
-/// only for a device made with VK_KHR_workgroup_memory_explicit_layout). Each invocation's own word is written before the multiply
-/// and read after it, and what changed in it is xored into its D
-std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, bool staged = false,
-                                           bool block_layout = false) {
+/// workgroups of kSoftwareStagedLanes, laid out as emit_spirv_warp.cpp DefineSoftwareMatrixFunction lays them (a plain array)
+std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, bool staged = false) {
     using namespace Sirit;
     using Shader::Backend::SPIRV::DefineSoftwareMma;
     Module m{0x00010600};
@@ -487,11 +483,6 @@ std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaFo
     m.AddCapability(spv::Capability::GroupNonUniform);
     m.AddCapability(spv::Capability::GroupNonUniformShuffle);
     if (quad) m.AddCapability(spv::Capability::GroupNonUniformQuad);
-    const bool explicit_layout = block_layout && staged;
-    if (explicit_layout) {   // (as EmitContext::DefineSharedMemory with an explicit layout)
-        m.AddExtension("SPV_KHR_workgroup_memory_explicit_layout");
-        m.AddCapability(spv::Capability::WorkgroupMemoryExplicitLayoutKHR);
-    }
     m.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
     const Id void_t = m.TypeVoid(), u32 = m.TypeUInt(32), f32 = m.TypeFloat(32);
     const Id uvec3 = m.TypeVector(u32, 3);
@@ -512,29 +503,10 @@ std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaFo
     m.Decorate(lane_var, spv::Decoration::BuiltIn, spv::BuiltIn::SubgroupLocalInvocationId);
     const Id u32_ptr = m.TypePointer(spv::StorageClass::StorageBuffer, u32);
     Shader::Backend::SPIRV::SoftwareMmaStagedB tiles{};
-    Id own{};   // (explicit layout: the program's own bytes' Aliased Block)
-    if (staged) {
-        // (no stride without an explicit layout; with one, as DefineSoftwareMatrixFunction's: a Block whose one member starts past
-        // the program's own bytes, Aliased like them)
+    if (staged) {   // (no stride, as DefineSoftwareMatrixFunction's)
         const Id array =
             m.TypeArray(types.u32x4, m.Constant(u32, kSoftwareStagedLanes / 32 * Shader::Backend::SPIRV::kSoftwareMmaTileVectors));
-        Id type = array;
-        if (explicit_layout) {
-            const Id own_array = m.TypeArray(u32, m.Constant(u32, kSoftwareStagedOwnBytes / 4));
-            m.Decorate(own_array, spv::Decoration::ArrayStride, 4U);
-            const Id own_type = m.TypeStruct(own_array);
-            m.MemberDecorate(own_type, 0U, spv::Decoration::Offset, 0U);
-            m.Decorate(own_type, spv::Decoration::Block);
-            own = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Workgroup, own_type), spv::StorageClass::Workgroup);
-            m.Decorate(own, spv::Decoration::Aliased);
-            m.Decorate(array, spv::Decoration::ArrayStride, 16U);
-            type = m.TypeStruct(array);
-            m.MemberDecorate(type, 0U, spv::Decoration::Offset, kSoftwareStagedOwnBytes);
-            m.Decorate(type, spv::Decoration::Block);
-            tiles.block = true;
-        }
-        tiles.tile = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Workgroup, type), spv::StorageClass::Workgroup);
-        if (explicit_layout) m.Decorate(tiles.tile, spv::Decoration::Aliased);
+        tiles.tile = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Workgroup, array), spv::StorageClass::Workgroup);
         tiles.subgroup_id = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Input, u32), spv::StorageClass::Input);
         m.Decorate(tiles.subgroup_id, spv::Decoration::BuiltIn, spv::BuiltIn::SubgroupId);
         tiles.u32_pointer = m.TypePointer(spv::StorageClass::Workgroup, u32);
@@ -549,31 +521,13 @@ std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaFo
     const Id in = m.OpIMul(u32, gid, c32(8));
     std::array<Id, 8> w;
     for (uint32_t k = 0; k < 8; k++) w[k] = m.OpLoad(u32, word(in, k));
-    // (explicit layout: this invocation's word of the program's own bytes, gid ^ 0xa5a5a5a5, around the multiply; workgroup barriers, so
-    // every subgroup's tile writes fall between)
-    Id own_word{};
-    const auto workgroup_barrier = [&] {   // (AcquireRelease | WorkgroupMemory)
-        m.OpControlBarrier(c32((uint32_t)spv::Scope::Workgroup), c32((uint32_t)spv::Scope::Workgroup), c32(0x108));
-    };
-    const Id pattern = explicit_layout ? m.OpBitwiseXor(u32, gid, c32(0xa5a5a5a5u)) : Id{};
-    if (explicit_layout) {
-        own_word = m.OpAccessChain(tiles.u32_pointer, own, c32(0), m.OpBitwiseAnd(u32, gid, c32(kSoftwareStagedLanes - 1)));
-        m.OpStore(own_word, pattern);
-        workgroup_barrier();
-    }
-    Id d = m.OpFunctionCall(types.u32x2, fn, m.OpCompositeConstruct(types.u32x4, w[0], w[1], w[2], w[3]),
+    const Id d = m.OpFunctionCall(types.u32x2, fn, m.OpCompositeConstruct(types.u32x4, w[0], w[1], w[2], w[3]),
                             m.OpCompositeConstruct(types.u32x2, w[4], w[5]), m.OpCompositeConstruct(types.u32x2, w[6], w[7]));
-    if (explicit_layout) {
-        workgroup_barrier();
-        const Id changed = m.OpBitwiseXor(u32, m.OpLoad(u32, own_word), pattern);
-        d = m.OpBitwiseXor(types.u32x2, d, m.OpCompositeConstruct(types.u32x2, changed, changed));
-    }
     const Id out = m.OpIAdd(u32, c32(8 * kSoftwareTestLanes), m.OpIMul(u32, gid, c32(2)));
     for (uint32_t k = 0; k < 2; k++) m.OpStore(word(out, k), m.OpCompositeExtract(u32, d, k));
     m.OpReturn();
     m.OpFunctionEnd();
     std::vector<Id> interfaces{buf, gid_var, lane_var};
-    if (explicit_layout) interfaces.push_back(own);
     if (staged) interfaces.insert(interfaces.end(), {tiles.tile, tiles.subgroup_id});
     m.AddEntryPoint(spv::ExecutionModel::GLCompute, main, "main", interfaces);
     m.AddExecutionMode(main, spv::ExecutionMode::LocalSize, staged ? kSoftwareStagedLanes : 32U, 1U, 1U);
@@ -639,11 +593,10 @@ struct SoftwareWords {
 
 /// The form's words for the test's fragments (in data, past the fragments: software_test_shader), or false when the device could
 /// not run it
-bool software_form_words(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, bool staged, std::vector<uint32_t>& data,
-                         bool block_layout = false) {
+bool software_form_words(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, bool staged, std::vector<uint32_t>& data) {
     data = software_test_input();
-    return run_shader(software_test_shader(form, quad, staged, block_layout), data,
-                      kSoftwareTestLanes / (staged ? kSoftwareStagedLanes : 32), "software matrix test");
+    return run_shader(software_test_shader(form, quad, staged), data,
+                      kSoftwareTestLanes / (staged ? kSoftwareStagedLanes : 32), "software matrix test", staged);
 }
 
 SoftwareWords software_words_compare(const std::vector<uint32_t>& got, const std::vector<uint32_t>& want) {
@@ -720,12 +673,6 @@ void choose_staged_b(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, co
     }
     spirv::mma_software_staged_b = dev.props.limits.maxComputeSharedMemorySize;
     spirv::mma_software_full_subgroups = true;
-    // (a program with an explicit workgroup layout would get the tiles as a Block past its own (emit_spirv_warp.cpp), which this
-    // test runs only as software_form_words(form, quad, true, data, true), and only a device made with
-    // VK_KHR_workgroup_memory_explicit_layout may run it. This one is not (create_device does not ask for it, and make_profile
-    // leaves support_explicit_workgroup_layout off): every program's workgroup memory is a plain array, the layout tested above,
-    // and mma_software_staged_b_block stays off, so a Block program would keep the shuffles. tests/test_mma_software.py passes
-    // both layouts through spirv-val)
     logf("vk: software matrix multiplies: B through workgroup memory, 256 bytes a subgroup: the shuffles' words for %u lanes "
          "(RX_VK_MMA_STAGE_B=0: through shuffles)", kSoftwareTestLanes);
 }
@@ -735,7 +682,7 @@ void choose_software_form() {
     namespace spirv = Shader::Backend::SPIRV;
     spirv::mma_software_form = (uint32_t)SoftwareMmaForm::Loop;
     spirv::mma_software_staged_b = 0;
-    spirv::mma_software_full_subgroups = spirv::mma_software_staged_b_block = false;
+    spirv::mma_software_full_subgroups = false;
     const char* env = std::getenv("RX_VK_MMA_UNROLL");
     if (!software_unroll_wanted(dev.driver_id, is_rdna4(dev.props.vendorID, dev.props.deviceID, dev.props.deviceName), env)) {
         logf("vk: software matrix multiplies looped (%s)",
@@ -877,6 +824,11 @@ bool shared_warp_wanted(bool by_policy, const char* env) {
     return env && *env ? !env_value_off(env) : by_policy;
 }
 } // namespace
+
+bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDeviceProperties& props) {
+    return software_unroll_wanted(driver, is_rdna4(props.vendorID, props.deviceID, props.deviceName), std::getenv("RX_VK_MMA_UNROLL")) &&
+           software_dot2_wanted(true, std::getenv("RX_VK_MMA_DOT2"));
+}
 
 void coopmat_init() {
     // (amd-fix) NaN guard on float colour outputs (mma_layout.h frag_nan_guard), on every card since v2.0.6 as NX2navi's patch 0027

@@ -1516,9 +1516,8 @@ uint64_t translator_stamp() {
                                (mma_wmma16 ? 65536u : 0u) | (mma_wmma16_fast ? 131072u : 0u) |
                                // (graphics_table_loads is 0, 1 or 2: bits 19 and 20)
                                (mma_wmma16 && mma_wmma16_fused ? 262144u : 0u) | (uint32_t)graphics_table_loads << 19 |
-                               // (and B through workgroup memory, bit 21, past graphics_table_loads' two; in programs with an
-                               // explicit layout too, bit 22; its limit below)
-                               (staged_b ? 2097152u : 0u) | (staged_b && mma_software_staged_b_block ? 4194304u : 0u);
+                               // (and B through workgroup memory, bit 21, past graphics_table_loads' two; its limit below)
+                               (staged_b ? 2097152u : 0u);
         add(&flags, sizeof flags);
         if (staged_b) add(&mma_software_staged_b, sizeof mma_software_staged_b);
         add(mma_order_a.data(), sizeof(uint32_t) * mma_order_a.size());

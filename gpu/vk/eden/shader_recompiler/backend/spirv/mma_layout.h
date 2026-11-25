@@ -47,10 +47,6 @@ inline uint32_t mma_software_staged_b = 0;
 // that is a multiple of 32 then has REQUIRE_FULL_SUBGROUPS (vk_draw.cpp pin_subgroup), so SubgroupId * 16 stays within the tiles
 // and no lane of a subgroup is missing at its barriers; without it no program stages B
 inline bool mma_software_full_subgroups = false;
-// (and) the tiles as a Block past the program's own Aliased blocks, for a program with an explicit workgroup layout: only where
-// the self-test ran that layout and gave the shuffles' words (vk_coopmat.cpp choose_staged_b). Such a program otherwise keeps
-// the shuffles
-inline bool mma_software_staged_b_block = false;
 // (amd-fix) float colour outputs carry no NaN or infinity to their target (EmitSetFragColor): one NaN texel spreads
 // through bloom/blur/downsample averages into glowing blocks (OoT's flowers on AMD, Longshot issue 606). On for every
 // card since v2.0.6 (vk_coopmat.cpp coopmat_init); RX_VK_NAN_GUARD=0 turns it off. Idea from NX2navi patch 0027.

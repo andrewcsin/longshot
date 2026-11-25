@@ -8,11 +8,10 @@ loop's words in theirs. Without a GPU this checks what can be checked:
 - every form, with quad broadcasts and without, assembles to SPIR-V that spirv-val accepts, from the self-test's own shader
   (software_test_shader cut from vk_coopmat.cpp), and has the shape its form promises (one loop the driver is asked not to
   unroll: the 8 steps, or the written-out body run once; shuffles for A or quad broadcasts; the shuffle with lane xor 0 before
-  each f16 conversion); B through workgroup memory both as a plain array and as a Block past an Aliased Block standing for the
-  program's own bytes (an explicit workgroup layout);
-- the emitter's function (DefineSoftwareMatrixFunction cut from emit_spirv_warp.cpp) as programs get it, through spirv-val in
-  both layouts, and B through shuffles where a program cannot stage it (no full subgroups, a workgroup not whole subgroups, the
-  tiles past the shared memory, an explicit layout whose self-test did not run);
+  each f16 conversion); B through workgroup memory as a plain array;
+- the emitter's function (DefineSoftwareMatrixFunction cut from emit_spirv_warp.cpp) as programs get it, through spirv-val, and
+  B through shuffles where a program cannot stage it (no full subgroups, a workgroup not whole subgroups, the tiles past the
+  shared memory, an explicit workgroup layout with workgroup memory of its own, which the self-test does not run);
 - the self-test's inputs catch a driver that folds the f16 conversion into the FMA before it: on the CPU, the loop's
   arithmetic (each FMA rounded to f32, the sum to f16 after every 8 columns of K) and the folded one (the last FMA of a group
   rounded to f16 once) give other words on the warps built for it, so such a driver's unrolled form is refused;
@@ -23,7 +22,8 @@ loop's words in theirs. Without a GPU this checks what can be checked:
   random fragments none the comparison calls far, which is what the self-test lets through. A spirv-val older than the opcode
   (SPIRV-Tools 2025.4) validates those modules with the dot products written as FMA pairs, and says SKIP for the dot product;
 - B through workgroup memory (SoftwareMmaStagedB): no B shuffles left, two word stores, four 16-byte loads, two subgroup barriers, and
-  the same arithmetic as the form through shuffles;
+  the same arithmetic as the form through shuffles; and its indices (software_tile_*) on plain numbers: every lane of 4 subgroups
+  reads the words the shuffles would hand it, none stored outside its subgroup's tile or over another;
 - the switches (RX_VK_MMA_UNROLL, RADV and AMD RDNA 4 on AMD's proprietary driver by default; RX_VK_MMA_DOT2; RX_VK_MMA_STAGE_B,
   RADV by default, with full compute subgroups only), the emitter's use of the chosen form and of the tiles, and the program
   cache's stamp.
@@ -91,10 +91,10 @@ int main(int argc, char** argv) {
     for (const SoftwareMmaForm form : {SoftwareMmaForm::Loop, SoftwareMmaForm::Unrolled, SoftwareMmaForm::UnrolledF16,
                                        SoftwareMmaForm::Dot2})
         for (const bool quad : {false, true})
-            for (const int staged : {0, 1, 2}) {   // (shuffles; tiles as an array; tiles as a Block past the program's own)
-                const auto code = software_test_shader(form, quad, staged != 0, staged == 2);
+            for (const bool staged : {false, true}) {   // (B through shuffles; through tiles)
+                const auto code = software_test_shader(form, quad, staged);
                 const std::string name = std::string(argv[1]) + "/form" + std::to_string((unsigned)form) + (quad ? "q" : "") +
-                                         (staged == 1 ? "s" : staged == 2 ? "b" : "") + ".spv";
+                                         (staged ? "s" : "") + ".spv";
                 FILE* f = std::fopen(name.c_str(), "wb");
                 if (!f || std::fwrite(code.data(), 4, code.size(), f) != code.size()) return 3;
                 std::fclose(f);
@@ -107,7 +107,6 @@ int main(int argc, char** argv) {
         for quad in ("", "q"):
             shuffled = check_form(spirv_val, folder / f"form{form}{quad}.spv", form, bool(quad), False)
             check_form(spirv_val, folder / f"form{form}{quad}s.spv", form, bool(quad), True, shuffled)
-            check_form(spirv_val, folder / f"form{form}{quad}b.spv", form, bool(quad), True, shuffled, block=True)
 
 
 SKIPS = []   # (what an old spirv-val could not check: named at the end, never counted as passed)
@@ -221,15 +220,14 @@ struct EmitContext : Sirit::Module {
 using namespace Shader::Backend::SPIRV;
 
 int main(int argc, char** argv) {
-    if (argc != 10) return 2;
+    if (argc != 9) return 2;
     const u32 form = std::atoi(argv[2]), width = std::atoi(argv[4]), own = std::atoi(argv[5]);
     const bool quad = argv[3][0] == '1', explicit_layout = argv[6][0] == '1';
     mma_software = true;
     mma_software_form = form;
     mma_software_quad = quad;
-    mma_software_staged_b_block = argv[7][0] == '1';
-    mma_software_full_subgroups = argv[8][0] == '1';
-    mma_software_staged_b = std::atoi(argv[9]);
+    mma_software_full_subgroups = argv[7][0] == '1';
+    mma_software_staged_b = std::atoi(argv[8]);
     EmitContext ctx{0x00010600};
     ctx.AddCapability(spv::Capability::Shader);
     ctx.AddCapability(spv::Capability::Float16);
@@ -307,57 +305,133 @@ int main(int argc, char** argv) {
 }
 """
 
-# name, form, quad, workgroup X, own shared bytes, explicit layout, the Block layout self-tested, full subgroups, the shared
-# memory limit, wanted: array (the tiles as a plain array), block (a Block past the program's own), shuffles (B not staged)
+# name, form, quad, workgroup X, own shared bytes, explicit layout, full subgroups, the shared memory limit, wanted: array (the
+# tiles as a plain array), shuffles (B not staged)
 EMITTER_CASES = (
-    ("unrolled, quad, 128 lanes", 1, 1, 128, 0, 0, 0, 1, 65536, "array"),
-    ("f16 conversion, quad, 128 lanes", 2, 1, 128, 0, 0, 0, 1, 65536, "array"),
-    ("Dot2, quad, 128 lanes", 3, 1, 128, 0, 0, 0, 1, 65536, "array"),
-    ("Dot2, shuffles for A, 64 lanes", 3, 0, 64, 0, 0, 0, 1, 65536, "array"),
-    ("Dot2, own shared memory without an explicit layout", 3, 1, 128, 100, 0, 0, 1, 65536, "array"),
-    ("f16 conversion, own shared memory, explicit layout", 2, 1, 128, 100, 1, 1, 1, 65536, "block"),
-    ("Dot2, own shared memory, explicit layout", 3, 1, 128, 100, 1, 1, 1, 65536, "block"),
-    ("Dot2, explicit layout without the Block layout's self-test", 3, 1, 128, 100, 1, 0, 1, 65536, "shuffles"),
-    ("Dot2, explicit layout, no own shared memory", 3, 1, 128, 0, 1, 0, 1, 65536, "array"),
-    ("Dot2, no full subgroups", 3, 1, 128, 0, 0, 0, 0, 65536, "shuffles"),
-    ("Dot2, 48 lanes wide", 3, 1, 48, 0, 0, 0, 1, 65536, "shuffles"),
-    ("Dot2, tiles fill the shared memory", 3, 1, 128, 0, 0, 0, 1, 4 * 256, "array"),
-    ("Dot2, own and tiles past the shared memory", 3, 1, 128, 16, 0, 0, 1, 4 * 256, "shuffles"),
-    ("the loop", 0, 0, 128, 0, 0, 0, 1, 65536, "shuffles"),
+    ("unrolled, quad, 128 lanes", 1, 1, 128, 0, 0, 1, 65536, "array"),
+    ("f16 conversion, quad, 128 lanes", 2, 1, 128, 0, 0, 1, 65536, "array"),
+    ("Dot2, quad, 128 lanes", 3, 1, 128, 0, 0, 1, 65536, "array"),
+    ("Dot2, shuffles for A, 64 lanes", 3, 0, 64, 0, 0, 1, 65536, "array"),
+    ("Dot2, own shared memory without an explicit layout", 3, 1, 128, 100, 0, 1, 65536, "array"),
+    ("f16 conversion, own shared memory, explicit layout", 2, 1, 128, 100, 1, 1, 65536, "shuffles"),
+    ("Dot2, own shared memory, explicit layout", 3, 1, 128, 100, 1, 1, 65536, "shuffles"),
+    ("Dot2, explicit layout, no own shared memory", 3, 1, 128, 0, 1, 1, 65536, "array"),
+    ("Dot2, no full subgroups", 3, 1, 128, 0, 0, 0, 65536, "shuffles"),
+    ("Dot2, 48 lanes wide", 3, 1, 48, 0, 0, 1, 65536, "shuffles"),
+    ("Dot2, tiles fill the shared memory", 3, 1, 128, 0, 0, 1, 4 * 256, "array"),
+    ("Dot2, own and tiles past the shared memory", 3, 1, 128, 16, 0, 1, 4 * 256, "shuffles"),
+    ("the loop", 0, 0, 128, 0, 0, 1, 65536, "shuffles"),
 )
 
 
 def emitter(cxx, headers, spirv_val, folder):
-    """DefineSoftwareMatrixFunction (emit_spirv_warp.cpp) as a program gets it, through spirv-val, in both workgroup layouts:
-    the tiles as a plain array, and as a Block past the program's own Aliased Block (an explicit layout), and B through
-    shuffles where a program cannot stage it"""
+    """DefineSoftwareMatrixFunction (emit_spirv_warp.cpp) as a program gets it, through spirv-val: the tiles as a plain array,
+    and B through shuffles where a program cannot stage it (an explicit workgroup layout with workgroup memory of its own among
+    them, where every workgroup variable is a Block)"""
     warp = (SPIRV_DIR / "emit_spirv_warp.cpp").read_text(encoding="utf-8")
     fixture = EMITTER.replace("@@FUNCTION@@", block(warp, "void DefineSoftwareMatrixFunction("))
     exe = compile_fixture(cxx, fixture, sirit_flags(headers), folder, "emitter")
-    for n, (name, form, quad, width, own, explicit, block_tested, full, limit, want) in enumerate(EMITTER_CASES):
+    for n, (name, form, quad, width, own, explicit, full, limit, want) in enumerate(EMITTER_CASES):
         spv = folder / f"emitter{n}.spv"
-        run = subprocess.run([str(exe), str(spv), str(form), str(quad), str(width), str(own), str(explicit), str(block_tested),
-                              str(full), str(limit)], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([str(exe), str(spv), str(form), str(quad), str(width), str(own), str(explicit), str(full),
+                              str(limit)], capture_output=True, text=True, timeout=60)
         if run.returncode:
             raise SystemExit(f"emitter: {name}: the fixture stopped: {run.stdout.strip()} {run.stderr.strip()}")
         code = spv.read_bytes()
         ops = ops_of(code)
         barriers, shuffles, blocks = ops.count(224), ops.count(345), decorations(code).count(2)
-        got = "shuffles" if not barriers else "block" if blocks == (2 if own and explicit else 1) + 1 else "array"
-        if barriers not in (0, 2) or got != want or (got != "shuffles" and shuffles != (0 if quad else 16)):
+        got = "shuffles" if not barriers else "array"
+        # (Block structs: the storage buffer's, and the program's own workgroup memory's with an explicit layout; never the tiles)
+        if blocks != 1 + (own and explicit) or barriers not in (0, 2) or got != want or (got != "shuffles" and shuffles != (0 if quad else 16)):
             raise SystemExit(f"emitter: {name}: {barriers} barriers, {shuffles} shuffles, {blocks} Block structs: {got}, not {want}")
         checked = validate(spirv_val, spv, f"emitter: {name}")
-        how = "through shuffles" if want == "shuffles" else "as tiles in " + ("an array" if want == "array" else "a Block")
+        how = "through shuffles" if want == "shuffles" else "as tiles in an array"
         print(f"PASS: emitter: {name}: B {how}, spirv-val"
               f"{'' if checked else ' (with FMA pairs, see SKIP)'}")
 
 
-def check_form(spirv_val, path, form, quad, staged, shuffled=(0, 0), block=False):
-    """One form's shape: its loop, its shuffles for A and B, its rounding, its dot products and its tiles (block: as a Block past
-    the program's own bytes, each invocation's own word written before the multiply and read after it, workgroup barriers around).
-    shuffled: the same form's (loads, stores) through shuffles, which the staged module's are counted against; returns its own"""
-    where = f"form {form}{' with quad broadcasts' if quad else ''}{', B through workgroup memory' if staged else ''}" \
-            f"{' in an explicit layout' if block else ''}"
+TILE_MAPPING = r"""
+#include <cstdio>
+#include <sirit/sirit.h>
+#include "shader_recompiler/backend/spirv/mma_software.h"
+using namespace Shader::Backend::SPIRV;
+struct NumOps {   // (software_tile_*'s arithmetic on plain numbers)
+    uint32_t imm(uint32_t v) { return v; }
+    uint32_t add(uint32_t a, uint32_t b) { return a + b; }
+    uint32_t and_(uint32_t a, uint32_t b) { return a & b; }
+    uint32_t shl(uint32_t a, uint32_t b) { return a << b; }
+    uint32_t shr(uint32_t a, uint32_t b) { return a >> b; }
+};
+int main() {
+    constexpr uint32_t subgroups = 4, unset = ~0u;
+    uint32_t tiles[subgroups * kSoftwareMmaTileVectors][4];
+    for (auto& v : tiles) for (auto& c : v) c = unset;
+    NumOps o;
+    // (every lane of every subgroup stores its two B words, named (subgroup * 32 + lane) * 2 + w, where the emitter stores them)
+    for (uint32_t sg = 0; sg < subgroups; ++sg)
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+            const uint32_t tile = software_tile_base(o, sg), own = software_tile_own(o, tile, lane), half = software_tile_half(o, lane);
+            for (uint32_t w = 0; w < 2; ++w) {
+                const uint32_t c = o.add(half, o.imm(w));
+                if (own < sg * kSoftwareMmaTileVectors || own >= (sg + 1) * kSoftwareMmaTileVectors || c > 3) {
+                    std::printf("FAIL: subgroup %u lane %u word %u stored at u32x4 %u component %u, outside its tile\n", sg, lane, w, own, c);
+                    return 1;
+                }
+                if (tiles[own][c] != unset) {
+                    std::printf("FAIL: subgroup %u lane %u word %u stored over another word (u32x4 %u component %u)\n", sg, lane, w, own, c);
+                    return 1;
+                }
+                tiles[own][c] = (sg * 32 + lane) * 2 + w;
+            }
+        }
+    // (and every lane reads, for each K pair and column, the word the shuffles hand it: half upper of B from lane
+    // 8 (lane % 4) + component + 4 col, as DefineSoftwareMma's shuffle path takes it)
+    uint32_t checked = 0;
+    for (uint32_t sg = 0; sg < subgroups; ++sg)
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+            const uint32_t tile = software_tile_base(o, sg), columns = software_tile_columns(o, tile, lane);
+            for (uint32_t upper = 0; upper < 2; ++upper)
+                for (uint32_t component = 0; component < 4; ++component)
+                    for (uint32_t col = 0; col < 2; ++col) {
+                        const uint32_t from = component + col * 4, run = software_tile_run(from);
+                        const uint32_t at = o.add(columns, o.imm(run)), c = software_tile_component(from, upper);
+                        const uint32_t want = (sg * 32 + ((lane & 3) << 3) + from) * 2 + upper;
+                        if (run > 3 || at < sg * kSoftwareMmaTileVectors || at >= (sg + 1) * kSoftwareMmaTileVectors || c > 3 ||
+                            tiles[at][c] != want) {
+                            std::printf("FAIL: subgroup %u lane %u: half %u of B from lane %u reads u32x4 %u component %u (word %u), not "
+                                        "word %u\n", sg, lane, upper, ((lane & 3) << 3) + from, at, c, c > 3 ? unset : tiles[at][c], want);
+                            return 1;
+                        }
+                        ++checked;
+                    }
+        }
+    std::printf("%u\n", checked);
+    return 0;
+}
+"""
+
+
+def tile_mapping(cxx, headers, folder):
+    """B through workgroup memory hands each lane the words the shuffles would (mma_software.h software_tile_*, which
+    DefineSoftwareMma emits): with those indices on plain numbers, 4 subgroups of 32 lanes store their B words, none outside its
+    subgroup's tile or over another, and every lane's 16 reads (2 halves x 4 K pairs x 2 columns) are the shuffles' words"""
+    header = (SPIRV_DIR / "mma_software.h").read_text(encoding="utf-8")
+    load = header[header.index("const auto load_b_from_tile = [&]"):header.index("return runs;")]
+    for need in ("software_tile_base(o, ", "software_tile_own(o, tile, lane)", "software_tile_half(o, lane)",
+                 "software_tile_columns(o, tile, lane)"):
+        if need not in load:
+            raise SystemExit(f"load_b_from_tile does not take its indices from {need.split('(')[0]}: the check below would not see them")
+    if "b_runs[software_tile_run(from)], software_tile_component(from, upper)" not in header:
+        raise SystemExit("DefineSoftwareMma does not take B's word from the runs by software_tile_run and software_tile_component")
+    out = compile_and_run(cxx, TILE_MAPPING, sirit_flags(headers), folder, "tile_mapping")
+    print(f"PASS: B through workgroup memory: every lane of 4 subgroups reads the shuffles' words ({out.split()[-1]} reads), "
+          "none stored outside its tile or over another")
+
+
+def check_form(spirv_val, path, form, quad, staged, shuffled=(0, 0)):
+    """One form's shape: its loop, its shuffles for A and B, its rounding, its dot products and its tiles. shuffled: the same
+    form's (loads, stores) through shuffles, which the staged module's are counted against; returns its own"""
+    where = f"form {form}{' with quad broadcasts' if quad else ''}{', B through workgroup memory' if staged else ''}"
     dots_checked = validate(spirv_val, path, where)
     code = path.read_bytes()
     ops = ops_of(code)
@@ -371,11 +445,11 @@ def check_form(spirv_val, path, form, quad, staged, shuffled=(0, 0), block=False
     barriers = ops.count(224)       # (OpControlBarrier)
     loads = ops.count(61)           # (OpLoad)
     stores = ops.count(62)          # (OpStore)
-    blocks = decorations(code).count(2)   # (Decoration Block: the storage buffer's, and the explicit layout's two)
+    blocks = decorations(code).count(2)   # (Decoration Block: the storage buffer's only)
     staged = staged and form != 0   # (the loop keeps its shuffles)
     if loops != 1:
         raise SystemExit(f"{where}: {loops} loops, not one (the steps' loop, or the written-out body's loop that runs once)")
-    if form == 0 and (shuffles != 4 or quads or xors or converts or barriers - 2 * block):
+    if form == 0 and (shuffles != 4 or quads or xors or converts or barriers):
         raise SystemExit(f"{where}: not the 8 steps' loop on 4 shuffles with integer rounding ({shuffles} shuffles, {quads} "
                          f"quad, {xors} xor, {converts} conversions, {barriers} barriers)")
     b_shuffles = 0 if staged else 16
@@ -393,17 +467,17 @@ def check_form(spirv_val, path, form, quad, staged, shuffled=(0, 0), block=False
         raise SystemExit(f"{where}: {fmas} FMAs, not 64 (each K of each of the 4 sums)")
     if form != 3 and dots:
         raise SystemExit(f"{where}: {dots} pair dot products in a form without them")
-    want_barriers = (2 if staged else 0) + (2 if block else 0)   # (the subgroup's two; the explicit layout's workgroup two)
+    want_barriers = 2 if staged else 0   # (the subgroup's two)
     if barriers != want_barriers:
         raise SystemExit(f"{where}: {barriers} barriers, not {want_barriers}")
     # (the staged shader's loads past the one through shuffles': the lane and the subgroup id, then the tile's 4; its stores: the
-    # lane's two B words. block: and the program's own word, stored before the multiply and loaded after it)
-    if staged and loads - shuffled[0] - block != 6:
-        raise SystemExit(f"{where}: {loads - shuffled[0] - block - 2} loads of the tile, not 4 (lanes 8i..8i+7's words, 16 bytes each)")
-    if staged and stores - shuffled[1] - block != 2:
-        raise SystemExit(f"{where}: {stores - shuffled[1] - block} stores to the tile, not 2 (the lane's two B words)")
-    if blocks != (3 if block else 1):
-        raise SystemExit(f"{where}: {blocks} Block structs, not {3 if block else 1}")
+    # lane's two B words)
+    if staged and loads - shuffled[0] != 6:
+        raise SystemExit(f"{where}: {loads - shuffled[0] - 2} loads of the tile, not 4 (lanes 8i..8i+7's words, 16 bytes each)")
+    if staged and stores - shuffled[1] != 2:
+        raise SystemExit(f"{where}: {stores - shuffled[1]} stores to the tile, not 2 (the lane's two B words)")
+    if blocks != 1:
+        raise SystemExit(f"{where}: {blocks} Block structs, not 1")
     print(f"PASS: {where}: spirv-val{'' if dots_checked else ' (too old for OpFDot2MixAcc32VALVE: with FMA pairs, see SKIP)'}, {loops} loop, "
           f"{shuffles} shuffles, {quads} quad broadcasts, {xors} xor shuffles, {converts} conversions, {dots} dot products, "
           f"{barriers} barriers")
@@ -667,10 +741,6 @@ def switch(cxx, folder):
     if order != sorted(order):
         raise SystemExit("choose_staged_b does not ask for full subgroups and compare the tiles' words with the shuffles' before "
                          "using them")
-    # (the Block layout only from its own self-test: none sets it but one that ran that layout)
-    if re.search(r"mma_software_staged_b_block\s*=\s*true", coopmat):
-        if "software_form_words(form, quad, true, data, true)" not in staged.split("mma_software_staged_b_block = true")[0]:
-            raise SystemExit("choose_staged_b lets programs with an explicit layout stage B without running that layout's test")
     if "software_multiplies(\"subgroup shuffles, RX_VK_MMA_SOFTWARE\")" not in coopmat:
         raise SystemExit("RX_VK_MMA_SOFTWARE=1 does not go through software_multiplies (and its form)")
     radv, amd, amd_open, nvidia, intel = (
@@ -732,7 +802,7 @@ def wiring():
     for need in ("mma_software_staged_b", "ctx.stage == Stage::Compute", "ctx.profile.max_subgroup_size == 32",
                  "!ctx.profile.warp_size_potentially_larger_than_guest", "invocations && wg[0] % 32 == 0",
                  "own + tiles * kSoftwareMmaTileBytes <= mma_software_staged_b", "mma_software_full_subgroups",
-                 "(!staged.block || mma_software_staged_b_block)", "full_subgroups &&"):
+                 "!explicit_layout", "full_subgroups &&"):
         if need not in stage:
             raise SystemExit(f"the emitter stages B without checking {need}")
     if define.count("ctx.interfaces.push_back(") != 2 or "BuiltIn::SubgroupId" not in define:
@@ -743,7 +813,7 @@ def wiring():
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     stamp = block(shader, "uint64_t translator_stamp()")
     if ("mma_software_form << 8" not in stamp or "mma_software_quad" not in stamp or "mma_software_staged_b" not in stamp or
-            "mma_software_full_subgroups" not in stamp or "mma_software_staged_b_block" not in stamp):
+            "mma_software_full_subgroups" not in stamp):
         raise SystemExit("the program cache's stamp does not hold the software multiplies' form and where B goes")
     print("PASS: the emitter takes the chosen form, and the program cache's stamp holds it")
 
@@ -763,6 +833,7 @@ def main():
         dot2_inputs(args.cxx, folder)
         spirv(args.cxx, args.headers, args.spirv_val, folder)
         emitter(args.cxx, args.headers, args.spirv_val, folder)
+        tile_mapping(args.cxx, args.headers, folder)
     if SKIPS:
         print(f"SKIP: {len(SKIPS)} modules' OpFDot2MixAcc32VALVE not validated (spirv-val too old), the rest of them was", file=sys.stderr)
 

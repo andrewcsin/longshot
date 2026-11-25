@@ -25,7 +25,8 @@ impl Args {
             let a = a.to_str().ok_or_else(|| {
                 Error::Usage(format!("mod {command}: an argument is not valid Unicode: {}", a.display()))
             })?;
-            if !options || !a.starts_with('-') || a == "-" {
+            // (a negative number is a plain argument: `stick L -1 0`)
+            if !options || !a.starts_with('-') || a == "-" || a.parse::<f64>().is_ok() {
                 out.plain.push(a.to_owned());
                 continue;
             }

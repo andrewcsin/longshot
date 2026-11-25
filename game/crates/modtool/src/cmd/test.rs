@@ -6,6 +6,8 @@
 //!
 //! `--output json`'s result: `{"mod", "tests": [{"name", "file", "ok", "status", "ms", "frames", "error"}],
 //! "passed", "failed", "skipped"}` (`error`: null when it passed; why it was skipped when it was).
+//!
+//! `--game` and `--live` run the same tests in the real game instead ([`super::game_test`]).
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -19,11 +21,25 @@ use crate::out::Out;
 use crate::testing_game::{self, Status};
 
 /// Runs `mod test`.
-pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("test", args, &["--echo"], &["--filter"])?;
+pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse(
+        "test",
+        args,
+        &["--echo", "--game", "--live", "--window"],
+        &["--filter", "--save", "--timeout", "--socket"],
+    )?;
     let dir = a.at_most("test", 1)?.first().map_or(".", String::as_str);
     let filter = a.value("--filter").filter(|f| !f.is_empty());
     let dir = Path::new(dir);
+    match (a.has("--game"), a.has("--live")) {
+        (true, true) => return Err(Error::Usage("mod test: --game or --live, not both".into())),
+        (true, false) if filter.is_some() => {
+            return Err(Error::Usage("mod test --game: no --filter (the game's test mode runs every test)".into()));
+        }
+        (true, false) => return super::game_test::run_game(dir, &a, cx, out),
+        (false, true) => return super::game_test::run_live(dir, filter, &a, cx, out),
+        (false, false) => {}
+    }
     let mut lines = Vec::new();
     let run = testing_game::run(dir, filter, a.has("--echo"), &mut |l: &str| lines.push(l.to_owned()));
     for l in lines {

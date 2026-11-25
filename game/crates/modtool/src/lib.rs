@@ -15,6 +15,7 @@
 mod anim;
 mod apitypes;
 pub mod args;
+pub mod bridge;
 mod cmd;
 pub mod cx;
 pub mod error;
@@ -56,7 +57,13 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     format [folder] [--check]           the sources formatted with oxc's formatter
     test [folder] [--filter TEXT] [--echo]
                                         the mod's tests, headless, in the game's engine over a fake game
-    run [folder] [-- game arguments]    play the profile with this mod linked in (dev mode), reloaded on change
+    test [folder] --game [--save NAME] [--window] [--timeout S]
+                                        the same tests in the real game's test mode (it plays, tests, quits)
+    test [folder] --live [--filter TEXT] [--socket ADDR] [--timeout S]
+                                        the same tests now, in the game mod run started
+    run [folder] [--eval] [-- game arguments]
+                                        play the profile with this mod linked in (dev mode, the control bridge
+                                        on), reloaded on change; --eval lets mod eval run code in it (dev: the same)
     vendor [folder] [--condition NAME]  the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod
     anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
@@ -67,6 +74,19 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     publish --new-key FILE              an Ed25519 key pair for your repo (the public key printed)
     data [--out FILE] [--json] [--lists a,b] [--language L]
                                         the game data reference, from your own game (never share it)
+
+  The running game (its control bridge; --socket ADDR, default HOS_CONTROL, else mod run's own):
+    where | doctor                      the builder's paths, the bridge, the running game; doctor: as checks
+    status                              the game and its mods (state, faults), and a question that waits
+    log [id] [--lines N] [--follow]     a mod's last lines, then with --follow the new ones
+    reload [id]                         a folder mod loaded again (the game does it itself on a change)
+    restart [id] [--manifest]           a folder mod started again from its entry (--manifest: the game)
+    eval <code> | -f FILE [--id ID]     code run in the mod's own runtime (mod run --eval); its value printed
+    shot [PATH]                         a screenshot of the next frame
+    press <BUTTONS> [--frames N] [--exclusive] | stick <L|R> <X> <Y> | sequence <FILE> [--units frames|hos]
+    teleport [DESTINATION] | wait <STATE|EVENT> [ARG] [--timeout S] | raw <JSON> | stop
+    allow [id] [--grant PERMISSION]...  a mod of the profile trusted: the builder's window asks the player
+    (id: a mod's id, owner/name; default the mod.json of --mod DIR, else of the folder here)
 
   Mod sources and the store:
     source add <url> | list | remove <url> | refresh
@@ -121,7 +141,11 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "check" => cmd::check::run(rest, cx, out),
         "format" => cmd::format::run(rest, cx, out),
         "test" => cmd::test::run(rest, cx, out),
-        "run" => cmd::run::run(rest, cx, out),
+        // (`dev` is `run`'s old name: the game reloads a changed mod itself, and `reload` and `log` talk to it)
+        "run" | "dev" => cmd::run::run(rest, cx, out),
+        "where" => cmd::doctor::run_where(rest, cx, out),
+        "doctor" => cmd::doctor::run_doctor(rest, cx, out),
+        "allow" => cmd::allow::run(rest, cx, out),
         "vendor" => cmd::vendor::run(rest, cx, out),
         "pack" => cmd::pack::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
@@ -139,7 +163,10 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),
         "gc" => cmd::install::run(Op::Gc, rest, cx, out),
-        other => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),
+        other => match cmd::live::named(other) {
+            Some(c) => cmd::live::run(c, rest, cx, out),
+            None => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),
+        },
     }
 }
 

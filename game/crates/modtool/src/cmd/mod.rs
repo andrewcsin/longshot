@@ -1,11 +1,15 @@
 //! The commands, one module each.
 
+pub(crate) mod allow;
 pub(crate) mod anim;
 pub(crate) mod check;
 pub(crate) mod data;
+pub(crate) mod doctor;
 pub(crate) mod format;
+pub(crate) mod game_test;
 pub(crate) mod init;
 pub(crate) mod install;
+pub(crate) mod live;
 pub(crate) mod pack;
 pub(crate) mod publish;
 pub(crate) mod run;

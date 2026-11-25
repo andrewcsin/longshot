@@ -97,6 +97,9 @@ static BOOL SetWindowPos(HWND w, HWND after, int x, int y, int width, int height
 }
 static void *SetCursor(void *cursor) { (void)cursor; unexpected(); return NULL; }
 static void rx_resize(unsigned width, unsigned height) { (void)width; (void)height; unexpected(); }
+/* (host/display.c's WM_SIZE: the Output resolution none chose fits the window; this fixture sends no WM_SIZE, so the branch
+   must never run. The production call stays in the cut procedure; only its Win32 body is mocked, as every API here is) */
+static void publish_client_size(HWND w) { (void)w; unexpected(); }
 static BOOL ValidateRect(HWND w, const RECT *rect) { (void)w; (void)rect; unexpected(); return FALSE; }
 static void hos_relaunch_ask(void) { unexpected(); }         /* (host/hos_relaunch.c: WM_APP + 9 and WM_CLOSE end the process) */
 static void hos_window_closed_exit(void) { unexpected(); }

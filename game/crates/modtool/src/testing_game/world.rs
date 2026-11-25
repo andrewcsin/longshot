@@ -85,6 +85,16 @@ pub enum FlagValue {
     Float(f32),
     /// A String64 flag (63 bytes at most are kept).
     Text(String),
+    /// An enum's value.
+    Enum(u32),
+    /// An unsigned 32-bit number.
+    UInt(u32),
+}
+
+thread_local! {
+    /// The game's Bool setter's calls (`flags.setBool`, which queues the value for the game's next update): each flag's
+    /// hash and value, made at the end of the frame.
+    static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// One of GameDataMgr's containers, as the fake game made it.
@@ -243,6 +253,7 @@ impl World {
     pub fn new() -> Self {
         host_sys::fake::reset();
         locations::reset();
+        BOOL_SETS.with_borrow_mut(Vec::clear);
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
@@ -312,7 +323,7 @@ impl World {
         host_sys::fake::write_u64(holder, mgr);
         self.global(Location::flags_manager, holder);
         self.make_bool64(mgr);
-        for kind in [FlagKind::Bool, FlagKind::Int, FlagKind::Float, FlagKind::Text] {
+        for kind in [FlagKind::Bool, FlagKind::Int, FlagKind::Float, FlagKind::Enum, FlagKind::Text, FlagKind::UInt] {
             let c = kind.container();
             let entries = self.alloc(u64::from(FLAGS) * c.stride);
             let table = self.alloc(u64::from(SLOTS) * lf::SLOT_SIZE);
@@ -381,6 +392,15 @@ impl World {
         self.function(Location::actors_cctChangeRotation);
         self.function(Location::actors_cctSetVelocity);
         self.function(Location::actors_bodySetVelocity);
+        // (the game's Bool setter: the value queued for its next update, made at the frame's end)
+        let set_bool = self.alloc(8);
+        host_sys::fake::add_function(set_bool, |a| {
+            if let Ok(hash) = u32::try_from(a[2]) {
+                BOOL_SETS.with_borrow_mut(|q| q.push((hash, a[1] & 1 != 0)));
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::flags_setBool, set_bool);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -527,6 +547,8 @@ impl World {
             FlagValue::Int(_) => FlagKind::Int,
             FlagValue::Float(_) => FlagKind::Float,
             FlagValue::Text(_) => FlagKind::Text,
+            FlagValue::Enum(_) => FlagKind::Enum,
+            FlagValue::UInt(_) => FlagKind::UInt,
         };
         let at = kind.container().value;
         let Some((entry, c)) = self.entry(kind, hash) else { return false };
@@ -534,6 +556,7 @@ impl World {
             FlagValue::Bool(b) => host_sys::fake::write(entry + at, &[u8::from(*b)]),
             FlagValue::Int(n) => host_sys::fake::write(entry + at, &n.to_le_bytes()),
             FlagValue::Float(f) => host_sys::fake::write(entry + at, &f.to_le_bytes()),
+            FlagValue::Enum(n) | FlagValue::UInt(n) => host_sys::fake::write(entry + at, &n.to_le_bytes()),
             FlagValue::Text(t) => {
                 let i = c.index.get(&hash).copied().unwrap_or(0);
                 let text = c.texts + u64::from(i) * TEXT;
@@ -572,7 +595,12 @@ impl World {
                     let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
                     FlagValue::Text(String::from_utf8_lossy(&b[..end]).into_owned())
                 }
-                _ => {
+                FlagKind::Enum | FlagKind::UInt => {
+                    let b = host_sys::fake::read(at, 4);
+                    let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    if c.kind == FlagKind::Enum { FlagValue::Enum(n) } else { FlagValue::UInt(n) }
+                }
+                FlagKind::Int => {
                     let b = host_sys::fake::read(at, 4);
                     FlagValue::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 }
@@ -970,6 +998,9 @@ impl World {
     /// (the site actors.write, played here), seen at the next frame's poll.
     pub fn after_phase(&mut self) {
         self.pick_up();
+        for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
+            self.set_flag_hash(hash, &FlagValue::Bool(v));
+        }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();

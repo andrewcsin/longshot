@@ -311,6 +311,10 @@ impl Session {
                 };
                 if running {
                     self.stop_mod("the game restarted");
+                    // (the old session's mod let go now: its stop is not the new one's)
+                    for (gone, _) in self.scripts.reap(&self.main) {
+                        self.services.mod_stopped(&self.main, &gone);
+                    }
                 }
                 let mut g = self.game.borrow_mut();
                 g.started = None;
@@ -350,13 +354,8 @@ impl Session {
         self.services.set_start(&root, true, Vec::new());
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
-        let mut resolved: Vec<(ModId, Arc<ModManifest>)> = self
-            .game
-            .borrow()
-            .systems
-            .iter()
-            .map(|m| (ModId::new(m.id.as_str()), Arc::clone(&m.manifest)))
-            .collect();
+        let mut resolved: Vec<(ModId, Arc<ModManifest>)> =
+            self.game.borrow().systems.iter().map(|m| (ModId::new(m.id.as_str()), Arc::clone(&m.manifest))).collect();
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
         self.start_systems();
@@ -410,7 +409,8 @@ impl Session {
     /// The system mods it depends on started (each not switched off): every permission they list held, their
     /// settings set, their entries run.
     fn start_systems(&mut self) {
-        let starts: Vec<(ModId, PathBuf, Arc<ModManifest>, Vec<(String, String)>)> = {
+        type Start = (ModId, PathBuf, Arc<ModManifest>, Vec<(String, String)>);
+        let starts: Vec<Start> = {
             let mut g = self.game.borrow_mut();
             g.systems
                 .iter_mut()

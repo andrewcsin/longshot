@@ -153,9 +153,9 @@ impl Net {
 
     /// What the fake Discord at `endpoint` was sent: `{ handshakes, activities, pongs }` (each kept with its `time`).
     pub fn discord_state(&self, endpoint: &str) -> J {
-        self.discords.get(endpoint).map_or(J::Null, |d| {
-            json!({ "handshakes": d.handshakes, "activities": d.activities, "pongs": d.pongs })
-        })
+        self.discords
+            .get(endpoint)
+            .map_or(J::Null, |d| json!({ "handshakes": d.handshakes, "activities": d.activities, "pongs": d.pongs }))
     }
 
     /// The fake Discord at `endpoint` quits: it listens no more, and its connections close.

@@ -94,7 +94,10 @@ fn seed_storage(g: &Game, a: &J) -> Result<J, String> {
     let path = match scope {
         "global" => root.join("global").join(file),
         "profile" => root.join("profile").join("default").join(file),
-        "save" => slot_path(g, slot.ok_or("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it")?),
+        "save" => slot_path(
+            g,
+            slot.ok_or("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it")?,
+        ),
         _ => return Err(format!("seedStorage: no scope {scope:?} (global, profile, save)")),
     };
     let version = o["modVersion"].as_str().map_or_else(|| g.manifest.version.to_string(), str::to_owned);
@@ -190,7 +193,8 @@ fn copy_store(g: &Game, from: i64, to: i64) {
     match g.disk.read(&src, 64 << 20) {
         Ok(b) => {
             // (the copy names its own slot)
-            let text = String::from_utf8_lossy(&b).replacen(&format!("\"slot\":{from},"), &format!("\"slot\":{to},"), 1);
+            let text =
+                String::from_utf8_lossy(&b).replacen(&format!("\"slot\":{from},"), &format!("\"slot\":{to},"), 1);
             let b = text.into_bytes();
             let _ = dst.parent().is_some_and(|d| g.disk.make_dirs(d)) && g.disk.write_atomic(&dst, &b);
         }
@@ -334,13 +338,22 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "setFlag" => {
             let name = str_of(&a["name"], "setFlag(name, value): the name")?;
             let v = &a["value"];
-            let value = match v {
-                J::Bool(b) => FlagValue::Bool(*b),
-                J::String(s) => FlagValue::Text(s.clone()),
-                J::Number(n) if n.as_i64().is_some_and(|i| i32::try_from(i).is_ok()) => {
+            let n = v.as_f64();
+            let value = match (a["kind"].as_str(), v) {
+                // (a kind named: the container the flag is in, as the game's flag list has it)
+                (Some("bool"), _) => FlagValue::Bool(v.as_bool().unwrap_or_else(|| n.is_some_and(|n| n != 0.0))),
+                (Some("int"), _) => FlagValue::Int(n.unwrap_or(0.0) as i32),
+                (Some("enum"), _) => FlagValue::Enum(n.unwrap_or(0.0) as u32),
+                (Some("uint"), _) => FlagValue::UInt(n.unwrap_or(0.0) as u32),
+                (Some("float"), _) => FlagValue::Float(n.unwrap_or(0.0) as f32),
+                (Some("text"), _) => FlagValue::Text(v.as_str().unwrap_or("").to_owned()),
+                (Some(k), _) => return Err(format!("setFlag(name, value, {{ kind }}): no kind \"{k}\"")),
+                (None, J::Bool(b)) => FlagValue::Bool(*b),
+                (None, J::String(s)) => FlagValue::Text(s.clone()),
+                (None, J::Number(n)) if n.as_i64().is_some_and(|i| i32::try_from(i).is_ok()) => {
                     FlagValue::Int(n.as_i64().and_then(|i| i32::try_from(i).ok()).unwrap_or(0))
                 }
-                J::Number(n) => FlagValue::Float(n.as_f64().unwrap_or(0.0) as f32),
+                (None, J::Number(n)) => FlagValue::Float(n.as_f64().unwrap_or(0.0) as f32),
                 _ => return Err(format!("setFlag(\"{name}\", value): a boolean, a number or a string")),
             };
             if !g.world.set_flag(name, &value) {
@@ -355,7 +368,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let name = str_of(a, "flag(name): the name")?;
             Ok(match g.world.flag(name) {
                 None => J::Null,
-                Some(FlagValue::Bool(b)) => json!(b),
+                // (a switch reads 0 or 1, as flags.get gives it)
+                Some(FlagValue::Bool(b)) => json!(u8::from(b)),
+                Some(FlagValue::Enum(n) | FlagValue::UInt(n)) => json!(n),
                 Some(FlagValue::Int(n)) => json!(n),
                 Some(FlagValue::Float(f)) => json!(f),
                 Some(FlagValue::Text(t)) => json!(t),
@@ -379,11 +394,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "granted" => Ok(json!(g.grants.iter().collect::<Vec<_>>())),
         "systemMod" => {
             let name = str_of(&a["name"], "systemMod(name): the system mod's name")?;
-            let m = g
-                .systems
-                .iter_mut()
-                .find(|m| m.name == name)
-                .ok_or_else(|| format!("systemMod(\"{name}\"): the mod names no system/{name} in its dependencies, or this build has none"))?;
+            let m = g.systems.iter_mut().find(|m| m.name == name).ok_or_else(|| {
+                format!(
+                    "systemMod(\"{name}\"): the mod names no system/{name} in its dependencies, or this build has none"
+                )
+            })?;
             if a["off"].as_bool() == Some(true) {
                 if started {
                     return Err("systemMod(name, { off: true }): before the game starts".into());
@@ -517,6 +532,25 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "actorWrites" => Ok(J::Array(g.world.actor_writes.clone())),
+        "writes" => {
+            // (the game's trace of the mod's flag writes, oldest first: what became of each)
+            let Some(s) = services else { return Ok(json!([])) };
+            let mut list: Vec<J> = s
+                .write_trace()
+                .into_iter()
+                .filter(|w| w.mod_id.as_str() == g.id)
+                .map(|w| {
+                    let result = match w.status {
+                        api::services::writes::WriteStatus::Ok => "ok".to_owned(),
+                        api::services::writes::WriteStatus::Later => "later".to_owned(),
+                        api::services::writes::WriteStatus::Refused(c) => format!("{}Error", c.name().trim_end_matches("Error")),
+                    };
+                    json!({ "call": w.call, "flag": w.flag, "before": w.before, "value": w.value, "result": result })
+                })
+                .collect();
+            list.reverse();
+            Ok(J::Array(list))
+        }
         "content" => Ok(g.content.clone().unwrap_or(J::Null)),
         "netServer" => {
             let origin = str_of(&a["origin"], "net.server(origin): the server's origin")?;
@@ -687,7 +721,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let (Some(s), Some(main)) = (services, main) else { return Err(format!("{op}: before the game runs")) };
             saves(g, s, main, op, a)
         }
-        "saveSlot" => Ok(main.and_then(|m| services.and_then(|s| s.storage.borrow().slot(m))).map_or(J::Null, |n| json!(n))),
+        "saveSlot" => {
+            Ok(main.and_then(|m| services.and_then(|s| s.storage.borrow().slot(m))).map_or(J::Null, |n| json!(n)))
+        }
         "seedStorage" => seed_storage(g, a),
         "storedData" => {
             // (what the mod's store holds now; with a slot, what the slot's file on the disk holds)

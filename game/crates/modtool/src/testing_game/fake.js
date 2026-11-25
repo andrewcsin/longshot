@@ -125,6 +125,15 @@
     },
   });
 
+  // A test's numbers checked before they become JSON (which has no NaN or Infinity): each finite
+  function finite(v, path) {
+    if (typeof v === "number" && !Number.isFinite(v))
+      throw new Error(`${path} must be a finite number`);
+    if (v !== null && typeof v === "object")
+      for (const [k, x] of Object.entries(v))
+        finite(x, `${path}.${k}`);
+  }
+
   let startWaiters = [];
   function stepped(kind, info) {
     if (kind === "frame" || kind === "stop")
@@ -704,15 +713,17 @@
         return self();
       },
       setState(partial) {
+        finite(partial, "setState");
         call("setState", partial ?? {});
         return self();
       },
       setPlayer(partial) {
+        finite(partial, "setPlayer");
         call("setPlayer", partial);
         return self();
       },
-      setFlag(name, value) {
-        call("setFlag", { name, value });
+      setFlag(name, value, { kind } = {}) {
+        call("setFlag", { name, value, kind: kind ?? null });
         return self();
       },
       flag(name) {
@@ -753,6 +764,7 @@
         return self();
       },
       get actorWrites() { return call("actorWrites"); },
+      get writes() { return call("writes"); },
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       get net() { return net; },

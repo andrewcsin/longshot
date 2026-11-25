@@ -698,7 +698,7 @@ builds.e0f3ccfa = { data = 0x8xxxxxxx }
 The Rust reads each through `oot::locations::Location` (`.addr()`, `.func()`). The lift checks every location the build
 has (`builder/crates/sites` `named`): one the game's list does not have, a function the lift did not find or a datum in
 main's code stops it, naming each, as a signature not found does; the addresses go into `gen/locations.c`
-(`hos_locations_resolved`, written for every build: none, NULL). A build a location has no entry for has 0 for it, so
+(`hos_locations_resolved`, the game module's `a64_locations_resolved` through its table, written for every build: none, NULL). A build a location has no entry for has 0 for it, so
 what needs it is off there. Struct offsets are not locations: they stay in `oot::layout`, beside what reads them.
 
 ## Adding a site

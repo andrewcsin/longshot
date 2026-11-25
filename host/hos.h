@@ -64,9 +64,20 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HOS_SYSTEM_END 0x07000000ULL
 #define HOS_HEAP_BASE 0x1000000000ULL
 #define HOS_GUEST_SPACE (1ULL << 39)
-extern const uint64_t hos_image_base, hos_image_end;   /* (gen/image.c) */
-extern const uint64_t hos_program_id;                  /* (gen/image.c: main.npdm's) */
-extern const char hos_main_build_id[];                 /* (gen/image.c: main's NSO build id, hex) */
+/* The game module (host/game_module.c): its table read once, first thing in main, and the image's constants copied
+   from it (gen/image.c's, the lift's), so nothing of the runtime names a symbol of the module */
+#define HOS_STR_(x) #x
+#define HOS_STR(x) HOS_STR_(x)
+#define HOS_BUILD_ID_MAX 72
+int hos_game_module_load(char *why, size_t n);       /* 1, else 0 and why */
+const char *hos_game_module_check(const A64Module *m);   /* why a table cannot be used, or NULL */
+int hos_game_module_apart(void);                     /* the module was loaded from LONGSHOT_GAME_MODULE */
+const A64Image *hos_game_image(void);                /* the image's boot constants */
+A64Fn hos_game_lookup(uint64_t addr);                /* the module's a64_lookup: the function at a guest address */
+void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
+extern uint64_t hos_image_base, hos_image_end;       /* (the image's span) */
+extern uint64_t hos_program_id;                      /* (main.npdm's) */
+extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, hex) */
 /* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
    hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
 int hos_game_is_mkw(void);

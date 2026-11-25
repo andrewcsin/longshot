@@ -82,8 +82,8 @@ mod host {
             f: unsafe extern "C" fn(*mut Ctx, *mut c_void),
             user: *mut c_void,
         ) -> u64;
-        /// The lifted runtime's indirect call (`rt/a64_rt.c`).
-        #[link_name = "a64_icall"]
+        /// The game module's indirect call (`rt/a64_rt.c`'s, through the module's table: `host/game_module.c`).
+        #[link_name = "hos_game_icall"]
         pub(super) fn icall(c: *mut Ctx, target: u64);
     }
 }

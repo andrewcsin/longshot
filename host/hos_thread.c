@@ -88,7 +88,6 @@ void hos_thread_adopt_guest(HosThread *t) {
 int hos_thread_prio(HosThread *t) { return t->priority; }
 
 int hos_trace;
-extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/image.c */
 static _Thread_local HosThread *cur;
 static SRWLOCK threads_lock = SRWLOCK_INIT;
 static HosThread *threads[1024];
@@ -577,17 +576,18 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[0] = t->arg;
     c->x[30] = 0;
     c->x[31] = (t->stack + t->stack_size) & ~15ULL;
-    A64Fn f = a64_lookup(t->entry);
+    A64Fn f = hos_game_lookup(t->entry);
     if (!f) hos_fatal(c, "thread %s: entry %#llx is not a function", t->name, (unsigned long long)t->entry);
     hos_vcore_back();   /* (virtual cores: before any guest code) */
     if (hos_trace) hos_log("thread start: entry %#llx arg %#llx", (unsigned long long)t->entry, (unsigned long long)t->arg);
     /* What the SDK's own thread entry does before the thread function (see build.py thread_hooks): nnmusl's start
        hook gives the thread its TLS (thread pointer with the DTV at TP+8, every module's TLS block) and leaves the
        thread pointer at TLR+0x1F0. Without it every thread would share one DTV, and so every thread_local. */
-    uint64_t hook = hos_thread_start_hook ? G64(hos_thread_start_hook) : 0;
+    const A64Image *im = hos_game_image();
+    uint64_t hook = im->thread_start_hook ? G64(im->thread_start_hook) : 0;
     if (hook) {
         c->x[0] = t->guest_tt;
-        a64_icall(c, hook);
+        hos_game_icall(c, hook);
         if (G64(t->tlr + 0x1F0)) c->tpidr_el0 = G64(t->tlr + 0x1F0);
         if (hos_trace || env_on("HOS_TLS_TRACE"))
             hos_log("thread %s: TLS hook gave TP %#llx, DTV %#llx; ideal core %d mask %#llx priority %d", t->name,
@@ -598,10 +598,10 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[0] = t->arg;
     c->x[30] = 0;
     f(c);
-    hook = hos_thread_exit_hook ? G64(hos_thread_exit_hook) : 0;
+    hook = im->thread_exit_hook ? G64(im->thread_exit_hook) : 0;
     if (hook) {
         c->x[0] = t->guest_tt;
-        a64_icall(c, hook);
+        hos_game_icall(c, hook);
     }
     if (hos_trace) hos_log("thread exit");
     hos_vcore_away();
@@ -1183,7 +1183,7 @@ void hos_thread_pin(void *h, const char *name) {
 }
 
 /* ---- time ------------------------------------------------------------------------------------------------ */
-uint64_t hos_ticks(void) { return recomp_cntpct(NULL); }
+uint64_t hos_ticks(void) { return a64_cntpct_host(); }
 
 int64_t hos_now_ns(void) {
     static LARGE_INTEGER freq;
@@ -1794,7 +1794,7 @@ static void WINAPI fiber_main(void *p) {
     c->x[0] = f->arg;
     c->x[30] = 0;
     c->x[31] = (f->stack + f->size) & ~15ULL;
-    a64_icall(c, f->fn);   /* FiberType* (*)(void*) */
+    hos_game_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;
     HosFiber *to = next ? fiber_of_ft(next) : NULL;   /* (NULL: back to the thread's own context, as nn::os does) */

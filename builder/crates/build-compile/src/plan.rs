@@ -504,7 +504,8 @@ fn plan_host(
     }
     // (the lift's headers: a64.h with the lift's choices in a64_config.h, so the host is built as the IR was written)
     hf.extend([inc(host), inc(&l.rt)]);
-    hf.extend(s(&["-Wno-everything", "-O2", "-g0", "-mcx16"]));
+    // (the runtime's side of rt/a64.h: the game module's tables through the pointers its table gave, never by name)
+    hf.extend(s(&["-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_RUNTIME"]));
     if st.tracy {
         hf.extend(tracy_flags.iter().cloned());
         hf.push("-DTRACY_EXPORTS".into());
@@ -831,7 +832,8 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
 
 /// The lift's C files in gen/ (the function table, the import stubs, the named locations, the boot constants, the
 /// runtime).
-pub const LIFT_C: [&str; 6] = ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"];
+pub const LIFT_C: [&str; 7] =
+    ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c", "rt/a64_module.c"];
 
 /// The units `gen/units.txt` lists (`<file> <compile cost> <bytes> <key> <content sha1> <functions>` a line), by name:
 /// those alone are the game's, whatever other `.ll` files are there. A gen/ without the list was not lifted.

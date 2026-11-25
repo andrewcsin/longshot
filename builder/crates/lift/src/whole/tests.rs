@@ -147,12 +147,13 @@ fn writes_every_file_and_they_compile() {
     assert!(imports.contains("nvn2_dispatch(c, \"nvnFoo\", k)") && imports.contains("\"_ZN2nn3svc3BarEv\", &seen"));
     assert!(!imports.contains("imp_hosted"));
     let image_c = std::fs::read_to_string(gen_dir.join("image.c")).unwrap();
-    assert!(image_c.contains(&format!("hos_module_init[] = {{{F0:#x}ULL}}")) && image_c.contains("priority = 44"));
+    assert!(image_c.contains(&format!("module_init[] = {{{F0:#x}ULL}}")), "{image_c}");
+    assert!(image_c.contains("const A64Image a64_image = {") && image_c.contains(".main_priority = 44,"), "{image_c}");
     let functions = std::fs::read_to_string(gen_dir.join("functions.txt")).unwrap();
     assert_eq!(functions, format!("{F0:08x} 3 lifted_{F0:08x}.ll\n{F1:08x} 3 lifted_{F1:08x}.ll\n"));
     if let Some(cc) = clang() {
         let rt = gen_dir.join("rt");
-        for f in ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"] {
+        for f in ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c", "rt/a64_module.c"] {
             compiles(&cc, &gen_dir.join(f), &rt);
         }
         for u in &out.units {
@@ -167,7 +168,7 @@ fn the_named_locations_are_checked_and_written_or_none() {
     let mut o = options(&dir);
     run(&o, &quiet()).unwrap();
     let none = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
-    assert!(none.contains("hos_locations_resolved") && none.contains("return 0;"), "no tables: none\n{none}");
+    assert!(none.contains("a64_locations_resolved") && none.contains("return 0;"), "no tables: none\n{none}");
 
     // (a function the lift found and a datum in main's read-only data)
     let t = site_tables(&dir, "entry");
@@ -611,7 +612,7 @@ fn a_far_host_function_is_cached_through_a_module_thunk_and_the_callee_is_the_mo
              const A64Fn t = a64_lookup(0x6000000);\n    if (!t || t == host || a64_far_count() != 1) return 2;\n\
              c.x[0] = 0;\n    a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || host_runs != 2) return 3;\n\
              a64_icall_site(&c, 0x1000, site);\n    if (c.x[0] != 1 || a64_far_count() != 1) return 4;\n\
-             hos_site_callee_set(0x80001234);\n    if (hos_site_callee_get() != 0x80001234) return 5;\n\
+             a64_site_callee_set(0x80001234);\n    if (a64_site_callee_get() != 0x80001234) return 5;\n\
              return 0;\n}\n",
     )
     .unwrap();

@@ -181,8 +181,8 @@ pub fn check_named(
     bad
 }
 
-/// `gen/locations.c`: the host's `hos_locations_resolved` (`host/game_host.h`), the names, in name order, and each
-/// one's address. With none it answers none (NULL), and every location is 0 in the game.
+/// `gen/locations.c`: `a64_locations_resolved`, the game module's (the runtime's `hos_locations_resolved`,
+/// `host/game_host.h`, asks it through the module's table), the names, in name order, and each one's address. With none it answers none (NULL), and every location is 0 in the game.
 pub fn locations_c(locs: &[Named]) -> String {
     let mut pairs: Vec<(&str, u64)> = locs.iter().map(|l| (l.name.as_str(), l.address)).collect();
     pairs.sort_unstable();
@@ -191,11 +191,11 @@ pub fn locations_c(locs: &[Named]) -> String {
          sites.toml's [[location]] tables, each one's builds entry for the build; game/crates/oot's Location reads them\n   \
          through host_sys::locations). */\n\
          #include <stdint.h>\n\
-         const char *const *hos_locations_resolved(const uint64_t **at);\n",
+         const char *const *a64_locations_resolved(const uint64_t **at);\n",
     );
     if pairs.is_empty() {
         s.push_str(
-            "const char *const *hos_locations_resolved(const uint64_t **at) {\n    \
+            "const char *const *a64_locations_resolved(const uint64_t **at) {\n    \
              /* (this build names none: every location is 0) */\n    \
              if (at) *at = 0;\n    return 0;\n}\n",
         );
@@ -210,7 +210,7 @@ pub fn locations_c(locs: &[Named]) -> String {
         let _ = writeln!(s, "    {a:#x}ULL,");
     }
     s.push_str(
-        "};\nconst char *const *hos_locations_resolved(const uint64_t **at) {\n    \
+        "};\nconst char *const *a64_locations_resolved(const uint64_t **at) {\n    \
          if (at) *at = where;\n    return names;\n}\n",
     );
     s
@@ -339,6 +339,6 @@ mod tests {
         assert!(x < y, "{c}");
         assert!(c.contains("*at = where;") && c.contains("return names;"));
         let none = locations_c(&[]);
-        assert!(none.contains("hos_locations_resolved") && none.contains("return 0;") && !none.contains("names[]"));
+        assert!(none.contains("a64_locations_resolved") && none.contains("return 0;") && !none.contains("names[]"));
     }
 }

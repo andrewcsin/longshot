@@ -7,7 +7,8 @@
    for good, the same as without the bitmap. Writes made before the mapping need no mark: the renderer imports a new pool's
    memory as it is.
    16 MB of zeroed static data for the 512 GB window, only the heap's part ever touched (~210 KB). HOS_MARK_BITMAP_ALL=1 sets
-   every bit at the start: every store marks, as without the bitmap, plus the test's cost (the control of an A/B). */
+   every bit at the start (host/game_module.c, when the module's table is taken): every store marks, as without the
+   bitmap, plus the test's cost (the control of an A/B). */
 #include "hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -15,9 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-__attribute__((constructor)) static void gpu_pages_all(void) {
-    if (env_on("HOS_MARK_BITMAP_ALL")) memset(a64_gpu_pages, 0xff, A64_DIRTY_PAGES / 8);
-}
 
 void hos_gpu_pages_set(uint64_t guest, uint64_t size) {
     if (!size) return;
@@ -26,6 +24,6 @@ void hos_gpu_pages_set(uint64_t guest, uint64_t size) {
     const uint64_t end = (guest + size + 0xFFF) >> 12;
     for (; p < end; p++) {
         const uint64_t i = p & (A64_DIRTY_PAGES - 1);
-        __atomic_fetch_or(&a64_gpu_pages[i >> 3], (uint8_t)(1u << (i & 7)), __ATOMIC_RELEASE);
+        __atomic_fetch_or(&A64_GPU_PAGES[i >> 3], (uint8_t)(1u << (i & 7)), __ATOMIC_RELEASE);
     }
 }

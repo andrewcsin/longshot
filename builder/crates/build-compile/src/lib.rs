@@ -212,7 +212,7 @@ mod prepare_tests {
         let names = undefined_names(said);
         assert_eq!(names, ["a64_fn_count", "hos_main_base"], "each once, C names only");
         let c = stand_ins_c(&names);
-        assert!(c.contains("char a64_fn_count[64];") && c.contains("char hos_main_base[64];"));
+        assert!(c.contains("char a64_fn_count[256];") && c.contains("char hos_main_base[256];"));
     }
 }
 
@@ -1156,7 +1156,8 @@ fn stand_ins_c(names: &[String]) -> String {
          --prepare-shaders */\n",
     );
     for n in names {
-        c.push_str(&format!("__attribute__((weak, aligned(16))) char {n}[64];\n"));
+        // (256 bytes: as big as any table the host reads through, gen/image.c's a64_image among them)
+        c.push_str(&format!("__attribute__((weak, aligned(16))) char {n}[256];\n"));
     }
     c
 }

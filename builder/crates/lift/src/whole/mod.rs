@@ -253,6 +253,7 @@ const OTHER_FILES: &[&str] = &[
     "rt/a64_config.h",
     "rt/a64_rt.c",
     "rt/a64_fp.c",
+    "rt/a64_module.c",
 ];
 
 /// Whether gen/ holds the lift of `key`, whole: its key file says so and every file it lists is there, the units at

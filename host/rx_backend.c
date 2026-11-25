@@ -214,9 +214,9 @@ _Static_assert(A64_DIRTY_PAGES >= 64, "the vector walk reads 64 marks inside the
    end at p1, or that begin at page 0, are read and those outside [p, p1) dropped: all inside the array, as
    p1 <= A64_DIRTY_PAGES) */
 static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
-    if (p + 64 <= p1) return marks_set64(&a64_dirty[p]);
+    if (p + 64 <= p1) return marks_set64(&A64_DIRTY[p]);
     const uint64_t w = p1 >= 64 ? p1 - 64 : 0;
-    return (marks_set64(&a64_dirty[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
+    return (marks_set64(&A64_DIRTY[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
 }
 #endif
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
@@ -254,7 +254,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #if HOS_MARKS_VECTOR
             if (vector) {   /* (256, else 64 marks a test, from any page; then each mark read set, in order) */
                 if (!set) {
-                    if (p + 256 <= p1 && __builtin_expect(marks_vclear_256(&a64_dirty[p]), 1)) {   /* (256 clear marks) */
+                    if (p + 256 <= p1 && __builtin_expect(marks_vclear_256(&A64_DIRTY[p]), 1)) {   /* (256 clear marks) */
                         p += 256;
                         continue;
                     }
@@ -270,13 +270,13 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
             } else
 #endif
             {
-                if (wide && !(p & 255) && p + 256 <= p1 && marks_clear_256(&a64_dirty[p])) {   /* (256 pages at a time while none is marked) */
+                if (wide && !(p & 255) && p + 256 <= p1 && marks_clear_256(&A64_DIRTY[p])) {   /* (256 pages at a time while none is marked) */
                     p += 256;
                     continue;
                 }
                 if (!(p & 31) && p + 32 <= p1) {   /* (32 pages at a time while none is marked) */
                     uint64_t w[4];
-                    memcpy(w, &a64_dirty[p], 32);
+                    memcpy(w, &A64_DIRTY[p], 32);
                     if (!(w[0] | w[1] | w[2] | w[3])) {
                         p += 32;
                         continue;
@@ -284,14 +284,14 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                 }
                 if (!(p & 7) && p + 8 <= p1) {   /* (eight pages a load while none is marked) */
                     uint64_t w;
-                    memcpy(&w, &a64_dirty[p], 8);
+                    memcpy(&w, &A64_DIRTY[p], 8);
                     if (!w) {
                         p += 8;
                         continue;
                     }
                 }
             }
-            if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE)) {
+            if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&A64_DIRTY[p], 0, __ATOMIC_ACQUIRE)) {
                 if (n == cap) out = realloc(out, (cap *= 2) * sizeof *out);
                 out[n++] = (uint32_t)p;
             }

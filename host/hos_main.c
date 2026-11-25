@@ -115,14 +115,6 @@ static void ws_floor(void) {
 
 int hos_game_is_mkw(void) { return !strcmp(hos_main_build_id, "d00e4f399e411d0613aa8d26b1c02fef"); }
 
-/* gen/image.c (the lift) */
-extern const uint64_t hos_main_stack_size;
-extern const int hos_main_priority, hos_main_core, hos_module_count;
-extern const uint64_t hos_module_init[];
-extern const char *const hos_module_name[];
-extern const uint64_t hos_entry_nninitStartup, hos_entry_nnMain;
-extern const uint64_t hos_entry_init_libc0, hos_entry_init_libc1, hos_entry_init_libc2, hos_entry_nnosInitialize,
-    hos_entry_nninitInitializeSdkModule;
 /* nn_fs.c */
 extern const char *hos_romfs_dir, *hos_user_dir;
 
@@ -275,7 +267,7 @@ uint64_t hos_guest_size(void) { return GUEST_SPACE; }
 /* Call guest code at `addr` as a fresh call from the top of the main thread's stack, with whatever arguments the
    caller put in x0-x7 (call_guest clears x0 and x1 first; call_guest_args keeps them). */
 static void call_guest_args(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
-    A64Fn f = a64_lookup(addr);
+    A64Fn f = hos_game_lookup(addr);
     if (!addr || !f) hos_fatal(c, "%s: no function at %#llx", what, (unsigned long long)addr);
     hos_log("boot: %s (%#llx)", what, (unsigned long long)addr);
     c->x[30] = 0;
@@ -1012,6 +1004,18 @@ static void hand_over(int argc, char **argv) {
     fprintf(stderr, "longshot: %s could not be started: the game starts by itself\n", builder);
 }
 
+/* The game module's table, before anything reads the image's constants or calls the game (host/game_module.c); a
+   module that is missing or does not fit ends the start with its sentence. The builder's --prepare-shaders run needs
+   none: it returns before the image (a runtime on its own prepares the shaders too) */
+static int game_module_first(int argc, char **argv) {
+    char why[1024];
+    if (hos_game_module_load(why, sizeof why)) return 1;
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--prepare-shaders")) return 1;
+    fprintf(stderr, "longshot: %s\n", why);
+    return 0;
+}
+
 #ifdef _WIN32
 int main(int argc, char **argv) {
 #else
@@ -1023,6 +1027,7 @@ static int game_main(int argc, char **argv) {
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }
+    if (!game_module_first(argc, argv)) return 1;
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
@@ -1364,7 +1369,8 @@ static int game_main(int argc, char **argv) {
        first instruction */
     game_init();
 
-    Ctx *c = hos_boot_main_thread(hos_main_stack_size);
+    const A64Image *im = hos_game_image();   /* (the image's boot constants: gen/image.c, through the module's table) */
+    Ctx *c = hos_boot_main_thread(im->main_stack_size);
     uint64_t sp = c->x[31];
     void hos_prof_start(void);
     hos_prof_start();   /* HOS_PROFILE_EVERY=<seconds>, the samplers, HOS_PROFILE=1 */
@@ -1380,23 +1386,23 @@ static int game_main(int argc, char **argv) {
     hos_display_start();  /* the game's window; HOS_HEADLESS=1 for none */
     /* nn::init::Start's order (sdk+0xfa060), with rtld's three callbacks done here: f1 only marks rtld initialized,
        f2 is every module's DT_INIT, f3 the DT_FINIs (not needed: we never return from nnMain to unload). */
-    call_guest(c, hos_entry_init_libc0, sp, "_init_libc0");
+    call_guest(c, im->entry_init_libc0, sp, "_init_libc0");
     c->x[0] = hos_thread_handle(hos_self());   /* the main thread's handle */
     c->x[1] = 0;                               /* program arguments: none (an unmapped address) */
-    call_guest_args(c, hos_entry_nnosInitialize, sp, "nnosInitialize");
+    call_guest_args(c, im->entry_nnosInitialize, sp, "nnosInitialize");
     void hos_thread_adopt_guest(HosThread *t);
     hos_thread_adopt_guest(hos_self());
-    call_guest(c, hos_entry_init_libc1, sp, "_init_libc1");
+    call_guest(c, im->entry_init_libc1, sp, "_init_libc1");
     /* nninitInitializeSdkModule (sdk+0xfa000) only opens the SDK's service clients (sm:, diag, oe, aoc, err, fs,
        pctl) over IPC; the HLE stands in for every one of them, so it is not run. */
-    call_guest(c, hos_entry_nninitStartup, sp, "nninitStartup");
-    call_guest(c, hos_entry_init_libc2, sp, "_init_libc2");
-    for (int i = 0; i < hos_module_count; i++) {
+    call_guest(c, im->entry_nninitStartup, sp, "nninitStartup");
+    call_guest(c, im->entry_init_libc2, sp, "_init_libc2");
+    for (int i = 0; i < im->module_count; i++) {
         char what[64];
-        snprintf(what, sizeof what, "%s DT_INIT", hos_module_name[i]);
-        call_guest(c, hos_module_init[i], sp, what);
+        snprintf(what, sizeof what, "%s DT_INIT", im->module_name[i]);
+        call_guest(c, im->module_init[i], sp, what);
     }
-    call_guest(c, hos_entry_nnMain, sp, "nnMain");
+    call_guest(c, im->entry_nnMain, sp, "nnMain");
     /* (longshot) the game is over: RenHDrum's backends stop and let go of the pads (host/rumble_renhdrum.c) */
     void hos_sdl_vibration_shutdown(void);
     hos_sdl_vibration_shutdown();
@@ -1508,6 +1514,7 @@ int main(int argc, char **argv) {
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }
+    if (!game_module_first(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
 #ifdef TRACY_ENABLE

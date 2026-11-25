@@ -140,7 +140,7 @@ void hos_prompts_glyph(uint64_t slot);
 int hos_mem_mapped(uint64_t addr, uint64_t n);
 
 /* ---- main's image (gen/image.c, the lift's; hos.h has its build id) */
-extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
+extern uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 
 /* ---- guest memory for the game's Rust (host/game_guest.c, host/hos_thread.c: game/crates/host-sys binds these, a64.h's
    are inline) */
@@ -166,11 +166,12 @@ int bc_has_channel(void);   /* 1 when the game holds a channel to its builder (h
 int bc_take(long long *rd, long long *wr);   /* the claimed ends to their one owner (host/builder_channel.h) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
 /* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
-   addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, defines it
-   (a build whose tables name none: NULL, *at NULL). */
+   addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, answers it
+   through the game module's table (host/game_module.c; a build whose tables name none: NULL, *at NULL). */
 const char *const *hos_locations_resolved(const uint64_t **at);
-/* The calling thread's hos_site_callee (host/game_call.c: what a replace site's hook stored before its callback), read
-   and set: a C thread-local the Rust cannot name. */
+/* The calling thread's hos_site_callee (what a replace site's hook stored before its callback), read and set: the game
+   module's C thread-local (builder/rt/a64_rt.c), which neither the Rust nor, on Windows, another image can name: through
+   the module's table (host/game_module.c). */
 uint64_t hos_site_callee_get(void);
 void hos_site_callee_set(uint64_t callee);
 /* (host/hos_thread.c) The calling thread's CPU time in ns (Windows: in the scheduler's ticks; the wall clock where the
@@ -186,9 +187,9 @@ extern const char *hos_romfs_dir, *hos_user_dir;
    on, made and checked as the launcher profile's saves/ is. game_init, before the guest's first instruction; a folder that cannot be used
    ends the start (never the player's own saves instead) */
 void hos_saves_profile(const char *folder);
-/* Main's place in guest memory (the lift's gen/image.c): its address (0 when the build has none), its size, and the end of
+/* Main's place in guest memory (the lift's gen/image.c, copied from the game module's table when it loads): its address (0 when the build has none), its size, and the end of
    its code, where its read-only data starts; and main's NSO build id in hex (hos.h's hos_main_build_id) */
-extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
+extern uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 /* (host/game_host.c) An environment switch's value, NULL when it is not set (what env_on reads, out of line); and a file
    written whole or not at all (hos_atomic_file.h's hos_atomic_write): 1 when path is the new file, 0 when it is as it was */
 const char *hos_switch(const char *name);

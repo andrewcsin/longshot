@@ -16,6 +16,13 @@
 #include <time.h>
 #endif
 
+/* The weak defaults the OS layer overrides. In a game module (A64_GAME_MODULE) there are none: the module is linked
+   with hidden symbols, so a default here would bind inside it; the runtime's own definitions are its imports */
+#ifdef A64_GAME_MODULE
+#define A64_HAS_DEFAULTS 0
+#else
+#define A64_HAS_DEFAULTS 1
+#endif
 #define A64_WEAK __attribute__((weak))
 
 /* (gen/table.c: every function's entry, ascending, and its code) */
@@ -31,11 +38,11 @@ uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 /* The replace sites' callee: a replaced call's hook stores the function the lifted code calls there before the site's
    callback (builder/crates/edits' site.rs), so the callback can call the game's function by what this build's code
    calls. A thread-local of the module's own: Windows cannot import thread-local data, so the runtime (the host, the
-   game's Rust) reads and puts it back through these two. A handler chain keeps the site's own and puts it back before
+   game's Rust) reads and puts it back through these two, by the module's table. A handler chain keeps the site's own and puts it back before
    each handler, since a handler's own calls into the game reach other replace sites, which store theirs */
 _Thread_local uint64_t hos_site_callee;
-uint64_t hos_site_callee_get(void) { return hos_site_callee; }
-void hos_site_callee_set(uint64_t callee) { hos_site_callee = callee; }
+uint64_t a64_site_callee_get(void) { return hos_site_callee; }
+void a64_site_callee_set(uint64_t callee) { hos_site_callee = callee; }
 
 /* ---- the lookup: a direct-mapped cache before a binary search of the table. A slot is one 64-bit word (the address
    << 32 | the function as an offset from a64_lookup), written and read whole: a racing thread sees an old entry or a
@@ -43,7 +50,9 @@ void hos_site_callee_set(uint64_t callee) { hos_site_callee = callee; }
 static uint64_t lookup_cache[1 << 18];
 #define A64_NO_FN 0x7FFFFFFF   /* a slot's offset for an address with no function */
 
+#if A64_HAS_DEFAULTS
 A64_WEAK A64Fn a64_lookup_host(uint64_t addr) { (void)addr; return NULL; }
+#endif
 
 /* ---- far functions: the caches keep a function as a 32-bit offset from a64_lookup, which a host function more than
    2 GB away has not (the runtime's host calls, a64_lookup_host's, when the lifted code is a game module apart from the
@@ -123,12 +132,14 @@ A64Fn a64_lookup(uint64_t addr) {
 }
 
 /* ---- traps -------------------------------------------------------------------------------------------------- */
+#if A64_HAS_DEFAULTS
 A64_WEAK void a64_on_trap(Ctx *c, uint64_t pc, uint32_t insn, const char *why) {
     fprintf(stderr, "[a64] %s at %#llx (insn %08x), lr %#llx sp %#llx\n", why, (unsigned long long)pc, insn,
             (unsigned long long)c->x[30], (unsigned long long)c->x[31]);
     fflush(stderr);
     abort();
 }
+#endif
 
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) {
     c->pc = pc;
@@ -136,13 +147,16 @@ void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) {
     a64_on_trap(c, pc, insn, insn ? "trap" : "branch to a non-function");
 }
 
+#if A64_HAS_DEFAULTS
 A64_WEAK void a64_svc(Ctx *c, uint32_t imm) {
     char why[32];
     snprintf(why, sizeof why, "svc #%#x", imm);
     a64_on_trap(c, c->pc, 0xD4000001u | (imm << 5), why);
 }
+#endif
 
 /* An import stub (gen/imports.c): the first call logged, 0 returned */
+#if A64_HAS_DEFAULTS
 A64_WEAK void a64_unimplemented(Ctx *c, const char *sym, int *seen) {
     if (!*seen) {
         *seen = 1;
@@ -150,13 +164,18 @@ A64_WEAK void a64_unimplemented(Ctx *c, const char *sym, int *seen) {
     }
     c->x[0] = 0;
 }
+#endif
 
 /* ---- indirect calls and jumps ------------------------------------------------------------------------------- */
 /* Addresses the OS layer made at run time (host calls) are not in the table: it claims them here, 1 if it ran it */
+#if A64_HAS_DEFAULTS
 A64_WEAK int a64_call_miss(Ctx *c, uint64_t target) { (void)c; (void)target; return 0; }
+#endif
 /* Every BR that is no jump table and misses its site's cache asks this first: a longjmp's BR to a setjmp return address
    must unwind the host's stack, not call that entry (host/hos_setjmp.c). Targets it takes are never cached */
+#if A64_HAS_DEFAULTS
 A64_WEAK void a64_ijump_hook(Ctx *c, uint64_t target) { (void)c; (void)target; }
+#endif
 
 static void no_function(Ctx *c, uint64_t target, const char *why) {
     if (a64_call_miss(c, target)) return;
@@ -343,6 +362,7 @@ uint32_t recomp_stxp(GuestContext *c, uint64_t addr, uint32_t size, uint64_t lo,
 void recomp_clrex(GuestContext *c) { c->excl_valid = 0; }
 
 /* ---- CNTPCT_EL0: the 19.2 MHz counter ------------------------------------------------------------------------- */
+#if A64_HAS_DEFAULTS
 A64_WEAK uint64_t a64_cntpct_host(void) {
 #if defined(_WIN32)
     static LARGE_INTEGER base;
@@ -367,5 +387,6 @@ A64_WEAK uint64_t a64_cntpct_host(void) {
     return (ns - base) * 192ULL / 10000ULL;
 #endif
 }
+#endif
 
 uint64_t recomp_cntpct(GuestContext *c) { (void)c; return a64_cntpct_host(); }

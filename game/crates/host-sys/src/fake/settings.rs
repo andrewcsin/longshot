@@ -13,6 +13,7 @@ struct Fake {
     states: HashMap<String, State>,
     texts: HashMap<(String, i32), String>,
     asked: Vec<String>,
+    reads: [u64; 3],
 }
 
 thread_local! {
@@ -64,8 +65,17 @@ pub fn asked() -> Vec<String> {
     with(|f| f.asked.clone())
 }
 
+/// How often the code under test read the renderer's settings: the declarations' list, a row's state, a value's text.
+#[must_use]
+pub fn reads() -> [u64; 3] {
+    with(|f| f.reads)
+}
+
 pub(crate) fn list() -> (u64, Vec<Decl>) {
-    with(|f| (f.generation, f.decls.clone()))
+    with(|f| {
+        f.reads[0] += 1;
+        (f.generation, f.decls.clone())
+    })
 }
 
 pub(crate) fn generation() -> u64 {
@@ -73,11 +83,17 @@ pub(crate) fn generation() -> u64 {
 }
 
 pub(crate) fn state(key: &str) -> Option<State> {
-    with(|f| f.states.get(key).cloned())
+    with(|f| {
+        f.reads[1] += 1;
+        f.states.get(key).cloned()
+    })
 }
 
 pub(crate) fn text(key: &str, value: i32) -> String {
-    with(|f| f.texts.get(&(key.to_owned(), value)).cloned().unwrap_or_default())
+    with(|f| {
+        f.reads[2] += 1;
+        f.texts.get(&(key.to_owned(), value)).cloned().unwrap_or_default()
+    })
 }
 
 pub(crate) fn set(key: &str, value: i32) -> i32 {

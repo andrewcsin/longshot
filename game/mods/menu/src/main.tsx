@@ -12,7 +12,7 @@
 // TSX, compiled by the game as it loads it.
 
 import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
-  Window, mount, useEvent, useFrame, useState } from "longshot/ui";
+  Window, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
@@ -26,11 +26,11 @@ interface Data {
   readonly generation: number;
   readonly decls: readonly SettingsHostDecl[];
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
-  /** The rows' text, to tell a change. */
-  readonly seen: string;
+  /** Each row's text, to tell a change: a row that did not change keeps its object, so its line is not drawn again. */
+  readonly seen: ReadonlyMap<string, string>;
 }
 
-const EMPTY: Data = { generation: -1, decls: [], rows: new Map(), seen: "" };
+const EMPTY: Data = { generation: -1, decls: [], rows: new Map(), seen: new Map() };
 
 /** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
 const told = new Set<string>();
@@ -66,12 +66,19 @@ function read(before: Data, view: View): Data {
   const page = shownPage(decls, view);
   const keys = [...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)), ...questionsOf(decls).map((q) => q.key)];
   const states = keys.length ? host.rows(keys) : [];
-  const seen = JSON.stringify(states);
-  if (generation === before.generation && seen === before.seen)
-    return before;
+  const same = generation === before.generation;
+  let changed = !same || keys.length !== before.rows.size;
   const rows = new Map<string, SettingsHostRow | null>();
-  keys.forEach((k, i) => rows.set(k, states[i] ?? null));
-  return { generation, decls, rows, seen };
+  const seen = new Map<string, string>();
+  keys.forEach((k, i) => {
+    const s = states[i] ?? null;
+    const text = JSON.stringify(s);
+    const kept = same && before.seen.get(k) === text && before.rows.has(k);
+    rows.set(k, kept ? before.rows.get(k) ?? null : s);
+    seen.set(k, text);
+    changed ||= !kept;
+  });
+  return changed ? { generation, decls, rows, seen } : before;
 }
 
 interface RowProps {
@@ -282,14 +289,18 @@ function Menu() {
   const [data, setData] = useState<Data>(EMPTY);
   const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
   useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
+  // (read only while the menu is open: closed, the script costs nothing a frame)
   useFrame(() => {
-    if (!menuOpen && data !== EMPTY)
+    if (!menuOpen)
       return;
     const next = read(data, view);
     if (next !== data)
       setData(next);
   });
-  const ask = (a: Asking) => setView({ ...view, asking: a });
+  // (the same functions every render: a line whose row did not change is not drawn again)
+  const ask = useMemo(() => (a: Asking) => setView((v) => ({ ...v, asking: a })), []);
+  const open = useMemo(() => (id: string, label: string) =>
+    setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
   if (q) {
@@ -308,7 +319,6 @@ function Menu() {
       </SettingsPage>
     );
   }
-  const open = (id: string, label: string) => setView({ ...view, page: { id, label }, asking: null });
   if (view.asking) {
     const a = view.asking;
     const yes = () => {

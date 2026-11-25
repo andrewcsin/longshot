@@ -289,4 +289,34 @@ export default {
     await game.frames(3);
     assert.equal(input(game, "vsync").props.value, true, "open: read again");
   },
+
+  "closed, the menu reads nothing a frame; open, a frame with no change draws no line again": async (game: Game,
+    assert: Assert) => {
+    game.menu.declare([
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 2, step: 1 },
+      { page: "graphics", kind: "slider", key: "sharp", label: "Sharpness", opens: "", lo: 0, hi: 2, step: 1 },
+    ]).open(false);
+    await game.frames(10);
+    const closed = game.menu.reads;
+    await game.frames(10);
+    assert.deepEqual(game.menu.reads, closed, "closed: no read at all");
+    assert.equal(closed.decls, 0, "the declarations are read when the menu opens, not at the start");
+    game.menu.open(true);
+    await game.frames(3);
+    const open = game.menu.reads;
+    await game.frames(10);
+    const steady = game.menu.reads;
+    assert.equal(steady.decls, open.decls, "the declarations once a generation");
+    assert.equal(steady.texts, open.texts, "no row drawn again while nothing changed");
+    assert.ok(steady.rows - open.rows <= 10 * 2, "a frame reads the shown rows once");
+    game.menu.setRow("sharp", { value: 1, shown: true });
+    await game.frames(2);
+    const after = game.menu.reads;
+    assert.ok(after.texts > steady.texts, "the changed row drawn again");
+    const one = after.texts - steady.texts;
+    game.menu.setRow("scale", { value: 1, shown: true }).setRow("sharp", { value: 2, shown: true });
+    await game.frames(2);
+    assert.equal(game.menu.reads.texts - after.texts, 2 * one, "two rows changed: those two drawn again, no more");
+  },
 };

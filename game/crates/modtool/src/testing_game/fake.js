@@ -749,6 +749,8 @@
       setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },
       get asked() { return call("menuAsked"); },
+      /** How often the mod read the renderer's settings: { decls, rows, texts } */
+      get reads() { return call("menuReads"); },
     });
     const modsTab = Object.freeze({
       put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },

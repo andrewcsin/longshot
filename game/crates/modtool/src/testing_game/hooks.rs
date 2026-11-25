@@ -687,6 +687,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetRow" => super::menu::set_row(a),
         "menuSetText" => super::menu::set_text(a),
         "menuAsked" => Ok(super::menu::asked()),
+        "menuReads" => Ok(super::menu::reads()),
         "menuOpen" => {
             host_sys::fake::set_renderer_option(1, i32::from(a.as_bool().unwrap_or(true)));
             Ok(J::Null)

@@ -106,6 +106,13 @@ pub fn asked() -> J {
     json!(host_sys::fake::settings::asked())
 }
 
+/// How often the mod read the renderer's settings: `{ decls, rows, texts }` (a row each, a value each).
+#[must_use]
+pub fn reads() -> J {
+    let [decls, rows, texts] = host_sys::fake::settings::reads();
+    json!({ "decls": decls, "rows": rows, "texts": texts })
+}
+
 // ---- the Mods tab ----
 
 #[derive(Default)]

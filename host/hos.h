@@ -70,11 +70,15 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define HOS_STR(x) HOS_STR_(x)
 #define HOS_BUILD_ID_MAX 72
 int hos_game_module_load(char *why, size_t n);       /* 1, else 0 and why */
-const char *hos_game_module_check(const A64Module *m);   /* why a table cannot be used, or NULL */
 int hos_game_module_apart(void);                     /* the module was loaded from LONGSHOT_GAME_MODULE */
+void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
+/* (these name the module's own types: declared with the lift runtime's a64.h, which has them. A test harness's
+   stand-in a64.h, Ctx and A64_PTR alone (tests/test_fs_save_commit.py), leaves them out) */
+#ifdef A64_MODULE_ABI
+const char *hos_game_module_check(const A64Module *m);   /* why a table cannot be used, or NULL */
 const A64Image *hos_game_image(void);                /* the image's boot constants */
 A64Fn hos_game_lookup(uint64_t addr);                /* the module's a64_lookup: the function at a guest address */
-void hos_game_icall(Ctx *c, uint64_t target);        /* the module's a64_icall: a call through a register */
+#endif
 extern uint64_t hos_image_base, hos_image_end;       /* (the image's span) */
 extern uint64_t hos_program_id;                      /* (main.npdm's) */
 extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, hex) */

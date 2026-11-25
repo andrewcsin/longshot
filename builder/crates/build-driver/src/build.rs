@@ -127,6 +127,8 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     c.mode = build_compile::Mode::Game;
     c.jobs = Some(p.jobs);
     c.store = Some(p.stores.compile());
+    // (the game's Rust the program carries, when the tree is the one it carries: no cargo in a player's build)
+    c.carried_rust = crate::sources::carried_rust(&p.root, &p.work.dir)?;
     // (a player's build: no console window, the shaders prepared before the title)
     c.settings.release = true;
     c.settings.fsr = upscalers.contains(&Upscaler::Fsr4);

@@ -529,13 +529,14 @@ It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `bu
    `scripts/renhdrum.py` builds it (kept by the hash of what it is made from); the third-party objects
    (`compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
    store kept in the cache: a player's build takes each object by its key, so one the source's own compile would key
-   otherwise is compiled at that build). Sources with Rust game code also get a `liblongshot_rs.a` built with the
-   pinned toolchain and its source key. Build these commits with a version of `from-source` that can package the archive.
-   The pack writer (`sources::write`) combines these artifacts with the source's `TREE` and `LEFT_OUT` file selection,
-   `VERSION` and the tools. Each member is compressed quickly (zstd `-3`, else ruzstd's fastest).
+   otherwise is compiled at that build). The pack writer (`sources::write`) puts these with the source's `TREE` and
+   `LEFT_OUT` file selection, `VERSION` and the tools; each member is compressed quickly (zstd `-3`, else ruzstd's
+   fastest). Sources with Rust game code also get a `liblongshot_rs.a` for this system, built with the pinned
+   toolchain (`--profile game`), which the builder carries beside the pack.
 6. **The builder** (`builder`): `cargo build --profile dist -p longshot-builder --target <triple> --locked --offline`
-   with the pack inside (`LONGSHOT_SOURCES`) and the release's flags (no path of this PC in it; Linux: linked by the
-   tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
+   with the pack and the game's Rust inside (`LONGSHOT_SOURCES`, `LONGSHOT_GAME_RUST`) and the release's flags (no
+   path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by
+   their llvm-mingw, the C runtime linked in).
    Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
    builder). Then `<out>/Longshot.x86_64` (`Longshot.exe`) through a `.new` file, and `source.json`.
 
@@ -628,6 +629,12 @@ Everything is cached by exactly what makes it ([the builder](builder.md#the-lift
   `host/version.c` and `gpu/vk/vk_version.cpp` carry the version line, so they compile again when the version or the
   sources' fingerprint changes.
 - **A link** is skipped when nothing it reads changed.
+- **The game's Rust** (`liblongshot_rs.a`, `longshot-rs/` over `game/crates/`) is never compiled in a player's build: a
+  release's `longshot-builder` carries the library for its own platform, built from the tree it carries, and links a
+  build of that tree with it (`builder/crates/build-compile/src/rust.rs`). A build of any other tree (a checkout, or
+  `--root`), or for another platform, compiles it with cargo into the work folder (`--profile game`, cargo's own cache
+  deciding what is compiled again): mise.toml's Rust, or `LONGSHOT_CARGO`'s. A tree without `builder/` (a release's,
+  named with `--root`) can't be built by cargo, and stops with `rust_missing`.
 - **The assets** are each cached by their inputs: one changed text archive remakes that language, one face's picture
   that face's prompts.
 - **The shader preparation** has real work only when the shader translator's stamp changed ([the
@@ -673,6 +680,7 @@ test's override: the launcher sets none of them.
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them |
+| `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |

@@ -271,9 +271,8 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
             ),
         ));
     }
-    let carried = crate::sources::embedded();
-    if !carried.is_empty() {
-        return Ok(crate::sources::unpack(carried, &cache_root(crate::env_os))?.dir);
+    if !crate::sources::embedded().is_empty() {
+        return Ok(crate::sources::unpack_embedded(&cache_root(crate::env_os))?.dir);
     }
     let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
     if let Some(found) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| is_tree(d))) {

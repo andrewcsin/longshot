@@ -212,6 +212,11 @@ codegen-units = 1
 # (the line tables are most of the program's size: gone; the symbols stay, so a panic's backtrace names functions)
 strip = "debuginfo"
 
+# (longshot-builder's build.rs compresses the game's Rust a release carries with ruzstd: optimised there too, where a
+# build script's dependencies are not by default)
+[profile.dist.package.ruzstd]
+opt-level = 3
+
 # What links into the game (longshot-rs's liblongshot_rs.a): the release build, a panic stopping the game at once
 # (no unwinding into the host's C, which can't take it). `cargo build --profile game -p longshot-rs`.
 [profile.game]

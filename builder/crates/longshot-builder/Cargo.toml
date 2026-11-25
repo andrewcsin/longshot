@@ -33,5 +33,9 @@ sites.workspace = true
 steam.workspace = true
 ui.workspace = true
 
+[build-dependencies]
+# (build.rs compresses the game's Rust a release carries)
+ruzstd.workspace = true
+
 [lints]
 workspace = true

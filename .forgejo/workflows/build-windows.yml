@@ -147,14 +147,6 @@ jobs:
             "$RUNNER_TEMP/host/longshot-builder" compile --work "$RUNNER_TEMP/third-party-work" \
             --store "$RUNNER_TEMP/third-party-work/store" --root "$PWD" --jobs "$(nproc)" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects"
-      # (the game's Rust, longshot-rs over game/crates: liblongshot_rs.a with the pinned Rust, and beside it the key of the
-      # sources it was built from, which a player's build checks before it links it instead of compiling Rust:
-      # build-compile's rust.rs)
-      - name: liblongshot_rs.a
-        run: |
-          python -I scripts/longshot_builder.py game-rust --target windows --cache "$RUNNER_TEMP/rust" \
-            --out "$RUNNER_TEMP/longshot-rs/windows-x64"
-          "$RUNNER_TEMP/host/longshot-builder" dev rust-key --root "$PWD" > "$RUNNER_TEMP/longshot-rs/windows-x64/sources.key"
 
       # (renhdrum.dll, the DualSense haptics' back end (host/haptic.c), from third_party/renhdrum with the pinned Rust and the
       # llvm-mingw above. --target windows: this runner is Linux)
@@ -164,14 +156,13 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
 
       # (what the program carries, each part a zstd member of its own (`longshot-builder dev release sources`), then the program,
-      # the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
+      # the dist profile, with it inside and beside it the game's Rust (liblongshot_rs.a for windows-x64, which `build
+      # --sources` builds from the same tree first: build-compile's rust.rs); checked: x86-64, Windows' own DLLs only)
       - name: longshot-builder-<version>-windows-x64.exe
         run: |
           command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
           "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
-            --add "longshot-rs/prebuilt/windows-x64/liblongshot_rs.a=$RUNNER_TEMP/longshot-rs/windows-x64/liblongshot_rs.a" \
-            --add "longshot-rs/prebuilt/windows-x64/sources.key=$RUNNER_TEMP/longshot-rs/windows-x64/sources.key" \
             --add "third_party/renhdrum/renhdrum.dll=$RUNNER_TEMP/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
           mkdir -p dist
           python -I scripts/longshot_builder.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW" \
@@ -181,7 +172,8 @@ jobs:
           ls -l dist
 
       # (what it carries is complete: unpacked, then a player's Windows build's dry run over it, by the Linux longshot-builder:
-      # a file the program does not carry, or a third-party object a player's build would compile, fails here)
+      # a file the program does not carry, or a third-party object a player's build would compile, fails here. The game's
+      # Rust the Windows program carries is its own, checked at its first start below)
       - name: A player's Windows build from what it carries
         run: |
           "$RUNNER_TEMP/host/longshot-builder" dev release unpack "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/carried"
@@ -197,7 +189,8 @@ jobs:
           [ -f "$RUNNER_TEMP/wine-apt.status" ] || { echo "::error::Wine's install did not end in 10 minutes"; exit 1; }
           status=$(cat "$RUNNER_TEMP/wine-apt.status")
           [ "$status" = 0 ] || { echo "::error::Wine's install failed ($status)"; exit 1; }
-      # (the program starts on Windows and unpacks what it carries into an empty cache: under Wine, its first start timed)
+      # (the program starts on Windows and unpacks what it carries into an empty cache: under Wine, its first start timed;
+      # it says it carries the game's Rust for windows-x64, or a player's build would need cargo)
       - name: Its first start, under Wine
         run: |
           export WINEPREFIX="$RUNNER_TEMP/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml="
@@ -205,8 +198,12 @@ jobs:
           "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" --version | tee "$RUNNER_TEMP/version.txt"
           grep -q "^longshot-builder " "$RUNNER_TEMP/version.txt"
           start=$(date +%s%N)
-          "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources --cache 'C:\longshot-cache'
+          "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources --cache 'C:\longshot-cache' --output text \
+            > "$RUNNER_TEMP/sources.txt"
           echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
+          cat "$RUNNER_TEMP/sources.txt"
+          grep -q "^the game's Rust: carried for windows-x64 " "$RUNNER_TEMP/sources.txt" \
+            || { echo "::error::the program carries no liblongshot_rs.a: a player's build would need cargo"; exit 1; }
       # (dav1d for the AV1 movies is the bundle's CPM cache's: its library under the test of host/dav1d_av1.c, compiled with
       # the llvm-mingw above and run under Wine)
       - name: The bundle's dav1d, under Wine

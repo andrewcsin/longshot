@@ -22,6 +22,7 @@ fn options(name: &str) -> Options {
         ir_text: None,
         early: None,
         gate: None,
+        carried_rust: None,
     }
 }
 

@@ -9,9 +9,7 @@
 //! - `decode <hex word> ...`: each instruction word as the decoder sees it;
 //! - `tools`: tools.lock, the build tools the builder carries: check, install, add, missing, publish, make (tools_cmd.rs);
 //! - `release`: a release's packaging: the pack it carries (sources, unpack), its dry run, the earlier releases' files,
-//!   the deltas and the manifest (fetch-bases, deltas, files), RecompLauncher's zip (release_cmd.rs, release_deltas.rs);
-//! - `rust-key [--root <dir>]`: the key of the tree's Rust sources, which the release writes beside the prebuilt
-//!   `liblongshot_rs.a` it built (build-compile's `rust`).
+//!   the deltas and the manifest (fetch-bases, deltas, files), RecompLauncher's zip (release_cmd.rs, release_deltas.rs).
 
 use std::process::ExitCode;
 
@@ -40,8 +38,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--seq <file>] [--count-checks]
        longshot-builder dev decode <hex word> ...
        longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)
-       longshot-builder dev release sources|unpack|dry-run|fetch-bases|deltas|files|recomplauncher ... (dev release --help)
-       longshot-builder dev rust-key [--root <dir>]";
+       longshot-builder dev release sources|unpack|dry-run|fetch-bases|deltas|files|recomplauncher ... (dev release --help)";
 
 fn decode(words: &[String]) -> ExitCode {
     let mut ok = true;
@@ -59,28 +56,6 @@ fn decode(words: &[String]) -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// `rust-key [--root <dir>]`: the key of the Rust sources of the tree (default: the current folder), on stdout.
-fn rust_key(args: &[String]) -> ExitCode {
-    let root = match args {
-        [] => std::path::PathBuf::from("."),
-        [flag, dir] if flag == "--root" => std::path::PathBuf::from(dir),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    match build_compile::rust::source_key(&root) {
-        Ok(key) => {
-            println!("{key}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("longshot-builder dev rust-key: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 /// `longshot-builder dev <args>`: `args` are the words after `dev`.
 pub fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
@@ -93,7 +68,6 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("decode") if args.len() > 1 => decode(&args[1..]),
         Some("tools") => tools_cmd::run(&args[1..]),
         Some("release") => release_cmd::run(&args[1..]),
-        Some("rust-key") => rust_key(&args[1..]),
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS

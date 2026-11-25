@@ -102,8 +102,8 @@ pub struct Settings {
     pub header_dirs: [Option<PathBuf>; 3],
     /// `LONGSHOT_FFMPEG`: a prefix with FFmpeg's static libraries (Linux; else pkg-config's).
     pub ffmpeg: Option<PathBuf>,
-    /// `LONGSHOT_CARGO`: the cargo that builds the game's Rust when the tree carries no library of its sources (else
-    /// the PATH's; [`crate::rust`]).
+    /// `LONGSHOT_CARGO`: the cargo that builds the game's Rust when the program carries none for the tree (else the
+    /// PATH's; [`crate::rust`]).
     pub cargo: Option<PathBuf>,
     /// `LONGSHOT_SDL2`: `libSDL2-2.0.so.0` to put beside a Linux game (the file, or the folder that holds it).
     pub sdl2: Option<PathBuf>,
@@ -239,6 +239,9 @@ pub struct Options {
     /// `LONGSHOT_MEM_LIMIT_GB` holds them all; `None`: the compile's own, from the environment. Unused when the
     /// switches turn the gate off (`LONGSHOT_MEM_GATE=0`).
     pub gate: Option<std::sync::Arc<build_core::memory::Gate>>,
+    /// The game's Rust the program carries, given only for a build of the tree it carries (build-driver's): linked
+    /// instead of cargo's build when it is the game's platform's ([`crate::rust`]).
+    pub carried_rust: Option<crate::rust::Carried>,
 }
 
 /// What is told the renderer is ready before the game is: its module and the preparation's driver (lib.rs
@@ -293,6 +296,7 @@ impl Options {
             ir_text: None,
             early: None,
             gate: None,
+            carried_rust: None,
         }
     }
 

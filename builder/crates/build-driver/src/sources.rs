@@ -1,8 +1,9 @@
 //! What a release's longshot-builder carries: everything a player's PC builds the game with. The sources the compile
 //! reads (host/, gpu/, the third-party code and assets the build reads, the release's name), the prebuilt third-party
 //! objects, and the build tools, embedded in the program as one pack (`longshot-builder dev release sources` makes it,
-//! with [`write`] here; the longshot-builder crate's build.rs embeds the file `LONGSHOT_SOURCES` names). A developer's build carries none and
-//! builds from a checkout (`--root`, `LONGSHOT_ROOT`, or the checkout the program is in).
+//! with [`write`] here; the longshot-builder crate's build.rs embeds the file `LONGSHOT_SOURCES` names). Beside the pack
+//! it carries the game's Rust built from the pack's tree for its own platform ([`carried_rust`]). A developer's build
+//! carries neither and builds from a checkout (`--root`, `LONGSHOT_ROOT`, or the checkout the program is in).
 //!
 //! The pack is made of members, each a zstd frame of its own, so that a release whose tools (or most of whose sources)
 //! did not change has the same bytes for those members, and a delta from the last release (`zstd --patch-from`) is
@@ -50,6 +51,8 @@ pub const COMPLETE: &str = ".complete";
 pub const USED: &str = ".used";
 
 static EMBEDDED: OnceLock<&'static [u8]> = OnceLock::new();
+static GAME_RUST: OnceLock<(&'static [u8], &'static str)> = OnceLock::new();
+static CARRIED_TREE: OnceLock<PathBuf> = OnceLock::new();
 static TOOLS: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
 
 /// The pack the program carries (the longshot-builder binary sets it first thing; a developer's build, nothing).
@@ -60,6 +63,64 @@ pub fn set_embedded(pack: &'static [u8]) {
 /// The pack the program carries; empty when it carries none.
 pub fn embedded() -> &'static [u8] {
     EMBEDDED.get().copied().unwrap_or(&[])
+}
+
+/// The game's Rust the program carries, beside its pack: `liblongshot_rs.a` built from the tree the pack holds, as one
+/// zstd frame, and Rust's name of the target it was built for (a release's: the program's own platform). The
+/// longshot-builder binary sets it first thing, from its build.rs's `LONGSHOT_GAME_RUST`; a developer's build, nothing.
+pub fn set_embedded_rust(zst: &'static [u8], triple: &'static str) {
+    let _ = GAME_RUST.set((zst, triple));
+}
+
+/// The game's Rust the program carries, compressed (empty when it carries none), and its target's triple.
+pub fn embedded_rust() -> (&'static [u8], &'static str) {
+    GAME_RUST.get().copied().unwrap_or((&[], ""))
+}
+
+/// The pack the program carries, unpacked into `cache` ([`unpack`]); its folder is the tree the program carries from
+/// then on ([`carried_rust`]).
+pub fn unpack_embedded(cache: &Path) -> Result<Unpacked> {
+    let u = unpack(embedded(), cache)?;
+    let _ = CARRIED_TREE.set(u.dir.clone());
+    Ok(u)
+}
+
+/// The game's Rust the program carries, for a compile of `root` in `work`: when `root` is the tree the program carries
+/// (unpacked by [`unpack_embedded`]) and it carries the library, the library written to `<work>/rust-carried/` (again
+/// only when it changed); else `None`, and cargo builds the tree's (build-compile's `rust`).
+pub fn carried_rust(root: &Path, work: &Path) -> Result<Option<build_compile::rust::Carried>> {
+    let (zst, triple) = embedded_rust();
+    let Some(target) = build_compile::rust::Target::from_triple(triple) else { return Ok(None) };
+    carried_rust_of(zst, target, CARRIED_TREE.get().map(PathBuf::as_path), root, work)
+}
+
+/// [`carried_rust`] of the library `zst`, built for `target`, carried with the tree `tree`.
+fn carried_rust_of(
+    zst: &[u8],
+    target: build_compile::rust::Target,
+    tree: Option<&Path>,
+    root: &Path,
+    work: &Path,
+) -> Result<Option<build_compile::rust::Carried>> {
+    use build_compile::rust::Carried;
+    if zst.is_empty() || tree != Some(root) {
+        return Ok(None);
+    }
+    let dir = work.join("rust-carried");
+    let library = dir.join(target.library());
+    let stamp = dir.join("carried.sha256");
+    let want = hex(&Sha256::digest(zst));
+    if std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) != Some(want.as_str()) || !library.is_file() {
+        let mut raw = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(zst)
+            .map_err(|e| bad(format!("the game's Rust: {e}")))?
+            .read_to_end(&mut raw)
+            .map_err(|e| bad(format!("the game's Rust: {e}")))?;
+        std::fs::create_dir_all(&dir).at(&dir)?;
+        fsx::write_atomic(&library, &raw)?;
+        fsx::write_atomic(&stamp, format!("{want}\n").as_bytes())?;
+    }
+    Ok(Some(Carried { target, library }))
 }
 
 /// The folder a carried tool was unpacked into by the last [`unpack`], by its member's name (`tools/<name>`).
@@ -404,7 +465,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 // ---- the writer (`longshot-builder dev release sources`, `unpack`): the one that makes what the reader above reads ----
 
 /// The tree a player's build reads, as tracked: the game's sources (`host/`, `game/`, `gpu/`, and the game's Rust, whose
-/// key says whether the prebuilt `liblongshot_rs.a` added with `--add` is theirs: build-compile's `rust`), the
+/// library the program carries beside the pack: [`carried_rust`]), the
 /// third-party code it compiles and the licences the game folder gets, the assets the finish makes its files from, and
 /// the SDK's mod tools the game folder carries (`sdk/tools/`: `sdk.rs`).
 pub const TREE: [&str; 15] = [
@@ -797,6 +858,34 @@ pub fn unpack_into(pack: &[u8], folder: &Path) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_carried_rust_is_for_the_carried_tree_alone() {
+        let d = crate::scratch("carried-rust");
+        let (tree, other, work) = (d.join("tree"), d.join("checkout"), d.join("work"));
+        let zst = fast_zstd(b"the library").unwrap();
+        let lin = build_compile::rust::Target::Linux;
+        // (the tree the program carries: its library, written into the work folder)
+        let c = carried_rust_of(&zst, lin, Some(&tree), &tree, &work).unwrap().expect("the carried tree");
+        assert_eq!(c.target, lin);
+        let gnu = build_compile::rust::Target::WindowsGnu;
+        let w = carried_rust_of(&zst, gnu, Some(&tree), &tree, &d.join("work-win")).unwrap().unwrap();
+        assert_eq!((w.target, w.library.file_name().unwrap()), (gnu, std::ffi::OsStr::new(gnu.library())));
+        assert_eq!(c.library, work.join("rust-carried").join(c.target.library()));
+        assert_eq!(std::fs::read(&c.library).unwrap(), b"the library");
+        // (written again only when it changed)
+        std::fs::write(&c.library, b"kept").unwrap();
+        carried_rust_of(&zst, lin, Some(&tree), &tree, &work).unwrap().unwrap();
+        assert_eq!(std::fs::read(&c.library).unwrap(), b"kept");
+        let newer = fast_zstd(b"a newer library").unwrap();
+        carried_rust_of(&newer, lin, Some(&tree), &tree, &work).unwrap().unwrap();
+        assert_eq!(std::fs::read(&c.library).unwrap(), b"a newer library");
+        // (any other tree, a program that carries no tree or no library: none, cargo builds the tree's)
+        assert_eq!(carried_rust_of(&zst, lin, Some(&tree), &other, &work).unwrap(), None, "a checkout");
+        assert_eq!(carried_rust_of(&zst, lin, None, &tree, &work).unwrap(), None, "no carried tree");
+        assert_eq!(carried_rust_of(&[], lin, Some(&tree), &tree, &work).unwrap(), None, "no library carried");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// A member of `files`, as [`write`] makes one (ruzstd's fastest level for the zstd program's: the reader takes any).
     fn member(files: &[(&str, &[u8])]) -> Vec<u8> {

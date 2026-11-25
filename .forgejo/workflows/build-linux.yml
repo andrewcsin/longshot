@@ -153,15 +153,6 @@ jobs:
           "$RUNNER_TEMP/host/longshot-builder" compile --work "$RUNNER_TEMP/third-party-work" --root "$PWD"
           --store "$RUNNER_TEMP/third-party-work/store" --jobs "$(nproc)" --third-party-objects "$RUNNER_TEMP/third_party_objects"
 
-      # (the game's Rust, longshot-rs over game/crates: liblongshot_rs.a with the pinned Rust, and beside it the key of the
-      # sources it was built from, which a player's build checks before it links it instead of compiling Rust:
-      # build-compile's rust.rs)
-      - name: liblongshot_rs.a
-        run: |
-          python3 -I scripts/longshot_builder.py game-rust --target linux --cache "$RUNNER_TEMP/rust" \
-            --out "$RUNNER_TEMP/longshot-rs/linux-x64"
-          "$RUNNER_TEMP/host/longshot-builder" dev rust-key --root "$PWD" > "$RUNNER_TEMP/longshot-rs/linux-x64/sources.key"
-
       # (RenHDrum (host/rumble_renhdrum.c): renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust,
       # linked here against glibc 2.35; a player's build puts it beside the game)
       - name: renhdrum.so
@@ -170,14 +161,14 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
-      # own (`longshot-builder dev release sources`); then the program, the dist profile, with it inside, linked by the
+      # own (`longshot-builder dev release sources`); then the program, the dist profile, with it inside and beside it the
+      # game's Rust (liblongshot_rs.a, which `build --sources` builds from the same tree first, with the pinned Rust:
+      # a player's build of the tree it carries links it instead of compiling Rust, build-compile's rust.rs), linked by the
       # bundle's clang against its sysroot (glibc 2.35, as the game; its windows load X11 or Wayland at run time))
       - name: longshot-builder-<version>-linux-x64
         run: |
           "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
-            --add "longshot-rs/prebuilt/linux-x64/liblongshot_rs.a=$RUNNER_TEMP/longshot-rs/linux-x64/liblongshot_rs.a" \
-            --add "longshot-rs/prebuilt/linux-x64/sources.key=$RUNNER_TEMP/longshot-rs/linux-x64/sources.key" \
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
           mkdir -p dist
           python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
@@ -187,7 +178,8 @@ jobs:
 
       # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is
       # needed: what it carries unpacked into an empty cache, then its compile's dry run with and without AMD FSR 4: a file
-      # the program does not carry, or a third-party object a player's build would compile, fails here)
+      # the program does not carry, a third-party object a player's build would compile, or the game's Rust it would
+      # build with cargo, fails here)
       - name: A player's build from the program
         run: >-
           "$RUNNER_TEMP/host/longshot-builder" dev release dry-run "dist/longshot-builder-$TAG-linux-x64" --clean

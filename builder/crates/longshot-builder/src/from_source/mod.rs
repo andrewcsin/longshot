@@ -9,9 +9,11 @@
 //! 4. **The build tools** ([`tools`]): the source's tools.lock's for this system, the running builder's own when they
 //!    are the same, else downloaded and checked, kept by their SHA-256.
 //! 5. **What the builder carries**: RenHDrum's library compiled from the source (or the running builder's when this
-//!    PC has no archiver for its C), the third-party objects compiled by this builder from the source's tree, and the
-//!    pack (build_driver::sources' writer: the files the source's own `TREE` names).
-//! 6. **The builder**: `cargo build --profile dist -p longshot-builder` with the pack inside (`LONGSHOT_SOURCES`),
+//!    PC has no archiver for its C), the third-party objects compiled by this builder from the source's tree, the
+//!    pack (build_driver::sources' writer: the files the source's own `TREE` names), and the game's Rust for this
+//!    system (`liblongshot_rs.a`, for a source that has it).
+//! 6. **The builder**: `cargo build --profile dist -p longshot-builder` with the pack and the game's Rust inside
+//!    (`LONGSHOT_SOURCES`, `LONGSHOT_GAME_RUST`),
 //!    the release's flags, at a low priority and with as many jobs as the memory holds; checked to read its pack; then
 //!    `<out>/Longshot.x86_64` (`Longshot.exe`) and `<out>/source.json`, which says the commit and that it is unsigned.
 //!
@@ -191,7 +193,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
     let target = fs.join("target");
     let game_rust = build_game_rust(&src, &tc, &target, cargo_jobs, r)?;
     let pack = fs.join("sources.pack");
-    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), game_rust.as_deref(), &pack)?;
+    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), &pack)?;
     took("time: the pack");
     r.log(format!(
         "pack: {} members, {} files, {} MB, {} MB compressed",
@@ -212,7 +214,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         &src,
         &["--profile", "dist", "-p", "longshot-builder", "--bin", "longshot-builder"],
         &cargo::release_flags(&src, &tc.home),
-        &[("LONGSHOT_SOURCES".into(), pack.display().to_string())],
+        &carried_env(&pack, game_rust.as_deref()),
         cargo_jobs,
         &target,
         &artifact,
@@ -510,12 +512,18 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
     Ok(set)
 }
 
-fn game_rust_target() -> build_compile::rust::Target {
-    use build_compile::rust::Target;
-    if cfg!(windows) { Target::WindowsGnu } else { Target::Linux }
+/// What the new builder's build.rs embeds: the pack (`LONGSHOT_SOURCES`) and the game's Rust built from its tree
+/// (`LONGSHOT_GAME_RUST`, for a source that has it).
+fn carried_env(pack: &Path, game_rust: Option<&Path>) -> Vec<(String, String)> {
+    let mut env = vec![("LONGSHOT_SOURCES".to_string(), pack.display().to_string())];
+    if let Some(lib) = game_rust {
+        env.push(("LONGSHOT_GAME_RUST".to_string(), lib.display().to_string()));
+    }
+    env
 }
 
-/// Compile the archive that the source's builder will link from the unpacked tree.
+/// The game's Rust compiled from the source, for this system: the new builder carries it, and links a build of the
+/// tree it carries with it (build-compile's `rust`).
 fn build_game_rust(
     src: &Path,
     tc: &cargo::Toolchain,
@@ -528,9 +536,7 @@ fn build_game_rust(
     if !src.join("builder/crates/build-compile/src/rust.rs").is_file() || !rust::has_rust(src) {
         return Ok(None);
     }
-    let folder = cargo::out_dir(target, "game");
-    let archive = folder.join(game_rust_target().library());
-    let key = rust::source_key(src)?;
+    let archive = cargo::out_dir(target, "game").join(rust::Target::this_system().library());
     let flags = [("CARGO_ENCODED_RUSTFLAGS".into(), format!("--remap-path-prefix={}=longshot", src.display()))];
     let built = cargo::build(
         tc,
@@ -546,21 +552,18 @@ fn build_game_rust(
         r,
         &|_| {},
     )?;
-    let stamp = folder.join(rust::KEY_FILE);
-    std::fs::write(&stamp, key).map_err(|e| Error::io(&stamp, e))?;
     r.log(format!("The game's Rust archive compiled in {:.1} s", built.seconds));
     Ok(Some(built.file))
 }
 
 /// The pack the new builder carries, written to `pack`: the source's tree as its own build-driver's `TREE` and
-/// `LEFT_OUT` name it (this builder's when they can't be read), `VERSION`, the third-party objects, RenHDrum's library
-/// and the game's Rust archive, plus the source's tools. Each member is compressed quickly (a pack for this PC: build_driver::sources::compress_fast).
+/// `LEFT_OUT` name it (this builder's when they can't be read), `VERSION`, the third-party objects and RenHDrum's
+/// library, plus the source's tools. Each member is compressed quickly (a pack for this PC: build_driver::sources::compress_fast).
 fn make_pack(
     src: &Path,
     version: &str,
     objects: &Path,
     renhdrum: Option<&Path>,
-    game_rust: Option<&Path>,
     pack: &Path,
 ) -> Result<build_driver::sources::Written> {
     use build_driver::sources;
@@ -575,13 +578,6 @@ fn make_pack(
     let mut add = Vec::new();
     if let Some(f) = renhdrum {
         add.push(format!("third_party/renhdrum/{name}={}", f.display()));
-    }
-    if let Some(archive) = game_rust {
-        use build_compile::rust::KEY_FILE;
-        let target = game_rust_target();
-        let folder = format!("longshot-rs/prebuilt/{}", target.platform());
-        add.push(format!("{folder}/{}={}", target.library(), archive.display()));
-        add.push(format!("{folder}/{KEY_FILE}={}", archive.with_file_name(KEY_FILE).display()));
     }
     let entries = sources::tree_entries_leaving(src, &listed, version, Some(objects), &add, &left).map_err(fail)?;
     let mut tools: Vec<(String, PathBuf)> = std::fs::read_dir(src.join("tools"))
@@ -672,34 +668,18 @@ mod tests {
     }
 
     #[test]
-    fn the_from_source_pack_contains_its_game_rust() {
-        use build_compile::rust;
-        let d = source::tests::scratch("pack-game-rust");
-        let src = d.join("src");
-        let objects = d.join("objects");
-        for rel in ["assets/pipeline_states", "longshot-rs/src", "game/crates/guest", "tools"] {
-            std::fs::create_dir_all(src.join(rel)).unwrap();
-        }
-        std::fs::create_dir_all(&objects).unwrap();
-        std::fs::write(objects.join("set.json"), b"{}").unwrap();
-        std::fs::write(src.join("assets/pipeline_states/fixture.bin.xz"), b"fixture").unwrap();
-        std::fs::write(src.join("Cargo.toml"), b"[workspace]\n").unwrap();
-        std::fs::write(src.join("longshot-rs/Cargo.toml"), b"[package]\n").unwrap();
-        std::fs::write(src.join("game/crates/guest/fixture.rs"), b"fn guest() {}").unwrap();
-
-        let target = game_rust_target();
-        let archive = d.join(target.library());
-        std::fs::write(&archive, b"fixture static library").unwrap();
-        let key = rust::source_key(&src).unwrap();
-        std::fs::write(d.join(rust::KEY_FILE), &key).unwrap();
-        let pack = d.join("sources.pack");
-        make_pack(&src, "source-test", &objects, None, Some(&archive), &pack).unwrap();
-
-        let unpacked = build_driver::sources::unpack(&std::fs::read(pack).unwrap(), &d.join("cache")).unwrap();
-        assert_eq!(rust::source_key(&unpacked.dir).unwrap(), key);
-        let archive = rust::prebuilt(&unpacked.dir, target, &key).expect("the archive must match its packed sources");
-        assert_eq!(std::fs::read(archive).unwrap(), b"fixture static library");
-        std::fs::remove_dir_all(&d).unwrap();
+    fn the_new_builder_carries_its_game_rust_beside_its_pack() {
+        let pack = Path::new("sources.pack");
+        let lib = Path::new("liblongshot_rs.a");
+        let env = carried_env(pack, Some(lib));
+        assert_eq!(
+            env,
+            [
+                ("LONGSHOT_SOURCES".to_string(), pack.display().to_string()),
+                ("LONGSHOT_GAME_RUST".to_string(), lib.display().to_string())
+            ]
+        );
+        assert_eq!(carried_env(pack, None).len(), 1, "a source with no game Rust");
     }
 
     #[test]

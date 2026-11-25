@@ -1,27 +1,28 @@
 //! The Rust the game links: `liblongshot_rs.a`, the workspace's one staticlib (longshot-rs/, over game/crates/).
 //!
-//! A player's build compiles no Rust: the release builds the library for each platform and carries it in the tree,
-//! `longshot-rs/prebuilt/<platform>/` with the key of the sources it was built from beside it ([`KEY_FILE`]). A tree
-//! whose key is that one takes it as it is. Any other tree (a developer's, the sources changed) builds it with cargo:
-//! `cargo build -p longshot-rs --profile game --target <the game's>`, into the work folder, so a player's build time
-//! does not grow and a developer's change is what the game links.
-//!
-//! The key ([`source_key`]) is the Rust's sources and nothing else: the workspace's `Cargo.toml` and `Cargo.lock`, and
-//! every file of `longshot-rs/`, `game/crates/` and `game/mods/` (the native system mods are crates linked in, and
-//! `api`'s build reads the script ones) but the prebuilt libraries, with what the crates' builds and `include_str!`s read
-//! besides ([`READ_TOO`]: the site list and table, the mod API's schema, QuickJS-ng, oxc's helper). `longshot-builder
-//! dev rust-key` prints it, for the release to write beside the library it built.
+//! A player's build compiles no Rust: a release's longshot-builder carries the library for its own platform, built from
+//! the tree it carries (longshot-builder's build.rs, `LONGSHOT_GAME_RUST`, beside the pack `LONGSHOT_SOURCES` names),
+//! and a build of that tree for that platform links it ([`Carried`], which build-driver gives only for the carried
+//! tree). Any other build (a checkout's: a developer's tree, whatever its Rust; another platform's; a program that
+//! carries none) builds it with cargo: `cargo build -p longshot-rs --profile game --target <the game's>`, into the work
+//! folder, so a player's build time does not grow and a developer's change is what the game links.
 
-use build_core::key::Key;
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The file beside a prebuilt library that holds the key of the sources it was built from.
-pub const KEY_FILE: &str = "sources.key";
 /// The library's file name (llvm-mingw's and Linux's: `lib<name>.a`).
 pub const LIBRARY: &str = "liblongshot_rs.a";
+
+/// The library the program carries, for a build of the tree it carries: built from that tree, for `target`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    /// The platform it was built for (the program's own).
+    pub target: Target,
+    /// The library, as a file.
+    pub library: PathBuf,
+}
 
 /// The Rust the game is linked with, for one target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +54,23 @@ impl Target {
         }
     }
 
-    /// The prebuilt library's folder under `longshot-rs/prebuilt` (the release's platform names).
+    /// The release's name of the platform.
     pub fn platform(self) -> &'static str {
         match self {
             Target::Linux => "linux-x64",
             Target::WindowsGnu => "windows-x64",
             Target::WindowsMsvc => "windows-x64-msvc",
         }
+    }
+
+    /// The target of Rust's name `triple`, `None` for one the game is never built for.
+    pub fn from_triple(triple: &str) -> Option<Target> {
+        [Target::Linux, Target::WindowsGnu, Target::WindowsMsvc].into_iter().find(|t| t.triple() == triple)
+    }
+
+    /// The platform a release's program for this system carries the library for (llvm-mingw's Windows, or Linux).
+    pub fn this_system() -> Target {
+        if cfg!(windows) { Target::WindowsGnu } else { Target::Linux }
     }
 
     /// The library's file name.
@@ -84,84 +95,19 @@ pub fn has_rust(root: &Path) -> bool {
     root.join("longshot-rs").join("Cargo.toml").is_file()
 }
 
-/// The folders whose every file the key reads, past the workspace's own files.
-const FOLDERS: [&str; 3] = ["longshot-rs", "game/crates", "game/mods"];
-
-/// What the crates' builds and `include_str!`s read outside those folders (a file or a folder, from the tree's root):
-/// game-sites' `build.rs` the site list and table, api's the mod API's schema and its JavaScript, script's QuickJS-ng
-/// and oxc's `usingCtx` helper.
-pub const READ_TOO: [&str; 5] = [
-    "game/sites.def",
-    "game/sites/sites.toml",
-    "game/modapi",
-    "third_party/quickjs-ng",
-    "third_party/oxc-runtime/src/helpers",
-];
-
-/// The files the key reads, by their path from the tree's root (sorted).
-fn sources(root: &Path) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for f in ["Cargo.toml", "Cargo.lock"]
-        .iter()
-        .chain(READ_TOO.iter().filter(|r| r.ends_with(".def") || r.ends_with(".toml")))
-    {
-        if root.join(f).is_file() {
-            out.push((*f).to_string());
-        }
-    }
-    let mut todo: Vec<PathBuf> = FOLDERS.iter().chain(READ_TOO.iter()).map(PathBuf::from).collect();
-    while let Some(rel) = todo.pop() {
-        let dir = root.join(&rel);
-        if !dir.is_dir() {
-            continue;
-        }
-        for e in std::fs::read_dir(&dir).at(&dir)? {
-            let e = e.at(&dir)?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            let path = rel.join(&name);
-            if e.file_type().at(e.path())?.is_dir() {
-                // (the prebuilt libraries are made from the key, never part of it; a target folder is cargo's, a
-                // node_modules folder a script mod's developer's)
-                if !(rel == Path::new("longshot-rs") && name == "prebuilt")
-                    && name != "target"
-                    && name != "node_modules"
-                {
-                    todo.push(path);
-                }
-            } else {
-                out.push(path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
+/// The carried library when it is `target`'s: its file, else `None` (cargo builds it).
+pub fn carried_for(carried: Option<&Carried>, target: Target) -> Option<&Path> {
+    carried.filter(|c| c.target == target).map(|c| c.library.as_path())
 }
 
-/// The key of the tree's Rust: its files' paths and bytes (line endings as they are).
-pub fn source_key(root: &Path) -> Result<String> {
-    let mut k = Key::new();
-    k.text("format", "longshot-rs 1");
-    for rel in sources(root)? {
-        let path = root.join(&rel);
-        k.part(&rel, &std::fs::read(&path).at(&path)?);
-    }
-    Ok(k.hex())
-}
-
-/// The prebuilt library of `target` in the tree when it was built from these sources: its path, else `None`.
-pub fn prebuilt(root: &Path, target: Target, key: &str) -> Option<PathBuf> {
-    let dir = root.join("longshot-rs").join("prebuilt").join(target.platform());
-    let lib = dir.join(target.library());
-    let held = std::fs::read_to_string(dir.join(KEY_FILE)).ok()?;
-    (held.trim() == key && lib.is_file()).then_some(lib)
-}
-
-/// The library to link for `target`: the prebuilt one when the tree's sources are its, else cargo's build of them into
-/// `work` (`cargo`: `LONGSHOT_CARGO`'s, else the PATH's). `None` when the tree has no Rust.
+/// The library to link for `target`: the carried one when it is `target`'s ([`Carried`]: the tree is the one the
+/// program carries), else cargo's build of the tree's Rust into `work` (`cargo`: `LONGSHOT_CARGO`'s, else the PATH's).
+/// `None` when the tree has no Rust.
 pub fn library(
     root: &Path,
     work: &Path,
     target: Target,
+    carried: Option<&Carried>,
     cargo: Option<&Path>,
     cc: &[(String, OsString)],
     r: &Reporter,
@@ -169,10 +115,9 @@ pub fn library(
     if !has_rust(root) {
         return Ok(None);
     }
-    let key = source_key(root)?;
-    if let Some(lib) = prebuilt(root, target, &key) {
-        r.log(format!("the game's Rust: the prebuilt {} ({})", target.platform(), &key[..12]));
-        return Ok(Some(lib));
+    if let Some(lib) = carried_for(carried, target) {
+        r.log(format!("the game's Rust: the one this builder carries, {}", target.platform()));
+        return Ok(Some(lib.to_path_buf()));
     }
     let cargo = cargo.map(Path::to_path_buf).or_else(|| crate::toolchain::which("cargo"));
     // (the root Cargo.toml's workspace holds the builder's crates too: a player's tree, which carries no builder/,
@@ -181,10 +126,10 @@ pub fn library(
         return Err(Error::player(
             "rust_missing",
             format!(
-                "The game's Rust (longshot-rs) has no prebuilt library for these sources ({}), and nothing here to build \
-                 it with: in a checkout, install Rust (mise install) or set LONGSHOT_CARGO; a release's tree carries the \
-                 library, so take its sources again.",
-                &key[..12]
+                "The game's Rust (longshot-rs) for {} is not carried by this builder, and there is nothing here to \
+                 build it with: in a checkout, install Rust (mise install) or set LONGSHOT_CARGO; a release's builder \
+                 carries it for its own platform and the tree it carries.",
+                target.platform()
             ),
         ));
     };
@@ -270,49 +215,75 @@ pub fn cc_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use build_core::report::Format;
 
     fn tree(name: &str) -> PathBuf {
         let d = crate::testdir(name);
         std::fs::create_dir_all(d.join("longshot-rs/src")).unwrap();
-        std::fs::create_dir_all(d.join("game/crates/oot/src")).unwrap();
+        std::fs::create_dir_all(d.join("builder")).unwrap();
         std::fs::write(d.join("Cargo.toml"), "[workspace]\n").unwrap();
         std::fs::write(d.join("longshot-rs/Cargo.toml"), "[package]\n").unwrap();
-        std::fs::write(d.join("game/crates/oot/src/lib.rs"), "fn lens() {}\n").unwrap();
         d
     }
 
-    #[test]
-    fn the_key_is_the_rust_sources_and_nothing_else() {
-        let d = tree("rust-key");
-        let a = source_key(&d).unwrap();
-        std::fs::create_dir_all(d.join("longshot-rs/prebuilt/linux-x64")).unwrap();
-        std::fs::write(d.join("longshot-rs/prebuilt/linux-x64/liblongshot_rs.a"), "lib").unwrap();
-        std::fs::create_dir_all(d.join("host")).unwrap();
-        std::fs::write(d.join("host/x.c"), "int x;").unwrap();
-        assert_eq!(source_key(&d).unwrap(), a, "a prebuilt library and the host's C are not the Rust's sources");
-        std::fs::write(d.join("game/crates/oot/src/lib.rs"), "fn lens() { }\n").unwrap();
-        assert_ne!(source_key(&d).unwrap(), a, "a source changed");
-        let b = source_key(&d).unwrap();
-        std::fs::create_dir_all(d.join("game/mods/fov/src")).unwrap();
-        std::fs::write(d.join("game/mods/fov/src/lib.rs"), "fn ctor() {}\n").unwrap();
-        let c = source_key(&d).unwrap();
-        assert_ne!(c, b, "a system mod's crate is linked in: its sources are the key's");
-        std::fs::write(d.join("game/sites.def"), "HOS_SITE(a, \"a\")\n").unwrap();
-        assert_ne!(source_key(&d).unwrap(), c, "game-sites' build reads the site list");
+    fn quiet() -> Reporter {
+        Reporter::to(Format::Text, Box::new(std::io::sink()))
+    }
+
+    /// A cargo that makes the library where `cargo build --target <triple> --profile game` puts it, and says so.
+    #[cfg(unix)]
+    fn fake_cargo(d: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let cargo = d.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\nwhile [ \"$1\" != --target ]; do shift; done\nmkdir -p \"$CARGO_TARGET_DIR/$2/game\"\n\
+             echo cargo > \"$CARGO_TARGET_DIR/$2/game/liblongshot_rs.a\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cargo
     }
 
     #[test]
-    fn the_prebuilt_library_is_taken_only_for_its_own_sources() {
-        let d = tree("rust-prebuilt");
-        let key = source_key(&d).unwrap();
-        let dir = d.join("longshot-rs/prebuilt/linux-x64");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(LIBRARY), "lib").unwrap();
-        std::fs::write(dir.join(KEY_FILE), "0123\n").unwrap();
-        assert_eq!(prebuilt(&d, Target::Linux, &key), None, "another key");
-        std::fs::write(dir.join(KEY_FILE), format!("{key}\n")).unwrap();
-        assert_eq!(prebuilt(&d, Target::Linux, &key), Some(dir.join(LIBRARY)));
-        assert_eq!(prebuilt(&d, Target::WindowsGnu, &key), None, "another platform's folder");
-        assert!(!has_rust(&d.join("host")));
+    fn the_carried_library_is_taken_only_for_its_own_platform() {
+        let d = tree("rust-carried");
+        let carried = Carried { target: Target::Linux, library: d.join("carried.a") };
+        assert_eq!(carried_for(Some(&carried), Target::Linux), Some(carried.library.as_path()));
+        assert_eq!(carried_for(Some(&carried), Target::WindowsGnu), None, "another platform's");
+        assert_eq!(carried_for(None, Target::Linux), None, "none carried");
+        assert_eq!(Target::from_triple("x86_64-pc-windows-gnullvm"), Some(Target::WindowsGnu));
+        assert_eq!(Target::from_triple("aarch64-apple-darwin"), None, "a target the game is never built for");
+        assert!(!has_rust(&d.join("builder")));
+        let r = quiet();
+        assert_eq!(library(&d.join("builder"), &d, Target::Linux, Some(&carried), None, &[], &r).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_carried_tree_links_the_carried_library_and_any_other_builds_with_cargo() {
+        let d = tree("rust-library");
+        let work = d.join("work");
+        let cargo = fake_cargo(&d);
+        let lib = d.join("carried").join(LIBRARY);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, "carried").unwrap();
+        let carried = Carried { target: Target::Linux, library: lib.clone() };
+        let r = quiet();
+        // (the tree the program carries: its library, cargo never run)
+        let got = library(&d, &work, Target::Linux, Some(&carried), Some(&cargo), &[], &r).unwrap().unwrap();
+        assert_eq!(got, lib);
+        assert!(!work.join("rust-target").exists(), "cargo did not run");
+        // (another tree, or the carried one built for another platform: cargo's build of its sources)
+        let built = work.join("rust-target").join(Target::Linux.triple()).join("game").join(LIBRARY);
+        assert_eq!(library(&d, &work, Target::Linux, None, Some(&cargo), &[], &r).unwrap(), Some(built.clone()));
+        assert_eq!(std::fs::read_to_string(&built).unwrap(), "cargo\n");
+        let gnu = work.join("rust-target").join(Target::WindowsGnu.triple()).join("game").join(LIBRARY);
+        assert_eq!(library(&d, &work, Target::WindowsGnu, Some(&carried), Some(&cargo), &[], &r).unwrap(), Some(gnu));
+        // (nothing to build with: a player's tree carries no builder/, so cargo can't build it)
+        std::fs::remove_dir_all(d.join("builder")).unwrap();
+        let e = library(&d, &work, Target::Linux, None, Some(&cargo), &[], &r).unwrap_err();
+        assert!(e.to_string().contains("not carried"), "{e}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

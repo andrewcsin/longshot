@@ -730,7 +730,7 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                     "This longshot-builder carries no sources (a developer's build): it builds from --root <checkout>.",
                 ));
             }
-            let u = build_driver::sources::unpack(carried, &layout::cache_root(build_driver::env_os))?;
+            let u = build_driver::sources::unpack_embedded(&layout::cache_root(build_driver::env_os))?;
             r.log(format!(
                 "sources: {} ({} files, {} MB carried, tree {}, {} folders unpacked now)",
                 u.dir.display(),
@@ -742,6 +742,12 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             for (name, dir) in &u.tools {
                 r.log(format!("tool {name}: {}", dir.display()));
             }
+            // (the game's Rust it links a build of that tree with: a release's check looks for the line)
+            let (rust, triple) = build_driver::sources::embedded_rust();
+            r.log(match build_compile::rust::Target::from_triple(triple).filter(|_| !rust.is_empty()) {
+                None => "the game's Rust: none carried".to_string(),
+                Some(t) => format!("the game's Rust: carried for {} ({} KB)", t.platform(), rust.len() >> 10),
+            });
         }
         "prepare" => {
             // (a built game folder's shaders prepared again, as a build's last step does, supervised: a development
@@ -902,7 +908,8 @@ fn usage_error(why: String, json: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// The sources this program carries (build.rs: `LONGSHOT_SOURCES`).
+/// The sources this program carries and the game's Rust built from them (build.rs: `LONGSHOT_SOURCES`,
+/// `LONGSHOT_GAME_RUST`).
 mod carried {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 }
@@ -964,6 +971,7 @@ fn main() -> ExitCode {
     // away, play.rs)
     build_core::join_job();
     build_driver::sources::set_embedded(carried::SOURCES);
+    build_driver::sources::set_embedded_rust(carried::GAME_RUST, carried::GAME_RUST_TARGET);
     let args: Vec<String> = match unicode_args(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(why) => return usage_error(why, false),

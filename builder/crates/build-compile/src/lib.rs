@@ -397,18 +397,13 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
             None => 0,
         };
         r.log(format!("dry run: {} files to compile besides the lift's, {} missing", units.len(), missing.len()));
-        // (a release's check: the game's Rust it carries is the prebuilt library of its own sources, so a player's
-        // build compiles no Rust; `longshot-builder dev release dry-run` looks for the line)
+        // (a release's check: the program carries the game's Rust for this tree and platform, so a player's build
+        // compiles no Rust; `longshot-builder dev release dry-run` looks for the line)
         if rust::has_rust(&o.root) {
-            let target = rust::Target::of(&tc);
-            let held = rust::prebuilt(&o.root, target, &rust::source_key(&o.root)?).is_some();
+            let held = rust::carried_for(o.carried_rust.as_ref(), rust::Target::of(&tc)).is_some();
             r.log(format!(
                 "dry run: the game's Rust: {}",
-                if held {
-                    "prebuilt for its sources"
-                } else {
-                    "no prebuilt library of its sources: cargo would build it"
-                }
+                if held { "carried for this tree" } else { "not carried: cargo would build it" }
             ));
         }
         for m in &missing {
@@ -906,10 +901,11 @@ fn links(
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
-        // (the game's Rust, longshot-rs: the tree's prebuilt library of its sources, else cargo's build: rust.rs)
+        // (the game's Rust, longshot-rs: the library the program carries for this tree, else cargo's build: rust.rs)
         let rust_target = rust::Target::of(tc);
         let cc = rust::cc_env(rust_target, tc, s);
-        let rust_lib = rust::library(&l.root, &l.work, rust_target, s.cargo.as_deref(), &cc, r)?;
+        let rust_lib =
+            rust::library(&l.root, &l.work, rust_target, o.carried_rust.as_ref(), s.cargo.as_deref(), &cc, r)?;
         let rust_link: Vec<String> = rust_lib
             .iter()
             .map(|p| p.display().to_string())

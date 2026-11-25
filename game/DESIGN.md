@@ -96,7 +96,7 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
   the C's stb_vorbis: pure, safe Rust, no C to vendor ("Still to port", 6).
 
 Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
-`third_party/oxc/vendor`: players no longer compile Rust (they link the prebuilt `liblongshot_rs.a`), so the offline
+`third_party/oxc/vendor`: players no longer compile Rust (they link the `liblongshot_rs.a` their builder carries), so the offline
 vendor folder has no reader left.
 
 **Settings.** The builder's edition (2024), `rust-version`, `rustfmt.toml` (`max_width = 120`) and lints, with clippy's

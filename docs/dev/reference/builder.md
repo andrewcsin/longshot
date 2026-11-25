@@ -33,7 +33,7 @@ and writes the game folder and its assets.
 | `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files ([below](#a-build)) |
 | `crates/steam` | Longshot as a non-Steam game in Steam's library (`longshot-builder steam-shortcut`, [Steam](build.md#steam)): the binary `shortcuts.vdf`, Steam's id rule, the signed-in account's library, the tile's art; the Longshot Launcher's, ported |
 | `crates/release` | Longshot's releases as a builder installs them (`fetch`, `self-update`: [fetch](build.md#fetch-a-version)): the forge's list through Cloudflare's edge, the signed `SHA256SUMS` (ECDSA P-256, `scripts/release_keys.json`), the manifest, a delta or a chain of up to 5 applied by ruzstd, the program swapped in while it runs; the Longshot Launcher's, ported |
-| `crates/longshot-builder` | The command the launcher runs; a release's carries the pack (`build.rs` embeds the file `LONGSHOT_SOURCES` names). `longshot-builder dev`, the developers' commands: the lifter's own (`lift`, `discover`, `sites`, `profile`, `site-hooks`, `words`, `decode`), `tools` (`tools.lock`) and `release` (a release's packaging) |
+| `crates/longshot-builder` | The command the launcher runs; a release's carries the pack and the game's Rust (`build.rs` embeds the files `LONGSHOT_SOURCES` and `LONGSHOT_GAME_RUST` name). `longshot-builder dev`, the developers' commands: the lifter's own (`lift`, `discover`, `sites`, `profile`, `site-hooks`, `words`, `decode`), `tools` (`tools.lock`) and `release` (a release's packaging) |
 | `crates/synthetic-game` | The builder end to end on a synthetic game: a small AArch64 program of its own (`game/main.S`) packed as a .nup, built through every stage, run with a test host, and built again after a one-instruction change ([below](#building-and-checking-the-builder)) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift ([below](#the-runtime)) |
 
@@ -449,6 +449,13 @@ sources` makes the pack):
 - **the tree** it builds from: `host/`, `gpu/`, the `third_party/` and `assets/` the build reads, the release's name
   (`VERSION`), the prebuilt third-party objects (`third_party_objects/`), RenHDrum's library;
 - **the build tools**, `tools.lock`'s for its platform, each at `tools/<name>/` in the tree.
+
+Beside the pack it carries **the game's Rust**, `liblongshot_rs.a` built from the same tree for its own platform
+(build.rs embeds the file `LONGSHOT_GAME_RUST` names, compressed, for the program's own target, or
+`LONGSHOT_GAME_RUST_TARGET`'s in a developer's test of another platform's library): a build of the tree it carries links it, and
+compiles no Rust; a build of any other tree compiles the tree's own with cargo ([what builds
+again](build.md#what-builds-again)). At a build it is written to the work folder's `rust-carried/`, again only when it
+changed. `longshot-builder sources` says whether the program carries it (`the game's Rust: carried for <platform>`).
 
 The pack is made of members, each a zstd frame of its own (`tree/<part>`, `tools/<name>`), so that a release whose tools
 or most of whose sources did not change has the same bytes there, and a delta from the last release is small (about

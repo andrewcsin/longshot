@@ -507,7 +507,7 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
         .into());
     }
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
-    let disk: Arc<dyn Disk> = if writes { os } else { Arc::new(ReadOnly(os)) };
+    let disk: Arc<dyn Disk> = if writes { Arc::new(mods_state::FileDisk(os)) } else { Arc::new(ReadOnly(os)) };
     let mut storage = storage(&user, profile.as_deref(), disk);
     let options = Arc::new(IniFile::open(&st.places.options));
     let mut service = Settings::new(Arc::clone(&options) as Arc<dyn OptionsFile>, Box::new(|_, _| None));

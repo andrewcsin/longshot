@@ -75,7 +75,9 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
     let (_s, b) = fixture("state-installed");
     let r = result(&b, &["installed"]);
     assert_eq!(r["format"], 1);
-    assert_eq!(r["game"]["built"], false, "no code mod is taken: builds/default, the default build");
+    assert_eq!(r["game"]["stamp"], Value::Null, "no code mod is taken");
+    assert_eq!(r["game"]["built"], true, "builds/default, the default build, is there");
+    assert!(r["game"]["folder"].as_str().is_some_and(|f| f.ends_with("default")));
     let good = by_id(&r, "me/good");
     assert_eq!(good["kind"], "manual");
     assert_eq!(good["on"], true);

@@ -241,6 +241,49 @@ impl Disk for Overlay {
     }
 }
 
+/// The system's files, a whole-file write made on the disk itself (`build_core::fsx::write_atomic`): the tools run on
+/// the stand-in host (`host-sys`'s `fake`), whose own whole-file write keeps the bytes in memory.
+pub(crate) struct FileDisk(pub(crate) Arc<dyn Disk>);
+
+impl Disk for FileDisk {
+    fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, DiskError> {
+        self.0.read(path, limit)
+    }
+    fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, DiskError> {
+        self.0.read_inside(root, rel, limit)
+    }
+    fn list(&self, dir: &Path) -> Option<Vec<Entry>> {
+        self.0.list(dir)
+    }
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        self.0.kind(path)
+    }
+    fn meta(&self, path: &Path) -> Option<(u64, u64)> {
+        self.0.meta(path)
+    }
+    fn host_path(&self, path: &Path) -> PathBuf {
+        self.0.host_path(path)
+    }
+    fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
+        build_core::fsx::write_atomic(path, data).is_ok()
+    }
+    fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+        self.0.write_in_place(path, data)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> bool {
+        self.0.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> bool {
+        self.0.remove_file(path)
+    }
+    fn remove_dir(&self, path: &Path) -> bool {
+        self.0.remove_dir(path)
+    }
+    fn make_dirs(&self, path: &Path) -> bool {
+        self.0.make_dirs(path)
+    }
+}
+
 /// A disk that reads and never writes: every write answers that it was not made.
 pub(crate) struct ReadOnly(pub(crate) Arc<dyn Disk>);
 

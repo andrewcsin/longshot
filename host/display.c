@@ -40,6 +40,33 @@ volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 static HWND hwnd;
 static int renderer;   /* the renderer presents into the window */
 
+/* (longshot) The window's client area in pixels, published by the window's thread once it is made and on every size change:
+   the Output resolution none chose fits it (host/hos_wide_size.h, host/nn_applet.c output_mode), so the game does not draw
+   more pixels than the window shows. window_asked: 1 once a window is asked for, 0 when none is (HOS_HEADLESS) */
+static volatile LONG client_w, client_h;
+static volatile LONG window_asked;
+static volatile LONG client_waited;
+static int client_publish_ready;
+static int client_fullscreen_pending;
+static void publish_client_size(HWND w) {
+    RECT r;
+    if (client_publish_ready && !client_fullscreen_pending && w && GetClientRect(w, &r) && r.right > r.left && r.bottom > r.top)
+        InterlockedExchange(&client_w, r.right - r.left), InterlockedExchange(&client_h, r.bottom - r.top);
+}
+/* (nn_applet.c output_mode: before the game's first GPU work, whose window exists by then; the wait covers the window's
+   thread starting, once. 0 where no window is made, at once) */
+int hos_display_client_size(int *w, int *h) {
+    *w = *h = 0;
+    if (!window_asked) return 0;
+    if (!client_waited) {
+        client_waited = 1;
+        for (int i = 0; i < 2000 && !client_w; i++) Sleep(1);
+    }
+    if (client_w <= 0 || client_h <= 0) return 0;
+    *w = (int)client_w, *h = (int)client_h;
+    return 1;
+}
+
 /* mouse capture: raw motion accumulated here, taken by nn_hid.c */
 static volatile LONG mouse_dx, mouse_dy;
 static volatile LONG mouse_captured;
@@ -599,6 +626,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         pointer_update(w, 0, 0);
         break;
     case WM_SIZE:
+        publish_client_size(w);   /* (the Output resolution none chose fits the window: host/hos_wide_size.h) */
         pointer_update(w, 0, 0);
         if (mouse_captured) { mouse_capture(w, 0); mouse_capture(w, 1); }
         if (renderer) rx_resize(LOWORD(lp), HIWORD(lp));
@@ -614,6 +642,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 13:
         show_game_window(w);
         if (hos_monitor_start_fullscreen()) set_fullscreen(w, 1);
+        client_fullscreen_pending = 0;
+        publish_client_size(w);
         launcher_game_ready();
         return 0;
     case WM_APP + 9:   /* (the Insert menu's Restart now: closed as by the player, then started again: host/hos_relaunch.c) */
@@ -683,6 +713,17 @@ static DWORD WINAPI display_main(void *p) {
     hos_monitor_load();
     refresh_monitors();
     if (!managed && hos_monitor_start_fullscreen()) set_fullscreen(hwnd, 1);
+    client_publish_ready = 1;
+    if (managed && hos_monitor_start_fullscreen()) {
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof mi;
+        if (GetMonitorInfoA(fullscreen_target(hwnd), &mi) && mi.rcMonitor.right > mi.rcMonitor.left &&
+            mi.rcMonitor.bottom > mi.rcMonitor.top) {
+            client_fullscreen_pending = 1;
+            InterlockedExchange(&client_w, mi.rcMonitor.right - mi.rcMonitor.left);
+            InterlockedExchange(&client_h, mi.rcMonitor.bottom - mi.rcMonitor.top);
+        } else publish_client_size(hwnd);
+    } else publish_client_size(hwnd);
     RAWINPUTDEVICE rid = {1, 2, 0, hwnd};   /* generic desktop mouse: WM_INPUT while the window is in front */
     RegisterRawInputDevices(&rid, 1, sizeof rid);
     pointer_update(hwnd, 0, 0);
@@ -724,6 +765,7 @@ void hos_display_start(void) {
     }
     renderer_up = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (!renderer_up) display_start_failed("CreateEventA");
+    window_asked = 1;   /* (the Output resolution none chose waits for its size: hos_display_client_size) */
     HANDLE thread = CreateThread(NULL, 0, display_main, NULL, 0, NULL);
     if (!thread) display_start_failed("CreateThread");
     CloseHandle(thread);

@@ -20,6 +20,7 @@ constexpr unsigned HOS_SDL_VIDEO = 1, HOS_SDL_EVENTS = 2;
 struct HosSdlEvent {};
 struct ProcessExit { int code; };
 static int sdl_ready, start_asked, visible_window_started;
+[[maybe_unused]] static int window_asked;   /* (host/posix/display_sdl.c: set once a window is asked for; its reader is not lifted) */
 static int game_argc, game_token, event_token;
 static char** game_argv;
 static int hos_posix_window[4];

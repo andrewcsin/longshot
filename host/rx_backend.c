@@ -455,6 +455,13 @@ static int host_take_text(int focus, uint32_t *out, int max) {
 /* (hookshot) the Mods tab: game/mods.c, game/cheats.c */
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
+/* (longshot) The Output resolution the run drew (host/nn_applet.c: the player's own, or the size none chose fitted to the
+   window): the Insert menu's first start saves it, so the row and the run never part */
+uint32_t hos_output_size(int height);
+static int host_output_size(uint32_t *width, uint32_t *height) {
+    *width = hos_output_size(0), *height = hos_output_size(1);
+    return *width && *height;
+}
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
    Insert menu's Debug tab */
 #include "input_movie.h"
@@ -523,6 +530,7 @@ static const MkwVkHost vk_host = {
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    host_output_size,   /* (version 49, longshot: the Output resolution the run drew) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

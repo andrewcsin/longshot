@@ -34,6 +34,8 @@ static ThreadProc thread_proc;
 static void *thread_arg;
 static char log_line[256];
 static HANDLE renderer_up, hwnd, window_result;
+/* (host/display.c: set once a window is asked for, read by hos_display_client_size) */
+static volatile int window_asked;
 static DWORD display_main(void *arg) { (void)arg; return 0; }
 
 char *getenv(const char *name) {

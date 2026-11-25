@@ -70,6 +70,10 @@ extern const char hos_main_build_id[];                 /* (gen/image.c: main's N
 /* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
    hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
 int hos_game_is_mkw(void);
+/* (longshot) The game window's client area in pixels, once there is one: what the picture is shown in. The same size the
+   renderer's swapchain is made at. 0 if no window is made (HOS_HEADLESS) or it has not been made yet within a short wait
+   (host/display.c, host/posix/display_sdl.c). The Output resolution none chose fits it (host/hos_wide_size.h). */
+int hos_display_client_size(int *w, int *h);
 #define HOS_GAME_TITLE "Longshot"
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
 int hos_commit(uint64_t addr, uint64_t size);          /* (mkw_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */

@@ -26,11 +26,30 @@ static inline int hos_output_size_valid(uint32_t w, uint32_t h) {
    pixel for pixel, a picture of the monitor's shape (hos_output_own_shape), the shape the Aspect ratio row's default gives a
    16:9 size too; 1280 x 800 and 1920 x 1200 did so before. A screen not known (0 x 0), or of no size the game takes, gets
    2560 x 1440 too. host/nn_applet.c at boot and the Insert menu's first start (gpu/vk/vk_menu.cpp menu_init) take it alike,
-   so the run and the menu agree with no restart. */
-static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uint32_t *h) {
+   so the run and the menu agree with no restart.
+
+   The window (ww x wh, 0 x 0 where it is not known) is what the picture is shown in, and a 720-high window on a 1080p screen
+   showed 1920 x 1080 scaled down to it: 2.1x the pixels for no more detail, all of them drawn. So the size none chose fits the
+   window, its shape kept (a 16:9 size stays 16:9), each side a whole multiple of 8 and at least the game's 640 x 360. A picture
+   larger than the window is still drawn when the player asked for that size: an output_res= line or HOS_OUTPUT_RES, which the
+   Window scaling filter then scales down (the sharpest picture, "a size larger than your screen is drawn at that size and
+   scaled down"). A window of no size the game takes (under 640 x 360) gets the smallest size, drawn larger than it: the game
+   has no smaller picture. */
+static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t ww, uint32_t wh, uint32_t *w, uint32_t *h) {
     *w = 2560, *h = 1440;
     sw &= ~7u, sh &= ~7u;
     if ((uint64_t)sw * sh < 2560ULL * 1440 && hos_output_size_valid(sw, sh)) *w = sw, *h = sh;
+    if (ww && wh && (*w > ww || *h > wh)) {
+        const double r = (double)*w / (double)*h;   /* (the shape kept) */
+        double fit = (double)wh;                    /* (the tallest picture of that shape the window holds) */
+        if ((double)ww / r < fit) fit = (double)ww / r;
+        unsigned oh = (unsigned)fit & ~7u, ow = (unsigned)(oh * r / 8 + 0.5) * 8;
+        if (!hos_output_size_valid(ow, oh)) {   /* (a window under the game's smallest picture: its smallest of that shape) */
+            if (r >= 16.0 / 9.0) oh = 360, ow = (unsigned)(360 * r / 8 + 0.5) * 8;
+            else ow = 640, oh = (unsigned)(640 / r / 8 + 0.5) * 8;
+        }
+        *w = ow, *h = oh;
+    }
 }
 
 /* An output size of a shape of its own: more than 1 % off 16:9 (16:10, 4:3, 21:9, 32:9...), as the Insert menu's Aspect ratio

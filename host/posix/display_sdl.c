@@ -73,6 +73,32 @@ void hos_display_first_frame(void) {
     if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
+
+/* (longshot) The window's client area in pixels, published on the window's thread: the size the renderer's swapchain is made
+   at (drawable_size, hos_pointer_size). The Output resolution none chose fits it (host/hos_wide_size.h), so the game does not
+   draw more pixels than the window shows. window_asked: 1 once a window is asked for, 0 when none is (HOS_HEADLESS) */
+static volatile int window_asked;
+static volatile int client_w, client_h;
+static volatile int client_waited;
+static int client_fullscreen_pending;
+static void publish_client_size(void) {
+    int w = 0, h = 0;
+    if (client_fullscreen_pending) return;
+    hos_pointer_size(&pointer, &w, &h);
+    if (w > 0 && h > 0) __atomic_store_n(&client_w, w, __ATOMIC_RELAXED), __atomic_store_n(&client_h, h, __ATOMIC_RELAXED);
+}
+/* (nn_applet.c output_mode: before the game's first GPU work, whose window exists by then; the wait covers the window being
+   made, once. 0 where no window is made, at once) */
+int hos_display_client_size(int *w, int *h) {
+    *w = *h = 0;
+    if (!window_asked) return 0;
+    if (!__atomic_exchange_n(&client_waited, 1, __ATOMIC_RELAXED))
+        for (int i = 0; i < 2000 && !__atomic_load_n(&client_w, __ATOMIC_RELAXED); i++) Sleep(1);
+    const int pw = __atomic_load_n(&client_w, __ATOMIC_RELAXED), ph = __atomic_load_n(&client_h, __ATOMIC_RELAXED);
+    if (pw <= 0 || ph <= 0) return 0;
+    *w = pw, *h = ph;
+    return 1;
+}
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
@@ -332,6 +358,7 @@ void hos_display_start(void) {
         return;
     }
     renderer_up = CreateEventA(NULL, TRUE, FALSE, NULL);
+    window_asked = 1;   /* (the Output resolution none chose waits for its size: hos_display_client_size) */
     __atomic_store_n(&start_asked, 1, __ATOMIC_RELEASE);
 }
 
@@ -380,6 +407,25 @@ void hos_display_loop(void) {
     }
     pointer_update(0, 0);
     __atomic_store_n(&launcher_window, managed, __ATOMIC_RELAXED);
+    if (managed && hos_monitor_start_fullscreen()) {
+        char wanted[512]; hos_monitor_wanted(wanted);
+        int pick = hos_monitor_find(window_monitors, window_monitor_count, wanted);
+        if (pick < 0) {
+            uint32_t token = hos_sdl_window_display(window);
+            for (int i = 0; i < window_monitor_count; i++)
+                if (window_monitor_tokens[i] == token) { pick = i; break; }
+        }
+        if (pick < 0) for (int i = 0; i < window_monitor_count; i++)
+            if (window_monitors[i].flags & HOS_MONITOR_CURRENT) { pick = i; break; }
+        if (pick < 0) for (int i = 0; i < window_monitor_count; i++)
+            if (window_monitors[i].flags & HOS_MONITOR_PRIMARY) { pick = i; break; }
+        if (pick >= 0 && window_monitors[pick].width > 0 && window_monitors[pick].height > 0) {
+            client_fullscreen_pending = 1;
+            __atomic_store_n(&client_w, window_monitors[pick].width, __ATOMIC_RELAXED);
+            __atomic_store_n(&client_h, window_monitors[pick].height, __ATOMIC_RELAXED);
+        }
+    }
+    publish_client_size();   /* (the picture none chose fits it: host/hos_wide_size.h) */
     CloseHandle(CreateThread(NULL, 0, renderer_main, NULL, 0, NULL));
     DWORD refresh_asked = GetTickCount();
     int text_on = 0;
@@ -393,6 +439,9 @@ void hos_display_loop(void) {
                 ExitProcess(1);
             }
             if (hos_monitor_start_fullscreen()) set_fullscreen(1);
+            client_fullscreen_pending = 0;
+            pointer_update(0, 0);
+            publish_client_size();
             launcher_game_ready();
         }
         hos_sdl_pads_pump();
@@ -417,6 +466,7 @@ void hos_display_loop(void) {
                 if (fullscreen) set_fullscreen(1);
             }
         }
+        if (!__atomic_load_n(&client_w, __ATOMIC_RELAXED)) publish_client_size();   /* (Wayland: a window made but not yet configured, its first size late) */
         if (hos_sdl_wait_event(&e, 4)) {
             do {
                 switch (e.type) {
@@ -426,6 +476,7 @@ void hos_display_loop(void) {
                     hos_window_closed_exit();
                 case HOS_SDL_EV_RESIZED:
                     pointer_update(0, 0);   /* publish pixels before waking the renderer's size consumer */
+                    publish_client_size();   /* (the picture none chose fits the window: host/hos_wide_size.h) */
                     if (renderer) {
                         int w = 0, h = 0;
                         hos_pointer_size(&pointer, &w, &h);

@@ -161,33 +161,64 @@ int hos_output_parse(const char *text, uint32_t *w, uint32_t *h) {   /* (an expl
     return 1;
 }
 static uint32_t output_w, output_h;   /* (the explicit size; 0: the game's own) */
+static int output_named;              /* (the options file and the environment read once: the player's own answer) */
+static int output_chosen;             /* (an output_res= line or HOS_OUTPUT_RES: a size was asked for, even the game's own) */
+static int output_settled;            /* (the size is what this run draws: the window the default fits was there, or none is) */
+static volatile uint64_t output_px;   /* (the size as one value, w << 32 | h: read after the lock, never two halves) */
+/* (the game's thread asks first, then the Insert menu's first start through MkwVkHost.output_size, while the game's own GPU
+   init may ask too: one at a time, so neither reads a size of two halves) */
+static volatile int output_lock;
 static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
-    static int read;
-    if (!read) {
-        read = 1;
-        char text[80] = "";
-        const char *e = getenv("HOS_OUTPUT_RES");
-        const int chosen = e || ini_text("output_res", text, sizeof text);
-        if (!handheld() && chosen) hos_output_parse(e ? e : text, &output_w, &output_h);
-        /* (none chosen, a new install: the game's 2560 x 1440, or the screen's size where that has fewer pixels,
-           hos_output_default; the menu's first start saves the same. A 2048 x 1152 screen: the game's own reduced size, as
-           hos_output_parse reads what the menu saves for it. The window's thread made the window before the game's thread
-           starts: the screen is known) */
-        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-        const int fresh = !handheld() && !chosen;
-        if (fresh) hos_output_default(sw > 0 ? (uint32_t)sw : 0, sh > 0 ? (uint32_t)sh : 0, &output_w, &output_h);
+    while (InterlockedCompareExchange(&output_lock, 1, 0)) Sleep(0);
+    if (!output_settled) {
+        if (!output_named) {
+            output_named = 1;
+            char text[80] = "";
+            const char *e = getenv("HOS_OUTPUT_RES");
+            output_chosen = !handheld() && (e || ini_text("output_res", text, sizeof text));
+            if (output_chosen) hos_output_parse(e ? e : text, &output_w, &output_h);
+        }
+        const int fresh = !handheld() && !output_chosen;
+        int settled = 1;
+        if (fresh) {
+            /* (none chosen, a new install: the game's 2560 x 1440, or the screen's size where that has fewer pixels, and no
+               more than the window shows it with: host/hos_wide_size.h. The window's client area is known once the window is
+               made (host/display.c, host/posix/display_sdl.c), after this is first asked (host/hos_mem.c, host/hos_main.c's
+               boot), so the screen's answer stands until then: this is asked again at each of the game's sizes until one ask
+               has a window, and that one is what the run draws. A picture the Aspect ratio widens (hos_wide_out, below) keeps
+               the boot's height at its width and so keeps the screen's size: the boot worked it out before there was a
+               window, and the game takes that size from hos_wide_out rather than from here) */
+            const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+            extern volatile uint64_t hos_wide_out;   /* (host/hos_main.c: 0 unless the picture is wider or narrower than 16:9) */
+            int ww = 0, wh = 0;
+            const int window = hos_wide_out == 0 && hos_display_client_size(&ww, &wh);
+            hos_output_default(sw > 0 ? (uint32_t)sw : 0, sh > 0 ? (uint32_t)sh : 0, window ? (uint32_t)ww : 0u,
+                               window ? (uint32_t)wh : 0u, &output_w, &output_h);
+            settled = window;
+        }
         if (output_w == 2048 && output_h == 1152) output_w = output_h = 0;
-        if (output_w)
-            hos_log("oe: output resolution %ux%u%s", output_w, output_h,
-                    !fresh ? "" : output_w == 2560 && output_h == 1440 ? " (none chosen: the game's)"
-                                                                       : " (none chosen: the screen's, smaller than the game's 2560x1440)");
-        else hos_log("oe: output resolution 2048x1152 (the game's at graphics scale 1)");
+        static int told;   /* (the last line said: a window's size may change the answer once) */
+        const int now = output_w ? (int)(output_w << 16 | (output_h & 0xffffu)) : 1;
+        if (!told || (output_w && now != told)) {
+            if (output_w)
+                hos_log("oe: output resolution %ux%u%s", output_w, output_h,
+                        !fresh ? "" : !settled ? " (none chosen: the screen's, the window not made yet)"
+                                               : output_w == 2560 && output_h == 1440 ? " (none chosen: the game's)"
+                                                                                     : " (none chosen: the window's, or the screen's where smaller)");
+            else hos_log("oe: output resolution 2048x1152 (the game's at graphics scale 1)");
+            told = now;
+        }
+        output_settled = settled;
+        output_px = (uint64_t)output_w << 32 | output_h;   /* (one value, so a reader never takes a size of two halves) */
     }
-    return output_w != 0;
+    const int explicit_size = output_w != 0;
+    InterlockedExchange(&output_lock, 0);
+    return explicit_size;
 }
 uint32_t hos_output_size(int height) {
     if (!output_mode()) return height ? 1440 : 2560;
-    return height ? output_h : output_w;
+    const uint64_t px = output_px;   /* (one read: a size, never two halves) */
+    return height ? (uint32_t)px : (uint32_t)(px >> 32);
 }
 /* (longshot) The render targets' GPU pool (builder/crates/edits/src/patches.rs), 0x13100000 bytes as shipped, for 2560 x 1440: a 3840x2160 3D at
    the 4K output ran out of it. Scaled with the output's pixels, or the widescreen picture's when it has more (host/hos_main.c:

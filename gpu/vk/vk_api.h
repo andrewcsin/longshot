@@ -14,7 +14,8 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 48   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows) */
+#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows;
+                                  49: the Output resolution the run drew) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -397,6 +398,11 @@ typedef struct MkwVkHost {
     /* (version 48, longshot) the game's rows of the Insert menu (game/game.h game_menu_rows, game/menu/): plain data, *count
        of them, which the menu adds to its own at the start (gpu/vk/menu/game_rows.cpp) */
     const struct GameMenuRow *(*game_menu_rows)(int *count);
+    /* (version 49, longshot) the Output resolution the run drew (host/nn_applet.c hos_output_size): an output_res= line,
+       HOS_OUTPUT_RES, or the size none chose, which fits the window the picture is shown in (host/hos_wide_size.h). The
+       Insert menu's first start saves this, so the row and the run never part (gpu/vk/vk_menu.cpp menu_init); the Autos and
+       the presets never set it. 0 if it cannot be asked. */
+    int (*output_size)(uint32_t *width, uint32_t *height);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

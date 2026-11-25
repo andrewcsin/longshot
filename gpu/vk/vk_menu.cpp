@@ -4357,14 +4357,21 @@ void menu_init() {
     grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
-        // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
-        // it has fewer pixels (a Steam Deck's 1280x800), hos_output_default. Saved from now on, so the two never part.
-        // HOS_OUTPUT_RES, below, is over it, as over a chosen one)
-        uint32_t sw = 0, sh = 0, w = 0, h = 0;
-        host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
-        hos_output_default(sw, sh, &w, &h);
+        // (none chosen, a new install: the size the game drew, host/nn_applet.c output_mode. There is no output_res= line and
+        // no HOS_OUTPUT_RES here, so it is the default: the game's 2560x1440 or the main screen's where it has fewer pixels (a
+        // Steam Deck's 1280x800), and no more than the window the picture is shown in (host/hos_wide_size.h). Asked of the
+        // host rather than worked out again, so the row and the run cannot part, whatever the picture's shape: a picture the
+        // Aspect ratio widens keeps the boot's size, which the host alone knows. Saved from now on, so the two never part.
+        // HOS_OUTPUT_RES, below, is over it, as over a chosen one. Where the host cannot say, the screen's answer, as it took it)
+        uint32_t w = 0, h = 0;
+        if (!(host && host->output_size && host->output_size(&w, &h) && w && h)) {
+            uint32_t sw = 0, sh = 0;
+            host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
+            hos_output_default(sw, sh, 0, 0, &w, &h);
+        }
         opts.output_res = output_choice_of(w, h);
-        logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", w, h);
+        logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller, or the "
+             "window's where smaller than both)", w, h);
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.

@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text, output_engine  # noqa: E402
+from menu_model_fixture import output_engine  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -46,12 +46,23 @@ void hos_log(const char *, ...) {}
 // (the main screen at boot, for an options file with no output_res=: none known here, so the game's 2560x1440)
 constexpr int SM_CXSCREEN = 0, SM_CYSCREEN = 1;
 int GetSystemMetrics(int) { return 0; }
+// (host/nn_applet.c's one-at-a-time guard over the Output resolution: one thread here)
+int InterlockedCompareExchange(volatile int* p, int exchange, int comparand) {
+    if (*p != comparand) return *p;
+    *p = exchange;
+    return comparand;
+}
+int InterlockedExchange(volatile int* p, int value) { const int old = *p; *p = value; return old; }
+void Sleep(unsigned ms) { (void)ms; }
 volatile uint64_t hos_wide_out = 0;   // (host/hos_main.c: the widescreen picture, 0 = none; nn_applet.c reads it)
 struct { int handheld, output_res, ultrawide; } opts;
 #include "host/hos_wide_size.h"
 // (the main screen tx_output_res shapes its sizes for: none unless a check sets one)
 static uint32_t screen_w = 0, screen_h = 0;
 bool screen_size(uint32_t* w, uint32_t* h) { return screen_w ? (*w = screen_w, *h = screen_h, true) : false; }
+// (the window's client area: none here, so the default is the screen's answer, as before; a run has one, host/display.c)
+static uint32_t win_w = 0, win_h = 0;
+int hos_display_client_size(int* w, int* h) { return win_w ? (*w = win_w, *h = win_h, 1) : 0; }
 // (the host's screen, whose shape ultrawide=1 gives a 16:9 size: the same one unless a check sets another)
 static uint32_t host_w = 0, host_h = 0;
 bool host_screen_size(uint32_t* w, uint32_t* h) {
@@ -71,9 +82,10 @@ std::vector<display_modes::Size> screen_modes() { return {}; }
         output_engine(ROOT, "/// The Output resolution: the game's own reduced size") + \
         upscaler[upscaler.index("const char* tx_resolution(int v) {"):upscaler.index("\n}\n", upscaler.index("const char* tx_resolution(int v) {")) + 3] + r'''
 int main(int argc, char **argv) {
-    assert(argc == 7);
+    assert(argc == 8);
     const int mode = atoi(argv[1]), pool = atoi(argv[5]);   // (mode: the menu's choice, 6 the player's own size)
     const unsigned w = atoi(argv[2]), h = atoi(argv[3]);
+    sscanf(argv[7], "%u%*[xX]%u", &win_w, &win_h);   // (the window's client area: 0x0 none, as before the window is made)
     assert(output_mode() == (mode != 0));
     assert(hos_output_size(0) == w && hos_output_size(1) == h);
     assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)pool << 20));   // (512 MB at least, 900 MB at most above 4K: nn_applet.c)
@@ -82,7 +94,7 @@ int main(int argc, char **argv) {
     char text[80] = "";
     if (!e && !ini_text("output_res", text, sizeof text)) {   // (none chosen: the default, as vk_menu.cpp menu_init takes it)
         uint32_t dw = 0, dh = 0;
-        hos_output_default(0, 0, &dw, &dh);
+        hos_output_default(0, 0, win_w, win_h, &dw, &dh);
         snprintf(text, sizeof text, "%ux%u", dw, dh);
     }
     opts.handheld = handheld();
@@ -328,12 +340,31 @@ int main(int argc, char **argv) {
         (None, 0, None, 2, 2560, 1440, "2560x1440", 512, "2560x1440"),   # (none chosen, a new install: the game's 2560x1440)
         (None, 1, None, 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (handheld: its own, as before)
         (None, 0, "2048x1152", 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (the reduced size, asked for)
+        # (none chosen, a new install, and a window: the picture fits it, so a 720p window on a larger screen draws 1280x720
+        # rather than a larger picture the present scales down to it; 1600x900 is no multiple of 8, 1592x896 is)
+        (None, 0, None, 6, 1280, 720, "1280x720", 512, "1280x720", "1280x720"),
+        (None, 0, None, 6, 1592, 896, "1592x896", 512, "1592x896", "1600x900"),
+        # (a size the player asked for is kept: the window does not touch it)
+        ("1920x1080", 0, None, 1, 1920, 1080, "1920x1080", 512, "1920x1080", "1280x720"),
     )
     # (none chosen, a new install: the game's 2560x1440, or the screen's own size where that has fewer pixels, host and menu alike)
     for need, where, text in (("hos_output_default(", "host/nn_applet.c output_mode", host[host.index("static int output_mode(void)"):]),
                               ("hos_output_default(", "vk_menu.cpp menu_init", menu[menu.index("void menu_init() {"):])):
         if need not in text[:text.index("\n}\n")]:
             raise SystemExit(where + ": an Output resolution none chose does not follow hos_output_default")
+    # (the window the picture is shown in. A 1294x758 window on a 1080p screen drew 1920x1080 and scaled it down to the window:
+    # 2.1x the pixels for no more detail, all of them drawn. The size none chose fits the window; a size the player asked for
+    # (an output_res= line, HOS_OUTPUT_RES) is untouched, and the Window scaling filter still scales it down if it is larger)
+    if "hos_output_default(uint32_t sw, uint32_t sh, uint32_t ww, uint32_t wh" not in (ROOT / "host/hos_wide_size.h").read_text(encoding="utf-8"):
+        raise SystemExit("host/hos_wide_size.h: the Output resolution none chose is worked out without the window it is shown in: "
+                         "a 720-high window on a 1080p screen draws 1920x1080 and scales it down")
+    default_in_host = host[host.index("static int output_mode(void)"):]
+    if "hos_display_client_size" not in default_in_host[:default_in_host.index("\n}\n")]:
+        raise SystemExit("host/nn_applet.c output_mode: the Output resolution none chose is not fitted to the window's client "
+                         "area (host/hos.h hos_display_client_size)")
+    if "output_size" not in menu[menu.index("void menu_init() {"):][:menu[menu.index("void menu_init() {"):].index("\n}\n")]:
+        raise SystemExit("vk_menu.cpp menu_init: the menu's first start does not take the Output resolution the game drew "
+                         "(MkwVkHost.output_size): its own rule could part from the run's")
     init = menu[menu.index("void menu_init() {"):]
     if not init.index("hos_output_default(") < init.index("restart_init();"):
         raise SystemExit("menu_init: the screen's size is taken after restart_init: the first close would ask to restart")
@@ -343,22 +374,33 @@ int main(int argc, char **argv) {
 #include "host/hos_wide_size.h"
 int main() {
     uint32_t w = 1, h = 1;
-    const auto is = [&](uint32_t sw, uint32_t sh, uint32_t ew, uint32_t eh) {
-        hos_output_default(sw, sh, &w, &h);
+    const auto is = [&](uint32_t sw, uint32_t sh, uint32_t ww, uint32_t wh, uint32_t ew, uint32_t eh) {
+        hos_output_default(sw, sh, ww, wh, &w, &h);
         return w == ew && h == eh;
     };
-    assert(is(1280, 800, 1280, 800));     // (a Steam Deck)
-    assert(is(1920, 1080, 1920, 1080));   // (1080p: fewer pixels than 2560x1440)
-    assert(is(1366, 768, 1360, 768));     // (a multiple of 8)
-    assert(is(1920, 1200, 1920, 1200));   // (16:10 at 1200)
-    assert(is(2560, 1080, 2560, 1080));   // (21:9 at 1080: fewer pixels still)
-    assert(is(2048, 1152, 2048, 1152));   // (which both sides read as the game's own reduced size: output_mode, output_choice_of)
-    assert(is(2560, 1440, 2560, 1440));   // (the game's picture)
-    assert(is(3840, 2160, 2560, 1440));   // (larger: the game's picture, not the screen's)
-    assert(is(3440, 1440, 2560, 1440));   // (21:9 at 1440: more pixels; the Aspect ratio widens the game's)
-    assert(is(0, 0, 2560, 1440));         // (not known)
-    assert(is(800, 1280, 2560, 1440));    // (portrait: no size the game takes)
-    std::printf("the Output resolution none chose: the game's 2560x1440, the screen's below it\n");
+    assert(is(1280, 800, 0, 0, 1280, 800));     // (a Steam Deck)
+    assert(is(1920, 1080, 0, 0, 1920, 1080));   // (1080p: fewer pixels than 2560x1440)
+    assert(is(1366, 768, 0, 0, 1360, 768));     // (a multiple of 8)
+    assert(is(1920, 1200, 0, 0, 1920, 1200));   // (16:10 at 1200)
+    assert(is(2560, 1080, 0, 0, 2560, 1080));   // (21:9 at 1080: fewer pixels still)
+    assert(is(2048, 1152, 0, 0, 2048, 1152));   // (which both sides read as the game's own reduced size: output_mode, output_choice_of)
+    assert(is(2560, 1440, 0, 0, 2560, 1440));   // (the game's picture)
+    assert(is(3840, 2160, 0, 0, 2560, 1440));   // (larger: the game's picture, not the screen's)
+    assert(is(3440, 1440, 0, 0, 2560, 1440));   // (21:9 at 1440: more pixels; the Aspect ratio widens the game's)
+    assert(is(0, 0, 0, 0, 2560, 1440));         // (not known)
+    assert(is(800, 1280, 0, 0, 2560, 1440));    // (portrait: no size the game takes)
+    // (the window: the size none chose fits it, its shape kept, so a 720-high window on a 1080p screen draws 1280x720 rather
+    // than 1920x1080 scaled down to it. Each side a whole multiple of 8, and at least the game's 640x360)
+    assert(is(1920, 1080, 1280, 720, 1280, 720));   // (the default window: pixel for pixel)
+    assert(is(1920, 1080, 1294, 758, 1280, 720));   // (a window just over it: inside it)
+    assert(is(1920, 1080, 1600, 900, 1592, 896));   // (1600x900 is no multiple of 8: 1592x896 fits it)
+    assert(is(3840, 2160, 1280, 720, 1280, 720));   // (the game's 2560x1440 fits the window no better than 720p)
+    assert(is(1920, 1080, 1920, 1080, 1920, 1080)); // (the window the screen's: nothing to fit)
+    assert(is(3440, 1440, 1720, 720, 1280, 720));   // (21:9's screen at a 21:9 720 window: the choice is 16:9's, the picture widened to 1720x720)
+    assert(is(1280, 800, 640, 360, 640, 400));      // (a Deck's 16:10 shape at the smallest width the game takes)
+    assert(is(1920, 1080, 320, 200, 640, 360));     // (a window under the game's smallest: that smallest)
+    assert(is(1920, 1080, 0, 0, 1920, 1080));       // (no window known: the screen's, as before)
+    std::printf("the Output resolution none chose: the game's 2560x1440, the screen's below it, the window's below both\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="output-default-") as tmp:
@@ -371,7 +413,9 @@ int main() {
         source, exe = work / "fixture.cpp", work / "fixture.exe"
         source.write_text(fixture, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++17", "-include", ENV_ON_H, "-I", str(ROOT), str(source), "-o", str(exe)], check=True)
-        for saved, handheld, override, mode, w, h, label, pool, writes in cases:
+        for case in cases:
+            saved, handheld, override, mode, w, h, label, pool, writes = case[:9]
+            window = case[9] if len(case) > 9 else "0x0"
             (work / "longshot_options.ini").write_text(   # (saved None: no output_res= line, a new install)
                 ("" if saved is None else f"output_res={saved}\n") + f"handheld_profile={handheld}\n", encoding="ascii")
             env = os.environ.copy()
@@ -379,9 +423,11 @@ int main() {
                 env.pop(key, None)
             if override is not None:
                 env["HOS_OUTPUT_RES"] = override
-            subprocess.run([str(exe), str(mode), str(w), str(h), label, str(pool), writes], cwd=work, env=env, check=True)
+            subprocess.run([str(exe), str(mode), str(w), str(h), label, str(pool), writes, window], cwd=work, env=env,
+                           check=True)
     print("PASS: output sizes and the numbers saved before, sizes of the player's own, menu order, what the menu saves, 1080p "
-          "override, handheld, render-target budgets and DLSS sizes at 1080p")
+          "override, handheld, a new install's size fitted to the window, a size the player asked for kept, render-target budgets "
+          "and DLSS sizes at 1080p")
 
 
 if __name__ == "__main__":

@@ -51,6 +51,8 @@ fn code(r: &Result<Value, OpError>) -> &str {
 fn set_mods_reorders_switches_and_keeps_every_other_key() {
     let s = profile("ops-set");
     let b = builder("ops-set", &s);
+    trust_code(&b, &s);
+    let trust_before = std::fs::read(s.path().join(TRUST_FILE)).unwrap();
     let (r, events) =
         game(&b, "set_mods", json!({"mods": [{"id": "me/plain", "on": false}, {"id": "me/code", "on": true}]}));
     let mods = r.unwrap();
@@ -61,7 +63,7 @@ fn set_mods_reorders_switches_and_keeps_every_other_key() {
     let text = std::fs::read_to_string(s.path().join("profile.json")).unwrap();
     assert!(text.contains(r#""granted": ["storage"]"#) && text.contains(r#""note": {"kept": true}"#), "{text}");
     assert!(text.contains(r#""game": "/g/oot.nup""#));
-    assert!(!s.path().join(TRUST_FILE).exists(), "trust never touched");
+    assert_eq!(std::fs::read(s.path().join(TRUST_FILE)).unwrap(), trust_before, "trust never touched");
     assert!(!s.path().join(profile::LOCK_FILE).exists());
 
     // (only the plain mod moved back: no code changed)
@@ -292,4 +294,48 @@ fn the_game_cannot_say_the_player_accepted() {
     let (r, _) = game(&b, "request_trust", json!({"id": "me/code", "confirmed": true, "sha256": "0".repeat(64)}));
     assert_eq!(code(&r), "refused");
     assert!(!s.path().join(crate::profile::TRUST_FILE).exists());
+}
+
+/// me/code trusted as the player's Accept trusts it: its code accepted, its unsafe permissions granted.
+fn trust_code(b: &FakeBuilder, s: &Scratch) {
+    let dir = s.path();
+    let hash = b.with(|cx| {
+        let p = profile::Profile::read(dir).unwrap();
+        let f = profile::files_of(cx, dir, p.entry("me/code").unwrap()).unwrap();
+        profile::inspect(&f).unwrap().code_hash().unwrap()
+    });
+    let mut t = profile::Trust::read(dir).unwrap();
+    t.set("me/code", "accepted", &hash).unwrap();
+    t.set("me/code", "granted", r#"["memory.read"]"#).unwrap();
+    t.write().unwrap();
+}
+
+#[test]
+fn switches_follow_the_mods_tabs_rules() {
+    let s = profile("ops-switch-rules");
+    let b = builder("ops-switch-rules", &s);
+    let list = |code_on: bool| json!({"mods": [{"id": "me/code", "on": code_on}, {"id": "me/plain", "on": true}]});
+    // (its code waits for the player's acceptance: not switched on, by set_mods or enable)
+    let (r, _) = game(&b, "set_mods", list(true));
+    assert_eq!(code(&r), "needs_trust");
+    let cli = |op: crate::ops::Op| {
+        b.with(|cx| {
+            let net: std::rc::Rc<dyn crate::net::Net> = std::rc::Rc::new(crate::net::FakeNet::default());
+            let env = crate::service::Env { cx, net, id: 0, events: &|_| {}, cancelled: &|| false };
+            crate::service::perform(crate::ops::Caller::Cli, op, &env)
+        })
+    };
+    let id = |s: &str| crate::ops::IdArgs { id: s.into() };
+    assert_eq!(cli(crate::ops::Op::Enable(id("me/code"))).unwrap_err().code, "needs_trust");
+    assert!(!profile::Profile::read(s.path()).unwrap().entry("me/code").unwrap().on(), "nothing written");
+    assert_eq!(cli(crate::ops::Op::Enable(id("a/none"))).unwrap_err().code, "not_found");
+    assert_eq!(cli(crate::ops::Op::Disable(id("system/no-such-mod"))).unwrap_err().code, "system_not_loaded");
+    if let Some(m) = api::system::built::SYSTEM_MODS.iter().find(|m| m.flags & api::system::built::SYSTEM_REQUIRED != 0)
+    {
+        let e = cli(crate::ops::Op::Disable(id(&format!("system/{}", m.name)))).unwrap_err();
+        assert_eq!(e.code, "system_required");
+    }
+    trust_code(&b, &s);
+    assert!(game(&b, "set_mods", list(true)).0.is_ok(), "accepted: it goes on");
+    assert!(cli(crate::ops::Op::Disable(id("me/code"))).is_ok(), "off is always allowed");
 }

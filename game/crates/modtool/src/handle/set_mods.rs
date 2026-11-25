@@ -20,11 +20,24 @@ use crate::profile::{self, Entry, Profile};
 pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &SetMods) -> Result<Value, OpError> {
     let dir = profile::dir_of(cx)?;
     let order: Vec<(String, bool)> = args.mods.iter().map(|m| (m.id.clone(), m.on)).collect();
-    let (before, after) = profile::edit(&dir, |p| {
+    // (each switch the list changes, by the Mods tab's rules, the same as mod enable's and disable's: checked under
+    // the lock, after the list itself is; a refusal writes nothing)
+    let refused = std::cell::RefCell::new(None);
+    let edited = profile::edit(&dir, |p| {
         let before = p.clone();
         p.reorder(&order)?;
+        for (id, on) in &order {
+            if let Err(e) = crate::service::switch_allowed(cx, &dir, id, before.entry(id), *on) {
+                *refused.borrow_mut() = Some(e);
+                return Err(profile::ProfileError::Refused(String::new()));
+            }
+        }
         Ok((before, p.clone()))
-    })?;
+    });
+    if let Some(e) = refused.into_inner() {
+        return Err(e);
+    }
+    let (before, after) = edited?;
     if before.to_text() != after.to_text() {
         task.profile_changed(code_on(cx, &dir, &before) != code_on(cx, &dir, &after));
     }

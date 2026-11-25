@@ -655,10 +655,71 @@ fn order(a: &OrderArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     Ok(json!({"id": a.id, "from": from + 1, "to": to + 1, "order": ids}))
 }
 
+/// Whether a mod may be switched `on` (or off), by the Mods tab's rules; each refusal has its own code:
+///
+/// - `system_required`: a system mod the player cannot switch off (its `"enabled": "always"` required);
+/// - `system_not_loaded`: a system mod this build does not have (it cannot load, so it cannot be switched);
+/// - `not_found`: no such mod in the profile;
+/// - `needs_trust`: switched on, a mod whose code (its hook sites, ExeFS patches) waits for the player's acceptance
+///   of its warning, or whose required unsafe permissions are not granted (`mod allow`, the game's prompt).
+///
+/// Switching to what it is already is always allowed (no change). `set_mods` and `enable`/`disable` ask here.
+pub(crate) fn switch_allowed(
+    cx: &BuilderCx<'_>,
+    dir: &Path,
+    id: &str,
+    entry: Option<&profile::Entry>,
+    on: bool,
+) -> Result<(), OpError> {
+    if entry.is_some_and(|e| e.on() == on) {
+        return Ok(());
+    }
+    if let Some(name) = id.strip_prefix("system/") {
+        let Some(m) = api::system::built::SYSTEM_MODS.iter().find(|m| m.name == name) else {
+            return Err(OpError::new(
+                "system_not_loaded",
+                format!("{id}: this build has no such system mod: it cannot be switched"),
+            ));
+        };
+        if !on && m.flags & api::system::built::SYSTEM_REQUIRED != 0 {
+            return Err(OpError::new("system_required", format!("{id} is required: it stays on")));
+        }
+    }
+    let Some(e) = entry else {
+        return Err(OpError::new("not_found", format!("{id}: not installed")));
+    };
+    if on && !id.starts_with("system/") {
+        let info = profile::files_of(cx, dir, e).and_then(|f| profile::inspect(&f));
+        let trust = profile::Trust::read(dir)?;
+        let waits = match &info {
+            Ok(i) => {
+                let code = i.code_hash().is_some_and(|h| trust.accepted(id).as_ref() != Some(&h));
+                let had = trust.granted(id);
+                let grants =
+                    i.manifest.permissions.iter().any(|p| api::loader::trust::is_unsafe(p) && !had.contains(p));
+                code || grants
+            }
+            // (files that cannot be read: what they hold cannot have been accepted)
+            Err(_) => true,
+        };
+        if waits {
+            return Err(OpError::new(
+                "needs_trust",
+                format!("{id}: its code or unsafe permissions wait for the player's acceptance (mod allow {id})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A mod's switch set in profile.json, in place under its edit lock. Whether it changes code: a code mod's
 /// switch does.
 fn switch(a: &IdArgs, on: bool, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let dir = env.profile_dir()?;
+    {
+        let p = Profile::read(&dir)?;
+        switch_allowed(env.cx, &dir, &a.id, p.entry(&a.id), on)?;
+    }
     let was = profile::edit(&dir, |p| {
         let e =
             p.entry_mut(&a.id).ok_or_else(|| profile::ProfileError::NotFound(format!("{}: not installed", a.id)))?;

@@ -27,6 +27,7 @@ mod own_sites;
 mod reader;
 mod session;
 mod ui;
+mod ui2;
 mod world;
 
 #[cfg(test)]

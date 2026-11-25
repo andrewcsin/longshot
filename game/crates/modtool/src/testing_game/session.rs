@@ -77,6 +77,8 @@ pub struct Game {
     pub dt: Option<f64>,
     /// The renderer.
     pub renderer: Arc<FakeRenderer>,
+    /// UI2, headless (`game.ui2`).
+    pub ui2: Arc<super::ui2::FakeUi2>,
     /// The content stage's result (`game.content`), `None` before it ran or with no content module.
     pub content: Option<serde_json::Value>,
     /// The game's data `content.read` reads (`game.contentData`), the content stage's texts over it.
@@ -227,12 +229,14 @@ impl Session {
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
         let renderer = Arc::new(FakeRenderer::default());
+        let ui2 = super::ui2::new();
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
         let reader = Arc::new(super::reader::FakeReader::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
+            ui2: Some(Arc::clone(&ui2) as Arc<dyn api::services::ui2::Ui2Sink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
@@ -292,6 +296,7 @@ impl Session {
             rings: rings.clone(),
             worker_rings: Arc::clone(&worker_rings),
             renderer,
+            ui2,
             content: None,
             reader,
             romfs_actors: None,

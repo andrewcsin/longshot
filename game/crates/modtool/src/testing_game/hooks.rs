@@ -1137,6 +1137,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             out.sort_by_key(|(f, _)| *f);
             Ok(J::Array(out.into_iter().map(|(_, j)| j).collect()))
         }
+        _ if op.starts_with("ui2.") => g.ui2.call(op.get(4..).unwrap_or(""), a),
         _ => Err(format!("game.{op}: not in the fake game yet (Longshot.exe mod test)")),
     }
 }

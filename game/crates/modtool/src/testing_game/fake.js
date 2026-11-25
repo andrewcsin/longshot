@@ -726,6 +726,19 @@
     const self = runner.self;
     const info = call("info");
     const ui = new Ui(info.id);
+    // (UI2's helpers: a target is a node id or a text shown; each acts as the player at a present of its own)
+    const ui2 = Object.freeze({
+      tree: () => call("ui2.tree"),
+      layout: (target) => call("ui2.layout", target),
+      press: (target) => { call("ui2.press", target); },
+      click: (target) => { call("ui2.click", target); },
+      nav: (dir) => { call("ui2.nav", dir); },
+      type: (text) => { call("ui2.type", text); },
+      key: (vk) => { call("ui2.key", vk); },
+      focused: () => call("ui2.focused"),
+      /** The picture as the reference renderer draws it: a PNG's bytes, base64. */
+      snapshot: () => call("ui2.snapshot"),
+    });
     uiNow = ui;
     let stoppedByTest = false;
     const status = () => call("status");
@@ -782,6 +795,8 @@
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
       get ui() { return ui; },
+      /** UI2 (longshot/ui/next), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui2.rs). */
+      get ui2() { return ui2; },
       /** The Insert menu as the renderer declares it (longshot/settings-host): declarations, rows, texts, whether it is
        *  open, and what the mod asked ("set <key> <value>", "press <key>", "text <key> <text>") */
       get menu() { return menu; },
@@ -826,6 +841,7 @@
           call("dt", dt);
         for (let i = 0; i < count; i++) {
           await runner.framesLater(1);
+          call("ui2.tick");   // (UI2's present: its layout, paint, and the events the mod hears at its next frame)
           const all = faults();
           if (strict && all.length > faultsTold) {
             const f = all[faultsTold];

@@ -5109,6 +5109,7 @@ dependencies = [
  "api",
  "cc",
  "game-sites",
+ "guest",
  "host-sys",
  "oxc_allocator",
  "oxc_codegen",
@@ -5811,6 +5812,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
+ "script",
 ]
 
 [[package]]

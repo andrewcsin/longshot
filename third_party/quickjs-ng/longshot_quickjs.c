@@ -11,9 +11,17 @@
    The count is a plain int that the interpreter's thread decrements; this stores 0 into it from another thread. A store
    that lands between the decrement's load and its store is lost, so the watchdog stores again at each of its ticks until
    the handler has answered; the handler itself decides, by the call's deadline, so an ask too many costs one look at the
-   clock. */
+   clock.
+
+   longshot_qjs_poll_every: the interpreter asks the interrupt handler after `steps` more steps (from its own thread: the
+   site runtime's fine budget, which sets it before each handler's call and again in each ask, since an ask resets the
+   count to upstream's 10,000). */
 #include "quickjs.c"
 
 void longshot_qjs_poll_soon(JSContext *ctx) {
     if (ctx) __atomic_store_n(&ctx->interrupt_counter, 0, __ATOMIC_RELAXED);
+}
+
+void longshot_qjs_poll_every(JSContext *ctx, int steps) {
+    if (ctx && steps > 0) __atomic_store_n(&ctx->interrupt_counter, steps, __ATOMIC_RELAXED);
 }

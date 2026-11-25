@@ -306,8 +306,13 @@ impl ArgType {
         }
     }
 
-    fn parse(s: &str) -> Option<ArgType> {
+    /// The type of that name (`"f32"`).
+    pub fn by_name(s: &str) -> Option<ArgType> {
         ArgType::ALL.into_iter().find(|t| t.name() == s)
+    }
+
+    fn parse(s: &str) -> Option<ArgType> {
+        Self::by_name(s)
     }
 }
 

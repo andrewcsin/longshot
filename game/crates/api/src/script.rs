@@ -48,8 +48,41 @@ pub trait ContentRunner {
     fn run(&mut self, services: &Services, m: &ContentModule<'_>) -> Result<(), String>;
 }
 
+/// What a mod's handlers need to run at hits (`src/sites.ts`, docs/dev/reference/hooks.md#the-site-runtime): its
+/// code, its snapshot and what it may reach.
+#[derive(Debug, Clone)]
+pub struct SiteCode {
+    /// The mod.
+    pub id: ModId,
+    /// Its `src/sites.ts`'s text.
+    pub source: String,
+    /// Its snapshot's layout and cell (none: its handlers' snapshot is empty).
+    pub layout: game_sites::snapshot::Layout,
+    /// Its snapshot's cell.
+    pub snap: Option<game_sites::snapshot::SnapshotId>,
+    /// Whether its handlers may read and write fields through pointers (`hooks.unsafe`): `fields` in a handler.
+    pub fields: bool,
+}
+
+/// A mod's site runtime: its handlers, run on each game thread that hits their sites in a small interpreter of its
+/// own, made on first use there.
+pub trait SiteRuntime: Send + Sync {
+    /// The sites its handlers are at.
+    fn sites(&self) -> Vec<game_sites::SiteId>;
+    /// A hit of `site`: its handler run on the hit's registers (in budget, its draft applied; else nothing changed).
+    fn hit(&self, site: game_sites::SiteId, cx: &mut game_sites::SiteCx<'_, '_>);
+    /// Its handlers are let go: each thread's interpreter of it is freed at that thread's next hit of any mod's.
+    fn retire(&self);
+}
+
 /// The engine side of script mods, as the loader drives it, all on the main thread.
 pub trait ScriptHost {
+    /// A mod's site runtime made from its `src/sites.ts` (its handlers' code checked and their sites read). `Err`
+    /// with what is wrong; a host with no site runtime refuses every mod that has handlers.
+    fn site_runtime(&mut self, code: SiteCode) -> Result<std::sync::Arc<dyn SiteRuntime>, String> {
+        Err(format!("{}: this host runs no handlers at hits (src/sites.ts)", code.id))
+    }
+
     /// Starts a mod: its runtime made and its entry run within its budget.
     fn start(&mut self, main: &MainThread, services: &mut Services, m: &ScriptMod) -> Result<(), StartError>;
     /// The frame begins: the budgets of a frame start.

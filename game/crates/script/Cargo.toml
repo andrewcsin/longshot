@@ -30,6 +30,7 @@ cc.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 
 [lints]

@@ -542,6 +542,43 @@ them) and outside the core. A mod's start, stop or `setRules` makes every site's
 one before is retired once no hit runs it. The inline value templates (`scale_f32`, the damage rules: a load and a
 branch built into the slot) are unchanged: still the fastest form for the hottest sites.
 
+## The site runtime
+
+A mod's handlers run at the hit, in TypeScript, when a decision needs that hit's data: its `src/sites.ts`, beside its
+entry, put in place before the entry runs (`Services::handlers_start`; a fault stops the mod's start):
+
+```ts
+import { handle, fields } from "longshot/sites";
+handle("shadow.fitBox", (a, snap, scratch) => {
+  a.minX = Math.min(a.minX, -snap.margin);      // a draft: written back when the handler returns in budget
+  scratch.last = a.minX;                         // this thread's, kept between its hits
+});
+```
+
+- **One small interpreter a mod a game thread** (`script::sites`), made at the thread's first hit of one of its
+  sites, its code (the transpiled file, which imports only `handle` and `fields` from `longshot/sites` and exports
+  nothing) run once there; no lock and no waiting between threads. 1 MB of heap and 128 KB of stack each; no game
+  API, no UI, no other module.
+- **Inputs**: the site's named arguments as a draft, the mod's published snapshot (frozen, made again on a thread when
+  it changed), and `scratch`, an object of that thread's interpreter. With `hooks.unsafe`, `fields.get(address,
+  type)` reads a guest value and `fields.set(address, type, value)` drafts a write (64 a hit at most).
+- **Drafts**: the arguments' new values and the drafted writes are applied when the handler returns in its budget
+  (each read back first: a value its type cannot hold writes nothing). A handler that throws or is cut off leaves the
+  hit untouched.
+- **Budget**: 200 us a hit, asked every 64 interpreter steps (Longshot's `longshot_qjs_poll_every` sets the step count
+  before each call and again at each ask, as upstream's resets it to 10,000). Eight hits in a row past it, or
+  throwing, switch the handler off for that site, with a log line.
+- **No answers**: what a handler returns is not read, and an outcome site takes none (its chain refuses them).
+  Replacing a call stays native until an ordering design exists.
+- **Tiers**: a handler at the game's site needs `hooks.change`, at a site of the mod's own `hooks.unsafe` (a mod
+  uses the game's sites and its own only); `fields` is `undefined` without `hooks.unsafe`.
+- **Reload**: a mod's stop takes its handlers off their chains (each let go once no hit runs it) and retires its
+  site runtime; each thread frees its interpreter of a retired one at its next hit of any mod's handler.
+
+Shadows' steady fit is the first measured case: `game/mods/shadows/src/sites.ts` is its port, and
+`game/mods/shadows/tests/site_runtime.rs` runs it through the site runtime on the same written hits as the native
+`SteadyFit` (parity: the same boxes and basis rows), and times both (an ignored test, through the queue).
+
 ## Hits, time and budgets
 
 Hot is measured, not declared. Every hit of a site's dispatcher (a site whose chain holds more than a plain owner: a

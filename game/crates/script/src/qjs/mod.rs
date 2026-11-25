@@ -481,6 +481,13 @@ impl PollTarget {
         // SAFETY: see the Send impl: the context is alive while the watchdog holds its target.
         unsafe { sys::longshot_qjs_poll_soon(self.0) }
     }
+
+    /// Has the interpreter ask its interrupt handler after `steps` more steps (each ask resets the count to 10,000,
+    /// so a fine budget sets it again in each ask). The interpreter's own thread only, on a live context.
+    pub fn poll_every(self, steps: i32) {
+        // SAFETY: the context is alive (the caller's, on its thread).
+        unsafe { sys::longshot_qjs_poll_every(self.0, steps) }
+    }
 }
 
 /// A worker's runtime, which the pool moves between its threads (one at a time, under the pool's lock).
@@ -1173,7 +1180,6 @@ impl Context {
     }
 
     /// A `TypeError` thrown.
-    #[cfg(test)]
     pub fn throw_type(&self, msg: &str) -> Thrown {
         let m = cstring(msg);
         // SAFETY: a NUL-terminated message, used as text ("%s").

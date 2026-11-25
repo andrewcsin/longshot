@@ -37,6 +37,7 @@ pub mod natives;
 pub(crate) mod qjs;
 pub mod runtime;
 pub(crate) mod sha256;
+pub mod sites;
 pub mod sourcemap;
 pub mod testing;
 pub mod ts;

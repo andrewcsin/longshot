@@ -46,7 +46,7 @@ use game_sites::{program, snapshot};
 use crate::bindings::{HooksApi, SiteInfo, SiteShape, SiteThread};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
-use crate::script::ScriptHost;
+use crate::script::{ScriptHost, SiteCode, SiteRuntime};
 use crate::value::{CallbackId, Json, Value};
 
 use super::Services;
@@ -410,7 +410,13 @@ pub(crate) struct HooksService {
     programs: BTreeMap<usize, (HandlerHandle, Arc<program::Program>)>,
     /// The hits and time of the sites the mods use, each frame.
     frames: stats::Frames,
+    /// Each running mod's site runtime (its `src/sites.ts`) and its handlers in their sites' chains.
+    handlers: BTreeMap<ModId, (Arc<dyn SiteRuntime>, Vec<HandlerHandle>)>,
 }
+
+/// The priority of a mod's handlers (its site runtime's) in a site's chain: inside the mods' listeners, outside the
+/// rules, in load order.
+const HANDLERS_PRIORITY: i32 = chain::order::MOD as i32 + 0x8000;
 
 /// A running mod's rules, checked against their sites, and their captures by name.
 #[derive(Default)]
@@ -1112,6 +1118,7 @@ impl Services {
         let h = self.hooks.get_mut();
         let mut at: Vec<Counted> = h.rows.iter().filter_map(Row::counted).collect();
         at.extend(h.programs.keys().map(|&i| Counted::Site(i)));
+        at.extend(h.handlers.values().flat_map(|(rt, _)| rt.sites()).map(|s| Counted::Site(s.index())));
         at.sort_unstable();
         at.dedup();
         h.frames.follow(at);
@@ -1146,9 +1153,11 @@ impl Services {
             .filter(|r| r.owner == id.as_str() && r.name != "*")
             .map(|r| (r.name.clone(), r.engine.clone(), r.counted().map(|c| h.frames.frame(c)).unwrap_or_default()))
             .collect();
-        if let Some(rules) = h.rules.get(id) {
-            for c in &rules.compiled {
-                let s = c.site();
+        let mut used: Vec<SiteId> =
+            h.rules.get(id).map(|r| r.compiled.iter().map(|c| c.site()).collect()).unwrap_or_default();
+        used.extend(h.handlers.get(id).map(|(rt, _)| rt.sites()).unwrap_or_default());
+        {
+            for s in used {
                 if !out.iter().any(|(n, e, _)| n == s.name() || e == s.name()) {
                     out.push((s.name().to_owned(), s.name().to_owned(), h.frames.frame(Counted::Site(s.index()))));
                 }
@@ -1207,6 +1216,66 @@ impl Services {
         self.rules_publish()
     }
 
+    /// A starting mod's handlers: its `src/sites.ts` read (when its folder has one), made a site runtime by the
+    /// script host, and put in their sites' chains. A handler at the game's site needs `hooks.change`, at a site of
+    /// the mod's own `hooks.unsafe`; fields are the handlers' only with `hooks.unsafe`. `Err` with what is wrong (the mod
+    /// does not start).
+    pub fn handlers_start(&self, id: &ModId, scripts: &mut dyn ScriptHost) -> Result<(), String> {
+        const FILE: &str = "src/sites.ts";
+        let Ok(bytes) = self.mod_file(id, FILE, 256 << 10) else { return Ok(()) };
+        let source = String::from_utf8(bytes).map_err(|_| format!("{FILE}: not UTF-8 text"))?;
+        let (layout, snap) = {
+            let h = self.hooks.borrow();
+            match h.snaps.get(id) {
+                Some(s) => (s.layout.clone(), Some(s.id)),
+                None => (snapshot::Layout::default(), None),
+            }
+        };
+        let fields = self.holds(id, "hooks.unsafe");
+        let rt = scripts.site_runtime(SiteCode { id: id.clone(), source, layout, snap, fields })?;
+        let sites = rt.sites();
+        for s in &sites {
+            let owner = s.owner();
+            let own = !owner.is_empty() && owner != site_table::CORE;
+            if own && owner != id.as_str() {
+                rt.retire();
+                return Err(format!(
+                    "{FILE}: the site {} is {owner}'s: a mod uses the game's sites and its own",
+                    s.name()
+                ));
+            }
+            let need = if own { "hooks.unsafe" } else { "hooks.change" };
+            if !self.holds(id, need) {
+                rt.retire();
+                return Err(format!(
+                    "{FILE}: a handler at the site {} needs {need}, which the mod does not hold",
+                    s.name()
+                ));
+            }
+        }
+        let load = self.load_order.borrow().iter().position(|m| m == id).unwrap_or(0x7fff).min(0x7fff);
+        let mut handles = Vec::new();
+        for s in sites {
+            let r = Arc::clone(&rt);
+            let handler = Handler::Shared(Arc::new(move |cx: &mut SiteCx<'_, '_>| {
+                r.hit(s, cx);
+                cx.next()
+            }));
+            match chain::add(s, HANDLERS_PRIORITY + load as i32, handler) {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    for h in handles {
+                        chain::remove(h);
+                    }
+                    rt.retire();
+                    return Err(format!("{FILE}: the site {} takes no handler: {e}", s.name()));
+                }
+            }
+        }
+        self.hooks.borrow_mut().handlers.insert(id.clone(), (rt, handles));
+        Ok(())
+    }
+
     /// Every site's program made again from the running mods' rules, in load order, and swapped into its chain (the
     /// one before retired once no hit runs it). A kept field that no rule keeps any more gets the game's value back.
     fn rules_publish(&self) -> Result<(), String> {
@@ -1255,6 +1324,13 @@ impl Services {
     /// rules set back to off, its rules taken out of their sites (a field they kept given the game's value back), and
     /// its snapshot cell let go.
     pub(crate) fn hooks_gone(&self, id: &ModId) {
+        // (its handlers off their chains, each let go once no hit runs it; its interpreters freed by their threads)
+        if let Some((rt, handles)) = self.hooks.borrow_mut().handlers.remove(id) {
+            for h in handles {
+                chain::remove(h);
+            }
+            rt.retire();
+        }
         let had_rules = self.hooks.borrow_mut().rules.remove(id).is_some();
         if had_rules && let Err(e) = self.rules_publish() {
             host_sys::log::warn(&format!("mods: the rules left at their sites are not run: {e}"));

@@ -24,9 +24,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use guest::GuestCtx;
+pub use site_table::ArgType;
 use site_table::rules::{Action, CaptureKind, Cmp, Op, Operand, Place, RuleDef};
 use site_table::snapshot::{Layout, SnapType};
-use site_table::{Arg, ArgType, RegClass};
+use site_table::{Arg, RegClass};
 
 use crate::capture::{self, Buffer};
 use crate::snapshot::{self, SnapshotId};
@@ -701,6 +702,73 @@ fn read_text(addr: u64, max: usize, utf16: bool, out: &mut [u8; capture::TEXT]) 
         n = cut;
     }
     n
+}
+
+/// One argument of a site as a handler's draft names it: its name and its register.
+#[derive(Debug, Clone)]
+pub struct ArgSlot {
+    /// Its name (`args` in the site's row).
+    pub name: String,
+    loc: Loc,
+}
+
+/// A site's named arguments, as its row in the site tables gives them.
+pub fn arg_slots(site: SiteId) -> Result<Vec<ArgSlot>, String> {
+    let args = site_args(site)?;
+    args.iter()
+        .filter_map(|a| a.name.clone().map(|n| (n, a)))
+        .map(|(name, a)| Ok(ArgSlot { name, loc: Loc::Reg { class: a.class, n: a.reg, ty: a.ty } }))
+        .collect()
+}
+
+impl ArgSlot {
+    /// Its type.
+    #[must_use]
+    pub fn ty(&self) -> ArgType {
+        self.loc.ty()
+    }
+
+    /// Its value now, as a number (a 64-bit integer's past 2^53 rounded).
+    #[must_use]
+    pub fn get(&self, g: &GuestCtx<'_>) -> f64 {
+        read(g, self.loc).map_or(0.0, Num::as_f64)
+    }
+
+    /// Its register made `v`'s value at its type (written only when it changed). `false` when its type cannot hold
+    /// `v` (a fraction for a whole number, past a 64-bit pointer's 53 exact bits, not finite).
+    pub fn set(&self, g: &mut GuestCtx<'_>, v: f64) -> bool {
+        let Some(n) = number_at(self.ty(), v) else { return false };
+        let bits = to_bits(self.ty(), n);
+        if read(g, self.loc).map(|now| to_bits(self.ty(), now)) != Some(bits) {
+            write(g, self.loc, bits);
+        }
+        true
+    }
+}
+
+/// `v` as a value of `ty`, `None` when it cannot hold it.
+fn number_at(ty: ArgType, v: f64) -> Option<Num> {
+    if !v.is_finite() {
+        return None;
+    }
+    if float(ty) {
+        return Some(Num::F(v));
+    }
+    (v.fract() == 0.0 && v.abs() < 9.007_199_254_740_992e15).then_some(Num::I(v as i128))
+}
+
+/// The value of type `ty` at guest address `addr`, `None` when it cannot be read.
+#[must_use]
+pub fn field_get(addr: u64, ty: ArgType) -> Option<f64> {
+    let mut b = [0u8; 8];
+    guest::read_bytes(addr, &mut b[..size(ty)]).ok()?;
+    Some(from_bits(ty, u64::from_le_bytes(b)).as_f64())
+}
+
+/// `v` written at guest address `addr` at type `ty`: `false` when the type cannot hold it or the address may not be
+/// written.
+pub fn field_set(addr: u64, ty: ArgType, v: f64) -> bool {
+    number_at(ty, v).is_some_and(|n| write_field(addr, ty, to_bits(ty, n)))
 }
 
 /// One field a keep table remembers: its address, the game's own value, the value written last, when it was last

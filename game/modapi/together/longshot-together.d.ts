@@ -1,4 +1,4 @@
-// The types of "longshot/mods", "longshot/net", "longshot/ipc" and "longshot/worker", written by hand: the modules are JavaScript Longshot
+// The types of "longshot/mods", "longshot/net", "longshot/ipc", "longshot/worker" and "longshot/sites", written by hand: the modules are JavaScript Longshot
 // ships (modapi/together/runtime.js) over the host's own checks, not schema functions. modapi/generate.py includes this
 // file in the API's longshot.d.ts. The guides are docs/modding/mods-together.md, net.md and workers.md.
 
@@ -506,3 +506,27 @@ declare module "longshot/worker" {
   const namespace: { readonly start: typeof start; readonly parent: typeof parent; readonly limits: typeof limits };
   export default namespace;
 }
+
+// The site runtime's one module, for a mod's src/sites.ts (docs/dev/reference/hooks.md#the-site-runtime): run at the
+// hit, on the game thread that reached the site, in an interpreter of the mod's own on that thread. Nothing else of the
+// API is there.
+declare module "longshot/sites" {
+  /** The site's named arguments, as a draft: what the handler sets is written back when it returns in its budget. */
+  export type Draft = Record<string, number>;
+  /** Handles one site (at most one handler a site): `a` its arguments' draft, `snap` the mod's published snapshot
+   *  (frozen), `scratch` an object of this thread's kept between its hits. What it returns is not read. */
+  export function handle(
+    site: string,
+    fn: (a: Draft, snap: Readonly<Record<string, number | boolean | readonly (number | boolean)[]>>, scratch: Record<string, unknown>) => void,
+  ): void;
+  /** (a mod holding hooks.unsafe; undefined otherwise) The guest's fields: `get` a value now (undefined when it cannot
+   *  be read), `set` a write drafted with the arguments' (applied when the handler returns in its budget). Types: f32,
+   *  f64, u8, i8, u16, i16, u32, i32, u64, i64, ptr, bool. */
+  export const fields:
+    | {
+        get(address: number, type: string): number | undefined;
+        set(address: number, type: string, value: number): void;
+      }
+    | undefined;
+}
+

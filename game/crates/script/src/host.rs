@@ -482,6 +482,13 @@ fn lend_to<R>(shared: &Shared, main: &MainThread, services: &Services, f: impl F
 }
 
 impl ScriptHost for QuickJsHost {
+    fn site_runtime(
+        &mut self,
+        code: api::script::SiteCode,
+    ) -> Result<std::sync::Arc<dyn api::script::SiteRuntime>, String> {
+        Ok(std::sync::Arc::new(crate::sites::Sites::new(&code)?))
+    }
+
     fn start(&mut self, main: &MainThread, services: &mut Services, m: &ScriptMod) -> Result<(), StartError> {
         let host = RuntimeHost::for_mod(m.id.clone(), m.root.clone(), m.system);
         let limits = self.limits;

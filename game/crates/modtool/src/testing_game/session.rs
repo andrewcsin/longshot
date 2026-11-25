@@ -486,8 +486,10 @@ impl Session {
             oot::actors::watch(&self.main, true);
         }
         let sm = ScriptMod { id: id.clone(), root, entry, system: false };
-        // (its rules first, as the loader puts them in place before the entry runs)
-        if let Err(e) = self.services.rules_start(&id) {
+        // (its rules and handlers first, as the loader puts them in place before the entry runs)
+        if let Err(e) =
+            self.services.rules_start(&id).and_then(|()| self.services.handlers_start(&id, &mut self.scripts))
+        {
             self.services.mod_stopped(&self.main, &id);
             return Err(e);
         }
@@ -526,7 +528,9 @@ impl Session {
             for (key, json) in settings {
                 self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
             }
-            if let Err(e) = self.services.rules_start(&id) {
+            if let Err(e) =
+                self.services.rules_start(&id).and_then(|()| self.services.handlers_start(&id, &mut self.scripts))
+            {
                 self.services.mod_stopped(&self.main, &id);
                 host_sys::log::warn(&format!("mods: {id}: it did not start: {e}"));
                 continue;

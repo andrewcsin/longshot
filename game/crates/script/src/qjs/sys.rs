@@ -331,6 +331,8 @@ unsafe extern "C" {
 
     // ---- Longshot's (third_party/quickjs-ng/longshot_quickjs.c): the interrupt asked at the next step, any thread
     pub fn longshot_qjs_poll_soon(ctx: *mut JSContext);
+    // (the interrupt asked after this many steps, from the interpreter's own thread: the site runtime's fine budget)
+    pub fn longshot_qjs_poll_every(ctx: *mut JSContext, steps: c_int);
 
     // ---- the shim (shim/qjs_shim.c)
     pub fn lsq_undefined() -> JSValue;

@@ -1,5 +1,5 @@
 /* (longshot) The capsule collidable's batch kernel of the game's Havok cloth, f_81b8c000, mode 0, on host code: bit for bit
-   the game's particle stores, for host/oot_cloth.c's HOS_NATIVE_CLOTH. C interface; cloth_capsule.cpp is the kernel.
+   the game's particle stores, for game/oot_cloth.c's HOS_NATIVE_CLOTH. C interface; cloth_capsule.cpp is the kernel.
 
    What the routine does in mode 0 (read from its instructions; OoT-Modding's longshot-dev/cloth-rewrite-tools/step9_*.py
    read them symbolically and prove what is said here): a capsule A..B (A, B at sp+0x2d0 / sp+0x2e0 of its frame, the

@@ -1,7 +1,7 @@
-/* (longshot) HOS_CLOTH_DECLINES: why a cloth kernel (host/cloth_*.cpp) does not take a record, for host/oot_cloth.c's
+/* (longshot) HOS_CLOTH_DECLINES: why a cloth kernel (game/cloth_*.cpp) does not take a record, for game/oot_cloth.c's
    counts and its capture of the calls it declined. Diagnostics only: nothing here decides what runs natively.
 
-   (The three whole-function kernels, the bending pass, the anchor pass and Prepare Matrices, have none: host/oot_cloth.c
+   (The three whole-function kernels, the bending pass, the anchor pass and Prepare Matrices, have none: game/oot_cloth.c
    names the reason their interfaces give, CW_KERNEL or a whole call's.)
    Each other kernel has a function cloth_<pass>_why(struct, i, &why) that runs record i (on the memory as it is now: the
    records before it already stored) through the scalar kernel's own checks, in the scalar kernel's order and with the
@@ -11,7 +11,7 @@
    (values the kernel checks once a call) come first, so a call the kernel refuses whole is named too. The kernels'
    tests hold every kernel's decision to its why function's (tests/test_cloth_kernels.py).
    Lane 3 (w) of a 4-lane value is not a check: it feeds no other lane, and the kernels do it the Arm's way whatever it
-   holds (host/cloth_wlane.hpp), so `rule` passes every value named with lane 3. */
+   holds (game/cloth_wlane.hpp), so `rule` passes every value named with lane 3. */
 #ifndef CLOTH_WHY_H
 #define CLOTH_WHY_H
 #include <stdint.h>
@@ -29,9 +29,9 @@ enum {
     CW_UFLOW,                /* a product of two nonzero values that rounded to zero (Arm raises UFC) */
     CW_RSQRTS,               /* L*e outside [1/8, 8], where the binary64 FRSQRTS is proven (`bits`: L) */
     CW_ORDER,                /* not a value: a record the kernel cannot take for another reason (`what` says which) */
-    CW_CALL,                 /* host/oot_cloth.c: the whole call (gate, memory, overlap, count; `what` says which) */
-    CW_UNEXPLAINED,          /* host/oot_cloth.c: the kernel stopped but its why function found nothing (a fault) */
-    CW_KERNEL,               /* host/oot_cloth.c: a whole-function kernel's own reason for stopping (it names no value;
+    CW_CALL,                 /* game/oot_cloth.c: the whole call (gate, memory, overlap, count; `what` says which) */
+    CW_UNEXPLAINED,          /* game/oot_cloth.c: the kernel stopped but its why function found nothing (a fault) */
+    CW_KERNEL,               /* game/oot_cloth.c: a whole-function kernel's own reason for stopping (it names no value;
                                 `what` says which reason) */
     CW_COUNT
 };

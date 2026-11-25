@@ -44,7 +44,7 @@ typedef struct ClothTether {
 
 void cloth_tether_81c88940(ClothTether *t);          /* SSE4.1 where the build has it, else the scalar one */
 void cloth_tether_81c88940_scalar(ClothTether *t);
-/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record k's first failing check as the scalar kernel makes them, the entry check
+/* (HOS_CLOTH_DECLINES, game/oot_cloth.c) record k's first failing check as the scalar kernel makes them, the entry check
    first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */
 int cloth_tether_81c88940_why(const ClothTether *t, uint32_t k, ClothWhy *w);
 

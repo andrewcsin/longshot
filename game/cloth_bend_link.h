@@ -52,7 +52,7 @@ typedef struct ClothBendLink {
 /* The vector kernel (SSE4.1) where the build has it, else the scalar one. Both give the same answers. */
 void cloth_link_81c7d2e0(ClothBendLink *b);
 void cloth_link_81c7d2e0_scalar(ClothBendLink *b);
-/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) link i's first failing check as the scalar kernel makes them, the entry checks
+/* (HOS_CLOTH_DECLINES, game/oot_cloth.c) link i's first failing check as the scalar kernel makes them, the entry checks
    first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the link is in the class. */
 int cloth_link_81c7d2e0_why(const ClothBendLink *b, uint32_t i, ClothWhy *w);
 /* (tests) 1 when the vector kernel is compiled in */

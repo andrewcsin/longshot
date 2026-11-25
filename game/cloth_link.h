@@ -4,7 +4,7 @@
    "TtStandard Link Constraints"): a Havok timer scope (thread-local monitor stream, calls) around one loop, 0x81c868a8 ..
    0x81c86978, over n 12-byte link records (u16 particle a, u16 particle b, float rest length, float stiffness). Each
    link moves its two particles' 16-byte position slots towards the rest length, Gauss-Seidel (a link reads the slots
-   earlier links just wrote). Only that loop is native: the hook is spliced at the loop's label (host/oot_cloth.c).
+   earlier links just wrote). Only that loop is native: the hook is a site at the loop (game/oot_cloth.c).
 
    The kernel takes plain pointers (resolved and range-checked by the hook) and answers record by record. It does a
    record only when it can prove the host's IEEE arithmetic gives the Arm bits and the Arm loop raises no FPSR flag but
@@ -52,7 +52,7 @@ typedef struct ClothLink {
 /* The vector kernel (SSE4.1) where the build has it, else the scalar one. Both give the same answers. */
 void cloth_link_81c86720(ClothLink *b);
 void cloth_link_81c86720_scalar(ClothLink *b);
-/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry
+/* (HOS_CLOTH_DECLINES, game/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry
    check first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */
 int cloth_link_81c86720_why(const ClothLink *b, uint32_t i, ClothWhy *w);
 /* (tests) 1 when the vector kernel is compiled in */

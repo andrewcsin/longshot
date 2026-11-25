@@ -1,5 +1,6 @@
-//! The place a map of the game is, in English (host/oot_area_names.c): what Discord's status and the area names
-//! show. No game state: a map's name in, a place out.
+//! The place a map of the game is, in English (host/oot_area_names.c): what the area names' banner shows (it was
+//! `oot::sysmods::area_names`; the Discord status names the place as the player's game does, through the API). No
+//! game state: a map's name in, a place out.
 //!
 //! The game names its maps in its data (`Banc/GameBancParam/<map>.game__banc__GameBancParam.bgyml`: 80 of them on the
 //! supported build), with the age, a changed state or Master Quest as a suffix: `_Child`, `_Adult`, `_Alternative`

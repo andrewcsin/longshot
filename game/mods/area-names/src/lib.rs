@@ -5,7 +5,7 @@
 //! `_Adult`, `_Alternative` (Kakariko after the fire, Zora's Domain frozen), `_MQ`. The suffixes are taken off and the
 //! rest looked up; a few places are named by the age (the market's ruins). The rooms of the bosses and of the fights
 //! inside a dungeon are maps of their own (`GohmaStage`): they get the fight's name. The table and its rules are
-//! `oot::sysmods::area_names` ([`name`] is that one).
+//! [`places`] ([`name`] is that one).
 //!
 //! **The banner.** While its setting (`area_name_banner`, the Gameplay tab, off by default) is on, the mod reads the
 //! game's state each frame (`state.read`) and, when play begins on a map other than the last one it saw, shows the
@@ -17,6 +17,8 @@
 //!
 //! The Discord status's `{location}` names the place as the player's own game does (`content.read.mapName`, the
 //! `discord` script system mod), so the English names here are the banner's.
+
+pub mod places;
 
 use std::sync::LazyLock;
 
@@ -47,7 +49,7 @@ const BACK_ALPHA: f64 = 176.0;
 /// `"Some New Place"`). `None` for an empty map name.
 #[must_use]
 pub fn name(map: &str) -> Option<String> {
-    oot::sysmods::area_names::area_name(map)
+    places::area_name(map)
 }
 
 /// The mod's manifest: its `mod.json`, read once.

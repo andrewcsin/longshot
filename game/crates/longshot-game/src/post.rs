@@ -15,8 +15,8 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use api::services::host::{
-    InputFrom, OutputWhen, PassReport, PostKind, PostPass, PostPoint, PostSink, PostStep, ShaderInfo, StepFormat,
-    StepSize,
+    InputFrom, OutputWhen, PassReport, PostKind, PostPass, PostPoint, PostSink, PostStep, RendererFacts, ShaderInfo,
+    StepFormat, StepSize,
 };
 
 /// `GamePass` of `game.h`.
@@ -307,6 +307,29 @@ impl PostSink for Sink {
     fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String> {
         api::spirv::check(spirv)
     }
+
+    fn renderer(&self) -> RendererFacts {
+        facts(
+            host_sys::options::renderer(RENDER_STATE_OPTION, 0),
+            host_sys::options::renderer(MEMORY_TIER_OPTION, 0),
+        )
+    }
+}
+
+/// `HOS_OPT_RENDER_STATE` (gpu/vk/vk_api.h): the renderer's state's bits, `HOS_RENDER_*`.
+const RENDER_STATE_OPTION: i32 = 3997;
+/// `HOS_OPT_MEMORY_TIER`: the tier the Quality preset or Auto picked, 1 to 5 (0 not known yet).
+const MEMORY_TIER_OPTION: i32 = 3998;
+
+/// The renderer's state from its answers: `HOS_RENDER_HDR` 1, `HOS_RENDER_NATIVE_HDR` 2, `HOS_RENDER_MENU_OPEN` 4; a
+/// tier of 1 to 5.
+fn facts(state: i32, tier: i32) -> RendererFacts {
+    RendererFacts {
+        tier: u8::try_from(tier).ok().filter(|t| (1..=5).contains(t)),
+        hdr: state & 1 != 0,
+        native_hdr: state & 2 != 0,
+        menu_open: state & 4 != 0,
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +406,14 @@ mod tests {
         assert_eq!(b.size, 0);
         assert_eq!((ps[2].spirv_words, ps[2].block_len), (2, 8));
         assert!(ps[0].out.is_null());
+    }
+
+    #[test]
+    fn the_renderers_state_is_read_from_its_bits() {
+        assert_eq!(facts(0, 0), RendererFacts::default());
+        let f = facts(1 | 2 | 4, 3);
+        assert_eq!(f, RendererFacts { tier: Some(3), hdr: true, native_hdr: true, menu_open: true });
+        assert_eq!(facts(1, 9).tier, None, "a tier past Ultra is not one");
     }
 
     #[test]

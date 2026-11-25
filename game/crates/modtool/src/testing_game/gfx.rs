@@ -6,7 +6,9 @@
 use std::sync::{Mutex, PoisonError};
 
 use api::services::gfx::WORLD_CIRCLE_SEGMENTS;
-use api::services::host::{PassReport, PostPass, PostSink, ShaderInfo, WorldDraw, WorldDrawShape, WorldSink};
+use api::services::host::{
+    PassReport, PostPass, PostSink, RendererFacts, ShaderInfo, WorldDraw, WorldDrawShape, WorldSink,
+};
 use serde_json::{Value as J, json};
 
 /// The last list published.
@@ -97,6 +99,7 @@ impl FakeWorld {
 #[derive(Default)]
 pub struct FakePost {
     reports: Mutex<std::collections::HashMap<u64, PassReport>>,
+    renderer: Mutex<RendererFacts>,
 }
 
 impl PostSink for FakePost {
@@ -109,9 +112,42 @@ impl PostSink for FakePost {
     fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String> {
         api::spirv::check(spirv)
     }
+
+    fn renderer(&self) -> RendererFacts {
+        *self.renderer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl FakePost {
+    /// The renderer's state a test sets (`game.gfx.setRenderer`): `{ tier?, hdr?, nativeHdr?, menuOpen? }`, each
+    /// left out as it was (a tier of null: not known).
+    pub fn set_renderer(&self, a: &J) -> Result<(), String> {
+        let mut f = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        let flag = |k: &str, now: bool| match &a[k] {
+            J::Null => Ok(now),
+            J::Bool(b) => Ok(*b),
+            _ => Err(format!("gfx.setRenderer: {k} is true or false")),
+        };
+        f.hdr = flag("hdr", f.hdr)?;
+        f.native_hdr = flag("nativeHdr", f.native_hdr)?;
+        f.menu_open = flag("menuOpen", f.menu_open)?;
+        if f.native_hdr {
+            f.hdr = true;
+        }
+        if let Some(t) = a.get("tier") {
+            f.tier = match t {
+                J::Null => None,
+                t => Some(
+                    t.as_u64()
+                        .and_then(|t| u8::try_from(t).ok())
+                        .filter(|t| (1..=5).contains(t))
+                        .ok_or("gfx.setRenderer: tier is 1 (Minimum) to 5 (Ultra), or null")?,
+                ),
+            };
+        }
+        Ok(())
+    }
+
     /// What the renderer says of the pass `id`: `{ state: "waiting" | "running" | "stopped" | "unsupported", reason,
     /// gpuMs }`.
     pub fn set_report(&self, id: u64, a: &J) {

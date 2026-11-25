@@ -154,6 +154,15 @@ crt.info();                // { at: "output", ... }
 The example mod [scanlines](../examples/scanlines) is two passes, an image of the mod's size, both kinds of input and
 `hdr`, with its tests.
 
+## The renderer's state
+
+`gfx.renderer()` (no permission) answers what the renderer does now: `{ tier, hdr, nativeHdr, menuOpen }`. `tier` is
+the memory and quality tier the Quality preset or Auto picked (1 Minimum to 5 Ultra, null before it is known): a mod
+that draws something costly can choose its size by it. `hdr` says the picture goes out as HDR10, `nativeHdr` that it is
+the game's own HDR picture (an output effect without `hdr` is bypassed then, so a mod can say so beside its setting), and
+`menuOpen` that the Insert menu is open. It is read when called; a mod that follows it reads it in its `frame` listener.
+In the fake game, `game.gfx.setRenderer({ tier, hdr, nativeHdr, menuOpen })` sets what it answers.
+
 ## Cost, and the budget
 
 Each effect is one full-screen triangle at its point's size, plus, once a point has any effect on, two copies of the

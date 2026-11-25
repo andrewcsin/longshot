@@ -315,6 +315,20 @@ pub struct PassReport {
     pub gpu_ms: Option<f64>,
 }
 
+/// The renderer's state now, as `gfx.renderer()` reads it (`rx_option`'s `HOS_OPT_RENDER_STATE` and
+/// `HOS_OPT_MEMORY_TIER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RendererFacts {
+    /// The memory and quality tier the Quality preset or Auto picked, 1 Minimum to 5 Ultra (`None`: not known yet).
+    pub tier: Option<u8>,
+    /// It presents HDR10 (the Insert menu's HDR on, and the display takes it).
+    pub hdr: bool,
+    /// It presents the game's own HDR10 picture (Native HDR).
+    pub native_hdr: bool,
+    /// The Insert menu is open.
+    pub menu_open: bool,
+}
+
 /// Where the post-process passes go: `longshot-game::post` publishes them to the renderer (`game_post_passes`).
 pub trait PostSink: Send + Sync {
     /// The passes to draw from the next frame on, in place of the last list.
@@ -324,6 +338,10 @@ pub trait PostSink: Send + Sync {
     /// A shader's SPIR-V checked against the effects' template: its parameters and the source it keeps, or why it is
     /// refused.
     fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String>;
+    /// The renderer's state now.
+    fn renderer(&self) -> RendererFacts {
+        RendererFacts::default()
+    }
 }
 
 /// One shape of the world layer, as the renderer draws it.

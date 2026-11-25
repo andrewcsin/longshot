@@ -8392,6 +8392,10 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_PROMPTS) return opts.prompts;
         if (id == HOS_OPT_TRANSITION_AUTOSAVE) return menu_transition_autosave();
         if (id == HOS_OPT_MEMORY_TIER) return menu_memory_tier();
+        if (id == HOS_OPT_RENDER_STATE)
+            return (dev.hdr ? HOS_RENDER_HDR : 0) |
+                   (present_native_pq.load(std::memory_order_relaxed) ? HOS_RENDER_NATIVE_HDR : 0) |
+                   (menu_is_open() ? HOS_RENDER_MENU_OPEN : 0);
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;

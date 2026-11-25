@@ -1028,6 +1028,10 @@
             call("gfxReport", { id: effect.id, report });
             return this;
           },
+          setRenderer(state = {}) {
+            call("gfxRenderer", state);
+            return this;
+          },
           info(id) {
             const e = effects().find((x) => x.id === id);
             return e ? { at: e.at, enabled: e.enabled, state: e.state, reason: e.reason, gpuMs: e.gpuMs } : null;

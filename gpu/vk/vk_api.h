@@ -131,6 +131,11 @@ enum { HOS_OPT_OPTIONS_SAVE = 3999 };
 /* (longshot) not a row: rx_option(HOS_OPT_MEMORY_TIER, 0) answers the memory tier the Quality preset and Auto picked
    (1 Minimum ... 5 Ultra; 0 not known yet), for the game side's choices made by it (Shadow resolution's Auto) */
 enum { HOS_OPT_MEMORY_TIER = 3998 };
+/* (longshot) not a row: rx_option(HOS_OPT_RENDER_STATE, 0) answers the renderer's state now, for longshot/gfx's
+   gfx.renderer(): bit 0 an HDR10 swapchain (the Insert menu's HDR presenting), bit 1 the game's own HDR10 picture presented
+   (Native HDR: present_native_pq), bit 2 the Insert menu open. Its tier is HOS_OPT_MEMORY_TIER's */
+enum { HOS_OPT_RENDER_STATE = 3997 };
+enum { HOS_RENDER_HDR = 1, HOS_RENDER_NATIVE_HDR = 2, HOS_RENDER_MENU_OPEN = 4 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

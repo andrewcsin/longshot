@@ -21,7 +21,7 @@ use crate::error::{ApiError, ApiResult};
 use super::gfx::ShaderFiles;
 use super::host::{PostKind, PostPoint};
 use super::{LogLevel, ModApi, Services};
-use crate::bindings::EffectInfo;
+use crate::bindings::{EffectInfo, RendererState};
 use crate::value::Handle;
 use crate::journal::Live;
 
@@ -298,6 +298,12 @@ impl ModGfx<'_, '_> {
     /// `Effect.release()`.
     pub fn release(&mut self, effect: Handle) {
         self.api.services.effect_release(self.api.id, effect);
+    }
+
+    /// `gfx.renderer()`: the renderer's state now.
+    #[must_use]
+    pub fn renderer(&self) -> RendererState {
+        self.api.services.renderer_state()
     }
 }
 

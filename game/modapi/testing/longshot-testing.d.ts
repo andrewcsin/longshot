@@ -564,6 +564,8 @@ declare module "longshot/testing" {
     readonly effects: readonly FakeEffect[];
     /** The renderer reports an effect's state (what effect.info() then says). */
     report(effect: FakeEffect, report?: { state?: FakeEffect["state"]; reason?: string | null; gpuMs?: number | null }): this;
+    /** The renderer's state gfx.renderer() answers from now (each left out keeps its value; nativeHdr implies hdr). */
+    setRenderer(state: { tier?: number | null; hdr?: boolean; nativeHdr?: boolean; menuOpen?: boolean }): this;
     /** What the effect's handle's info() answers now. */
     info(id: number): { at: string; enabled: boolean; state: FakeEffect["state"]; reason: string | null; gpuMs: number | null };
     readonly world: {

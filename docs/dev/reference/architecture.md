@@ -742,6 +742,9 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    present tells them whether the frame drew the game's 3D world (`vk_draw.cpp` `world_drawn_at` in the last 3
    presents, `wide_sides_tick`'s `world_now`, MkwVkHost version 59): the `worldDrawn` param, and an effect's `when`
    (`GAME_OUT_WORLD`, `GAME_OUT_NO_WORLD`) leaves it out of the frames without or with it.
+8. **The renderer's state is one option.** `gfx.renderer()` reads `rx_option(HOS_OPT_RENDER_STATE)` (an HDR10 swapchain,
+   `present_native_pq`, `menu_is_open()`, as bits) and `HOS_OPT_MEMORY_TIER` through `longshot-game::post`'s sink, when a
+   mod calls it: nothing is pushed to the game side.
 
 ## The world layer
 

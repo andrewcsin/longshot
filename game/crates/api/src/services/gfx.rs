@@ -25,7 +25,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, ModelOptions,
-    Rotation, Vec3, WorldOcclude, WorldShapeApi, WorldStyle,
+    RendererState, Rotation, Vec3, WorldOcclude, WorldShapeApi, WorldStyle,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
@@ -903,6 +903,20 @@ impl GfxApi for Services {
         let o = options.to_value()?;
         let id = cx.mod_id.clone();
         self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
+    }
+
+    fn renderer(&self, _cx: &mut CallCx<'_>) -> ApiResult<RendererState> {
+        Ok(self.renderer_state())
+    }
+}
+
+impl Services {
+    /// The renderer's state now (`gfx.renderer()`): the tier, HDR presenting, the game's own HDR presented, the Insert
+    /// menu open. With no renderer, none of them.
+    #[must_use]
+    pub fn renderer_state(&self) -> RendererState {
+        let f = self.hosts().post.map(|p| p.renderer()).unwrap_or_default();
+        RendererState { tier: f.tier.map(i64::from), hdr: f.hdr, native_hdr: f.native_hdr, menu_open: f.menu_open }
     }
 }
 

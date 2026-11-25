@@ -16,6 +16,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
+# (the rules' reader, for the parity of rules.toml with the native handler: tests/parity.rs)
+site-table.workspace = true
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 oot = { workspace = true, features = ["fake"] }

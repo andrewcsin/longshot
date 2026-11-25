@@ -5847,6 +5847,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
+ "site-table",
  "thiserror 2.0.21",
 ]
 

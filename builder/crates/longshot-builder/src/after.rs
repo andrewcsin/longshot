@@ -168,11 +168,21 @@ static SENDING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new())
 /// `--send-build-statistics` taken out of `args`: the player's yes to statistics, which a launcher passes (off by
 /// default).
 pub fn take_statistics(args: &mut Vec<String>) {
-    let before = args.len();
-    args.retain(|a| a != "--send-build-statistics");
-    if args.len() != before {
+    if take_flag_before_dashes(args, "--send-build-statistics") {
         STATISTICS.store(true, std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// `flag` taken out of `args` before a `--` (what follows `--` is the game's own and left as it is): whether it was there.
+pub fn take_flag_before_dashes(args: &mut Vec<String>, flag: &str) -> bool {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let before = args.len();
+    let mut i = 0;
+    args.retain(|a| {
+        i += 1;
+        !(i <= end && a == flag)
+    });
+    args.len() != before
 }
 
 /// A build begins with options `o`; `kind` is br's ([`br::FIRST_BUILD`], [`br::UPDATE`], [`br::REBUILD`]).
@@ -424,4 +434,22 @@ pub fn game_folders(version: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(version.join("builds"))
         .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_flag_before_dashes;
+
+    #[test]
+    fn a_flag_is_taken_before_a_double_dash_only() {
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let mut a = s(&["--profile", "p", "--safe-start", "--", "--safe-start", "x"]);
+        assert!(take_flag_before_dashes(&mut a, "--safe-start"));
+        assert_eq!(a, s(&["--profile", "p", "--", "--safe-start", "x"]), "the game's own after -- kept");
+        let mut b = s(&["--", "--safe-start"]);
+        assert!(!take_flag_before_dashes(&mut b, "--safe-start"));
+        assert_eq!(b, s(&["--", "--safe-start"]));
+        let mut c = s(&["--send-build-statistics"]);
+        assert!(take_flag_before_dashes(&mut c, "--send-build-statistics") && c.is_empty());
+    }
 }

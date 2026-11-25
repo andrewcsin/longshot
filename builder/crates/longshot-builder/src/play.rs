@@ -554,10 +554,8 @@ pub fn run_with(
     };
     crate::after::take_statistics(&mut args);
     // (--safe-start: this play's game starts no mod, LONGSHOT_SAFE_START=1, the Mod API's game side)
-    let before = args.len();
-    args.retain(|a| a != "--safe-start");
     let mut env = env.to_vec();
-    if args.len() != before {
+    if crate::after::take_flag_before_dashes(&mut args, "--safe-start") {
         env.push((play::SAFE_START_VAR.into(), "1".into()));
     }
     let env = env.as_slice();

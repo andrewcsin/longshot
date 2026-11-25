@@ -59,7 +59,7 @@ ngx-sdk/
 test-results/
 _deps/
 
-# ---- a link to <build>/compile_commands.json (nx2/build.py write_compdb), for clangd and clang-tidy ----
+# ---- a link to <build>/compile_commands.json (build-compile's link.rs), for clangd and clang-tidy ----
 /compile_commands.json
 
 # ---- Visual Studio IDE files ----

@@ -43,6 +43,9 @@ pub struct InUse {
 /// The lift of `key` marked in use (`<store>/<key>.use`, held shared: every build using it holds it).
 pub fn in_use(store: &Path, key: &str) -> Result<InUse> {
     std::fs::create_dir_all(store).at(store)?;
+    // (under the store's lock, as let_go removes a mark under it: never a mark taken between its check and its removal,
+    // which on Windows leaves the file delete-pending and the next build's open of it refused)
+    let _held = held(store)?;
     let path = use_file(store, key);
     let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).at(&path)?;
     file.lock_shared().at(&path)?;

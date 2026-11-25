@@ -186,10 +186,6 @@ Started with no arguments in a version folder (a `builds/` or `profile/` beside 
 `longshot-builder play`, with `--profile <dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
 command first, the builder plays:
 
-With `--safe-start`, the game of that play (and its restarts) is given **`LONGSHOT_SAFE_START=1`**
-(`build_driver::play::SAFE_START_VAR`): no mod starts, and the Mods tab says why. A launcher's "Play without mods"; the
-builder only passes it on, the Mod API's game side reads it.
-
 1. The profile's `profile.json` is read (`--profile <dir>`, else `profile/` beside the program).
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
@@ -239,6 +235,11 @@ exits with 120 (a file picker comes with the builder's own windows). A build, an
 status 121, said in a message box with `--output user`. A profile another start is playing: exit status 123
 ([one copy per profile](#one-copy-per-profile)). `--output` and `--cache` are play's own options too (before a
 `--`).
+
+
+With `--safe-start` (before a `--`), the game of that play (and its restarts) is given **`LONGSHOT_SAFE_START=1`**
+(`build_driver::play::SAFE_START_VAR`), for a launcher's "Play without mods". The builder only passes it on: the Mod
+API's game side reads it (no mod starts, and the Mods tab says why); this release's game does not read it yet.
 
 ### One copy per profile
 

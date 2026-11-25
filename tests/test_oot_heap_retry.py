@@ -98,7 +98,11 @@ static void note(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
 }
 void f_80522050(Ctx *c) { note(1, c->x[1], c->x[30], 0); c->x[0] = !null_result; c->x[9] = 0xdead; }
 static void try_alloc(Ctx *c) { note(2, c->x[0], c->x[1], c->x[30]); c->x[0] = null_result ? 0 : 0x80080000ull; c->x[3] = 0xdead; }
-A64Fn a64_lookup(uint64_t a) { return a == 0x80522050ull ? f_80522050 : a == 0x80002000ull ? try_alloc : NULL; }
+/* (the method a rest callback points x8 at: the call after it must be this one, as main's patch read x8 after the call) */
+static void own_free(Ctx *c) { note(10, c->x[0], c->x[30], 0); c->x[0] = 0x4000; }
+A64Fn a64_lookup(uint64_t a) {
+    return a == 0x80522050ull ? f_80522050 : a == 0x80002000ull ? try_alloc : a == 0x80003000ull ? own_free : NULL;
+}
 _Thread_local uint64_t hos_site_callee;   /* (host/game/sites.c's: a replaced bl's callee, which its hook stores) */
 void a64_icall(Ctx *c, uint64_t a) { a64_lookup(a)(c); }
 #define A64_ICALL(c, t) a64_icall(c, t)
@@ -111,8 +115,8 @@ void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, ui
     note(5, heap, size, align), note(6, lr, holder, 0);
     c->x[0] = 0x80090000ull;
 }
-void hos_oot_heap_rest_own(Ctx *c, uint64_t holder) { note(8, holder, c->x[0], c->x[8]); c->x[0] = 0x80055500ull; }
-void hos_oot_heap_rest_end(Ctx *c, uint64_t holder) { note(9, holder, c->x[0], c->x[8]); c->x[0] = 0x80055600ull; }
+void hos_oot_heap_rest_own(Ctx *c, uint64_t holder) { note(8, holder, c->x[0], c->x[8]); c->x[0] = 0x80055500ull; c->x[8] = 0x80003000ull; }
+void hos_oot_heap_rest_end(Ctx *c, uint64_t holder) { note(9, holder, c->x[0], c->x[8]); c->x[0] = 0x80055600ull; c->x[8] = 0x80003000ull; }
 @CALLBACKS@
 @FUNCTIONS@
 typedef void (*Fn)(Ctx *);

@@ -16,8 +16,12 @@ macro_rules! guest_atomic {
         #[derive(Clone, Copy)]
         pub struct $name {
             addr: u64,
-            word: &'static $atomic,
+            word: *mut $int,
         }
+
+        // SAFETY: construction requires live memory with synchronized or same-width atomic access, including across threads.
+        unsafe impl Send for $name {}
+        unsafe impl Sync for $name {}
 
         impl std::fmt::Debug for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -31,9 +35,15 @@ macro_rules! guest_atomic {
             /// ```compile_fail,E0133
             /// use guest::GuestPtr;
             ///
-            /// if false { let _ = GuestPtr::<u32>::new(0x100).atomic(); }
+            #[doc = concat!("if false { let _ = GuestPtr::<", stringify!($int), ">::new(0x100).atomic(); }")]
             /// ```
-            pub fn atomic(self) -> Option<$name> {
+            ///
+            /// # Safety
+            ///
+            /// The word must remain valid for reads and writes for every use of this handle or any copy. All overlapping
+            /// accesses, including those from the lift and the host, must use same-width atomics or be synchronized with
+            /// the handle's accesses. The window and alignment checks do not establish either guarantee.
+            pub unsafe fn atomic(self) -> Option<$name> {
                 if self.is_null() {
                     return None;
                 }
@@ -41,16 +51,16 @@ macro_rules! guest_atomic {
                 if p.is_null() {
                     return None;
                 }
-                // SAFETY: the host gave the address of an aligned word inside the guest window, which never moves and
-                // outlives every caller, and is as mapped as the lifted code's own reads need it to be. Other threads
-                // use it at the same time: the guest's exclusive and atomic instructions, and its plain aligned loads
-                // and stores, which the hardware keeps single-copy atomic beside these.
-                let word = unsafe { <$atomic>::from_ptr(p) };
-                Some($name { addr: self.addr(), word })
+                Some($name { addr: self.addr(), word: p })
             }
         }
 
         impl $name {
+            fn word(&self) -> &$atomic {
+                // SAFETY: the caller who constructed the handle guarantees validity and compatible access.
+                unsafe { <$atomic>::from_ptr(self.word) }
+            }
+
             /// The guest address.
             pub fn addr(&self) -> u64 {
                 self.addr
@@ -58,25 +68,25 @@ macro_rules! guest_atomic {
 
             /// Its value.
             pub fn load(&self) -> $int {
-                self.word.load(SeqCst)
+                self.word().load(SeqCst)
             }
 
             /// `v` stored, the page marked.
             pub fn store(&self, v: $int) {
-                self.word.store(v, SeqCst);
+                self.word().store(v, SeqCst);
                 host::mark(self.addr, $size);
             }
 
             /// `v` stored, the value before returned; the page marked.
             pub fn swap(&self, v: $int) -> $int {
-                let old = self.word.swap(v, SeqCst);
+                let old = self.word().swap(v, SeqCst);
                 host::mark(self.addr, $size);
                 old
             }
 
             /// `new` stored if the word holds `current`: `Ok(current)`, the page marked; else `Err(the value it holds)`.
             pub fn compare_exchange(&self, current: $int, new: $int) -> Result<$int, $int> {
-                let r = self.word.compare_exchange(current, new, SeqCst, SeqCst);
+                let r = self.word().compare_exchange(current, new, SeqCst, SeqCst);
                 if r.is_ok() {
                     host::mark(self.addr, $size);
                 }
@@ -85,28 +95,28 @@ macro_rules! guest_atomic {
 
             /// `v` added (wrapping), the value before returned; the page marked.
             pub fn fetch_add(&self, v: $int) -> $int {
-                let old = self.word.fetch_add(v, SeqCst);
+                let old = self.word().fetch_add(v, SeqCst);
                 host::mark(self.addr, $size);
                 old
             }
 
             /// `v` subtracted (wrapping), the value before returned; the page marked.
             pub fn fetch_sub(&self, v: $int) -> $int {
-                let old = self.word.fetch_sub(v, SeqCst);
+                let old = self.word().fetch_sub(v, SeqCst);
                 host::mark(self.addr, $size);
                 old
             }
 
             /// `v` or'd in, the value before returned; the page marked.
             pub fn fetch_or(&self, v: $int) -> $int {
-                let old = self.word.fetch_or(v, SeqCst);
+                let old = self.word().fetch_or(v, SeqCst);
                 host::mark(self.addr, $size);
                 old
             }
 
             /// `v` and'ed in, the value before returned; the page marked.
             pub fn fetch_and(&self, v: $int) -> $int {
-                let old = self.word.fetch_and(v, SeqCst);
+                let old = self.word().fetch_and(v, SeqCst);
                 host::mark(self.addr, $size);
                 old
             }
@@ -145,15 +155,19 @@ mod tests {
 
     #[test]
     fn a_word_is_followed_only_when_it_may_be() {
-        assert!(GuestPtr::<u32>::new(0).atomic().is_none(), "null");
-        assert!(GuestPtr::<u32>::new(0x102).atomic().is_none(), "not aligned");
-        assert!(GuestPtr::<u64>::new(0x104).atomic().is_none(), "not aligned for 8");
-        assert!(GuestPtr::<u32>::new(0x100).atomic().is_some());
+        // SAFETY: the stub owns the backing memory and the test uses disjoint addresses.
+        unsafe {
+            assert!(GuestPtr::<u32>::new(0).atomic().is_none(), "null");
+            assert!(GuestPtr::<u32>::new(0x102).atomic().is_none(), "not aligned");
+            assert!(GuestPtr::<u64>::new(0x104).atomic().is_none(), "not aligned for 8");
+            assert!(GuestPtr::<u32>::new(0x100).atomic().is_some());
+        }
     }
 
     #[test]
     fn every_write_marks_and_a_failed_exchange_does_not() {
-        let w = GuestPtr::<u32>::new(0x200).atomic().unwrap();
+        // SAFETY: only this test uses these disjoint words in the stub's static backing memory.
+        let w = unsafe { GuestPtr::<u32>::new(0x200).atomic().unwrap() };
         marks();
         w.store(5);
         assert_eq!(w.compare_exchange(5, 7), Ok(5));
@@ -162,7 +176,7 @@ mod tests {
         assert_eq!(w.swap(1), 10);
         assert_eq!(w.load(), 1);
         assert_eq!(marks(), vec![(0x200, 4); 4], "store, exchange, add, swap: a mark each; the failed exchange none");
-        let d = GuestPtr::<u64>::new(0x208).atomic().unwrap();
+        let d = unsafe { GuestPtr::<u64>::new(0x208).atomic().unwrap() };
         assert_eq!(d.fetch_or(0x10), 0);
         assert_eq!(d.fetch_and(0x30), 0x10);
         assert_eq!(d.fetch_sub(1), 0x10);

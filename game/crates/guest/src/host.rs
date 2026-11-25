@@ -45,22 +45,22 @@ pub fn option(id: i32, otherwise: i32) -> i32 {
 }
 
 /// The host address of the aligned `size`-byte word at `a` in the guest window, or null.
-pub fn word(a: u64, size: u32) -> *mut core::ffi::c_void {
+pub(crate) fn word(a: u64, size: u32) -> *mut core::ffi::c_void {
     hos_guest_word(a, size)
 }
 
 /// The pages of `size` bytes at `a` marked as written.
-pub fn mark(a: u64, size: u32) {
+pub(crate) fn mark(a: u64, size: u32) {
     hos_guest_mark(a, size);
 }
 
 /// Sleeps while the 32-bit word at `a` holds `expected`, at most `ms` milliseconds (`u32::MAX`: no limit).
-pub fn wait32(a: u64, expected: u32, ms: u32) -> bool {
+pub(crate) fn wait32(a: u64, expected: u32, ms: u32) -> bool {
     hos_guest_wait32(a, expected, ms) != 0
 }
 
 /// Wakes one sleeper on the 32-bit word at `a`, or all of them.
-pub fn wake32(a: u64, all: bool) {
+pub(crate) fn wake32(a: u64, all: bool) {
     hos_guest_wake32(a, i32::from(all));
 }
 

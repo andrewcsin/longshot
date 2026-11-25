@@ -50,13 +50,21 @@ void hos_guest_mark(uint64_t a, unsigned size) {
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms) {
     volatile uint32_t *w = hos_guest_word(a, 4);
     if (!w) return 0;
+#ifdef _WIN32
     return WaitOnAddress(w, &expected, sizeof expected, ms) ? 1 : 0;
+#else
+    return hos_posix_wait_atomic32(w, expected, ms);
+#endif
 }
 
 /* Wakes one sleeper on the 32-bit word at a, or all of them */
 void hos_guest_wake32(uint64_t a, int all) {
     void *w = hos_guest_word(a, 4);
     if (!w) return;
+#ifdef _WIN32
     if (all) WakeByAddressAll(w);
     else WakeByAddressSingle(w);
+#else
+    hos_posix_wake_atomic32(w, all);
+#endif
 }

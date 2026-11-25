@@ -8,7 +8,7 @@
 //! and inside the guest window. A check that fails gives `None` (the C tested a pointer for null alone before it followed it).
 //!
 //! A word other threads change at the same time (the SDK's sync objects' state) goes through [`atomic`] instead:
-//! [`GuestPtr::atomic`] gives a [`GuestAtomicU32`] or [`GuestAtomicU64`], worked on in place, every write marked.
+//! [`GuestPtr::atomic`] requires the caller to guarantee the word’s lifetime and compatible access. Each write marks the page.
 // (deny, not forbid, in the workspace: this crate is where the game's Rust meets the host's C and guest memory)
 #![allow(unsafe_code)]
 

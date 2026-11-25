@@ -1,7 +1,7 @@
 """The headset's rules (gpu/vk/headset_rules.h): where the screen stands for any head, which copy of the game's picture is
 written and which is shown, what each session state asks for, and the lists read from the runtime; and, read from the
 sources, that nothing of OpenXR is linked, the session states are openxr.h's, every runtime call that may use the queue is
-made under its lock, and the headset's off path is one test. Each rule is then broken on purpose and the check must fail.
+made under its lock, and with the row off each call from outside is one test. Each rule is then broken on purpose and the check must fail.
 No game, GPU, headset or OpenXR runtime required.
 
 python -I -B tests/test_headset_rules.py [--cxx g++]
@@ -161,6 +161,15 @@ def check_sources():
     for wait in ("xrWaitFrame", "xrWaitSwapchainImage", "vkWaitForFences"):
         if not re.search(r"(?<!held\()(?<!\w)%s\(" % wait, text) or "held(%s" % wait in text:
             raise SystemExit("vk_headset.cpp: %s is a wait: never under the queue's lock" % wait)
+    # off: the outside's calls each begin with one test, and OpenXR is reached only past the row
+    for first in (r"void start\(\) \{\s*State& s = st\(\);\s*if \(!s\.wanted", r"s\.wanted = asked\(\) && connect\(\)",
+                  r"void device_extensions\([^)]*\) \{\s*State& s = st\(\);\s*if \(!s\.wanted\) return;",
+                  r"void close\(\) \{\s*State& s = st\(\);\s*if \(!s\.thread\.joinable\(\)"):
+        if not re.search(first, text):
+            raise SystemExit("vk_headset.cpp: with the row off more than one test is made (%s)" % first)
+    replay = code((VK / "vk_replay.cpp").read_text(encoding="utf-8"))
+    if replay.count("headset::present(") != 1 or "if (src && headset::on()) headset::present(" not in replay:
+        raise SystemExit("vk_replay.cpp: the headset's copy is not behind headset::on()")
 
 
 def run(cxx, rules, tmp, warnings=("-Wall", "-Wextra", "-Werror")):

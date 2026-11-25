@@ -47,6 +47,7 @@
 #include "vk_framegen.h"
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
 #include "vk_fps.h"
+#include "vk_headset.h"
 #include "perf_report.h"
 #include "vk_menu.h"
 #include "vk_modui.h"   // (option 1: the game's input held back while a mod window has the focus)
@@ -5612,6 +5613,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         }
         ts_anchor_ns = host->ticks() * 32;
         dump_present(presents);
+        if (src && headset::on()) headset::present(r.cmd, {src, sw, sh, 1, crop}, value);
         if (src && (dev.offscreen || shots) && offscreen_init()) {
             if (dev.offscreen) {
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

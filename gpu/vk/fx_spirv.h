@@ -1,7 +1,7 @@
 /* (longshot) A mod's screen effect as SPIR-V, checked against the effect template before anything else sees it (the Modding API
    spec's 10.3; assets/modding/docs/gfx.md is the template for authors, docs/dev/reference/architecture.md#screen-effects the renderer's
    rules). Plain C with no Vulkan. The game side checks a shader when gfx.effect() is called with its Rust port of this
-   file (game/crates/longshot-game/src/spirv.rs), so the mod gets the reason as an ArgumentError, and the renderer checks the
+   file (game/crates/api/src/spirv.rs), so the mod gets the reason as an ArgumentError, and the renderer checks the
    same bytes again with this one before it makes a pipeline (gpu/vk/vk_effects.cpp). tests/test_gfx_effects.py feeds it
    glslang's output and hand-made modules.
 

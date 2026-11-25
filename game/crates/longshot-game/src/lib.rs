@@ -5,7 +5,7 @@
 //! holds the compile-time list of the native system mods ([`NATIVE_MODS`]).
 //!
 //! - [`runtime`]: the services, the loader and the script engine, made at the first acquire phase and stepped there;
-//! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`], [`spirv`]: what the services and the loader
+//! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`]: what the services and the loader
 //!   are given of the host and the renderer;
 //! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
@@ -49,7 +49,6 @@ pub mod rebuild;
 pub mod romfs;
 pub mod runtime;
 pub mod safe_start;
-pub mod spirv;
 pub mod switches;
 pub mod sysmods;
 pub mod tables;

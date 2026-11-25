@@ -19,7 +19,7 @@
 //!
 //! The messages are the C's, word for word: mods' authors and the tests read them.
 
-use api::services::host::{ShaderInfo, ShaderParam};
+use crate::services::host::{ShaderInfo, ShaderParam};
 
 /// Words of SPIR-V a shader may have, at most (256 KB).
 pub const MAX_WORDS: usize = 1 << 16;

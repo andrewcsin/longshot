@@ -7,7 +7,7 @@
 //! current is kept alongside it.
 //!
 //! [`Sink`] is the gfx service's `PostSink` over this: it publishes, reads the reports, and checks a shader's SPIR-V
-//! against the effects' template ([`crate::spirv`], `fx_spirv_check` and `fx_spirv_source` in Rust).
+//! against the effects' template ([`api::spirv`], `fx_spirv_check` and `fx_spirv_source` in Rust).
 
 use core::ffi::{c_char, c_int};
 use std::collections::BTreeMap;
@@ -188,7 +188,7 @@ impl PostSink for Sink {
     }
 
     fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String> {
-        crate::spirv::check(spirv)
+        api::spirv::check(spirv)
     }
 }
 

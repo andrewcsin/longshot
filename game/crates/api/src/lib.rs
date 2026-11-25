@@ -10,6 +10,7 @@
 //! - [`loader`] and [`system`]: the mods found, listed, resolved, started and stopped; Longshot's system mods;
 //! - [`disk`]: the files, behind a trait (in memory for tests);
 //! - [`perms`] and [`claims`]: what the player granted each mod and the prompt that asks; what one mod may own;
+//! - [`spirv`]: a mod's shader checked against the effects' template (the renderer's `fx_spirv_check`);
 //! - [`storage`]: each mod's own data in three scopes, and the save's moments;
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
 //! - [`script`]: the loader's view of the script engine;
@@ -31,6 +32,7 @@ pub mod profiles;
 pub mod script;
 pub mod services;
 pub mod settings;
+pub mod spirv;
 pub mod storage;
 pub mod system;
 pub mod textures;

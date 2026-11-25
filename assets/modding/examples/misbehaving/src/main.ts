@@ -33,8 +33,9 @@ const misdeeds: { readonly [map: string]: () => unknown } = {
   // too few arguments: ArgumentError
   // @ts-expect-error -- has() takes the flag's name
   "misbehave-no-argument": () => flags.has(),
-  // half of a UTF-16 surrogate pair, which has no UTF-8 form: ArgumentError
-  "misbehave-lone-surrogate": () => log.info("half a pair: \uD83D"),
+  // half of a UTF-16 surrogate pair, which has no UTF-8 form, where the API takes a value it checks (a flag's name):
+  // ArgumentError (log's parts take anything and print it, so the misdeed is not a log line)
+  "misbehave-lone-surrogate": () => flags.set("half a pair: \uD83D", 1),
   // an option on() does not have: ArgumentError
   "misbehave-bad-option": () => update.on(() => {}, { once: true }),
   // the API's objects are frozen: a TypeError of the language, thrown in the mod

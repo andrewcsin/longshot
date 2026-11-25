@@ -31,11 +31,13 @@ export default {
     await game.frames(1);
     assert.equal(game.logs.filter((l) => l.text.startsWith("flood line ")).length, 100);
     assert.deepEqual(game.faults, []);
-    game.enterMap("calm-room");
-    await game.frames(1, { dt: 1 });              // the second is over: the count is said, once
+    // (the second is over: the game says the count at the mod's next line, in the game's own log (the host's, as the
+    // player's log file has it); the mod's own log holds its lines and nothing else)
     await game.frames(1, { dt: 1 });
-    assert.deepEqual(game.logs.filter((l) => !l.text.startsWith("flood line ")),
-      [{ level: "warn", text: "50 log lines dropped (more than 100 in a second)", frame: 2 }]);
+    assert.deepEqual(game.logs.filter((l) => !l.text.startsWith("flood line ")), []);
+    assert.ok(game.hostLogs.some((l) => l.level === "warn"
+      && l.text.endsWith("local/misbehaving-test-mod: 50 log lines dropped (more than 100 in a second)")),
+      JSON.stringify(game.hostLogs.filter((l) => l.text.includes("dropped"))));
   },
 
   "a listener that never returns: Timeout, and the game goes on": async (game, assert) => {
@@ -67,7 +69,7 @@ export default {
 
   "a lone surrogate: ArgumentError, and nothing logged": async (game, assert) => {
     game.enterMap("misbehave-lone-surrogate");
-    await assert.rejects(game.frames(1), /ArgumentError: longshot\/log info\(\)'s parts\[0\] must be well-formed text/);
+    await assert.rejects(game.frames(1), /ArgumentError: .*lone surrogate/);
     assert.deepEqual(game.logs, []);
   },
 
@@ -160,11 +162,14 @@ export default {
       await g.frames(10);                          // no rejection: faults are counted, not thrown
       assert.equal(g.faults.length, 3);
       assert.equal(g.stopped, true);
-      assert.equal(g.frame, 3, "no frame runs after the stop");
-      assert.deepEqual(g.logs.at(-1), { level: "error", text: "stopped after 3 faults in a minute", frame: 3 });
+      // (the game's frames go on after a mod's stop: what stops is the mod, which hears nothing more, its log and its
+      // faults as they were at the stop)
+      const logs = g.logs.length, faults = g.faults.length;
       g.enterMap("calm-room");
       await g.frames(5);
-      assert.equal(g.frame, 3);
+      assert.equal(g.logs.length, logs, "nothing of the mod runs after the stop");
+      assert.equal(g.faults.length, faults);
+      assert.equal(g.stopped, true);
     });
   },
 

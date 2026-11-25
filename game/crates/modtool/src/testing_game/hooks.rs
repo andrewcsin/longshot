@@ -532,6 +532,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "actorWrites" => Ok(J::Array(g.world.actor_writes.clone())),
+        "hostLogs" => {
+            // (the game's own log, the host's: what Longshot says of the mods, as the player's log file has it)
+            let lines = host_sys::fake::log_lines().into_iter().map(|(level, text)| {
+                let level = match level {
+                    host_sys::log::Level::Error => "error",
+                    host_sys::log::Level::Warn => "warn",
+                    host_sys::log::Level::Info => "info",
+                    _ => "debug",
+                };
+                json!({ "level": level, "text": text })
+            });
+            Ok(J::Array(lines.collect()))
+        }
         "writes" => {
             // (the game's trace of the mod's flag writes, oldest first: what became of each)
             let Some(s) = services else { return Ok(json!([])) };

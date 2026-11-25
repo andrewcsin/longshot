@@ -765,6 +765,7 @@
       },
       get actorWrites() { return call("actorWrites"); },
       get writes() { return call("writes"); },
+      get hostLogs() { return call("hostLogs"); },
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       get net() { return net; },

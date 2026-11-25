@@ -472,6 +472,73 @@ pub fn resolve(input: &Input<'_>) -> Resolution {
     Resolution { order, off }
 }
 
+/// Where one of a mod's dependencies stands after a resolve ([`needs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NeedState {
+    /// It loads, at a version the dependency takes.
+    Loads,
+    /// It loads, at a version the dependency does not take.
+    WrongVersion,
+    /// No copy of it is there.
+    Missing,
+    /// It is there and off.
+    Off,
+    /// It is on and does not load itself.
+    WontLoad,
+}
+
+impl NeedState {
+    /// Its code, as the tools name it.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            NeedState::Loads => "loads",
+            NeedState::WrongVersion => "wrong-version",
+            NeedState::Missing => "missing",
+            NeedState::Off => "off",
+            NeedState::WontLoad => "wont-load",
+        }
+    }
+}
+
+/// One dependency of a mod and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    /// The dependency, as the mod's manifest gives it.
+    pub dep: crate::manifest::Dep,
+    /// Where it stands.
+    pub state: NeedState,
+    /// The version that loads, else the newest there (`None`: none is there).
+    pub have: Option<Version>,
+}
+
+/// Each dependency of `m` on another mod (not `longshot`, not an incompatible one), in its manifest's order, and where
+/// it stands after the resolve `r` of `installed`: it loads (at a version it takes, or not), no copy of it is there, it
+/// is off (`on` says which mods are switched on), or it is on and does not load itself.
+#[must_use]
+pub fn needs(installed: &[&ModManifest], r: &Resolution, m: &ModManifest, on: impl Fn(&str) -> bool) -> Vec<Need> {
+    let mut out = Vec::new();
+    for d in &m.dependencies {
+        if d.is_longshot() || d.kind == DepKind::Incompatible {
+            continue;
+        }
+        if let Some(&k) = r.order.iter().find(|&&k| installed[k].id == d.id) {
+            let v = installed[k].version;
+            let state = if d.takes(v) { NeedState::Loads } else { NeedState::WrongVersion };
+            out.push(Need { dep: d.clone(), state, have: Some(v) });
+            continue;
+        }
+        let newest = installed.iter().filter(|x| x.id == d.id).map(|x| x.version).max();
+        let state = match newest {
+            None => NeedState::Missing,
+            Some(_) if !on(&d.id) => NeedState::Off,
+            Some(_) => NeedState::WontLoad,
+        };
+        out.push(Need { dep: d.clone(), state, have: newest });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,5 +632,47 @@ mod tests {
         let r = resolve(&input);
         assert_eq!(r.order.len(), 5000);
         assert_eq!(installed[r.order[0]].id, "c/m0");
+    }
+
+    #[test]
+    fn where_each_dependency_stands() {
+        let read = |t: &str| parse(t.as_bytes(), Reader::Player).unwrap();
+        let mans = [
+            read(
+                r#"{"id":"c/a","name":"a","version":"1.0.0","dependencies":
+                ["c/b >= 2.0.0","c/l","? c/off","c/gone","c/fails","! c/x","longshot >= 0.1.0"]}"#,
+            ),
+            read(r#"{"id":"c/b","name":"b","version":"1.5.0"}"#),
+            read(r#"{"id":"c/l","name":"l","version":"1.0.0"}"#),
+            read(r#"{"id":"c/off","name":"o","version":"3.0.0"}"#),
+            read(r#"{"id":"c/fails","name":"f","version":"1.0.0","dependencies":["c/gone"]}"#),
+        ];
+        let installed: Vec<&ModManifest> = mans.iter().collect();
+        let list: Vec<ListEntry<'_>> =
+            ["c/a", "c/b", "c/l", "c/fails"].iter().map(|id| ListEntry { id, enabled: true, version: None }).collect();
+        let input = Input {
+            installed: &installed,
+            list: &list,
+            longshot: Version::new(1, 0, 0),
+            api: (0, 1),
+            game_build: None,
+            features: None,
+        };
+        let r = resolve(&input);
+        let got: Vec<(String, &str, Option<String>)> =
+            needs(&installed, &r, &mans[0], |id| list.iter().any(|e| e.id == id))
+                .into_iter()
+                .map(|n| (n.dep.id, n.state.code(), n.have.map(|v| v.to_string())))
+                .collect();
+        let want = [
+            ("c/b", "wrong-version", Some("1.5.0")),
+            ("c/l", "loads", Some("1.0.0")),
+            ("c/off", "off", Some("3.0.0")),
+            ("c/gone", "missing", None),
+            ("c/fails", "wont-load", Some("1.0.0")),
+        ];
+        let want: Vec<(String, &str, Option<String>)> =
+            want.iter().map(|(i, s, h)| ((*i).to_owned(), *s, h.map(str::to_owned))).collect();
+        assert_eq!(got, want);
     }
 }

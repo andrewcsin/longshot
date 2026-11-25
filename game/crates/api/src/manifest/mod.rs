@@ -15,6 +15,7 @@
 //! has a `native` block, is refused with [`permission::NATIVE_GONE`].
 
 pub mod native;
+pub mod normal;
 pub mod permission;
 pub mod schema;
 pub mod setting;

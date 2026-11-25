@@ -427,6 +427,8 @@ struct Found {
     misplaced: bool,
     system: bool,
     native: Option<usize>,
+    /// Why its `mod.json` was refused, as the reader said it (`None`: taken, or refused for another reason).
+    problem: Option<manifest::ManifestError>,
 }
 
 impl Found {
@@ -615,6 +617,47 @@ pub struct Loader {
     layers_host: Option<Box<dyn LayersHost>>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
+    /// A tool's reading of the start, without the game ([`Loader::offline`]): the API features are not checked.
+    offline: bool,
+    /// What the start's resolver was given and decided ([`Loader::resolved`]).
+    resolved: Resolved,
+}
+
+/// One copy of a mod the start found (a folder, a package, a built-in mod), as [`Loader::copies`] shows it.
+#[derive(Debug, Clone, Copy)]
+pub struct FoundCopy<'a> {
+    /// Its id (a manifest's; `local/` and its path when its `mod.json` cannot be read).
+    pub id: &'a str,
+    /// Its folder or package (empty for a built-in Rust mod).
+    pub path: &'a Path,
+    /// Where it is, as the log names it (its path under the mods folder, `system_mods/<name>`, `(built in) <id>`).
+    pub rel: &'a str,
+    /// A package (`.lsmod`, `.zip`).
+    pub package: bool,
+    /// A system mod Longshot ships (a built-in Rust one, or a script one its build's table trusts).
+    pub system: bool,
+    /// A built-in Rust mod.
+    pub native: bool,
+    /// Its manifest, when it was taken.
+    pub manifest: Option<&'a ModManifest>,
+    /// Why it cannot load (`""`: it can).
+    pub why: &'a str,
+    /// Why its `mod.json` was refused, as the reader said it.
+    pub problem: Option<&'a manifest::ManifestError>,
+    /// Another copy of its id stands for it.
+    pub left_out: bool,
+}
+
+/// What the start's resolver was given and what it decided ([`Loader::resolved`]): the manifests it could choose from,
+/// the list (the rows that are on, not held back and not broken, in their order, each with its pin), and its answer.
+#[derive(Debug, Clone, Default)]
+pub struct Resolved {
+    /// Every copy it could choose from ([`resolve::Input::installed`]); the answer's indexes are into this.
+    pub installed: Vec<Arc<ModManifest>>,
+    /// The list: each id and the version `profile.json` pins.
+    pub list: Vec<(String, Option<String>)>,
+    /// What it decided.
+    pub result: Resolution,
 }
 
 /// Why a built-in Rust mod is held back in this game build: a hook site its manifest lists that this build's tables do
@@ -754,7 +797,48 @@ impl Loader {
             schema_checked: false,
             layers_host: None,
             start_sizes: None,
+            offline: false,
+            resolved: Resolved::default(),
         }
+    }
+
+    /// A loader for a tool that reads what the game's next start would make of the mods (`Longshot.exe mod
+    /// installed`, `mod resolve`), without the game: [`Loader::scan`] alone, the API features the game's build has not
+    /// checked (the game knows them only when it runs). Give it a disk that writes nothing: the scan writes the list
+    /// when a system mod's old switch is carried over.
+    #[must_use]
+    pub fn offline(cfg: LoaderConfig) -> Self {
+        let mut l = Self::new(cfg);
+        l.offline = true;
+        l
+    }
+
+    /// Every copy of a mod the start found, in the order it found them.
+    #[must_use]
+    pub fn copies(&self) -> Vec<FoundCopy<'_>> {
+        (0..self.found.len())
+            .map(|i| {
+                let f = &self.found[i];
+                FoundCopy {
+                    id: &f.id,
+                    path: &f.path,
+                    rel: &f.rel,
+                    package: f.package,
+                    system: f.system,
+                    native: f.native.is_some(),
+                    manifest: f.manifest.as_deref(),
+                    why: &f.why,
+                    problem: f.problem.as_ref(),
+                    left_out: f.ok() && self.copy_left_out(i),
+                }
+            })
+            .collect()
+    }
+
+    /// What the start's resolver was given and decided (empty before [`Loader::scan`]).
+    #[must_use]
+    pub fn resolved(&self) -> &Resolved {
+        &self.resolved
     }
 
     /// Hot reload's watch: what the inspector's Reload and the control bridge's `mod_reload` ask through
@@ -1618,6 +1702,7 @@ impl Loader {
             misplaced: false,
             system: false,
             native: None,
+            problem: None,
         };
         let zip = rel.to_ascii_lowercase().ends_with(".zip");
         if package {
@@ -1643,13 +1728,17 @@ impl Loader {
         }
         if f.why.is_empty() {
             match manifest::parse(&f.text, Reader::Player) {
-                Err(e) => f.why = manifest_why(&e),
+                Err(e) => {
+                    f.why = manifest_why(&e);
+                    f.problem = Some(e);
+                }
                 Ok(m) if !package && !folder_matches(rel, &m.id) => {
                     f.why = format!(
                         "its folder mods/{} is not where its id {} goes: a mod in an owner's folder is at mods/<owner>/<name>/ of its id",
                         rel.chars().take(80).collect::<String>(),
                         m.id
                     );
+                    f.problem = Some(manifest::ManifestError { field: "id", message: f.why.clone() });
                     f.misplaced = true;
                 }
                 Ok(m) => {
@@ -1711,6 +1800,7 @@ impl Loader {
                         misplaced: false,
                         system: true,
                         native: Some(k),
+                        problem: None,
                     });
                 }
                 Err(why) => {
@@ -1726,6 +1816,7 @@ impl Loader {
                         misplaced: false,
                         system: true,
                         native: Some(k),
+                        problem: None,
                     });
                 }
             }
@@ -1767,6 +1858,7 @@ impl Loader {
                 misplaced: false,
                 system: false,
                 native: None,
+                problem: None,
             };
             if let Some(why) = s.refused {
                 f.why = why;
@@ -1776,7 +1868,10 @@ impl Loader {
                     Ok(text) => {
                         // (Reader::System: the one reading that takes a system/ id; the trust is the table's, checked before)
                         match manifest::parse(&text, Reader::System) {
-                            Err(e) => f.why = manifest_why(&e),
+                            Err(e) => {
+                                f.why = manifest_why(&e);
+                                f.problem = Some(e);
+                            }
                             Ok(m) if m.id != s.id => f.why = format!("its mod.json's id {} is not {}", m.id, s.id),
                             Ok(m) => f.manifest = Some(Arc::new(m)),
                         }
@@ -2201,7 +2296,7 @@ impl Loader {
             longshot: self.cfg.longshot.unwrap_or_default(),
             api: self.cfg.api,
             game_build: self.cfg.game_build.as_deref(),
-            features: Some(&features),
+            features: if self.offline { None } else { Some(&features) },
         };
         let r = resolve::resolve(&input);
         (idx, r)
@@ -2295,6 +2390,11 @@ impl Loader {
             .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
             .collect();
         let (idx, out) = self.resolve_with(&entries, true);
+        self.resolved = Resolved {
+            installed: idx.iter().filter_map(|&i| self.found[i].manifest.clone()).collect(),
+            list: entries.iter().map(|e| (e.id.to_owned(), e.version.map(str::to_owned))).collect(),
+            result: out.clone(),
+        };
         drop(entries);
         for o in &out.off {
             if let Some(i) = self.row(&o.id) {

@@ -201,9 +201,9 @@ def main():
 
     # (the check must see a crossing: each planted alone, in memory)
     planted = (
-        ("host/nn_hid.c", '#include "../game/oot_sprint.h"\n', "a game header's include"),
+        ("host/nn_hid.c", '#include "../game/phases.h"\n', "a game header's include"),
         ("host/nn_hid.c", "int oot_planted(void);\n", "an oot_ name"),
-        ("gpu/vk/menu/audio.cpp", '#include "../../game/oot_sprint.h"\n', "a game header through the renderer's -I gpu/vk"),
+        ("gpu/vk/menu/audio.cpp", '#include "../../game/phases.h"\n', "a game header through the renderer's -I gpu/vk"),
         ("game/crates/script/shim/qjs_shim.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
         ("game/crates/script/shim/qjs_shim.c", "int hos_broker_launch(const char *game_dir);\n",
          "a host symbol host/game_host.h does not give"),

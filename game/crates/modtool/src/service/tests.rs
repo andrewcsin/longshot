@@ -786,3 +786,28 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
     assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/own").is_empty());
     assert!(Profile::read(&dir).unwrap().entry("me/own").unwrap().granted().is_empty());
 }
+
+#[test]
+fn a_zip_is_added_or_imported_through_the_archive_readers_rules() {
+    let w = World::new("zips");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("zips-src");
+    // (a zip of a mod's folder: its top folder holds mod.json)
+    let files = mod_files("me/zipped", "1.0.0", "");
+    let inner: Vec<(String, Vec<u8>)> = files.iter().map(|(p, b)| (format!("zipped/{p}"), b.clone())).collect();
+    let z = src.write("zipped.zip", lsmod(&borrowed(&inner)));
+    let r = w.cli(Op::AddFile(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
+    assert_eq!(r["sha256"], hash(&files), "the same mod as its folder");
+    assert_eq!(w.pin("me/zipped"), Some(Pin::Manual { path: "mods/me~zipped".into() }));
+    assert!(dir.join("mods/me~zipped/mod.json").is_file());
+    // (an emulator mod's zip: named by the zip)
+    let z = src.write("Green Grass.zip", lsmod(&[("romfs/a.bin", &b"a"[..])]));
+    let r = w.cli(Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
+    assert_eq!(r[0]["id"], "local/green-grass");
+    // (an entry out of its folder is refused)
+    let z = src.write("evil.zip", lsmod(&[("../evil/romfs/a.bin", &b"a"[..])]));
+    assert!(
+        w.op(Caller::Cli, Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }))
+            .is_err()
+    );
+}

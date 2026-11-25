@@ -89,9 +89,10 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "mod".into() } else { s }
 }
 
-/// The emulator mod at `dir` converted into a manifest mod's files.
-pub fn convert(dir: &Path) -> Result<Converted, OpError> {
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+/// The emulator mod at `dir` converted into a manifest mod's files, named `name` (none: its folder's name).
+pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
+    let name = name
+        .map_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), str::to_owned);
     let slug = slug(&name);
     let id = format!("local/{slug}");
     let all = build_core::fsx::files_under(dir).map_err(|e| fail(dir, e))?;
@@ -148,7 +149,7 @@ mod tests {
     use crate::testing::Scratch;
 
     fn converted(s: &Scratch, name: &str) -> (Converted, api::manifest::ModManifest) {
-        let c = convert(&s.path().join(name)).unwrap();
+        let c = convert(&s.path().join(name), None).unwrap();
         let m = c.files.iter().find(|(p, _)| p == "mod.json").unwrap();
         let manifest = api::manifest::parse(&m.1, api::manifest::Reader::Player).unwrap();
         (c, manifest)

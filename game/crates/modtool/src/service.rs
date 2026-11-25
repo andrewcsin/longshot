@@ -1087,7 +1087,14 @@ fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             m.id
         )));
     }
+    // (a .zip is unpacked into a folder of the profile's: its files may sit in a top folder, which a package may not)
+    let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
     let rel = match &package {
+        _ if zip => {
+            let name = folder_name(&m.id);
+            write_files(&m.files, &mods.join(&name))?;
+            format!("mods/{name}")
+        }
         None => {
             let name = folder_name(&m.id);
             write_files(&m.files, &mods.join(&name))?;
@@ -1125,15 +1132,44 @@ fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
     Ok(())
 }
 
+/// A `.zip` unpacked with the game's archive reader and its rules (no path out of its folder, no link, the size
+/// caps) into a scratch folder of the cache: the folder.
+fn unpack_zip(env: &Env<'_, '_>, path: &Path) -> Result<PathBuf, OpError> {
+    let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", path.display()));
+    let archive = content::archive::Archive::open(path, None).map_err(|e| bad(&e))?;
+    let scratch = env.place().scratch();
+    std::fs::create_dir_all(&scratch).map_err(|e| bad(&e))?;
+    archive.unpack(&scratch).map_err(|e| bad(&e))
+}
+
 fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
-    let found = crate::import::find(Path::new(&a.path))?;
+    let given = Path::new(&a.path);
+    let unpacked = if given.is_file() { Some(unpack_zip(env, given)?) } else { None };
+    let root = unpacked.as_deref().unwrap_or(given);
+    // (a zip's own folder has no name of the player's: the zip's)
+    let stem = given.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let found = crate::import::find(root);
+    let result = found.and_then(|found| {
+        import_found(env, &found, |d| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten())
+    });
+    if let Some(u) = &unpacked {
+        let _ = std::fs::remove_dir_all(u.parent().unwrap_or(u));
+    }
+    result
+}
+
+fn import_found(
+    env: &Env<'_, '_>,
+    found: &[PathBuf],
+    name_of: impl Fn(&Path) -> Option<String>,
+) -> Result<Value, OpError> {
     let dir = env.profile_dir()?;
     let mods = dir.join("mods");
     let mut out = Vec::new();
     let mut code = false;
     for src in found {
         env.check()?;
-        let made = crate::import::convert(&src)?;
+        let made = crate::import::convert(src, name_of(src).as_deref())?;
         let to = mods.join(&made.folder);
         write_files(&made.files, &to)?;
         let sha256 = crate::hash::of_dir(&to).map_err(|e| OpError::new("failed", e.to_string()))?;

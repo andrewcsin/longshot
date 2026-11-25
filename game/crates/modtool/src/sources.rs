@@ -491,6 +491,16 @@ pub fn package_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, OpError> {
         let size = usize::try_from(a.size(i)).unwrap_or(usize::MAX);
         files.push((name, a.read(i, size).map_err(bad)?));
     }
+    // (a zip of the mod's folder: its one top folder, holding mod.json, is the mod)
+    if !files.iter().any(|(n, _)| n == "mod.json")
+        && let Some((top, _)) = files.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| *r == "mod.json"))
+    {
+        let top = format!("{top}/");
+        if files.iter().all(|(n, _)| n.starts_with(&top)) {
+            files = files.into_iter().map(|(n, b)| (n[top.len()..].to_owned(), b)).collect();
+            files.retain(|(n, _)| crate::files::ships(n));
+        }
+    }
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     Ok(files)
 }

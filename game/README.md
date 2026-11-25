@@ -228,5 +228,11 @@ What stands in for something not in this tree yet, or binds what will move:
   when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
   position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
+  The Insert menu's fallback (`longshot-game/src/menu_fallback.rs`) is engine code, no mod (its tree's id
+  `engine:menu-fallback`), shown only while the menu's system mods do not run. The menu and the Mods tab on the mods' UI are TypeScript system mods (`game/mods/menu`,
+  `game/mods/mods-tab`) over the system-only modules `longshot/settings-host` and `longshot/mods-host`
+  (`api::services::settings_host`, `mods_host`; the tab's host part is `longshot-game/src/mods_host.rs`), drawn by the
+  menu while its Menu drawn by mods row is on (`docs/dev/reference/settings-declarations.md`). None of it has run in the
+  game.
 - The mod tools are the builder's `mod` command (the crate `modtool`, `Longshot.exe mod ...`); the game binary's
   `longshot mod` only says so (`longshot-game::modtool`, which keeps `--version [--json]` and `--help`).

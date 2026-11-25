@@ -682,6 +682,17 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "paused" => Ok(json!(oot::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
+        "menuDeclare" => super::menu::declare(a),
+        "menuSetRow" => super::menu::set_row(a),
+        "menuSetText" => super::menu::set_text(a),
+        "menuAsked" => Ok(super::menu::asked()),
+        "menuOpen" => {
+            host_sys::fake::set_renderer_option(1, i32::from(a.as_bool().unwrap_or(true)));
+            Ok(J::Null)
+        }
+        "modsTabPut" => super::menu::put(a),
+        "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {
             if a.as_bool() == Some(false) {
                 World::lack(oot::locations::Location::pause_request);

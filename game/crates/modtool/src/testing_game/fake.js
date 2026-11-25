@@ -742,6 +742,18 @@
       get presses() { return call("presses"); },
       get rumbles() { return call("rumbles"); },
     });
+    // (each returns itself, for chaining: game.menu.declare(...).open())
+    const menu = Object.freeze({
+      declare(decls) { call("menuDeclare", decls ?? []); return menu; },
+      setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
+      setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
+      open(on = true) { call("menuOpen", !!on); return menu; },
+      get asked() { return call("menuAsked"); },
+    });
+    const modsTab = Object.freeze({
+      put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },
+      edits() { return call("modsTabEdits"); },
+    });
     const camera = Object.freeze({
       set(view) { call("cameraSet", view ?? null); return self(); },
       get view() { return call("cameraView"); },
@@ -757,6 +769,11 @@
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
       get ui() { return ui; },
+      /** The Insert menu as the renderer declares it (longshot/settings-host): declarations, rows, texts, whether it is
+       *  open, and what the mod asked ("set <key> <value>", "press <key>", "text <key> <text>") */
+      get menu() { return menu; },
+      /** The Mods tab (longshot/mods-host): put(tab) gives it, edits() what the mod asked since the last look */
+      get modsTab() { return modsTab; },
       /** The game started again for this mod (a new session: a new world, every permission granted, the mod
        *  started again at the next frames(); the disk and its stores kept). { strict: false }: a fault fails no
        *  frames(), the game's own rules act on it. The same game, for chaining. */

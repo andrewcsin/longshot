@@ -296,3 +296,21 @@ fn every_example_passes_its_tests() {
     }
     assert!(failed.is_empty(), "{passed} passed, {} failed:\n{}", failed.len(), failed.join("\n"));
 }
+
+/// The Insert menu's system mods (TypeScript, `game/mods/menu` and `game/mods/mods-tab`) pass their own tests on the fake
+/// game: the menu's parity with the C++ menu's every row, the Mods tab's lines and edits.
+#[test]
+fn the_menu_system_mods_pass_their_tests() {
+    let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+    for name in ["menu", "mods-tab"] {
+        let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
+        let failed: Vec<String> = r
+            .tests
+            .iter()
+            .filter(|t| t.status.failed())
+            .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | ")))
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        assert!(r.counts().0 >= 5, "{name}: its tests ran: {:?}", r.counts());
+    }
+}

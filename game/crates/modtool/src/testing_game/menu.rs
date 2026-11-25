@@ -1,0 +1,299 @@
+//! The fake game's Insert menu, for the tests of the system mods that draw it (`game/mods/menu`, `game/mods/mods-tab`):
+//! the renderer's settings declarations a test gives (`host_sys::fake::settings`, under `longshot/settings-host`), and
+//! a Mods tab a test gives (the host part `ModsTabHost`, under `longshot/mods-host`), with what the mod asked of each.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use api::loader::{Edit, Page, PageStatus, TabRow, TabSnapshot};
+use api::services::host::{CheatLine, ModsTabHost};
+use host_sys::renderer_settings::{Decl, Kind, State};
+use serde_json::{Value as J, json};
+
+/// A kind by the name `SettingsHostDecl.kind` gives it.
+fn kind_of(name: &str) -> Option<Kind> {
+    Some(match name {
+        "tab" => Kind::Tab,
+        "page" => Kind::Page,
+        "heading" => Kind::Heading,
+        "toggle" => Kind::Toggle,
+        "choice" => Kind::Choice,
+        "slider" => Kind::Slider,
+        "button" => Kind::Button,
+        "link" => Kind::Link,
+        "text" => Kind::Text,
+        "line" => Kind::Line,
+        "binding" => Kind::Binding,
+        _ => return None,
+    })
+}
+
+fn text(v: &J, k: &str) -> String {
+    v.get(k).and_then(J::as_str).unwrap_or_default().to_owned()
+}
+
+fn int(v: &J, k: &str, otherwise: i32) -> i32 {
+    v.get(k).and_then(J::as_i64).and_then(|n| i32::try_from(n).ok()).unwrap_or(otherwise)
+}
+
+/// `game.menu.declare(decls)`: the renderer's declarations from now on (a toggle 0 to 1, a choice or slider 0 to 3
+/// unless given), every row with a value shown at its default.
+pub fn declare(a: &J) -> Result<J, String> {
+    let list = a.as_array().ok_or("declare(decls): a list of declarations")?;
+    let mut decls = Vec::with_capacity(list.len());
+    for d in list {
+        let kind = kind_of(&text(d, "kind"));
+        let hi = match kind {
+            Some(Kind::Toggle) => 1,
+            Some(Kind::Choice | Kind::Slider) => 3,
+            _ => 0,
+        };
+        let choices = d
+            .get("choices")
+            .and_then(J::as_array)
+            .map(|c| c.iter().filter_map(J::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        decls.push(Decl {
+            key: text(d, "key"),
+            page: text(d, "page"),
+            section: text(d, "section"),
+            kind,
+            label: text(d, "label"),
+            help: text(d, "help"),
+            lo: int(d, "lo", 0),
+            hi: int(d, "hi", hi),
+            step: int(d, "step", 1),
+            default_value: int(d, "default", 0),
+            choices,
+            opens: text(d, "opens"),
+            verb: text(d, "verb"),
+            confirm: text(d, "confirm"),
+            flags: int(d, "flags", 0),
+        });
+    }
+    host_sys::fake::settings::put(decls);
+    Ok(J::Null)
+}
+
+/// `game.menu.setRow(key, state)`.
+pub fn set_row(a: &J) -> Result<J, String> {
+    let key = text(a, "key");
+    let s = a.get("state").ok_or("setRow(key, state)")?;
+    let b = |k: &str, d: bool| s.get(k).and_then(J::as_bool).unwrap_or(d);
+    host_sys::fake::settings::put_state(
+        &key,
+        State {
+            value: int(s, "value", 0),
+            shown: b("shown", true),
+            fixed: b("fixed", false),
+            text: text(s, "text"),
+            hint: text(s, "hint"),
+            locked: text(s, "locked"),
+        },
+    );
+    Ok(J::Null)
+}
+
+/// `game.menu.setText(key, value, text)`.
+pub fn set_text(a: &J) -> Result<J, String> {
+    host_sys::fake::settings::put_text_of(&text(a, "key"), int(a, "value", 0), &text(a, "text"));
+    Ok(J::Null)
+}
+
+/// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`).
+#[must_use]
+pub fn asked() -> J {
+    json!(host_sys::fake::settings::asked())
+}
+
+// ---- the Mods tab ----
+
+#[derive(Default)]
+struct Tab {
+    snap: Arc<TabSnapshot>,
+    builder: bool,
+    safe_start: u8,
+    edits: Vec<String>,
+    cheats: Vec<CheatLine>,
+}
+
+static TAB: Mutex<Option<Tab>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
+    f(TAB.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Tab::default))
+}
+
+/// A new game's tab: empty.
+pub fn reset() {
+    *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// The fake game's Mods tab.
+pub struct FakeModsTab;
+
+impl ModsTabHost for FakeModsTab {
+    fn snapshot(&self, _reading: bool) -> Arc<TabSnapshot> {
+        with(|t| Arc::clone(&t.snap))
+    }
+
+    fn builder(&self) -> bool {
+        with(|t| t.builder)
+    }
+
+    fn safe_start(&self) -> u8 {
+        with(|t| t.safe_start)
+    }
+
+    fn edit(&self, e: Edit) {
+        let s = match e {
+            Edit::Switch { id, on } => format!("switch {id} {}", if on { "on" } else { "off" }),
+            Edit::Move { id, up } => format!("move {id} {}", if up { "up" } else { "down" }),
+            Edit::Setting { id, key, json } => format!("setting {id} {key} {}", json.as_deref().unwrap_or("null")),
+            Edit::Permission { id, name, on } => format!("permission {id} {name} {}", if on { "on" } else { "off" }),
+            Edit::ProfileChanged => "profileChanged".to_owned(),
+            Edit::Restart { id } => format!("restart {id}"),
+            Edit::Accept { id } => format!("accept {id}"),
+            Edit::Command { id, command, args } => format!("command {id} {command} {args}"),
+            Edit::Hud { id, key, place } => {
+                format!("hud {id} {key} {}", api::services::mods_host::place_name(place))
+            }
+            Edit::Answer { serial, allow } => format!("answer {serial} {}", if allow { "allow" } else { "deny" }),
+        };
+        with(|t| t.edits.push(s));
+    }
+
+    fn reload_map(&self) -> bool {
+        with(|t| {
+            let offered = t.snap.reload.paths > 0 && !t.snap.reload.busy;
+            if offered {
+                t.edits.push("reloadMap".to_owned());
+            }
+            offered
+        })
+    }
+
+    fn restart(&self) {
+        with(|t| t.edits.push("restartToApply".to_owned()));
+    }
+
+    fn cheats(&self) -> Vec<CheatLine> {
+        with(|t| t.cheats.clone())
+    }
+
+    fn cheat_set(&self, index: usize, on: bool) {
+        with(|t| {
+            t.edits.push(format!("cheat {index} {}", if on { "on" } else { "off" }));
+            if let Some(c) = t.cheats.get_mut(index) {
+                c.on = on;
+            }
+        });
+    }
+}
+
+fn status_of(name: &str) -> PageStatus {
+    match name {
+        "off" => PageStatus::Off,
+        "starting" => PageStatus::Starting,
+        "waiting" => PageStatus::Waiting,
+        "stopped" => PageStatus::Stopped,
+        "failed" => PageStatus::Failed,
+        "notLoaded" => PageStatus::NotLoaded,
+        "cannot" => PageStatus::Cannot,
+        "files" => PageStatus::Files,
+        _ => PageStatus::Running,
+    }
+}
+
+/// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
+/// note?, warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
+/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `builder`, `safeStart`, `reload: { paths,
+/// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`.
+pub fn put(a: &J) -> Result<J, String> {
+    let b = |v: &J, k: &str| v.get(k).and_then(J::as_bool);
+    let list = |v: &J, k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(J::as_array)
+            .map(|l| l.iter().filter_map(J::as_str).map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    let mut rows = Vec::new();
+    for m in a.get("mods").and_then(J::as_array).into_iter().flatten() {
+        let id = text(m, "id");
+        let enabled = b(m, "enabled").unwrap_or(true);
+        let live = b(m, "live").unwrap_or(true);
+        let page = match m.get("page") {
+            Some(J::Null) => None,
+            p => {
+                let p = p.cloned().unwrap_or(J::Null);
+                let name = m.get("name").and_then(J::as_str).unwrap_or(&id).to_owned();
+                Some(Page {
+                    id: id.clone(),
+                    name,
+                    version: p.get("version").and_then(J::as_str).unwrap_or("1.0.0").to_owned(),
+                    author: text(&p, "author"),
+                    state: text(&p, "state"),
+                    status: status_of(&text(&p, "status")),
+                    live,
+                    can_restart: b(&p, "canRestart").unwrap_or(false),
+                    settings: Vec::new(),
+                    debug_key: None,
+                    permissions: Vec::new(),
+                    changes: text(&p, "changes"),
+                })
+            }
+        };
+        rows.push(TabRow {
+            id: id.clone(),
+            detail: text(m, "detail"),
+            note: text(m, "note"),
+            enabled,
+            live,
+            system: b(m, "system").unwrap_or(false),
+            required: b(m, "required").unwrap_or(false),
+            asks: b(m, "asks").unwrap_or(false),
+            warning: text(m, "warning"),
+            build: b(m, "build").unwrap_or(false),
+            dependents: list(m, "dependents"),
+            page,
+            modules: text(m, "modules"),
+            cheats_folder: text(m, "cheatsFolder"),
+        });
+    }
+    let reload = a.get("reload").cloned().unwrap_or(J::Null);
+    let snap = TabSnapshot {
+        rows,
+        changed: a.get("changed").and_then(J::as_u64).unwrap_or(0),
+        rebuild: list(a, "rebuild"),
+        reload: api::services::reload::Offer {
+            paths: reload.get("paths").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+            busy: b(&reload, "busy").unwrap_or(false),
+            why: text(&reload, "why"),
+        },
+        ..TabSnapshot::default()
+    };
+    let cheats = a
+        .get("cheats")
+        .and_then(J::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| CheatLine {
+            name: text(c, "name"),
+            folder: text(c, "folder"),
+            note: text(c, "note"),
+            kind: c.get("kind").and_then(J::as_u64).and_then(|k| u8::try_from(k).ok()).unwrap_or(1),
+            on: b(c, "on").unwrap_or(false),
+        })
+        .collect();
+    with(|t| {
+        t.snap = Arc::new(snap);
+        t.builder = b(a, "builder").unwrap_or(false);
+        t.safe_start = a.get("safeStart").and_then(J::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
+        t.cheats = cheats;
+    });
+    Ok(J::Null)
+}
+
+/// What the mod asked of the tab, in order, since the last look.
+#[must_use]
+pub fn edits() -> J {
+    json!(with(|t| std::mem::take(&mut t.edits)))
+}

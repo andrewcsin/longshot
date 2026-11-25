@@ -1,0 +1,247 @@
+// The menu's tests, on the fake game (Longshot.exe mod test game/mods/menu; cargo test -p modtool runs them too). The
+// parity tests draw the C++ menu's every row (menu_rows.json: tests/test_settings_decls.py writes it from the menu as
+// built) and check each tab and page against it: every row and heading, in order, with its label, its input's kind and
+// its focus keys in the menu's order. The others check the values, the texts the renderer gives in its language, the
+// questions asked first, the bindings and what goes back to the renderer.
+
+import rows from "./menu_rows.json" with { type: "json" };
+import { BIND, bindValue } from "../src/view.js";
+
+type Decl = { page: string; kind: string; key: string; label: string; opens: string; [k: string]: unknown };
+type Game = any;
+type Assert = any;
+
+const ASK = 1 << 25;
+
+// (each row's input kind as the menu draws it, when every row has the fake renderer's state: a slider whose texts are
+//  its numbers is a Slider; with no texts at all, a Choice of its numbers)
+const INPUT: Record<string, string> = { toggle: "Toggle", choice: "Choice", slider: "Choice", button: "Button",
+  link: "Button", text: "TextInput" };
+
+/** The menu's every declaration, each row given a range its kind has. */
+function menuDecls(): Decl[] {
+  return (rows as Decl[]).map((d) => ({ ...d, lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
+}
+
+/** The focus keys of the menu's inputs as drawn, in the tree's order. */
+function drawnKeys(game: Game): string[] {
+  const out: string[] = [];
+  const walk = (n: any) => {
+    if (typeof n.props.focusKey === "string")
+      out.push(n.props.focusKey);
+    for (const c of n.children)
+      walk(c);
+  };
+  const root = game.ui.settingsPage();
+  if (root)
+    walk(root);
+  return out;
+}
+
+/** The focus keys a page's rows should have, in order (no binding has gamepad inputs or a toggle in the fake). */
+function wantKeys(page: string): string[] {
+  const out: string[] = [];
+  for (const d of menuDecls().filter((x) => x.page === page)) {
+    if (["tab", "page", "heading", "line"].includes(d.kind))
+      continue;
+    if (d.kind === "binding")
+      out.push(`${d.key}:key${BIND.keys[0]}`, `${d.key}:key${BIND.keys[1]}`, `${d.key}:reset`);
+    else
+      out.push(d.key);
+  }
+  return out;
+}
+
+/** The section titles a page shows, in order: a heading with a row after it. */
+function wantSections(page: string): string[] {
+  const decls = menuDecls().filter((x) => x.page === page);
+  return decls.filter((d, i) => d.kind === "heading" && decls.slice(i + 1).find((x) => x.kind !== "heading")
+    && decls[i + 1]?.kind !== "heading").map((d) => d.label);
+}
+
+async function started(game: Game, decls: Decl[]) {
+  game.menu.declare(decls).open(true);
+  await game.frames(2);
+}
+
+async function showTab(game: Game, index: number) {
+  game.ui.change({ type: "Tabs" }, index);
+  await game.frames(2);
+}
+
+/** A row's drawn input, by its focus key. */
+const input = (game: Game, key: string) => game.ui.find({ props: { focusKey: key } });
+
+export default {
+  "parity: every tab draws its rows and headings in the menu's order, each with its label": async (game: Game, assert: Assert) => {
+    const decls = menuDecls();
+    await started(game, decls);
+    const tabs = decls.filter((d) => d.kind === "tab");
+    assert.deepEqual(game.ui.findAll({ type: "Tab" }).map((t: any) => t.props.title), tabs.map((t) => t.label));
+    for (const [i, tab] of tabs.entries()) {
+      await showTab(game, i);
+      if (tab.key === "mods") {
+        assert.equal(game.ui.findAll({ type: "Column" }).filter((c: any) => c.slot === "mods").length, 1,
+          "the Mods tab's body is the slot system/mods-tab fills");
+        continue;
+      }
+      assert.deepEqual(drawnKeys(game), wantKeys(tab.key), `the ${tab.key} tab's inputs and their order`);
+      assert.deepEqual(game.ui.findAll({ type: "Section" }).map((s: any) => s.props.title), wantSections(tab.key),
+        `the ${tab.key} tab's sections`);
+      for (const d of decls.filter((x) => x.page === tab.key && INPUT[x.kind])) {
+        const n = input(game, d.key);
+        assert.equal(n.type, INPUT[d.kind], `${d.key}'s input`);
+        if (n.type === "Button")
+          assert.equal(game.ui.text(n.id), d.kind === "link" ? `${d.label} >` : d.label, `${d.key}'s label`);
+        else
+          assert.equal(n.props.label, d.label, `${d.key}'s label`);
+      }
+    }
+  },
+
+  "parity: every page a link opens draws its rows under Back, and Back comes up again": async (game: Game, assert: Assert) => {
+    const decls = menuDecls();
+    await started(game, decls);
+    const tabs = decls.filter((d) => d.kind === "tab").map((d) => d.key);
+    const pages = decls.filter((d) => d.kind === "page");
+    assert.ok(pages.length >= 8, "the menu's pages");
+    for (const p of pages) {
+      const link = decls.find((d) => d.kind === "link" && d.opens === p.key);
+      if (!link)
+        continue;   // (a page only another page links: reached from there, below)
+      const at = tabs.indexOf(link.page);
+      if (at < 0)
+        continue;
+      await showTab(game, at);
+      game.ui.press(input(game, link.key));
+      await game.frames(2);
+      assert.ok(game.ui.findAll({ type: "Section", title: p.label }).length >= 1, `the page ${p.key}'s title`);
+      assert.deepEqual(drawnKeys(game), ["@back", ...wantKeys(p.key)], `the page ${p.key}`);
+      game.ui.press(input(game, "@back"));
+      await game.frames(2);
+      assert.equal(game.ui.findAll({ type: "Tabs" }).length, 1, `Back from ${p.key}: the tabs again`);
+    }
+  },
+
+  "a row's texts are the renderer's, in its language: labels, choices, values, help, hints and why it is locked": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Grafik", opens: "" },
+      { page: "graphics", kind: "heading", key: "res", label: "Auflösung", opens: "" },
+      { page: "graphics", kind: "choice", key: "output_res", label: "Ausgabe", opens: "", lo: 0, hi: 2,
+        help: "Die Größe." },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "", choices: ["Aus", "An"] },
+      { page: "graphics", kind: "slider", key: "fov", label: "Sichtfeld", opens: "", lo: 60, hi: 120, step: 10 },
+      { page: "graphics", kind: "slider", key: "scale", label: "Skalierung", opens: "", lo: 0, hi: 2 },
+    ]);
+    game.menu.setText("output_res", 0, "Nativ").setText("output_res", 1, "1080p").setText("output_res", 2, "4K");
+    for (const v of [60, 70, 80, 90, 100, 110, 120])
+      game.menu.setText("fov", v, `${v}°`);
+    game.menu.setText("scale", 0, "Auto").setText("scale", 1, "50%").setText("scale", 2, "100%");
+    game.menu.setRow("output_res", { value: 1, hint: "Neustart nötig.", locked: "" });
+    game.menu.setRow("vsync", { value: 1, locked: "Nicht auf diesem PC." });
+    game.menu.setRow("fov", { value: 90 });
+    await game.frames(2);
+    assert.equal(game.ui.find({ type: "Section" }).props.title, "Auflösung");
+    const res = input(game, "output_res");
+    assert.deepEqual(res.props.options, ["Nativ", "1080p", "4K"]);
+    assert.equal(res.props.value, 1);
+    assert.equal(res.props.help, "Die Größe.\n\nNeustart nötig.");
+    const vsync = input(game, "vsync");
+    assert.equal(vsync.props.value, true);
+    assert.equal(vsync.props.disabled, true, "locked: why in its help");
+    assert.equal(vsync.props.help, "Nicht auf diesem PC.");
+    const fov = input(game, "fov");
+    assert.equal(fov.type, "Slider", "its texts are its numbers and a unit");
+    assert.equal(fov.props.unit, "°");
+    assert.equal(fov.props.value, 90);
+    assert.equal(input(game, "scale").type, "Choice", "texts of its own: a Choice of them");
+    assert.deepEqual(input(game, "scale").props.options, ["Auto", "50%", "100%"]);
+  },
+
+  "the player's changes go back to the renderer by key": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
+      { page: "graphics", kind: "choice", key: "aa", label: "AA", opens: "", lo: 0, hi: 2, choices: ["Off", "FXAA", "TAA"] },
+      { page: "graphics", kind: "button", key: "@Apply", label: "Apply", opens: "" },
+      { page: "graphics", kind: "text", key: "custom_res", label: "Custom size", opens: "" },
+    ]);
+    game.ui.change(input(game, "vsync"), true);
+    game.ui.change(input(game, "aa"), 2);
+    game.ui.press(input(game, "@Apply"));
+    game.ui.submit(input(game, "custom_res"), "1600x900");
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press @Apply", "text custom_res 1600x900"]);
+  },
+
+  "a row with a question asks it first, and only a yes acts": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
+      { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
+      { page: "gameplay", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Turn them on?" },
+    ]);
+    game.ui.press(input(game, "quit"));
+    await game.frames(2);
+    assert.equal(game.ui.find({ type: "Section" }).props.title, "Quit");
+    assert.ok(game.ui.find("Quit the game?"));
+    assert.equal(input(game, "@no").props.autoFocus, true, "Cancel is chosen first");
+    game.ui.press(input(game, "@no"));
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, []);
+    game.ui.change(input(game, "debug_tools"), true);
+    await game.frames(2);
+    game.ui.press(input(game, "@yes"));
+    await game.frames(2);
+    game.ui.press(input(game, "quit"));
+    await game.frames(2);
+    game.ui.press(input(game, "@yes"));
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, ["set debug_tools 1", "press quit"]);
+  },
+
+  "a binding is a line of its inputs, and an input another control uses is asked first": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
+      { page: "controls", kind: "binding", key: "bind_jump", label: "Jump", opens: "", lo: 0, hi: 2, verb: "Reset" },
+    ]);
+    game.menu.setRow("bind_jump", { value: 0, text: "A\tB\tSpace\t\tOff" });
+    for (const [code, name] of ["A", "B", "X"].entries())
+      game.menu.setText("bind_jump", bindValue(BIND.pad[0], code), name);
+    game.menu.setText("bind_jump", bindValue(BIND.toggle, 1), "On");
+    game.menu.setText("bind_jump", bindValue(BIND.keys[1], 0x76) | ASK, "F7 is used by Crouch.");
+    await game.frames(2);
+    assert.deepEqual(drawnKeys(game), ["bind_jump:pad0", "bind_jump:pad1", "bind_jump:key2", "bind_jump:key3",
+      "bind_jump:toggle", "bind_jump:reset"]);
+    assert.deepEqual(input(game, "bind_jump:pad1").props.options, ["A", "B", "X"]);
+    assert.equal(input(game, "bind_jump:pad1").props.value, 1);
+    assert.equal(input(game, "bind_jump:key2").props.value, "Space");
+    assert.equal(input(game, "bind_jump:toggle").props.value, false);
+    game.ui.change(input(game, "bind_jump:pad0"), 2);
+    await game.frames(2);
+    game.ui.change(input(game, "bind_jump:key3"), "F7");
+    await game.frames(2);
+    assert.ok(game.ui.find("F7 is used by Crouch."));
+    assert.equal(input(game, "@yes").props.autoFocus, true, "Swap is chosen first");
+    game.ui.press(input(game, "@yes"));
+    await game.frames(2);
+    game.menu.setRow("bind_jump", { value: 0, text: "C\tB\tSpace\tF7\tOff" });   // (no longer its defaults)
+    await game.frames(2);
+    game.ui.press(input(game, "bind_jump:reset"));
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, [`set bind_jump ${bindValue(BIND.pad[0], 2)}`,
+      `set bind_jump ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_jump"]);
+  },
+
+  "nothing is read while the menu is closed": async (game: Game, assert: Assert) => {
+    game.menu.declare([{ page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" }]).open(false);
+    await game.frames(2);
+    const commits = game.ui.commits;
+    game.menu.setRow("vsync", { value: 1 });
+    await game.frames(3);
+    assert.equal(game.ui.commits, commits, "closed: drawn once, then nothing");
+    game.menu.open(true);
+    await game.frames(3);
+    assert.equal(input(game, "vsync").props.value, true, "open: read again");
+  },
+};

@@ -27,8 +27,12 @@ if the game needs it to run correctly on a PC, it is core.**
 | Core, always on | the heap retry, the job barriers, the high-fps correctness fixes, the damaged files, the texture compaction, the OCB preload hold, the state tap, boot and save plumbing, the site runtime, the mod runtime | `game/crates/*` |
 | System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, shadows, Voice language, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
 
-A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord` and
-`mod-inspector` are today). Both kinds use the mod API and only the mod API. Each is one self-contained folder, laid out
+A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord`,
+`mod-inspector`, `menu` and `mods-tab` are today). Both kinds use the mod API and only the mod API. (The one
+exception to the folder-per-built-in-mod rule below: the Insert menu's fallback, `longshot-game/src/menu_fallback.rs`,
+is no mod at all but engine code, with a UI tree of the engine's own, `engine:menu-fallback`, shown only while
+`system/menu` or `system/mods-tab` fails to load or start; a player never sees it listed and cannot switch or remove
+it.) Each is one self-contained folder, laid out
 as a player's mod: its `mod.json` in the player's format (a native one's code entry `"rust": "<crate>"`, read at
 compile time by `api::manifest::native`), and the hook sites it alone handles in its own `sites.toml`, which the lifter
 gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its

@@ -2112,6 +2112,25 @@ const char* modui_settings_help() {
     return node >= 0 && snap->nodes[node].help ? snap->nodes[node].help : "";
 }
 
+const char* modui_settings_focus_key() {
+    if (!snap || !settings_focused) return "";
+    const int cur = focused_index();
+    return cur >= 0 ? focusables[(size_t)cur].fkey.c_str() : "";
+}
+
+bool modui_settings_keybind() {
+    if (!snap || !settings_focused || focusables.empty()) return false;
+    const int cur = focused_index();
+    return cur >= 0 && focusables[(size_t)cur].type == MKWVK_UI_KEYBIND;
+}
+bool modui_settings_keybind_set(const char* name) {
+    if (!name || !modui_settings_keybind()) return false;
+    const uint64_t key = focusables[(size_t)focused_index()].key;
+    const std::string t = name;
+    if (wants(key, MKWVK_UI_WANT_CHANGE)) post(key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &t);
+    return true;
+}
+
 /// The settings page's focused TextInput (the page drawn focused last), its node's index; -1 none
 static int settings_text_node() {
     if (!snap || !settings_focused || focusables.empty()) return -1;

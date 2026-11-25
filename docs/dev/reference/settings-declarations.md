@@ -1,7 +1,7 @@
 # The Insert menu's settings as declarations
 
 The Insert menu's settings are on their way to being a system mod: the renderer **declares** its rows as data and keeps
-each row's effect, and the Settings system mod (`game/mods/settings`) draws them with the mods' UI, through the same
+each row's effect, and the menu system mod (`game/mods/menu`, TypeScript) draws them with the mods' UI, through the same
 render path as every mod's UI. A renderer then supports one thing for the menu's look: the
 [mod UI primitives](../../../assets/modding/docs/ui-channel.md). This page is the contract between the two, so that
 any renderer (today's C++ one in `gpu/vk`, a Rust one later) can implement the same declarations.
@@ -80,76 +80,86 @@ every module's `after`, `before` and `order` once, the game's rows among them ea
 **Translations and tooltips.** The renderer gives every text in the menu's language and moves the generation on when
 the language changes; a hint and a lock's reason come translated with the state.
 
-## The Settings system mod
+## The system modules: `longshot/settings-host` and `longshot/mods-host`
 
-`game/mods/settings` reads the list when its generation moves on, and each row's state while the menu is open. It
-builds one tree of the generic elements: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row
-shown a `Toggle`, `Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or
-`Text`. Its node ids are stable for a row, and each input's `focusKey` is the row's key, so the focus stays on a row
-while the tree is built again. Its events go back as `renderer_setting_set`, `_press` and `_put_text`. A native mod
-hears its UI through `ModApi::ui_take_events`, as a script does through `onEvents`.
+The menu's drawing is TypeScript; the data stays Rust, behind two schema modules that only Longshot's own system mods
+may import (their permissions, `settings.host` and `mods.host`, are `system = true`: the loader refuses them for a
+player's mod). Both have the same shape: `state()` is `{ channel, why, ops }` (`channel` false: read-only, `why` the
+sentence to show), each change is asynchronous and its Promise carries its `call` number (every API Promise does) and
+settles at the next acquire phase, a refusal is a `SettingsHostError` or `ModsHostError` `{ code, text }`, and their
+events reach only the permission's holders.
 
-A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with texts of its own (Native,
-Auto) is a `Choice` of its values' texts, which keeps the renderer's format. A `CHOICE` with a `verb` is the `Choice`
-and a `Button` on a line. A `BINDING` is a line of its label, a `Choice` for each gamepad input (the renderer's names of
-`lo ..= hi`), a `Keybind` for each key (its key's name back as a virtual key), a `Toggle` for its toggle and a Reset
-button, off while the control is at its defaults; an input another control uses asks its question first, Swap (chosen
-first) or Cancel. A row with a `confirm` asks it first: the page gives way to a dialog
-of the question, a yes button (the row's verb, or its label) and Cancel, and only a yes presses (or turns the toggle on).
+- **`longshot/settings-host`** (`api::services::settings_host`, over `host_sys::renderer_settings`): `decls()`,
+  `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
+  `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation and whether the menu is open;
+  `changed` fires when either moves. Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `closed`.
+- **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
+  `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
+  folders bring, the permission prompt), `setMods([{ id, on }])`, `edit(op, args)` (`move`, `accept`, `restart`,
+  `setting`, `permission`, `command`, `hud`, `answer`, `cheat`, `reloadMap`) and `restartToApply()` (always posted);
+  events `profileChanged { codeChanged }` and `stateChanged { channel }`. A safe start is read-only
+  (`Started without mods (safe start)`). Codes: `read_only`, `closed`, `unknown_mod`, `refused`, `bad_edit`. The
+  modtool's Get mods adds `search`, `details`, `installed`, `install`, `update`, `remove`, `requestTrust` and the
+  `progress` and `done` events to this module later.
 
-A tab's body is the tree's to fill: the `mods` tab's is a `Slot` named `mods` (`view::MODS_SLOT`), which the Mods tab
-system mod fills (below).
+## The menu system mod
+
+`system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) reads the declarations
+when their generation moves on, and the shown page's rows once a frame while the menu is open. It draws one
+`SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,
+`Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or `Text`, each input's
+`focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with
+texts of its own (Native, Auto) is a `Choice` of them. A `CHOICE` with a `verb` is the `Choice` and a `Button` on a
+line. A `BINDING` is a line of its label, a `Choice` for each gamepad input, a `Keybind` for each key, a `Toggle` for its
+toggle and a Reset button; an input another control uses asks its question first, Swap (chosen first) or Cancel. A row
+with a `confirm` asks it first in the page's stead. The Mods tab's body is a `Slot` named `mods`.
+
+Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) are the parity with the C++
+menu: `test/menu_rows.json` (written with `menu_rows.tsv` by `tests/test_settings_decls.py --write`) declared whole,
+each tab and page checked for every row and heading, in order, its label, its input and its focus keys; and the texts in
+the renderer's language, the values, the questions and the bindings.
+
+The Rust Settings mod (`game/mods/settings`) still draws the same tree on its own settings page; it goes once the TS
+menu is checked in the game.
 
 ## The Mods tab system mod
 
-`system/mods-tab` (`game/crates/longshot-game/src/mods_tab`, a native system mod of `longshot-game`'s own: it reads
-the loader's tab, which lives there) draws the Mods tab with the same generic elements, mounted in the Settings mod's
-`mods` slot. Its texts are the old drawing's (`vk_menu.cpp` `draw_mods`) and the loader's (a row's detail, note,
-state, warning, changes). Its pages:
+`system/mods-tab` (`game/mods/mods-tab`, TypeScript) draws the Mods tab in the menu's `mods` slot. Its texts are the
+old drawing's (`vk_menu.cpp` `draw_mods`) and the loader's. Its pages:
 
-- **The list**: Reload the map (while one is offered or the last one is said), Restart now (while the order or a switch
-  waits for the next start; "Build, then start" with the builder's channel), each mod a line (its name opens its page,
-  a `Toggle` its switch; a mod picked up to move shows Move up, Move down and Put down), Across mods (Keybinds,
-  Commands, HUD layout, and any page another part adds), and Safe start last: nothing to press, it says how to ask the
-  builder for one (`LONGSHOT_SAFE_START=1`) or that this start is one ("Started without mods (safe start)").
-- **A mod's page**: its switch (its state's words; Off for a mod running mods need asks once, naming them, and Off
-  again within 5 s turns them all off), its code's warning (the loader's) and Accept (none where the confined game cannot keep a yes: the warning says
-  where to accept it), Permissions (a page: each optional one a
-  `Toggle`), its settings as inputs (`SettingRow`s: toggle, choice, slider, number, text, color, keybind; the debug
-  page's key), About (Version, State, the **Changes** line of what its stop undid, Has, Code modules, Notes), Start
-  again, Move in the list.
-- **Across mods**: Keybinds (each mod's keys, a clash marked), Commands (each a button, run with its arguments'
-  defaults), HUD layout (each root a `Choice`: its own place, a region, hidden).
+- **The list**: Reload the map, Restart now (`restartToApply`; "Build, then start" with the builder's channel), each mod
+  a line (its name opens its page, a `Toggle` its switch; Off for a mod running mods need asks once, Off again within
+  5 s turns it off; a mod picked up to move shows Move up, Move down and Put down, Back puts it down), the cheats of no
+  mod's, Across mods (Keybinds, Commands, HUD layout) and, in a safe start, "Started without mods (safe start)" with
+  nothing to press.
+- **A mod's page**: its switch, its code's warning and Accept, Permissions (each optional one a `Toggle`), its settings
+  as inputs, its cheats (a data cheat a `Toggle`), About, Start again, Move in the list.
+- **Keybinds** (a mod's keybind setting rebound in place, a `Keybind`), **Commands** (a command with arguments opens a
+  page of them, then Run), **HUD layout**, and **the permission prompt** over every page while one waits (Allow, Deny;
+  Back denies).
 
-Each page but the list has a Back button (`focusKey` `@back`, focused first); Back up a page focuses the line that
-opened it. Its edits are the loader's (`api::loader::Edit`, by the mod's id), the reload of the map and
-Restart now (the menu's `restart` row's press). **Another page** joins as a `view::Extra` (`ModsTab::add_page`): a
-line under Across mods opens it, and its own nodes (ids from `view::EXTRA_FIRST_ID`) and events are its own; the
-modtool's Get mods is meant to be one.
+Each page but the list has a Back button (`@back`, focused first); Back up a page focuses the line that opened it.
 
-Not on it yet, the old drawing's still: a folder's cheats and a mod's screen effects (the renderer's), its own settings
-page and its debug page opened from the tab, a Commands argument's value, a key rebound on the Keybinds page, and
-the permission prompt (drawn over everything by the menu).
+Not on it yet, the old drawing's still: a mod's screen effects (the renderer's `vk_effects`, which the game side does
+not see), a mod's own settings page and its debug page opened from the tab, and the mouse's routing in the slot.
 
 ## Hosting: the Menu drawn by mods row
 
 The Debug tab's **Menu drawn by mods** row (`menu_mod_ui`, off by default; `gpu/vk/menu/mod_ui_menu.cpp`) makes the
-Insert menu host the Settings mod's tree as its body, its Mods tab the Mods tab mod's, instead of drawing its own: the
-two drawings compared in the game before the old one goes. The menu keeps its frame (the banner without its tab
-strip, opening and closing, the help box with the focused control's help, the prompts) and gives the tree its keys
-(`vk_menu.cpp` `menu_host_draw`, `menu_host_tick`): Up, Down, Left, Right and Enter as on a mod's settings page
-(`modui_settings_input`), a `TextInput` typed in the menu's field, the tab keys to its `Tabs` (`modui_settings_tab`),
-Back to its `@no` (a question's Cancel) or `@back` control (`modui_settings_back`), else the menu closes. The focused
-control is kept in view as the page scrolls. The row is drawn in the hosted tree's Debug tab too, to turn it off.
+Insert menu host `system/menu`'s settings page as its body (`vk_menu.cpp` `hosted_mod`, `menu_host_draw`,
+`menu_host_tick`) instead of drawing its own. When `system/menu` has no page (the script engine or its script did not
+start), or while `system/mods-tab` does not run, it hosts the fallback's: engine code, no mod
+(`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, never in the mods' list), with Resume,
+Output resolution, Turn mods off (then Restart now) and Quit (asked first). Never the normal path. The menu keeps its
+frame and gives the tree its keys: Up, Down, Left, Right and Enter as on a mod's settings page, a `TextInput` typed in
+the menu's field, Enter on a `Keybind` waits for its key (the first pressed; Esc or ten seconds give up: any mod's
+Keybind on a hosted page), the tab keys to its `Tabs`, Back to its `@no` or `@back` control (else the menu closes), and
+Enter on an `@close` control closes the menu. The row is drawn in the hosted tree's Debug tab too, to turn it off.
 
 ## Where it stands
 
-The declarations are complete: every row of every page the menu draws. The mod draws them as its settings page (the
-`settings` surface), in the Mods tab or as the menu's body, beside the C++ menu that still draws them, so the two can be
-compared in the game.
-Every row is a generic kind, and the mod draws each. The Mods tab is on the mods' UI (`system/mods-tab`), and the menu
-hosts both as its body behind the Menu drawn by mods row. Still to do, in order: the generic primitives the rows still
-want (a `Keybind` that takes a gamepad's input too, and a key bound on a settings page at all; a multi-line text area,
-an image preview, a slider with its own value texts); the Mods tab's lines still the old drawing's alone (above); then
-the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer (opening and closing,
-input routing, the overlay).
+The declarations are complete, and the TS menu and Mods tab draw every row behind the Menu drawn by mods row, beside
+the C++ menu that still draws them. Still to do: the in-game check of the TS menu; the generic primitives some rows
+still want (a `Keybind` that takes a gamepad's input, a multi-line text area, an image preview, a slider with its own
+value texts); the Mods tab's lines above; then the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that
+hosts the mod UI layer.

@@ -37,11 +37,11 @@ pub mod input;
 pub mod inspect;
 pub mod layout;
 pub mod menu;
+pub mod menu_fallback;
 pub mod mod_tests;
 pub mod mods_host;
 pub mod mods_page;
 pub mod mods_store;
-pub mod mods_tab;
 pub mod modtool;
 pub mod net;
 pub mod options;
@@ -67,8 +67,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The native system mods, compiled in: each its folder's name and its constructor, in the order they load.
 ///
 /// ---- NATIVE SYSTEM MODS: add each `sysmod_<name>::ctor` here when its crate (`game/mods/<name>`) joins the
-/// workspace, as `("<name>", sysmod_<name>::ctor),`, and its crate to this crate's `[dependencies]`. The Mods tab
-/// ([`mods_tab`]) is this crate's own: it reads the loader's tab, which lives here. ----
+/// workspace, as `("<name>", sysmod_<name>::ctor),`, and its crate to this crate's `[dependencies]`. The Insert menu's
+/// fallback ([`menu_fallback`]) is no mod: engine code of this crate's, run each frame by the runtime. (The menu and
+/// the Mods tab are script system mods, `game/mods/menu` and `game/mods/mods-tab`: [`mods_host`].) ----
 pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("area-names", sysmod_area_names::ctor),
     ("cheats", sysmod_cheats::ctor),
@@ -77,7 +78,6 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("damage", sysmod_damage::ctor),
     ("fov", sysmod_fov::ctor),
     ("heart-containers", sysmod_heart_containers::ctor),
-    ("mods-tab", mods_tab::ctor),
     ("settings", sysmod_settings::ctor),
     ("shadows", sysmod_shadows::ctor),
     ("skip-title", sysmod_skip_title::ctor),

@@ -47,6 +47,14 @@ bool modui_settings_back();
 bool modui_settings_tab(int dir);
 /// The help of that page's focused control ("" none): the menu's help box shows it
 const char* modui_settings_help();
+/// That page's focused control's focusKey ("" none): the host's own keys, "@close" (Enter closes the menu)
+const char* modui_settings_focus_key();
+/// That page's focused control is a Keybind: the menu waits for a key to bind (vk_menu.cpp menu_host_tick), then
+/// modui_settings_keybind_set. Generic: any mod's Keybind on a page the menu hosts
+bool modui_settings_keybind();
+/// The key (its name, "" none) set into that Keybind, as a window's capture does: a change to the mod. False when the focus
+/// is on no Keybind any more
+bool modui_settings_keybind_set(const char* name);
 /// The settings page's focused control (the page drawn focused last) is a TextInput: true, with its text now and its
 /// maxLength (0 the default). The menu types it in its own field (vk_menu.cpp mods_settings_type)
 bool modui_settings_text(std::string* text, int* max_length);

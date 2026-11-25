@@ -1,0 +1,308 @@
+// The Insert menu, a system mod (system/menu): its tabs, pages and rows, as the renderer declares them
+// (longshot/settings-host), drawn with the mods' UI as one settings page, which the menu hosts as its body while the Debug
+// tab's "Menu drawn by mods" row is on (docs/dev/reference/settings-declarations.md). The renderer keeps each row's effect;
+// everything shown is drawn here: the tab strip, a section a heading, a Toggle, Choice, Slider, Button, TextInput or Text
+// a row (a binding a line of Choices, Keybinds, a Toggle and a Reset), each input's focusKey its row's key, so the focus
+// stays on a row as the page is drawn again. A row with a question (`confirm`) asks it first in the page's stead; an input
+// of a binding another control uses asks first too (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods
+// tab system mod (system/mods-tab) fills.
+//
+// Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read once a frame (one
+// call for all of them) and the page drawn again only when one changed.
+// TSX, compiled by the game as it loads it.
+
+import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
+  mount, useEvent, useFrame, useState } from "longshot/ui";
+import type { UiNode } from "longshot/ui";
+import * as host from "longshot/settings-host";
+import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
+import log from "longshot/log";
+import { BIND, CHOICES, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines, swapOf, tabsOf,
+  unitOf, valuesOf } from "./view.js";
+import type { Asking, View } from "./view.js";
+
+/** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
+interface Data {
+  readonly generation: number;
+  readonly decls: readonly SettingsHostDecl[];
+  readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
+  /** The rows' text, to tell a change. */
+  readonly seen: string;
+}
+
+const EMPTY: Data = { generation: -1, decls: [], rows: new Map(), seen: "" };
+
+/** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
+const told = new Set<string>();
+function refused(what: string, e: unknown) {
+  const why = e instanceof Error ? e.message : String(e);
+  if (!told.has(what)) {
+    told.add(what);
+    log.warn(`${what}: ${why}`);
+  }
+}
+
+function settle(what: string, p: Promise<boolean>) {
+  p.catch((e: unknown) => refused(what, e));
+}
+
+/** The page shown's id: the page a link opened, else the tab's. */
+function shownPage(decls: readonly SettingsHostDecl[], view: View): string | null {
+  if (view.page)
+    return view.page.id;
+  const tabs = tabsOf(decls);
+  return tabs[Math.min(view.tab, tabs.length - 1)]?.key ?? null;
+}
+
+/** The data read again: the declarations when their generation moved on, and the shown page's rows. */
+function read(before: Data, view: View): Data {
+  let { generation, decls } = before;
+  const now = host.state();
+  if (now.generation !== generation) {
+    const d = host.decls();
+    generation = d.generation;
+    decls = d.decls;
+  }
+  const page = shownPage(decls, view);
+  const keys = page === null || page === MODS_TAB ? [] : pageKeys(decls, page);
+  const states = keys.length ? host.rows(keys) : [];
+  const seen = JSON.stringify(states);
+  if (generation === before.generation && seen === before.seen)
+    return before;
+  const rows = new Map<string, SettingsHostRow | null>();
+  keys.forEach((k, i) => rows.set(k, states[i] ?? null));
+  return { generation, decls, rows, seen };
+}
+
+interface RowProps {
+  readonly d: SettingsHostDecl;
+  readonly s: SettingsHostRow;
+  readonly ask: (a: Asking) => void;
+  readonly open: (id: string, label: string) => void;
+}
+
+/** The texts of a row's values: its own choices, else the renderer's. */
+function textsOf(d: SettingsHostDecl, values: readonly number[]): string[] {
+  const missing = values.some((_, i) => d.choices[i] === undefined);
+  const theirs = missing ? host.texts(d.key, values) : [];
+  return values.map((v, i) => d.choices[i] ?? theirs[i] ?? String(v));
+}
+
+/** A press of the row: asked first when it has a question. */
+function press(d: SettingsHostDecl, ask: (a: Asking) => void) {
+  if (d.confirm)
+    ask(askingOf(d, { kind: "press" }));
+  else
+    settle(d.key, host.press(d.key));
+}
+
+function ChoiceRow({ d, s }: RowProps) {
+  const values = valuesOf(d, CHOICES);
+  const help = helpOf(d, s);
+  const disabled = s.fixed || s.locked !== "";
+  if (!values) {
+    // (more values than a Choice holds: a plain slider)
+    return <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+      step={Math.max(d.step, 1)} onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />;
+  }
+  const index = Math.max(values.indexOf(s.value), 0);
+  return <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
+    onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />;
+}
+
+/** A control's inputs on a line: its name, its gamepad's two as choices of the renderer's inputs, its two keys as
+ *  Keybinds, its toggle, and Reset (its defaults back, asked first), off while they are its defaults. */
+function BindingRow({ d, s, ask }: RowProps) {
+  const b = host.binding(d.key);
+  if (!b)
+    return null;
+  const disabled = s.fixed || s.locked !== "";
+  const bind = (slot: number, input: number | string | null) => {
+    const question = host.bindQuestion(d.key, slot, input);
+    if (question)
+      ask(swapOf(d, question, slot, input));
+    else
+      settle(d.key, host.bind(d.key, slot, input, false));
+  };
+  const onText = b.toggle === null ? "" : host.texts(d.key, [bindValue(BIND.toggle, 1)])[0] ?? "";
+  const names = b.inputs.map((x) => x.name);
+  return (
+    <Row>
+      <Text>{d.label}</Text>
+      {b.pad ? BIND.pad.map((slot, k) => (
+        <Choice key={`pad${slot}`} label={d.label} focusKey={`${d.key}:pad${slot}`} disabled={disabled} options={names}
+          value={Math.max(names.indexOf(b.pad?.[k] ?? ""), 0)}
+          onChange={(i) => { const x = b.inputs[i]; if (x) bind(slot, x.code); }} />
+      )) : null}
+      {BIND.keys.map((slot, k) => (
+        <Keybind key={`key${slot}`} label={d.label} focusKey={`${d.key}:key${slot}`} disabled={disabled}
+          value={b.keys[k] ?? ""} onChange={(name) => bind(slot, name === "" ? null : name)} />
+      ))}
+      {b.toggle !== null ? (
+        <Toggle label={d.label} focusKey={`${d.key}:toggle`} disabled={disabled} value={b.toggle === onText}
+          onChange={(on) => bind(BIND.toggle, on ? 1 : 0)} />
+      ) : null}
+      <Button focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, ask)}>
+        <Text>{d.verb || "Reset"}</Text>
+      </Button>
+    </Row>
+  );
+}
+
+function SettingLine(props: RowProps): UiNode {
+  const { d, s, ask, open } = props;
+  const help = helpOf(d, s);
+  const disabled = s.fixed || s.locked !== "";
+  switch (d.kind) {
+    case "toggle":
+      return <Toggle label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value !== 0}
+        onChange={(on) => {
+          if (on && d.confirm)
+            ask(askingOf(d, { kind: "set", value: 1 }));
+          else
+            settle(d.key, host.set(d.key, on ? 1 : 0));
+        }} />;
+    case "choice":
+      if (d.verb) {
+        // (a choice a press acts on: the button beside it)
+        return (
+          <Row>
+            <ChoiceRow {...props} />
+            <Button focusKey={`${d.key}:press`} onPress={() => press(d, ask)}><Text>{d.verb}</Text></Button>
+          </Row>
+        );
+      }
+      return <ChoiceRow {...props} />;
+    case "slider": {
+      const unit = unitOf(d, s.value, (v) => host.texts(d.key, [v])[0] ?? "");
+      if (unit === null)
+        return <ChoiceRow {...props} />;
+      return <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+        step={Math.max(d.step, 1)} unit={unit === "" ? undefined : unit}
+        onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />;
+    }
+    case "button":
+    case "link":
+      return (
+        <Button focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+          onPress={() => (d.kind === "link" ? open(d.opens, d.label) : press(d, ask))}>
+          <Text>{d.kind === "link" ? `${d.label} >` : d.label}</Text>
+          {d.kind === "button" && s.text ? <Text color="muted">{s.text}</Text> : null}
+        </Button>
+      );
+    case "text":
+      return <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text}
+        onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />;
+    case "line":
+      return <Text>{d.label}</Text>;
+    case "binding":
+      return <BindingRow {...props} />;
+    default:
+      return null;
+  }
+}
+
+/** A page's rows, its headings made sections; a section with no row shown is left out. */
+function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
+  open: (id: string, label: string) => void }) {
+  const out: UiNode[] = [];
+  let section: UiNode[] | null = null;
+  let title = "";
+  const flush = () => {
+    if (section)
+      out.push(<Section key={`@section:${out.length}`} title={title}>{section}</Section>);
+    section = null;
+  };
+  for (const l of pageLines(data.decls, page, (k) => data.rows.get(k) ?? null)) {
+    if ("heading" in l) {
+      flush();
+      section = [];
+      title = l.heading.label;
+      continue;
+    }
+    const line = <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open} />;
+    if (section)
+      (section as UiNode[]).push(line);
+    else
+      out.push(line);
+  }
+  flush();
+  return <>{out}</>;
+}
+
+function Menu() {
+  const [view, setView] = useState<View>(START);
+  const [data, setData] = useState<Data>(EMPTY);
+  const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
+  useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
+  useFrame(() => {
+    if (!menuOpen && data !== EMPTY)
+      return;
+    const next = read(data, view);
+    if (next !== data)
+      setData(next);
+  });
+  const ask = (a: Asking) => setView({ ...view, asking: a });
+  const open = (id: string, label: string) => setView({ ...view, page: { id, label }, asking: null });
+  if (view.asking) {
+    const a = view.asking;
+    const yes = () => {
+      setView({ ...view, asking: null });
+      switch (a.then.kind) {
+        case "press": settle(a.key, host.press(a.key)); break;
+        case "set": settle(a.key, host.set(a.key, a.then.value)); break;
+        case "bind": settle(a.key, host.bind(a.key, a.then.slot, a.then.input, true)); break;
+      }
+    };
+    return (
+      <SettingsPage>
+        <Section title={a.title}>
+          <Text>{a.question}</Text>
+          <Row>
+            <Button focusKey="@yes" autoFocus={a.yesDefault} onPress={yes}>
+              <Text color={a.yesDefault ? undefined : "danger"}>{a.yes}</Text>
+            </Button>
+            <Button focusKey="@no" autoFocus={!a.yesDefault} onPress={() => setView({ ...view, asking: null })}>
+              <Text>Cancel</Text>
+            </Button>
+          </Row>
+        </Section>
+      </SettingsPage>
+    );
+  }
+  if (view.page) {
+    const p = view.page;
+    const title = data.decls.find((d) => d.kind === "page" && d.key === p.id)?.label ?? p.label;
+    return (
+      <SettingsPage>
+        <Column>
+          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null })}>
+            <Text>{`< ${p.label}`}</Text>
+          </Button>
+          <Section title={title}>
+            <PageRows data={data} page={p.id} ask={ask} open={open} />
+          </Section>
+        </Column>
+      </SettingsPage>
+    );
+  }
+  const tabs = tabsOf(data.decls);
+  const shown = Math.min(view.tab, Math.max(tabs.length - 1, 0));
+  return (
+    <SettingsPage>
+      <Tabs selected={shown} onChange={(i) => setView({ tab: i, page: null, asking: null })}>
+        {tabs.map((t, i) => (
+          <Tab key={t.key} title={t.label}>
+            {i !== shown ? null : t.key === MODS_TAB ? <Slot name={MODS_SLOT} /> :
+              <PageRows data={data} page={t.key} ask={ask} open={open} />}
+          </Tab>
+        ))}
+      </Tabs>
+    </SettingsPage>
+  );
+}
+
+const now = host.state();
+if (!now.channel)
+  log.info(`the menu waits for the renderer: ${now.why ?? ""}`);
+mount(<Menu />);

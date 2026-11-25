@@ -21,6 +21,7 @@ mod gfx;
 mod hooks;
 mod input;
 mod memory;
+mod menu;
 mod net;
 mod own_sites;
 mod reader;
@@ -148,8 +149,15 @@ static ONE_GAME: Mutex<()> = Mutex::new(());
 pub fn run(dir: &Path, filter: Option<&str>, echo: bool, print: &mut dyn FnMut(&str)) -> Result<Run> {
     let manifest_path = dir.join("mod.json");
     let text = std::fs::read(&manifest_path).map_err(|e| Error::io(&manifest_path, e))?;
-    let manifest = api::manifest::parse(&text, api::manifest::Reader::Player)
-        .map_err(|e| Error::Failed(format!("{}: {e}", manifest_path.display())))?;
+    // (a system mod's folder, Longshot's own (`system/...`), is read as the game reads its system mods: their
+    // permissions are theirs alone. Only the tests run so: the game's loader still refuses such a mod of a player's)
+    let system = serde_json::from_slice::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|j| j.get("id").and_then(serde_json::Value::as_str).map(|id| id.starts_with("system/")))
+        .unwrap_or(false);
+    let reader = if system { api::manifest::Reader::System } else { api::manifest::Reader::Player };
+    let manifest =
+        api::manifest::parse(&text, reader).map_err(|e| Error::Failed(format!("{}: {e}", manifest_path.display())))?;
     let manifest = Arc::new(manifest);
     let files = find_tests(dir);
     if files.is_empty() {

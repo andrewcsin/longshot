@@ -203,6 +203,7 @@ impl Session {
     pub fn new(root: &Path, manifest: Arc<ModManifest>) -> Self {
         let world = World::new();
         super::ui::clear_batches();
+        super::menu::reset();
         // (the mods' images decoded in the frame each is made: ready or failed at its end)
         api::services::ui::images::set_inline(true);
         // (the mods' sites' slots are the process's: a game before this one's let go)
@@ -235,6 +236,8 @@ impl Session {
             decode: Some(Arc::new(api::services::ogg::Ogg)),
             streams: Some(Arc::new(api::services::ogg::Ogg)),
             reader: Some(Arc::clone(&reader) as Arc<dyn api::services::host::ContentReader>),
+            // (the menu's Mods tab, for longshot/mods-host: a test gives it, game.modsTab)
+            mods_tab: Some(Arc::new(super::menu::FakeModsTab) as Arc<dyn api::services::host::ModsTabHost>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
             drawn: api::services::host::Drawn { prompts: true, effects: true, world: true, models: true },
             ..Default::default()

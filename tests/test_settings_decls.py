@@ -18,6 +18,7 @@ are checked to be the same rows:
     python -I -B tests/test_settings_decls.py [--cxx g++] [--write]
 """
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -32,6 +33,15 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "game" / "mods" / "settings" / "tests" / "menu_rows.tsv"
+# (the same list for the menu's TypeScript system mod, whose parity tests import it: game/mods/menu/test/parity.test.ts)
+GOLDEN_JSON = ROOT / "game" / "mods" / "menu" / "test" / "menu_rows.json"
+
+
+def as_json(lines):
+    """The list as the menu mod's tests read it: each declaration's page, kind, key, label and the page it opens."""
+    names = ("page", "kind", "key", "label", "opens")
+    return json.dumps([dict(zip(names, line.split("\t"))) for line in lines], indent=0, ensure_ascii=False) + "\n"
+
 
 MAIN = r'''#include "menu_module.h"
 #include <cstdio>
@@ -209,19 +219,24 @@ def binding_flags():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
-    parser.add_argument("--write", action="store_true", help="write the list to game/mods/settings/tests/menu_rows.tsv")
+    parser.add_argument("--write", action="store_true",
+                        help="write the list to game/mods/settings/tests/menu_rows.tsv and game/mods/menu/test/menu_rows.json")
     args = parser.parse_args()
     lines = declarations(args.cxx)
     text = "# page\tkind\tkey\tlabel\topens (tests/test_settings_decls.py --write makes it)\n" + "\n".join(lines) + "\n"
     if args.write:
         GOLDEN.parent.mkdir(parents=True, exist_ok=True)
         GOLDEN.write_text(text, encoding="utf-8")
-        print("wrote %s: %d declarations" % (GOLDEN.relative_to(ROOT), len(lines)))
+        GOLDEN_JSON.write_text(as_json(lines), encoding="utf-8")
+        print("wrote %s and %s: %d declarations" % (GOLDEN.relative_to(ROOT), GOLDEN_JSON.relative_to(ROOT), len(lines)))
         return
     failures = []
     if not GOLDEN.exists() or GOLDEN.read_text(encoding="utf-8") != text:
         failures.append("%s is not the menu's rows as built now: run this check with --write, then "
                         "cargo test -p sysmod-settings" % GOLDEN.relative_to(ROOT))
+    if not GOLDEN_JSON.exists() or GOLDEN_JSON.read_text(encoding="utf-8") != as_json(lines):
+        failures.append("%s is not the menu's rows as built now: run this check with --write, then the menu mod's "
+                        "tests (Longshot.exe mod test game/mods/menu, or cargo test -p modtool)" % GOLDEN_JSON.relative_to(ROOT))
     rows = [line.split("\t")[2] for line in lines if line.split("\t")[1] not in ("tab", "page", "heading")]
     keys = set(rows)
     ini_keys = (ROOT / "tests" / "test_menu_ini_keys.py").read_text(encoding="utf-8")

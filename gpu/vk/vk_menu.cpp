@@ -3846,16 +3846,26 @@ void mods_action_help(const GameModsSnapshot* m, char kind, std::string& title, 
     }
 }
 
-// ---- (longshot) the Insert menu's body drawn by the mods' UI: the Settings system mod's tree (game/mods/settings, its tabs and
-// rows from the renderer's declarations) and, in its Mods tab, the Mods tab system mod's (game/crates/longshot-game/src/mods_tab),
-// hosted while the Menu drawn by mods row is on (gpu/vk/menu/mod_ui_menu.cpp), so the two drawings can be compared in the
-// game before the old one goes. The menu keeps its frame: the banner, opening and closing, the help box, the prompts; the
-// keys go to the tree (vk_modui.h modui_settings_*): Up, Down, Left, Right and Enter as on a mod's own settings page, a
-// TextInput typed in the menu's field, the tab keys to its Tabs, Back to its "@no" or "@back" control (else the menu
-// closes). docs/dev/reference/settings-declarations.md ----
-constexpr const char* kHostedMod = "system/settings";
+// ---- (longshot) the Insert menu's body drawn by the mods' UI: the menu system mod's tree (game/mods/menu, TypeScript: its tabs
+// and rows from the renderer's declarations, longshot/settings-host) and, in its Mods tab's slot, the Mods tab system mod's
+// (game/mods/mods-tab, longshot/mods-host), hosted while the Menu drawn by mods row is on (gpu/vk/menu/mod_ui_menu.cpp), so
+// the two drawings can be compared in the game before the old one goes. When system/menu has no page (its script did not
+// start), the engine's fallback (engine:menu-fallback, game/crates/longshot-game/src/menu_fallback.rs, no mod). The menu keeps its frame:
+// the banner, opening and closing, the help box, the prompts; the keys go to the tree (vk_modui.h modui_settings_*): Up,
+// Down, Left, Right and Enter as on a mod's own settings page, a TextInput typed in the menu's field, a Keybind's key waited
+// for (the first key pressed, Esc or ten seconds to give up), the tab keys to its Tabs, Back to its "@no" or "@back" control
+// (else the menu closes), Enter on its "@close" control closes the menu. docs/dev/reference/settings-declarations.md ----
+constexpr const char* kHostedMod = "system/menu";
+constexpr const char* kFallbackMod = "engine:menu-fallback";   // (the engine's own tree: no mod)
 float host_scroll = 0;   // (the hosted page's scroll, virtual px: the focused control kept in view, the wheel)
-bool menu_hosted() { return opts.menu_mod_ui != 0 && modui_has_settings(kHostedMod); }
+bool host_listening = false;   // (a Keybind of the hosted page waits for its key)
+int64_t host_listen_end = 0;   // (when it gives up, mods_now_ns)
+/// The tree whose settings page is the menu's body: the fallback's while it has one (the engine mounts it only while
+/// system/menu or system/mods-tab does not run), else system/menu's; nullptr none
+const char* hosted_mod() {
+    return modui_has_settings(kFallbackMod) ? kFallbackMod : modui_has_settings(kHostedMod) ? kHostedMod : nullptr;
+}
+bool menu_hosted() { return opts.menu_mod_ui != 0 && hosted_mod(); }
 bool mods_settings_type();   // (below: Enter on a TextInput, typed in the menu's field)
 void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s, bar_top = ui::prompt_bar_top(c);
@@ -3874,7 +3884,7 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
     float content = 0;
     modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
-    modui_draw_settings(c, kHostedMod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
+    if (const char* mod = hosted_mod()) modui_draw_settings(c, mod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
     c.d->PopClipRect();
     const float view = (bottom - top) / (c.s / 1.5f);
     host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
@@ -3886,7 +3896,35 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
 /// press[5], for the menu to close
 bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel) {
     bool used = false;
+    if (host_listening) {   // (a Keybind waits for its key: the first one pressed, Esc or ten seconds to give up)
+        if (press[5] || mods_now_ns() > host_listen_end || !modui_settings_keybind()) {
+            host_listening = false, mods_settings_note = nullptr, press[5] = false;
+            return true;
+        }
+        for (int vk = 0x08; vk <= 0xFE && host->take_key_press; vk++) {
+            if (vk == VK_ESCAPE || vk == VK_F1 || vk == VK_INSERT) continue;   // (the menu's own)
+            const char* name = modui_key_name(vk);
+            const bool taken = (vk == VK_UP && press[1]) || (vk == VK_DOWN && press[2]) || (vk == VK_LEFT && press[3]) ||
+                               (vk == VK_RIGHT && press[4]) || (vk == VK_RETURN && press[7]) || (vk == VK_DELETE && press[8]) ||
+                               (vk == VK_BACK && press[9]) || (vk == 'Q' && press[10]) || (vk == 'E' && press[11]) ||
+                               (vk == VK_TAB && press[12]);
+            if (!name || !(taken || host->take_key_press(vk))) continue;
+            modui_settings_keybind_set(name);
+            host_listening = false, mods_settings_note = nullptr;
+            break;
+        }
+        return true;
+    }
     if (press[1] || press[2] || press[3] || press[4] || press[5]) mods_settings_note = nullptr;
+    if (press[7] && modui_settings_keybind()) {   // (Enter on a Keybind: the next key is its)
+        host_listening = true, host_listen_end = mods_now_ns() + 10000000000LL;
+        mods_settings_note = "Press a key for it (Esc: no change).";
+        return true;
+    }
+    if (press[7] && !strcmp(modui_settings_focus_key(), "@close")) {   // (the page's Resume: the menu closes, as Back does)
+        press[7] = false, press[5] = true;
+        return true;
+    }
     if (tab_left || tab_right) used |= modui_settings_tab(tab_left ? -1 : 1);
     if (press[7] && mods_settings_type()) used = true;
     else if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) used = true;

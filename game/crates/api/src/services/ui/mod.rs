@@ -205,7 +205,23 @@ impl Services {
     }
 
     fn is_test_runner(&self, id: &ModId) -> bool {
-        id.as_str().starts_with("tests:")
+        id.as_str().starts_with("tests:") || is_engine(id)
+    }
+
+    /// A tree of the engine's own (`engine:<name>`, [`ENGINE_PREFIX`]): no mod, never in the mods' list, the profile or
+    /// the trust file, drawn after the mods. Its ops are checked as a mod's with the settings page's grant alone (the
+    /// Insert menu's fallback, `longshot-game`'s `menu_fallback`).
+    pub fn engine_ui_commit(&self, main: &MainThread, id: &ModId, ops: &str) -> Result<usize, String> {
+        if !is_engine(id) {
+            return Err(format!("{id} is no engine tree's id ({ENGINE_PREFIX}...)"));
+        }
+        let grants = UiGrants { hud: false, window: false, settings: true, world: false };
+        self.ui_commit_text(main, id, grants, ops)
+    }
+
+    /// The renderer's events for an engine tree's nodes since they were last taken.
+    pub fn engine_ui_take_events(&self, id: &ModId) -> Vec<UiEvent> {
+        self.ui.borrow_mut().mods.get_mut(id).map(|u| std::mem::take(&mut u.native_events)).unwrap_or_default()
     }
 
     /// `commit(ops)` (the native of `longshot/ui`): `ops` an array's JSON text (the engine stringified it) or the
@@ -618,7 +634,9 @@ impl Services {
     /// One snapshot of every running mod's UI, composed (`layout_changed`: its trees, props or mounts changed, else
     /// only World points moved).
     fn ui_build(&self, layout_changed: bool) -> Snapshot {
-        let order = self.load_order.borrow().clone();
+        let mut order = self.load_order.borrow().clone();
+        // (the engine's own trees, after the mods': no mod's, never in the load order)
+        order.extend(self.ui.borrow().mods.keys().filter(|id| is_engine(id)).cloned());
         // (the player's places for the mods' HUD roots: the Mods tab's HUD page, shared.rs)
         let with_hud: Vec<ModId> = {
             let g = self.ui.borrow();
@@ -665,7 +683,12 @@ impl Services {
             let ix = u16::try_from(b.snap.mods.len()).unwrap_or(u16::MAX);
             b.snap.mods.push(ModEntry { serial: b.uis[id].serial, id: Arc::from(id.as_str()), name: Arc::from(shown) });
             b.index.insert(id.clone(), ix);
-            b.grants.insert(id.clone(), self.ui_grants(id));
+            let grants = if is_engine(id) {
+                UiGrants { hud: false, window: false, settings: true, world: false }
+            } else {
+                self.ui_grants(id)
+            };
+            b.grants.insert(id.clone(), grants);
             b.order.push(id.clone());
         }
         for kind in [Surf::World, Surf::Hud, Surf::Window, Surf::Settings, Surf::Debug] {
@@ -972,6 +995,15 @@ impl Build<'_> {
             }
         }
     }
+}
+
+/// The prefix of an engine tree's id: no mod's id has it (a mod's is `owner/name`).
+pub const ENGINE_PREFIX: &str = "engine:";
+
+/// Whether `id` names an engine tree, not a mod.
+#[must_use]
+pub fn is_engine(id: &ModId) -> bool {
+    id.as_str().starts_with(ENGINE_PREFIX)
 }
 
 impl crate::services::ModApi<'_> {

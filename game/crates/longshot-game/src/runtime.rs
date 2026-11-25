@@ -487,6 +487,8 @@ pub fn frame(main: &MainThread, frame: u64) {
         }
         // (the workers' messages are delivered at the services' together step)
         rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
+        // (the Insert menu's fallback, engine code: shown only while the menu's system mods do not run)
+        crate::menu_fallback::frame(main, &rt.services);
         // (what a system mod asked of the loader: restart, setEnabled, reload)
         for ask in rt.services.inspect_take_asks() {
             crate::inspect::apply(main, ask, &mut rt.loader, &mut rt.services);

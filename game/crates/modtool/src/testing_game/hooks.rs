@@ -494,6 +494,26 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(J::Object(out))
         }
+        "uiImages" => {
+            // (each Image node of the mod's in the last snapshot, by its node: its picture as the renderer has it)
+            use api::services::ui::snapshot::image_state;
+            let Some(snap) = g.renderer.last() else { return Ok(json!({})) };
+            let mut out = serde_json::Map::new();
+            for n in snap.nodes.iter().filter(|n| n.image >= 0) {
+                let Some(im) = usize::try_from(n.image).ok().and_then(|i| snap.images.get(i)) else { continue };
+                let state = match im.state {
+                    image_state::READY => "ready",
+                    image_state::FAILED => "failed",
+                    _ => "loading",
+                };
+                out.insert(
+                    n.id.to_string(),
+                    json!({ "state": state, "width": im.w, "height": im.h,
+                        "bytes": im.rgba.as_ref().map_or(0, |p| p.len()) }),
+                );
+            }
+            Ok(J::Object(out))
+        }
         "uiBatches" => {
             let id = g.id.clone();
             let out: Vec<J> =
@@ -644,8 +664,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "texts" => Ok(J::Array(g.world.texts.clone())),
         "allowTextShown" => {
+            if !g.previews.iter().any(|p| p == "game.textShown") {
+                g.previews.push("game.textShown".into());
+            }
             if let Some(s) = services {
-                s.set_previews_on(vec!["game.textShown".into()]);
+                s.set_previews_on(g.previews.clone());
             }
             Ok(J::Null)
         }
@@ -737,6 +760,54 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Array(list))
         }
         "content" => Ok(g.content.clone().unwrap_or(J::Null)),
+        "sitesReach" => g.sites.reach(str_of(&a["name"], "sites.reach(name): the site")?, &a["args"]),
+        "sitesValue" => Ok(json!(g.sites.value(str_of(&a["name"], "sites.value(name): the site")?))),
+        "sitesNotBuilt" => {
+            let name = str_of(&a["name"], "sites.notBuilt(name): the site")?;
+            let why = a["why"].as_str().unwrap_or("not found in this game's code");
+            g.sites_not_built = Some((name.to_owned(), why.to_owned()));
+            Ok(J::Null)
+        }
+        "prompts" => {
+            // (the prompt the Mods tab draws now: the first waiting, as the player sees it)
+            let Some(s) = services else { return Ok(json!([])) };
+            let m = Arc::clone(&g.manifest);
+            let id = g.id.clone();
+            let view = s.perms.borrow().prompt_view(|of| (of == id).then(|| Arc::clone(&m)));
+            Ok(J::Array(view.map_or_else(Vec::new, |v| {
+                v.asked.iter().map(|a| json!({ "permission": a.name, "mod": v.mod_id, "risk": a.risk })).collect()
+            })))
+        }
+        "answer" => {
+            // (the player's answer to the prompt drawn, applied at the next frame as the menu's is)
+            let allow = a.as_bool().ok_or("answer(allow): true or false")?;
+            let Some(s) = services else { return Err("answer(): no prompt waits".into()) };
+            let m = Arc::clone(&g.manifest);
+            let id = g.id.clone();
+            let p = s.perms.borrow();
+            let Some(v) = p.prompt_view(|of| (of == id).then(|| Arc::clone(&m))) else {
+                return Err("answer(): no prompt waits".into());
+            };
+            p.answer(v.serial, allow);
+            Ok(J::Null)
+        }
+        "contentData" => {
+            if !a.is_object() {
+                return Err("contentData(data): an object".into());
+            }
+            g.reader.set(a);
+            Ok(J::Null)
+        }
+        "romfsActors" => {
+            if let Some(set) = a.get("set") {
+                g.romfs_actors = match set {
+                    J::Null => None,
+                    J::Array(l) => Some(l.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+                    _ => return Err("romfs.actors: a list of actors' names, or null".into()),
+                };
+            }
+            Ok(json!(g.romfs_actors))
+        }
         "netServer" => {
             let origin = str_of(&a["origin"], "net.server(origin): the server's origin")?;
             g.net.server(origin, a["local"].as_bool().unwrap_or(false));
@@ -753,6 +824,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.net.discord_stop(str_of(&a["endpoint"], "the endpoint")?);
             Ok(J::Null)
         }
+        "hotReload" => {
+            g.reload_wanted = Some(match a["reason"].as_str() {
+                Some("request") => api::watch::Reason::Request,
+                _ => api::watch::Reason::Files,
+            });
+            Ok(J::Null)
+        }
+        "reloads" => Ok(json!(g.reloads)),
         "fresh" => {
             g.restart();
             Ok(J::Null)
@@ -849,6 +928,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 .ok_or("damage: hit is a whole number of quarter hearts from 0")?;
             let hit = i32::try_from(hit).unwrap_or(i32::MAX);
             let from_player = a.get("sourceKind").and_then(J::as_str) == Some("player");
+            // (who hit, and who threw it: the life component's attacker, as the game records it before the write)
+            let component =
+                if target == "Player" { Some(g.world.link_life()) } else { g.world.life_component_of(target) };
+            if let Some(c) = component.filter(|c| *c != 0) {
+                g.world.hit_by(c, a.get("source").and_then(J::as_str), a.get("owner").and_then(J::as_str));
+            }
             let (old, life) = if target == "Player" {
                 g.world.damage_link(hit, from_player).ok_or("damage: there is no Link (enterMap or setPlayer first)")?
             } else {
@@ -965,22 +1050,28 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             // (another mod's: a system mod's beside it, `{ mod }`)
             let who = a["mod"].as_str().unwrap_or(g.id.as_str()).to_owned();
             let from = if who == g.id { g.log_from } else { 0 };
-            let lines = g.rings.lines(&ModId::new(who.as_str()), 0);
-            Ok(J::Array(
-                lines
-                    .into_iter()
-                    .skip(from)
-                    .map(|l| {
-                        let level = match l.level {
-                            api::services::LogLevel::Debug => "debug",
-                            api::services::LogLevel::Info => "info",
-                            api::services::LogLevel::Warn => "warn",
-                            api::services::LogLevel::Error => "error",
-                        };
-                        json!({ "level": level, "text": l.text, "frame": l.frame })
-                    })
-                    .collect(),
-            ))
+            let mid = ModId::new(who.as_str());
+            let line = |l: api::services::inspect::LogLine, worker: Option<usize>| {
+                let level = match l.level {
+                    api::services::LogLevel::Debug => "debug",
+                    api::services::LogLevel::Info => "info",
+                    api::services::LogLevel::Warn => "warn",
+                    api::services::LogLevel::Error => "error",
+                };
+                let mut j = json!({ "level": level, "text": l.text, "frame": l.frame });
+                if let Some(n) = worker {
+                    j["worker"] = json!(n);
+                }
+                (l.frame, j)
+            };
+            let mut out: Vec<(i64, J)> = g.rings.lines(&mid, 0).into_iter().skip(from).map(|l| line(l, None)).collect();
+            // (its workers' lines, each marked with its worker's number, in frame order among the mod's)
+            let workers = g.worker_rings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            for (i, r) in workers.iter().enumerate() {
+                out.extend(r.lines(&mid, 0).into_iter().map(|l| line(l, Some(i + 1))));
+            }
+            out.sort_by_key(|(f, _)| *f);
+            Ok(J::Array(out.into_iter().map(|(_, j)| j).collect()))
         }
         _ => Err(format!("game.{op}: not in the fake game yet (Longshot.exe mod test)")),
     }

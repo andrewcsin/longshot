@@ -21,6 +21,8 @@ mod hooks;
 mod input;
 mod memory;
 mod net;
+mod own_sites;
+mod reader;
 mod session;
 mod ui;
 mod world;

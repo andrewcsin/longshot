@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use api::ModId;
+use api::disk::Disk;
 use api::manifest::ModManifest;
 use api::perms::Grants;
 use api::script::{ScriptHost, ScriptMod};
@@ -33,6 +34,9 @@ use super::world::{FRAME_NS, World};
 const STEP_NS: i64 = 10_000_000_000;
 /// Frames past a test's own timeout the game steps before it gives up on the runner (which times the test out).
 const FRAMES_AFTER: u64 = 600;
+
+/// The workers' log rings, by number less one.
+pub type WorkerRings = Arc<std::sync::Mutex<Vec<LogRings>>>;
 
 /// What a test sets before the game starts, and what the game holds of its mod: shared by the test's calls
 /// ([`FakeHooks`]) and the game's steps.
@@ -63,14 +67,26 @@ pub struct Game {
     pub camera: super::camera::Camera,
     /// The mods' last lines (the mod's whole log in a test).
     pub rings: LogRings,
+    /// Each worker's lines, by its number less one.
+    pub worker_rings: WorkerRings,
     /// The features the test took away (`removeFeature`).
     pub removed: Vec<String>,
+    /// The Preview features the test gave the build (`allowTextShown`).
+    pub previews: Vec<String>,
     /// The seconds of each frame from now on (`frames(n, { dt })`), `None` the game's 1/60.
     pub dt: Option<f64>,
     /// The renderer.
     pub renderer: Arc<FakeRenderer>,
     /// The content stage's result (`game.content`), `None` before it ran or with no content module.
     pub content: Option<serde_json::Value>,
+    /// The game's data `content.read` reads (`game.contentData`), the content stage's texts over it.
+    pub reader: Arc<super::reader::FakeReader>,
+    /// The actors with a pack in the fake RomFS (`game.romfs.actors`), `None`: every one.
+    pub romfs_actors: Option<Vec<String>>,
+    /// The mod's own sites as the fake build placed them (`game.sites`).
+    pub sites: super::own_sites::Sites,
+    /// A site the build did not take, and why (`game.sites.notBuilt`): the mod's sites are left out.
+    pub sites_not_built: Option<(String, String)>,
     /// The network's servers (`game.net`).
     pub net: super::net::Net,
     /// What the fake renderer was given of the world layer.
@@ -86,6 +102,10 @@ pub struct Game {
     pub disk: Arc<TestDisk>,
     /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
     pub restart_wanted: bool,
+    /// A hot reload the test asked for (`game.hotReload`), at the next step.
+    pub reload_wanted: Option<api::watch::Reason>,
+    /// The hot reloads made (`game.reloads`).
+    pub reloads: u32,
     /// The mod's log lines before the last restart (a restarted game's log starts empty).
     pub log_from: usize,
     /// The save notes of saves and loads a test made before the mod started, told the stores once it has.
@@ -154,6 +174,7 @@ impl Game {
         self.dev = false;
         self.dt = None;
         self.removed.clear();
+        self.previews.clear();
         self.input = super::input::Input::default();
         self.camera = super::camera::Camera::default();
         self.net = super::net::Net::default();
@@ -182,6 +203,10 @@ impl Session {
     pub fn new(root: &Path, manifest: Arc<ModManifest>) -> Self {
         let world = World::new();
         super::ui::clear_batches();
+        // (the mods' images decoded in the frame each is made: ready or failed at its end)
+        api::services::ui::images::set_inline(true);
+        // (the mods' sites' slots are the process's: a game before this one's let go)
+        game_sites::modsite::fake_reset();
         let disk = Arc::new(TestDisk::new());
         let main = MainThread::for_tests();
         let config = |disk: &Arc<TestDisk>| ServicesConfig {
@@ -200,6 +225,7 @@ impl Session {
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
+        let reader = Arc::new(super::reader::FakeReader::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
@@ -207,14 +233,22 @@ impl Session {
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
             decode: Some(Arc::new(api::services::ogg::Ogg)),
             streams: Some(Arc::new(api::services::ogg::Ogg)),
-            drawn: api::services::host::Drawn { prompts: false, effects: true, world: true, models: true },
+            reader: Some(Arc::clone(&reader) as Arc<dyn api::services::host::ContentReader>),
+            // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
+            drawn: api::services::host::Drawn { prompts: true, effects: true, world: true, models: true },
             ..Default::default()
         });
         let worker_disk = Arc::clone(&disk);
-        let worker_rings = rings.clone();
+        // (each worker's lines in rings of its own, by its number (the order the workers were made in): they are its
+        // mod's, and a test tells them by `worker`)
+        let worker_rings: WorkerRings = Arc::default();
+        let made = Arc::clone(&worker_rings);
+        let beside = rings.clone();
         let workers: script::worker::WorkerServices = Arc::new(move || {
             let mut s = Services::new(config(&worker_disk));
-            s.set_log_rings(worker_rings.clone());
+            let r = beside.beside();
+            made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(r.clone());
+            s.set_log_rings(r);
             Box::new(s) as Box<dyn api::bindings::ApiServices>
         });
         let scripts = QuickJsHost::new(super::ui::natives(), Box::new(script::ServiceHooks), workers);
@@ -244,11 +278,17 @@ impl Session {
             dev: false,
             dt: None,
             removed: Vec::new(),
+            previews: Vec::new(),
             input: super::input::Input::default(),
             camera: super::camera::Camera::default(),
             rings: rings.clone(),
+            worker_rings: Arc::clone(&worker_rings),
             renderer,
             content: None,
+            reader,
+            romfs_actors: None,
+            sites: super::own_sites::Sites::default(),
+            sites_not_built: None,
             net: super::net::Net::default(),
             drawn,
             post,
@@ -257,6 +297,8 @@ impl Session {
             voices_seen: BTreeSet::new(),
             disk: Arc::clone(&disk),
             restart_wanted: false,
+            reload_wanted: None,
+            reloads: 0,
             log_from: 0,
             notes_waiting: Vec::new(),
             systems: systems_of(&manifest_for_systems),
@@ -317,6 +359,11 @@ impl Session {
                 self.step("start", &info.to_string());
                 continue;
             }
+            let reload = self.game.borrow_mut().reload_wanted.take();
+            if let Some(reason) = reload {
+                self.hot_reload(reason);
+                continue;
+            }
             if std::mem::take(&mut self.game.borrow_mut().restart_wanted) {
                 let running = {
                     let g = self.game.borrow();
@@ -363,6 +410,9 @@ impl Session {
         let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
         let grants = Grants::from_names(names.iter().copied());
         self.services.set_dev_mode(self.game.borrow().dev);
+        // (what the test gave or took of the build before the mod's start: its first has() answers by them)
+        self.services.set_previews_on(self.game.borrow().previews.clone());
+        self.services.set_removed_features(self.game.borrow().removed.clone());
         self.services.set_start(&root, true, Vec::new());
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
@@ -387,14 +437,27 @@ impl Session {
                 self.services.perms.get_mut().started(id.as_str(), grants.clone());
                 let lang = manifest.default_language.clone().unwrap_or_default();
                 let saved = grants.has("save.flags");
-                let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved);
+                let actors = self.game.borrow().romfs_actors.clone();
+                let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
                 self.services.perms.get_mut().gone(id.as_str());
                 r
             } else {
                 serde_json::json!({ "names": {}, "results": [], "plan": null, "outputs": {}, "problems": [],
                     "error": format!("it waits for the player to grant: {}", missing.join(", ")) })
             };
+            self.game.borrow().reader.staged(&report["outputs"]);
             self.game.borrow_mut().content = Some(report);
+        }
+        // (the build's list of the mod's own sites, read as the game reads it at start: once a game)
+        let not_built = self.game.borrow().sites_not_built.clone();
+        if let Some((list, sites)) = super::own_sites::build(&root, id.as_str(), not_built.as_ref()) {
+            let path = TestDisk::user().join("game").join(sites::modsites::LIST_NAME);
+            let disk = Arc::clone(&self.game.borrow().disk);
+            disk.make_dirs(&TestDisk::user().join("game"));
+            if disk.write_atomic(&path, list.as_bytes()) {
+                self.services.sites_read(&path);
+            }
+            self.game.borrow_mut().sites = sites;
         }
         self.services.mod_starting(&self.main, &id, &manifest, &grants, false);
         // (the game starts on the title screen, where its mods start: the stores see it there before any play, as a
@@ -460,6 +523,49 @@ impl Session {
 
     /// The mod stopped and let go at once, as the loader stops one between frames: what it set up is taken down
     /// (its rules are taken back at the next frame's end).
+    /// A hot reload of the mod, as the loader makes it (`Loader::reload`): its `dev.reloading`, what that listener
+    /// asked to write dropped, its `dev.keep` values taken, its stop and everything it made undone, its claims declared
+    /// again, and its start from its files at the next step. One that does not run starts again.
+    fn hot_reload(&mut self, reason: api::watch::Reason) {
+        let (id, running, claims) = {
+            let g = self.game.borrow();
+            (
+                ModId::new(g.id.as_str()),
+                matches!(g.started, Some(Ok(()))) && g.stopped.is_none(),
+                g.manifest.claims.clone(),
+            )
+        };
+        if running {
+            if let Some(n) = api::services::event_number("dev.reloading") {
+                let payload =
+                    api::value::Value::Record(vec![("reason".into(), api::value::Value::String(reason.name().into()))]);
+                self.scripts.fire(&self.main, &mut self.services, n, &payload, Some(&id));
+            }
+            self.services.writes_drop(&id);
+            if !self.scripts.stopped(&id) {
+                let mut kept = Vec::new();
+                for (key, value) in self.scripts.take_kept(&id) {
+                    match value {
+                        Ok(j) => kept.push((key, j)),
+                        Err(e) => host_sys::log::warn(&format!(
+                            "script runtime: {id}: dev.keep(\"{key}\") is not kept across the reload ({e}): the next instance gets its last copy, or init's"
+                        )),
+                    }
+                }
+                self.services.dev_kept_at_stop(&id, kept);
+                let why = format!("reloading ({})", reason.why());
+                host_sys::log::info(&format!("script runtime: {id}: {why}"));
+                self.stop_mod(&why);
+                self.services.claims.get_mut().declare(id.as_str(), &claims);
+            }
+        }
+        let mut g = self.game.borrow_mut();
+        g.started = None;
+        g.stopped = None;
+        g.stop_wanted = false;
+        g.reloads += 1;
+    }
+
     fn stop_mod(&mut self, why: &str) {
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.stop(&self.main, &id, why);
@@ -481,6 +587,8 @@ impl Session {
             (g.world.frame, dt)
         };
         let _ = self.services.perms.get_mut().frame(&self.main);
+        // (the workers' turns run between the frames: what they answer is there at this frame's together step)
+        self.scripts.workers_settle(std::time::Duration::from_secs(5));
         self.services.frame(&self.main, Phase::Acquire, n, dt, &mut self.scripts);
         {
             // (the game builds its view after the mods' phase: a rig set this frame is drawn this frame)

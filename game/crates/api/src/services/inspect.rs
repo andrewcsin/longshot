@@ -71,6 +71,14 @@ impl LogRings {
         Self { rings: Arc::new(Mutex::new(Rings { keep, rings: Vec::new() })), frame: Arc::new(AtomicI64::new(0)) }
     }
 
+    /// Rings of their own that write their lines in the same frame as these (a fake game's: a worker's lines kept
+    /// apart, so a test can tell them).
+    #[must_use]
+    pub fn beside(&self) -> Self {
+        let keep = self.rings.lock().unwrap_or_else(PoisonError::into_inner).keep;
+        Self { rings: Arc::new(Mutex::new(Rings { keep, rings: Vec::new() })), frame: Arc::clone(&self.frame) }
+    }
+
     /// The frame the lines from now on are written in (the main thread, at each acquire phase).
     pub fn set_frame(&self, frame: i64) {
         self.frame.store(frame, Ordering::Relaxed);

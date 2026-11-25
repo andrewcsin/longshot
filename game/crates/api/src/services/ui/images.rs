@@ -172,6 +172,18 @@ static DECODER: OnceLock<Option<Mutex<Sender<Arc<Job>>>>> = OnceLock::new();
 /// Images made in this run: an image's id is never used again.
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
+static INLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A fake game's images decoded on the main thread, in the frame each is made (`longshot-mod test`): what a test sees
+/// at a frame's end is then never the decoding thread's luck. The game's never are.
+pub fn set_inline(on: bool) {
+    INLINE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn inline() -> bool {
+    INLINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn decoder() -> Option<&'static Mutex<Sender<Arc<Job>>>> {
     DECODER
         .get_or_init(|| {
@@ -336,51 +348,64 @@ impl ImageSet {
                     }
                 }
             }
-            match &e.state {
-                State::New if !matches!(e.source, Source::Capture(_)) => {
-                    let work = match &e.source {
-                        Source::Item(name) => Work::Item { name: name.clone(), icons: from.icons.cloned() },
-                        _ => Work::File {
-                            root: from.root.cloned(),
-                            path: e.source.to_string(),
-                            disk: Arc::clone(from.disk),
-                        },
-                    };
-                    let job = Arc::new(Job { work, label: e.source.to_string(), answer: Mutex::new(None) });
-                    let sent = decoder().is_some_and(|tx| {
-                        tx.lock().unwrap_or_else(PoisonError::into_inner).send(Arc::clone(&job)).is_ok()
-                    });
-                    if sent {
-                        e.state = State::Queued(Arc::new(JobRef(job)));
-                    } else {
-                        e.state = State::Failed;
-                        "the game could not start its thread for images".clone_into(&mut e.why);
+            // (twice in a fake game: the answer it decoded at once taken in the same frame)
+            for _ in 0..if inline() { 2 } else { 1 } {
+                match &e.state {
+                    State::New if !matches!(e.source, Source::Capture(_)) => {
+                        let work = match &e.source {
+                            Source::Item(name) => Work::Item { name: name.clone(), icons: from.icons.cloned() },
+                            _ => Work::File {
+                                root: from.root.cloned(),
+                                path: e.source.to_string(),
+                                disk: Arc::clone(from.disk),
+                            },
+                        };
+                        let job = Arc::new(Job { work, label: e.source.to_string(), answer: Mutex::new(None) });
+                        // (a fake game's ([`set_inline`], `longshot-mod test`) decodes it here, its answer taken below in
+                        //  this frame: a test sees the image ready or failed at the frame's end, never by the thread's luck)
+                        let sent = if inline() {
+                            let a = job.run();
+                            *job.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(a);
+                            true
+                        } else {
+                            decoder().is_some_and(|tx| {
+                                tx.lock().unwrap_or_else(PoisonError::into_inner).send(Arc::clone(&job)).is_ok()
+                            })
+                        };
+                        if sent {
+                            e.state = State::Queued(Arc::new(JobRef(job)));
+                        } else {
+                            e.state = State::Failed;
+                            "the game could not start its thread for images".clone_into(&mut e.why);
+                            changed = true;
+                        }
+                    }
+                    State::Queued(job) => {
+                        let Some(a) = job.0.answer.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+                            continue;
+                        };
                         changed = true;
-                    }
-                }
-                State::Queued(job) => {
-                    let Some(a) = job.0.answer.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
-                    changed = true;
-                    match a {
-                        Ok((w, h, px)) if bytes + px.len() > IMAGES_BYTES => {
-                            e.why = format!(
-                                "the mod's images would come to {} bytes decoded, over the {IMAGES_BYTES} a mod's may (16 MiB)",
-                                bytes + px.len()
-                            );
-                            let _ = (w, h);
-                            e.state = State::Failed;
-                        }
-                        Ok((w, h, px)) => {
-                            bytes += px.len();
-                            e.state = State::Ready { w, h, rgba: Arc::from(px) };
-                        }
-                        Err(why) => {
-                            e.why = why;
-                            e.state = State::Failed;
+                        match a {
+                            Ok((w, h, px)) if bytes + px.len() > IMAGES_BYTES => {
+                                e.why = format!(
+                                    "the mod's images would come to {} bytes decoded, over the {IMAGES_BYTES} a mod's may (16 MiB)",
+                                    bytes + px.len()
+                                );
+                                let _ = (w, h);
+                                e.state = State::Failed;
+                            }
+                            Ok((w, h, px)) => {
+                                bytes += px.len();
+                                e.state = State::Ready { w, h, rgba: Arc::from(px) };
+                            }
+                            Err(why) => {
+                                e.why = why;
+                                e.state = State::Failed;
+                            }
                         }
                     }
+                    State::New | State::Ready { .. } | State::Failed => {}
                 }
-                State::New | State::Ready { .. } | State::Failed => {}
             }
             if matches!(e.state, State::Failed) && !e.told {
                 e.told = true;

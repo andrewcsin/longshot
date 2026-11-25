@@ -168,6 +168,8 @@ pub struct World {
     pub rules_published: u32,
     /// Link's life component.
     link_life: u64,
+    /// The actor links' ids handed out.
+    link_ids: u32,
     /// What the spawner made (`game.spawned`): each its actor's key of the test's, its file, and why it ended
     /// (`None`: live).
     pub spawns: Vec<(String, String, Option<&'static str>)>,
@@ -330,6 +332,7 @@ impl World {
             bool64_used: 0,
             cell: 0,
             link_life: 0,
+            link_ids: 0,
             link_sp: 0,
             pause_entries: 0,
             texts_waiting: Vec::new(),
@@ -512,6 +515,46 @@ impl World {
         });
         let life = ruled.map_or(next, |l| i32::try_from(l).unwrap_or(i32::MAX));
         max.map_or(life, |m| life.min(m)).max(0)
+    }
+
+    /// Who dealt the next hit, as the game's life component records it: its last attacker link names `source` (the
+    /// key of what hit, `None` nothing), and that actor's creator link names `owner` (who threw it; `None`: none, a
+    /// blow by the source itself). Each an actor link to the actor's handle, as the game's links are.
+    pub fn hit_by(&mut self, component: u64, source: Option<&str>, owner: Option<&str>) {
+        use oot::layout::rules as lr;
+        let src = source.and_then(|k| self.actor(k)).map(|a| a.address);
+        let own = owner.and_then(|k| self.actor(k)).map(|a| a.address);
+        self.link_to(component + lr::LIFE_ATTACKER_AT, src);
+        if let Some(s) = src {
+            self.link_to(s + lr::ACTOR_CREATOR_AT, own.filter(|o| *o != s));
+        }
+    }
+
+    /// An actor link at `at` naming `actor` (`None`: empty): a handle of its own, id and actor, as the game's.
+    fn link_to(&mut self, at: u64, actor: Option<u64>) {
+        use oot::layout::rules as lr;
+        let Some(actor) = actor else {
+            host_sys::fake::write_u32(at + lr::LINK_ID.offset(), u32::MAX);
+            return;
+        };
+        self.link_ids += 1;
+        let id = self.link_ids;
+        let handle = self.alloc(lr::HANDLE_ID.offset() + 8);
+        host_sys::fake::write_u64(handle + lr::HANDLE_ACTOR.offset(), actor);
+        host_sys::fake::write_u32(handle + lr::HANDLE_ID.offset(), id);
+        host_sys::fake::write_u64(at + lr::LINK_HANDLE.offset(), handle);
+        host_sys::fake::write_u32(at + lr::LINK_ID.offset(), id);
+    }
+
+    /// Link's life component.
+    pub fn link_life(&self) -> u64 {
+        self.link_life
+    }
+
+    /// An actor's life component, `None` when it has none.
+    pub fn life_component_of(&self, key: &str) -> Option<u64> {
+        let a = self.actor(key)?.clone();
+        Some(self.life_of(&a))
     }
 
     /// Link hit (`game.damage`): his life lowered as the game lowers it, through the rules. His life before and

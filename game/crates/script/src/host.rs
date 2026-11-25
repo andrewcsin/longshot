@@ -240,6 +240,13 @@ impl QuickJsHost {
         });
     }
 
+    /// Waits until every worker has run what it was given (a fake game's, `longshot-mod test`: it runs the workers'
+    /// turns between its frames, so what a worker answers is there at the next together step, every run alike); at
+    /// most `limit`. `false` when one still runs then.
+    pub fn workers_settle(&self, limit: std::time::Duration) -> bool {
+        self.pool.settle(limit)
+    }
+
     /// The control bridge's `mod_eval` started in mod `id`: its serial, or why not.
     pub fn eval_start(
         &mut self,

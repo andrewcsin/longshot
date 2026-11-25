@@ -114,6 +114,21 @@
     }
   }
 
+  const sites = {
+    notBuilt(name, why) { call("sitesNotBuilt", { name, why: why ?? null }); return sites; },
+    reach(name, args, options) {
+      const plain = {};
+      for (const [k, v] of Object.entries(args ?? {}))
+        plain[k] = typeof v === "bigint" ? v.toString() : v;
+      return call("sitesReach", { name, args: plain, answer: options?.answer ?? null });
+    },
+    value(name) { return call("sitesValue", { name }); },
+    get dropped() { return 0; },
+  };
+  const romfs = {
+    get actors() { return call("romfsActors"); },
+    set actors(list) { call("romfsActors", { set: list ?? null }); },
+  };
   const net = Object.freeze({
     server(origin, { local = false } = {}) {
       const key = String(origin).replace(/\/+$/, "");
@@ -347,8 +362,49 @@
         .map((m) => ({ surface: m.surface, root: this.node(m.node), id: m.opts.id ?? null, opts: { ...m.opts },
           open: !m.closed, focused: m.surface === "window" && focused !== null && m.opts.id === focused }));
     }
+    /** An image as the game shows it: `{ src, state: "ready" | "failed" | "loading", width, height, bytes, why }`, the
+     *  renderer's (the last snapshot's) and, failed, why in the game's words (its log's line). target: an Image node,
+     *  a query (find's, an Image by default), or a src */
+    image(target) {
+      this._sync();
+      let n;
+      if (typeof target === "string")
+        n = [...this._nodes.values()].find((x) => x.type === "Image" && x.props.src === target);
+      else
+        n = this._raw(typeof target === "object" && target !== null && "id" in target ? target
+          : this.find(target ?? { type: "Image" }));
+      if (!n || n.type !== "Image")
+        throw new Error(n ? `node ${n.id} is a ${n.type}, not an Image` : `the mod's UI shows no image "${target}"`);
+      return this._image(n, call("uiImages"));
+    }
+    /** Every image the mod's tree shows, as image() gives each */
+    images() {
+      this._sync();
+      const shown = call("uiImages");
+      return [...this._nodes.values()].filter((n) => n.type === "Image" && shown[String(n.id)])
+        .map((n) => this._image(n, shown));
+    }
+    _image(n, shown) {
+      const src = n.props.src;
+      const im = shown[String(n.id)];
+      if (!im)
+        throw new Error(`the game shows no picture for Image ${n.id} ("${src}") yet`);
+      const out = { src, state: im.state };
+      if (im.state === "ready")
+        Object.assign(out, { width: im.width, height: im.height, bytes: im.bytes });
+      if (im.state === "failed") {
+        const tail = `its image ${src} is not shown: `;
+        const line = call("hostLogs").map((l) => l.text).reverse().find((t) => t.includes(tail));
+        out.why = line ? line.slice(line.indexOf(tail) + tail.length) : "";
+      }
+      return out;
+    }
+    /** The HUD roots shown: while the game hides its own HUD, only those mounted with hideWithGame false (the UI
+     *  service's rule, read from the game at once as the host's layer reads it) */
     hud() {
-      return this.mounts().filter((m) => m.surface === "hud").map((m) => m.root);
+      const hidden = call("hudHidden");
+      return this.mounts().filter((m) => m.surface === "hud" && !(hidden && m.opts.hideWithGame !== false))
+        .map((m) => m.root);
     }
     window(id) {
       return this.mounts().find((m) => m.surface === "window" && m.id === id) ?? null;
@@ -688,6 +744,16 @@
         stoppedByTest = false;
         return self();
       },
+      /** A hot reload of the mod (its files changed, or asked for): it starts again from its files, its dev.keep
+       *  values kept; resolves once it has */
+      async hotReload({ reason = "files" } = {}) {
+        call("hotReload", { reason });
+        const s = await new Promise((resolve) => startWaiters.push(resolve));
+        if (!s.ok)
+          throw startError(s.error);
+        return self();
+      },
+      get reloads() { return call("reloads"); },
       async start() {
         let s = status();
         if (!s.started) {
@@ -837,6 +903,21 @@
       get rulesPublished() { return call("rulesPublished"); },
       get grants() { return call("grants"); },
       get content() { return call("content"); },
+      /** The game's data content.read answers from (tables, texts by archive code, components, maps, language) */
+      contentData(data) {
+        call("contentData", data ?? {});
+        return self();
+      },
+      /** The fake RomFS's names the content stage is checked against: `actors` (null: every actor has a pack) */
+      get romfs() { return romfs; },
+      get sites() { return sites; },
+      /** The permission prompt the Mods tab draws now, a row a permission it asks for */
+      get prompts() { return call("prompts"); },
+      /** The player answers the prompt drawn (true: allow): applied at the next frame */
+      answer(allow) {
+        call("answer", allow === true);
+        return self();
+      },
       get net() { return net; },
       /** A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the Discord app speaks its
        *  IPC: { handshakes, activities, pongs, last(), stop() }. last(): the activity it shows now (null none). */

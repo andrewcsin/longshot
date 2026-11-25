@@ -50,7 +50,15 @@ fn failed(why: &str) -> J {
 
 /// One mod's content stage: its module run (its grants started by the caller, as the loader checks them), its
 /// declarations kept in `services` for its scripts, and its outputs made.
-pub fn stage(services: &Services, id: &ModId, root: &Path, module: &str, lang: &str, allow_saved: bool) -> J {
+pub fn stage(
+    services: &Services,
+    id: &ModId,
+    root: &Path,
+    module: &str,
+    lang: &str,
+    allow_saved: bool,
+    actors: Option<&[String]>,
+) -> J {
     services.content_begin(id, lang, allow_saved);
     let mut runner = script::ContentModules::new(script::NATIVES);
     if let Err(why) = runner.run(services, &ContentModule { id, root, module, system: false }) {
@@ -58,10 +66,10 @@ pub fn stage(services: &Services, id: &ModId, root: &Path, module: &str, lang: &
         return failed(&why);
     }
     let Some(c) = services.content_end() else { return failed("the content stage ended with nothing") };
-    report(&c)
+    report(&c, id, actors)
 }
 
-fn report(c: &Content) -> J {
+fn report(c: &Content, id: &ModId, actors: Option<&[String]>) -> J {
     let mut names = Map::new();
     let mut results = Vec::new();
     for e in c.entries() {
@@ -85,7 +93,17 @@ fn report(c: &Content) -> J {
         Err(e) => (Vec::new(), J::String(e.to_string())),
     };
     let mut out = Map::new();
+    let mut problems = Vec::new();
     for o in outputs {
+        // (a new actor copies one the game has a pack of, else the game's merge leaves it out, in its words)
+        if let (Some(have), OutputFile::Bytes(b)) = (actors, &o.file)
+            && o.path.starts_with("packs/")
+            && let Some((name, from)) = content::pack::names(b)
+            && !have.contains(&from)
+            && !names.values().any(|n| n.as_str() == Some(from.as_str()))
+        {
+            problems.push(J::String(format!("{}: {name} copies {from}, which the game has no pack of", id.as_str())));
+        }
         let v = match o.file {
             OutputFile::Copy { from } => json!({ "from": from }),
             OutputFile::Bytes(b) => {
@@ -99,5 +117,5 @@ fn report(c: &Content) -> J {
         };
         out.insert(o.path, v);
     }
-    json!({ "names": names, "results": results, "plan": plan, "outputs": out, "problems": [], "error": error })
+    json!({ "names": names, "results": results, "plan": plan, "outputs": out, "problems": problems, "error": error })
 }

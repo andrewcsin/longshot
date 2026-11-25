@@ -243,6 +243,42 @@ pub fn set_value(slot: u32, v: f32) {
     }
 }
 
+/// (a fake game's, the feature `fake`) Whether a slot is on now.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_on(slot: u32) -> bool {
+    ON.get(slot as usize).is_some_and(|f| f.load(Ordering::Acquire) != 0)
+}
+
+/// (a fake game's) A data rule's factor now (0: off).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_value(slot: u32) -> f32 {
+    VALUE.get(slot as usize).map_or(0.0, |c| f32::from_bits(c.load(Ordering::Relaxed)))
+}
+
+/// (a fake game's) The game reaching slot `slot` with the registers `c`: its call, as the lifted hook makes it.
+#[cfg(feature = "fake")]
+pub fn fake_call(c: &mut Ctx, slot: u32) -> c_int {
+    // SAFETY: a context the caller holds, for this call.
+    unsafe { hos_modsite_call(c, slot) }
+}
+
+/// (a fake game's) Every slot off, its factor 0 and its arguments none, for a new game: the pool is process-wide.
+#[cfg(feature = "fake")]
+pub fn fake_reset() {
+    for f in ON {
+        f.store(0, Ordering::Release);
+    }
+    for v in VALUE {
+        v.store(0, Ordering::Relaxed);
+    }
+    for n in &NARGS {
+        n.store(0, Ordering::Release);
+    }
+    set_handler(None);
+}
+
 fn args_of(slot: usize) -> ([Option<Arg>; ARGS], usize) {
     let n = usize::from(NARGS[slot].load(Ordering::Acquire)).min(ARGS);
     let mut out = [None; ARGS];

@@ -365,6 +365,20 @@ impl Pool {
         }
     }
 
+    /// Waits until every worker is idle ([`Pool::idle`]), at most `limit`: whether they are.
+    pub fn settle(&self, limit: std::time::Duration) -> bool {
+        let end = std::time::Instant::now() + limit;
+        let mut g = self.lock();
+        loop {
+            let idle = g.workers.iter().all(|w| !w.busy && (w.done || w.stop || (w.started && w.inbox.is_empty())));
+            let now = std::time::Instant::now();
+            if idle || now >= end {
+                return idle;
+            }
+            g = self.idle.wait_timeout(g, end - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
     /// Whether every worker is idle (no turn runs, none waits).
     #[must_use]
     pub fn idle(&self) -> bool {

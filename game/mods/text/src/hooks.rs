@@ -20,7 +20,7 @@
 
 use guest::GuestCtx;
 
-use crate::layout::sysmods::text as layout;
+use oot::layout::sysmods::text as layout;
 
 /// A Text size choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,9 +142,9 @@ impl PaneSizes {
     /// stays scaled until the game writes it again); nothing remembered after.
     pub fn restore(&mut self) {
         for f in &self.kept {
-            if f.addr != 0 && f.written != f.game && crate::mem::read::<u32>(f.addr, 0) == Some(f.written) {
+            if f.addr != 0 && f.written != f.game && oot::mem::read::<u32>(f.addr, 0) == Some(f.written) {
                 // (a write the window refuses leaves the scaled value: the game's own next write replaces it)
-                let _ = crate::mem::write::<u32>(f.addr, 0, f.game);
+                let _ = oot::mem::write::<u32>(f.addr, 0, f.game);
             }
         }
         *self = Self::new();

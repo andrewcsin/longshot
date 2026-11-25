@@ -3,7 +3,7 @@
 # game/mods/<name>/sites.toml defines it. builder/crates/sites/tests/repository.rs checks that the tables define
 # these sites and no other, each once, by this owner, and that sites at one instruction keep this order.
 
-text.letterStep	core
+text.letterStep	system/text
 opening.request	core
 opening.timeline	core
 opening.skipQuery	core

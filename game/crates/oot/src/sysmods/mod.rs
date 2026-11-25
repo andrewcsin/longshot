@@ -17,7 +17,6 @@
 //! | Feature | Module |
 //! |---|---|
 //! | Field of view (`host/oot_fov.c`) | [`fov`] |
-//! | Text speed and Text size (`host/oot_text_step.c`, `oot_text_size.c`) | [`text`] |
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
 //! | Sprint and walk (`host/oot_sprint.c`) | [`sprint`] |
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
@@ -42,7 +41,6 @@ pub mod knobs;
 pub mod shadows;
 pub mod skip_title;
 pub mod sprint;
-pub mod text;
 pub mod voice;
 pub mod widescreen;
 

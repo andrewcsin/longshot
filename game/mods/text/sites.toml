@@ -1,0 +1,14 @@
+# The hook sites the text built-in mod (system/text) owns: their definitions, in game/sites/sites.toml's format
+# (docs/dev/reference/hooks.md). The lifter gathers this file from the mod's folder beside the core's table
+# (builder/crates/sites Tables::definition_files); where each site is in a build is that build's
+# game/sites/<build id>/locations.toml, and its flag and slot a HOS_SITE line of game/sites.def.
+format = 2
+
+# The Insert menu's Text speed and Text size (mods/text).
+[[site]]
+name = "text.letterStep"
+doc = "A text pane's letter animation is about to step: its letter count loaded, the letters' time in s0"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:anim", "w9:u32:letters", "s0:f32:time"]

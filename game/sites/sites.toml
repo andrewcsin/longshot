@@ -3,16 +3,9 @@
 # game/sites/<build id>/locations.toml; the host's flag and slot for each, a HOS_SITE line of game/sites.def.
 # Read by the lifter (builder/crates/sites) when the game is lifted; the format, how to add a site and what one costs:
 # docs/dev/reference/hooks.md. A site's place in this file is the order of several hooks at one instruction.
+# The sites a built-in mod alone handles are its own: game/mods/<name>/sites.toml, in this format, gathered beside
+# this file (each site has one owner: builder/crates/sites/tests/site_owners.txt).
 format = 2
-
-# The Insert menu's Text speed and Text size (mods/text).
-[[site]]
-name = "text.letterStep"
-doc = "A text pane's letter animation is about to step: its letter count loaded, the letters' time in s0"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:anim", "w9:u32:letters", "s0:f32:time"]
 
 # Skip opening (oot::session).
 [[site]]

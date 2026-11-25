@@ -2,44 +2,42 @@
 //! drawn (ported from `host/oot_text_step.c`, `host/oot_text_size.c` and Text speed's scale in `host/nn_vi.c`).
 //!
 //! Both work at one hook site, `text.letterStep`, where the game steps a text pane's letter animation
-//! ([`oot::sysmods::text::letter_step`]):
+//! ([`hooks::letter_step`], this mod's own site: `sites.toml`):
 //!
 //! - **Text speed** multiplies the step's time: 2x, 4x, or a page at once (Instant, as the game's own skip on A).
 //! - **Text size** scales the pane's text: each scaled field keeps the game's own value
-//!   ([`oot::sysmods::text::PaneSizes`]), so Original gives it back.
+//!   ([`hooks::PaneSizes`]), so Original gives it back.
 //!
 //! The settings are read on the game's threads through published values; the handler is the journal's, so turning
 //! the mod off takes it off the site and the game steps its text as shipped.
 
+pub mod hooks;
 pub mod settings;
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
-use oot::sysmods::text::{PaneSizes, TextSize, letter_step};
+use hooks::{PaneSizes, TextSize, letter_step};
 
 /// The mod's id.
 pub const ID: &str = "system/text";
 /// The site it handles.
 pub const LETTER_STEP: &str = "text.letterStep";
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json")).expect("game/mods/text/mod.json is a built-in mod's manifest").manifest
+});
+
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Text speed and size"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&["hooks.unsafe"]),
-        sites: Cow::Borrowed(&[LETTER_STEP]),
-        settings: Cow::Owned(settings::settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// One step of a text pane's letters (`hos_text_letter_step`): Text speed's and Text size's rows as they are now,
@@ -148,5 +146,19 @@ mod tests {
         let panes = Mutex::new(PaneSizes::new());
         step(&mut g, -4, i64::MAX, &panes);
         assert!((g.vreg_f32(0) - 0.25).abs() < f32::EPSILON);
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 2] = [settings::TEXT_SPEED, settings::TEXT_SIZE];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

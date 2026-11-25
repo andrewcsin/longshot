@@ -302,6 +302,40 @@ pub fn set_mods(mods: &[(String, bool)]) -> bool {
     true
 }
 
+impl Page {
+    /// Whether a `set_mods` the page sent waits for the builder's answer.
+    #[must_use]
+    pub fn set_mods_pending(&self) -> bool {
+        self.asked.values().any(|p| *p == Purpose::SetMods)
+    }
+
+    /// The page pumped until every `set_mods` it sent is answered (the builder wrote the profile), at most `timeout`:
+    /// whether none waits now.
+    pub fn settle_set_mods(&mut self, link: &Link, timeout: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + timeout;
+        loop {
+            self.pump(link);
+            if !self.set_mods_pending() {
+                return true;
+            }
+            if std::time::Instant::now() >= until || link.closed() {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// How long a restart waits for the builder to answer the Mods tab's last `set_mods`.
+pub const SET_MODS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Every `set_mods` sent is answered (the builder wrote the switches into the profile) before the game asks it for
+/// `restart_to_apply`: a restart asked first would end the game before the switch reached the profile, and the game
+/// would come back with the mod as it was. Whether none waits now.
+pub fn set_mods_settled(link: &Link) -> bool {
+    with(|p| p.settle_set_mods(link, SET_MODS_WAIT))
+}
+
 /// Whether the page offers a restart with a build (a code mod installed, removed or trusted).
 #[must_use]
 pub fn wants_build() -> bool {

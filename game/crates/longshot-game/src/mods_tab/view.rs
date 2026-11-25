@@ -130,6 +130,8 @@ pub enum Effect {
 pub struct Tree {
     ops: Vec<String>,
     next: u32,
+    /// Added to every id: a batch's ids are never the last batch's ([`NODE_BASES`]).
+    base: u32,
     actions: BTreeMap<u32, Action>,
     lines: Vec<String>,
 }
@@ -138,13 +140,14 @@ impl Tree {
     /// A node made under `parent` (0: a root), its props the JSON object's members.
     pub fn node(&mut self, parent: u32, ty: &str, props: &str) -> u32 {
         self.next = self.next.saturating_add(1);
-        let id = self.next;
+        let id = self.base + self.next;
         self.add(parent, id, ty, props);
         id
     }
 
     /// A node of the caller's own id (an extra page's, from [`EXTRA_FIRST_ID`]).
     pub fn node_with_id(&mut self, parent: u32, id: u32, ty: &str, props: &str) -> u32 {
+        let id = self.base + id;
         self.add(parent, id, ty, props);
         id
     }
@@ -760,7 +763,18 @@ fn hud(t: &mut Tree, root: u32, snap: &TabSnapshot) {
 /// The tree for `view`: the page shown, mounted in the Settings mod's [`SLOT`].
 #[must_use]
 pub fn build(snap: &TabSnapshot, view: &View, cx: Context, extras: &[&dyn Extra]) -> Built {
-    let mut t = Tree { ops: vec!["[\"reset\"]".to_owned()], ..Tree::default() };
+    build_from(snap, view, cx, extras, 0)
+}
+
+/// The two id ranges batches take in turn: a batch's `reset` removes the last batch's nodes, and `longshot/ui` takes an
+/// id again only after the commit that removed it, so the next batch's nodes take the other range. An extra page's ids
+/// ([`EXTRA_FIRST_ID`] up) move with them ([`ModsTab::node_base`](super::ModsTab::node_base)).
+pub const NODE_BASES: [u32; 2] = [0, 1 << 29];
+
+/// [`build`] with every id `base` up ([`NODE_BASES`]).
+#[must_use]
+pub fn build_from(snap: &TabSnapshot, view: &View, cx: Context, extras: &[&dyn Extra], base: u32) -> Built {
+    let mut t = Tree { ops: vec!["[\"reset\"]".to_owned()], base, ..Tree::default() };
     let root = t.node(0, "Column", "");
     let row = |id: &str| snap.rows.iter().find(|r| r.id == id);
     let extra = |id: &str| extras.iter().find(|e| e.id() == id).copied();

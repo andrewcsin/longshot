@@ -93,6 +93,10 @@ pub struct ModsTab {
     manifest: Manifest,
     view: View,
     built: Built,
+    /// The last batch drawn with its ids from 0 ([`view::build`]): what a redraw is compared with.
+    canon: String,
+    /// The id range of the batch drawn last ([`view::NODE_BASES`]).
+    base: u32,
     extras: Vec<Box<dyn Extra>>,
     off_asked_at: Option<Instant>,
     host: Box<dyn Host>,
@@ -113,6 +117,8 @@ impl ModsTab {
             manifest: manifest(),
             view: View::default(),
             built: Built::default(),
+            canon: String::new(),
+            base: view::NODE_BASES[1],
             extras: Vec::new(),
             off_asked_at: None,
             host,
@@ -147,11 +153,15 @@ impl ModsTab {
             self.off_asked_at = None;
         }
         let extras: Vec<&dyn Extra> = self.extras.iter().map(AsRef::as_ref).collect();
-        let b = view::build(&snap, &self.view, self.host.context(), &extras);
-        if b.ops == self.built.ops {
+        let canon = view::build(&snap, &self.view, self.host.context(), &extras).ops;
+        if canon == self.canon {
             return None;
         }
-        self.built = b;
+        // (the other id range than the last batch's: its reset removes those, and an id is used again only after
+        // the commit that removed it)
+        self.base = if self.base == view::NODE_BASES[0] { view::NODE_BASES[1] } else { view::NODE_BASES[0] };
+        self.canon = canon;
+        self.built = view::build_from(&snap, &self.view, self.host.context(), &extras, self.base);
         Some(self.built.ops.clone())
     }
 
@@ -166,16 +176,23 @@ impl ModsTab {
         true
     }
 
+    /// The id range of the tree drawn last: an extra page's node `n` is `node_base() + n` there.
+    #[must_use]
+    pub fn node_base(&self) -> u32 {
+        self.base
+    }
+
     /// One of the player's events on the tree drawn last, made.
     pub fn apply(&mut self, e: &UiEvent) {
-        if e.node >= view::EXTRA_FIRST_ID {
+        let own = e.node.checked_sub(self.base);
+        if let Some(node) = own.filter(|&n| n >= view::EXTRA_FIRST_ID) {
             let n = (e.value_kind == value::NUMBER || e.value_kind == value::BOOL).then_some(e.a);
             let effects: Vec<Effect> = match &self.view.page {
                 Page::Extra(id) => self
                     .extras
                     .iter_mut()
                     .find(|x| x.id() == id)
-                    .map(|x| x.event(e.node, e.kind, n, e.text.as_deref()))
+                    .map(|x| x.event(node, e.kind, n, e.text.as_deref()))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
@@ -304,6 +321,7 @@ impl Mod for ModsTab {
     fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.view = View::default();
         self.built = Built::default();
+        self.canon.clear();
         Ok(())
     }
 

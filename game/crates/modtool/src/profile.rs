@@ -29,9 +29,9 @@
 //! The profile is the same mod on at one release in one profile and off, or at another, in the next: an update moves a
 //! pin ([`Profile::move_pin`]), a rollback moves it back while the store still holds the old release.
 //!
-//! Every write is made under the profile's edit lock ([`edit_lock`], [`edit`]): `profile.json` whole or not at all
-//! (`profile.json.new`, flushed, moved over: docs/dev/reference/profiles.md's rule), `trust.json` in place (the
-//! game's sandbox makes its read rule on that file at the start, so it is never replaced: api::loader::trust).
+//! Every write is made under the profile's edit lock ([`edit_lock`], [`edit`]): `profile.json` and `trust.json` in place
+//! (the game's sandbox makes its rules on those files at the start, so they are never replaced; `profile.json.bak`
+//! holds the text while it is written: launcher_profile::write_in_place).
 //!
 //! `profile.json` is read the way #2286's `launcher_profile::Profile` reads it (one object, no key twice, `"v"` 1 or
 //! none, every value kept as its text): when that crate is in this tree, the file's half of this module becomes it.
@@ -560,21 +560,11 @@ impl Profile {
         t
     }
 
-    /// `profile.json` written whole or not at all: `profile.json.new` written and flushed, then moved over it.
+    /// `profile.json` written in place, never a file moved over it (a confined game's grant names the file itself),
+    /// with `profile.json.bak` holding the text while it is written (`launcher_profile::write_in_place`).
     pub fn write(&self) -> Result<()> {
         let path = self.dir.join(FILE);
-        let tmp = self.dir.join(format!("{FILE}.new"));
-        let written = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, &path)
-        })();
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(ProfileError::io(path, e));
-        }
-        Ok(())
+        launcher_profile::write_in_place(&path, self.to_text().as_bytes()).map_err(|e| ProfileError::io(path, e))
     }
 }
 

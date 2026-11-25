@@ -113,3 +113,27 @@ fn profile_changed_is_told_to_the_loader() {
     assert_eq!(p.restart, Restart::Plain);
     assert!(!p.pump(&link), "once");
 }
+
+/// A switch sent as `set_mods` is answered before the restart is asked: until the builder answers, the page says it
+/// waits (and a restart would not be asked); once it answered, `restart_to_apply` follows it on the channel.
+#[test]
+fn a_restart_waits_for_the_last_set_mods() {
+    let (link, mut b) = linked(&all_ops());
+    let mut p = Page::default();
+    p.send(Some(&link), "set_mods", json!({"mods": [{"id": "local/code-same", "on": true}]}), Purpose::SetMods);
+    let s = b.next();
+    assert_eq!(s["op"], "set_mods");
+    assert_eq!(s["args"]["mods"][0]["on"], true);
+    assert!(p.set_mods_pending());
+    assert!(!p.settle_set_mods(&link, std::time::Duration::from_millis(30)), "not answered: no restart yet");
+    b.say(&json!({"id": s["id"], "ok": true, "result": {}}));
+    assert!(p.settle_set_mods(&link, std::time::Duration::from_secs(5)));
+    assert!(!p.set_mods_pending());
+    std::thread::scope(|sc| {
+        let asked = sc.spawn(|| link.call("restart_to_apply", json!({})));
+        let r = b.next();
+        assert_eq!(r["op"], "restart_to_apply", "after the switch was written");
+        b.say(&json!({"id": r["id"], "ok": true, "result": {}}));
+        assert!(asked.join().unwrap().is_ok());
+    });
+}

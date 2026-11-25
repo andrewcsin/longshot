@@ -303,7 +303,7 @@ fn another_page_joins_the_tab_as_a_line_on_the_list() {
     assert!(t.built().ops.contains("Install"));
     t.apply(&UiEvent {
         mod_serial: 1,
-        node: view::EXTRA_FIRST_ID,
+        node: t.node_base() + view::EXTRA_FIRST_ID,
         kind: event::PRESS,
         value_kind: 0,
         a: 0.0,
@@ -327,4 +327,25 @@ fn a_settings_value_is_the_json_its_kind_takes() {
     assert_eq!(setting_json(&SettingType::Color, None, Some("#ff0000")).as_deref(), Some("\"#ff0000\""));
     assert_eq!(setting_json(&SettingType::Keybind, None, Some("F6")).as_deref(), Some(r#"{"key":"F6","pad":null}"#));
     assert_eq!(setting_json(&SettingType::Keybind, None, Some("")).as_deref(), Some(r#"{"key":null,"pad":null}"#));
+}
+
+/// The ids a batch makes: each `["create",id,...]`.
+fn created(ops: &str) -> std::collections::BTreeSet<u32> {
+    ops.split("[\"create\",").skip(1).filter_map(|r| r.split(',').next()?.parse().ok()).collect()
+}
+
+/// A batch never makes a node of an id the batch before it made: its reset removes those, and `longshot/ui` refuses an
+/// id used again in the batch that removed it ("node 1 was removed by this batch").
+#[test]
+fn a_new_batch_never_takes_the_last_batchs_ids() {
+    let (mut t, _) = tab(snapshot(2));
+    t.redraw();
+    let one = created(&t.built().ops);
+    press(&mut t, &Action::Open(Page::Mod("a/m0".into())));
+    let two = created(&t.built().ops);
+    assert!(!one.is_empty() && !two.is_empty());
+    assert!(one.is_disjoint(&two), "{one:?} {two:?}");
+    assert!(t.redraw().is_none(), "nothing changed: no batch, the ids drawn kept");
+    press(&mut t, &Action::Back);
+    assert!(created(&t.built().ops).is_disjoint(&two));
 }

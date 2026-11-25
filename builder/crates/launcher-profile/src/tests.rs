@@ -110,7 +110,19 @@ fn written_whole_and_read_back() {
     p.set_string("game", Some("/g/oot.nup"));
     p.write(&l.file()).unwrap();
     assert_eq!(l.read().unwrap(), Profile::parse(&p.to_text()).unwrap());
-    assert!(!d.join("profile.json.new").exists(), "the work file moved over it");
+    assert!(!d.join("profile.json.bak").exists(), "the backup taken away once written");
+    // (written in place: the same file, which a confined game's grant names, and shorter text cut to its length)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let ino = std::fs::metadata(l.file()).unwrap().ino();
+        let mut q = p.clone();
+        q.set_string("game", None);
+        q.write(&l.file()).unwrap();
+        assert_eq!(std::fs::metadata(l.file()).unwrap().ino(), ino, "never a file moved over it");
+        assert_eq!(l.read().unwrap(), Profile::parse(&q.to_text()).unwrap());
+        p.write(&l.file()).unwrap();
+    }
     assert_eq!(p.to_text(), "{\n  \"v\": 1,\n  \"name\": \"Default\",\n  \"game\": \"/g/oot.nup\"\n}\n");
     std::fs::write(l.file(), vec![b' '; FILE_MAX as usize]).unwrap();
     assert_eq!(l.read(), Err(Error::TooLarge));

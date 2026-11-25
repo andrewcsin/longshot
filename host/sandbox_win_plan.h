@@ -132,8 +132,6 @@ typedef struct {
     const char *dev_mods[4];     /* the development mods' folders (LONGSHOT_DEV_MODS: mod run's, the test mode's), read */
     const char *mod_store[2];    /* the builder's mod store (LONGSHOT_MOD_STORE): its blobs\ and versions\, read (a profile's mods
                                     from sources, through their records: docs/dev/reference/mod-store.md) */
-    const char *dev_mods[8];     /* the mod folders `longshot-builder mod run` links in (LONGSHOT_DEV_MODS, joined by ';'),
-                                    read where they are */
     const char *romfs;           /* --romfs, else the game folder's romfs\ */
     const char *image;           /* the image's file, when it is not the game folder's image.bin */
     const char *nup;             /* the player's .nup the RomFS is read from in place (the index's), read alone */
@@ -277,7 +275,6 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     sbxw_add(p, in, in->mods_dir, SBXW_READ, 0, "the mods");
     for (int i = 0; i < 4; i++) sbxw_add(p, in, in->dev_mods[i], SBXW_READ, 0, "a development mod");
     for (int i = 0; i < 2; i++) sbxw_add(p, in, in->mod_store[i], SBXW_READ, 0, "the mod store, read");
-    for (int i = 0; i < 8; i++) sbxw_add(p, in, in->dev_mods[i], SBXW_READ, 0, "a mod folder mod run links in, read");
     sbxw_add(p, in, in->romfs, SBXW_READ, 0, "the RomFS");
     sbxw_add(p, in, in->image, SBXW_FILE_READ, 0, "the image");
     sbxw_add(p, in, in->nup, SBXW_FILE_READ, 0, "the player's .nup, its files read in place");

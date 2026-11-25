@@ -129,8 +129,9 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
         packages: Arc::new(NoPackages),
         options: Arc::new(MemOptions::default()),
         game_dir: "/g".into(),
-        mods_dir: "/p/mods".into(),
-        list_path: "/p/profile.json".into(),
+        profile: Some("/p".into()),
+        dev_mods: Vec::new(),
+        store: Arc::new(crate::loader::source::NoStore),
         cache_dir: "/g/modcache".into(),
         longshot: Some(Version::new(0, 9, 0)),
         api: (0, 3),
@@ -139,10 +140,11 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
         system_table: SystemTable::default(),
         native: Vec::new(),
         safe_start: false,
-        own_list: true,
         switch: store_switch,
         confined: || true,
         held_why: String::new,
+        sandboxed: || false,
+        trust_request: None,
     };
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk));

@@ -234,16 +234,6 @@ static const char *profile_part(const char *name) {
     char p[PATH_MAX];
     return longshot_profile_path(env(LONGSHOT_PROFILE), '/', name, p, sizeof p) ? whole(p, NULL) : NULL;
 }
-/* each development mod's folder (LONGSHOT_DEV_MODS: longshot-builder mod run's, or the game's test mode's), read alone */
-static void dev_mods_read(SbxInput *in) {
-    const char *list = env(LONGSHOT_DEV_MODS);
-    for (const char *p = list; p && *p;) {
-        const char *end = strchr(p, ':');
-        const int n = end ? (int)(end - p) : (int)strlen(p);
-        if (n > 0) add_to(in->read_only, SBX_LIST_MAX, whole(keep("%.*s", n, p), NULL));
-        p += n + (end ? 1 : 0);
-    }
-}
 /* the player's .nup the RomFS is read from in place: named by the game files' index beside the image (host/romfs.c
    hos_romfs_index_beside; the game folder's when started with nothing), read from its header now, before the game opens it */
 static const char *nup_of(const char *image, const char *game_dir) {
@@ -438,11 +428,11 @@ static void mod_store_dirs(SbxInput *in) {
     }
 }
 
-/* The mod folders `longshot-builder mod run` links in for this run (LONGSHOT_DEV_MODS, joined by ':'), read only: each a
-   folder of its own, never the home, the root or a system folder. Their files are the author's, read where they are, so
-   an edit reaches the game's hot reload */
+/* The development mods' folders (LONGSHOT_DEV_MODS, joined by ':': longshot-builder mod run's, or the game's test mode's),
+   read only: each a folder of its own, never the home, the root or a system folder. Their files are the author's, read
+   where they are, so an edit reaches the game's hot reload */
 static void dev_mod_dirs(SbxInput *in) {
-    const char *list = env("LONGSHOT_DEV_MODS");
+    const char *list = env(LONGSHOT_DEV_MODS);
     if (!list) return;
     char buf[4096];
     if (snprintf(buf, sizeof buf, "%s", list) >= (int)sizeof buf) {
@@ -868,7 +858,6 @@ int hos_sandbox_start(int argc, char **argv) {
 
     add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_ENV_FILE"), NULL));
     add_to(in.read_only, SBX_LIST_MAX, profile_part("mods"));   /* (the profile's manual mods) */
-    dev_mods_read(&in);
     add_to(in.read_only, SBX_LIST_MAX, whole(env("SDL_GAMECONTROLLERCONFIG_FILE"), NULL));
     add_to(in.writable, SBX_LIST_MAX, whole(env("LONGSHOT_NFC_DIR"), NULL));
     in.control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));

@@ -290,10 +290,7 @@ fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
     disk.put("/p/profile.json", profile);
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut cfg = config(&disk, Vec::new());
-    cfg.mods_dir = "/p/mods".into();
-    cfg.list_path = "/p/profile.json".into();
-    cfg.own_list = true;
+    let cfg = config(&disk, Vec::new());
     let mut l = Loader::new(cfg);
     type Sent = Vec<Vec<(String, bool)>>;
     let sent: Arc<std::sync::Mutex<Sent>> = Arc::default();
@@ -1640,9 +1637,6 @@ fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
     let mut services = Services::for_tests(Arc::clone(&disk));
     let mut cfg = config(&mem, Vec::new());
     cfg.disk = disk;
-    cfg.mods_dir = "/p/mods".into();
-    cfg.list_path = "/p/profile.json".into();
-    cfg.own_list = true;
     cfg.switch = pin_switch;
     let mut l = Loader::new(cfg);
     l.start(&main, &mut services);
@@ -1669,67 +1663,4 @@ fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
     l.tab().edit(Edit::ProfileChanged);
     l.frame(&main, &mut services, &mut scripts);
     assert!(!l.rows()[l.row("a/dev").unwrap()].enabled);
-}
-
-fn dev_switch(name: &str) -> Option<String> {
-    (name == DEV_MODS).then(|| "/dev/hud".to_owned())
-}
-
-/// `mod run`'s folder (`LONGSHOT_DEV_MODS`) is a mod where it is, whatever its folder's name: on with no list entry,
-/// in place of the mods folder's copy of its id, and started.
-#[test]
-fn a_dev_mod_folder_is_used_in_place_of_the_mods_folders_copy() {
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
-    disk.put("/g/mods/a/hud/main.js", "");
-    disk.put("/dev/hud/mod.json", script_mod("a/hud", ""));
-    disk.put("/dev/hud/main.js", "");
-    disk.put("/u/mods.json", "{\"mods\":[]}");
-    let main = MainThread::for_tests();
-    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(LoaderConfig { switch: dev_switch, ..config(&disk, Vec::new()) });
-    l.start(&main, &mut services);
-    let mut s = Scripts::default();
-    for _ in 0..3 {
-        l.frame(&main, &mut services, &mut s);
-    }
-    let rows: Vec<_> = l.rows().iter().filter(|r| r.id == "a/hud").collect();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, Path::new("/dev/hud"));
-    assert!(rows[0].enabled);
-    assert_eq!(s.started, ["a/hud"]);
-}
-
-fn dev_two(name: &str) -> Option<String> {
-    (name == DEV_MODS).then(|| "/dev/hud:/dev/new".to_owned())
-}
-
-/// A folder `mod run` linked in never reaches the profile's list: a write keeps the list's own entry for its id as it
-/// was, switched off by the player there or not, and adds none for one the list did not name.
-#[test]
-fn dev_mods_are_never_written_to_the_list() {
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
-    disk.put("/g/mods/a/hud/main.js", "");
-    for (dir, id) in [("/dev/hud", "a/hud"), ("/dev/new", "a/new")] {
-        disk.put(format!("{dir}/mod.json"), script_mod(id, ""));
-        disk.put(format!("{dir}/main.js"), "");
-    }
-    disk.put(
-        "/u/mods.json",
-        "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":false,\"x\":1},{\"id\":\"local/grass\",\"enabled\":true}]}",
-    );
-    let main = MainThread::for_tests();
-    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(LoaderConfig { switch: dev_two, ..config(&disk, Vec::new()) });
-    l.start(&main, &mut services);
-    assert!(l.rows()[l.row("a/hud").unwrap()].enabled, "on for mod run's run");
-    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
-    let mut s = Scripts::default();
-    l.frame(&main, &mut services, &mut s);
-    let text = disk.text("/u/mods.json").unwrap();
-    assert!(text.contains("{ \"id\": \"a/hud\", \"enabled\": false, \"x\": 1 }"), "{text}");
-    assert!(text.contains("{ \"id\": \"local/grass\", \"enabled\": false }"), "{text}");
-    assert!(!text.contains("a/new"), "{text}");
 }

@@ -213,6 +213,7 @@ impl Session {
             disk: Arc::clone(disk) as Arc<dyn api::disk::Disk>,
             storage_root: TestDisk::user().join("modstore"),
             save_storage_root: None,
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(api::settings::options::MemOptions::default()),

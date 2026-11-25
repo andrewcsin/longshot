@@ -481,8 +481,6 @@ pub struct Row {
     pub start_grants: Grants,
     /// Its content stage's outputs (`modcache/content/<key>/`), served as its own files.
     pub content_out: Option<PathBuf>,
-    /// A folder `mod run` linked in for this run (`LONGSHOT_DEV_MODS`): never written to the profile's list.
-    pub dev: bool,
     /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
     pub exefs: Option<Exefs>,
     /// Its code modules (`exefs/subsdk*`) against the build's list (`exefs_modules.txt`): each file and its state.
@@ -532,7 +530,6 @@ impl Row {
             root: None,
             start_grants: Grants::default(),
             content_out: None,
-            dev: false,
             exefs: None,
             modules: Vec::new(),
             code_hash: None,
@@ -672,10 +669,6 @@ fn log(text: &str) {
 fn warn(text: &str) {
     host_sys::log::warn(text);
 }
-
-/// The environment switch naming the mod folders `longshot-builder mod run` links in (host/longshot_profile.h's
-/// `LONGSHOT_DEV_MODS`, set by the builder's play from its request's extra mod folders).
-pub const DEV_MODS: &str = "LONGSHOT_DEV_MODS";
 
 /// Whether a folder in the mods folder sits where its id says: a folder in an owner's folder is at
 /// `mods/<owner>/<name>/` of its id (or deeper, as emulators keep folders of folders); a folder directly in the mods
@@ -858,10 +851,6 @@ impl Loader {
         }
         if !self.cfg.safe_start {
             self.find_player_mods();
-        }
-        if !self.cfg.safe_start {
-            self.find_dev_mods();
-            self.find_pins();
         }
         let player_mods = !self.rows.is_empty();
         self.scan_systems(player_mods);
@@ -1411,6 +1400,7 @@ impl Loader {
                 self.find_mods(&dir, "", 0);
             }
             self.find_sources();
+            self.find_pins();
             if self.rows.is_empty() {
                 log(&format!(
                     "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
@@ -1456,6 +1446,9 @@ impl Loader {
                         warn(&format!("mods: {}: its folder mods/{name} is not in the profile", m.id));
                     }
                 }
+                // (with the builder's mod store laid over the disk, find_pins reads it in place)
+                source::Entry::Source { .. }
+                    if (self.cfg.switch)(crate::store_disk::SWITCH).is_some_and(|s| !s.is_empty()) => {}
                 source::Entry::Source { version, hash } => {
                     let Some(to) = source::unpacked_dir(&self.cfg.cache_dir, &hash) else {
                         warn(&format!("mods: {} {version}: its hash is not one", m.id));
@@ -1552,34 +1545,6 @@ impl Loader {
         }
     }
 
-    /// The mod folders `longshot-builder mod run` links in for this run ([`DEV_MODS`], joined by the OS's path
-    /// separator): each a folder with `mod.json`, read where it is (its folder's name need not match its id), on unless
-    /// the list says otherwise, and in place of a mod of the same id in the mods folder (said in the log). Its script
-    /// is watched where it is, as any folder mod's is, so an edit reloads it.
-    fn find_dev_mods(&mut self) {
-        let Some(value) = (self.cfg.switch)(DEV_MODS).filter(|s| !s.is_empty()) else { return };
-        for dir in std::env::split_paths(&value) {
-            if self.cfg.disk.kind(&dir.join("mod.json")) != Some(EntryKind::File) {
-                warn(&format!("mods: {DEV_MODS}: {} has no mod.json: left out", dir.display()));
-                continue;
-            }
-            let name = dir.file_name().map_or_else(|| "dev".to_owned(), |n| n.to_string_lossy().into_owned());
-            let id = self.read_found(&dir, &name, false);
-            if let Some(i) = self.rows.iter().position(|r| r.id == id) {
-                log(&format!(
-                    "mods: {id}: the folder mod run linked in ({}) is used in place of {}",
-                    dir.display(),
-                    self.rows[i].path.display()
-                ));
-                self.rows.remove(i);
-            }
-            log(&format!("mods: {id}: linked in by mod run from {}", dir.display()));
-            let mut row = Row::new(id, dir, RowKind::Manifest { package: false }, true);
-            row.dev = true;
-            self.rows.push(row);
-        }
-    }
-
     /// The profile's mods from sources (docs/dev/reference/mod-store.md): each entry of the list with a `"version"` and
     /// a `"hash"` and no `"path"`, read from the builder's mod store (`LONGSHOT_MOD_STORE`) through its record
     /// ([`crate::store_disk`]: the disk the game is given lays the store over the files), at the folder
@@ -1589,9 +1554,9 @@ impl Loader {
     fn find_pins(&mut self) {
         let Some(store) = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()) else { return };
         let store = PathBuf::from(store);
-        let path = self.cfg.list_path.clone();
+        let Some(path) = self.cfg.list_path() else { return };
         let Ok(text) = self.cfg.disk.read(&path, list::LIST_MAX - 1) else { return };
-        let Ok(list) = ModsList::parse_as(&text, SwitchKey::of_path(&path)) else { return };
+        let Ok(list) = ModsList::parse(&text) else { return };
         let mut n = 0usize;
         for e in &list.mods {
             let (Some(Some(version)), Some(Some(hash))) = (e.string("version"), e.string("hash")) else { continue };
@@ -2999,9 +2964,9 @@ impl Loader {
     /// version or taken out is noted, and the tab offers the restart that loads it (the order and the switches'
     /// question, [`Loader::changed`]). Nothing is written back.
     pub fn profile_changed(&mut self) {
-        let path = self.cfg.list_path.clone();
+        let Some(path) = self.cfg.list_path() else { return };
         let Ok(text) = self.cfg.disk.read(&path, list::LIST_MAX - 1) else { return };
-        let Ok(now) = ModsList::parse_as(&text, SwitchKey::of_path(&path)) else { return };
+        let Ok(now) = ModsList::parse(&text) else { return };
         let store = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()).map(PathBuf::from);
         let mut moved = Vec::new();
         for e in &now.mods {

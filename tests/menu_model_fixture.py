@@ -248,7 +248,7 @@ def core_rows(menu):
     table = re.sub(r"//[^\n]*", "", block(menu, "Row rows[] = {"))
     rows = re.findall(r'\{\s*(TAB_\w+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(&[\w.]+|nullptr)', table)
     headings = set(re.findall(r'\{\s*TAB_\w+\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*nullptr\s*,\s*0\s*,\s*0\s*,\s*0\s*,\s*nullptr\s*,\s*nullptr'
-                              r'\s*,\s*nullptr\s*,\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*-1\s*,\s*true\s*\}', table))
+                              r'\s*,\s*nullptr\s*,\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*true\s*\}', table))
     return [(tab, name, value, name in headings and value == "nullptr") for tab, name, value in rows]
 
 

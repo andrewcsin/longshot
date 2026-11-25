@@ -5,7 +5,7 @@ block from kCoreRows to the end of the rows as drawn) compiled over a small tabl
   included), and rows[i] is the table's row i: the menu draws as before.
 - With a module, its rows go where it asks (after and before a core row, a section and heading of its own), after the
   table's rows in rows[] (so they keep their index), with their text, hint and key from the setting; a
-  button with its on_activate and verb, a row that opens a page with row_opens; a kind the menu doesn't draw yet (a line)
+  button with its on_activate and verb, a row that opens a page with its setting's opens; a kind the menu doesn't draw yet (a line)
   left out and logged.
 
     python -I -B tests/test_menu_rows_model.py [--cxx g++]
@@ -60,10 +60,10 @@ const char* tx_level(int v) { static const char* t[] = {"Low", "Medium", "High",
 namespace core {
 Row rows[] = {
     {TAB_GRAPHICS, "Quality preset", &vx[0], 0, 3, 1, tx_level, "Sets the rest."},
-    {TAB_GRAPHICS, "Resolution and upscaling", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
+    {TAB_GRAPHICS, "Resolution and upscaling", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, true},
     {TAB_GRAPHICS, "Upscaler", &vx[1], 0, 3, 1, tx_level, "Who draws the picture."},
     {TAB_GAMEPLAY, "Text speed", &vx[2], 0, 3, 1, tx_level, "How fast text goes."},
-    {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
+    {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, true},
     {TAB_GRAPHICS, "HDR", &vx[3], 0, 2, 1, tx_level, "High dynamic range.", nullptr, true},
     {TAB_CONTROLS, "Motion", nullptr, 0, 0, 0, nullptr, "Opens the Motion page."},
     {TAB_MOTION, "Gyro aiming", &vx[4], 0, 1, 1, tx_level, "Aims with the controller."},
@@ -143,12 +143,11 @@ int main() {
     CHECK(seen == 5);
     for (const Row& r : rows) {
         if (r.setting && !strcmp(r.name, "Test HDR")) {
-            CHECK(!r.value && r.setting->verb && !strcmp(r.setting->verb, "Test") && row_opens(r) < 0);
+            CHECK(!r.value && r.setting->verb && !strcmp(r.setting->verb, "Test") && !r.setting->opens);
             r.setting->on_activate();
             CHECK(pressed == 1);
         }
-        if (r.setting && r.tab == TAB_CONTROLS) CHECK(row_opens(r) == TAB_MOTION && !r.value);
-        if (!r.setting) CHECK(row_opens(r) < 0);
+        if (r.setting && r.tab == TAB_CONTROLS) CHECK(r.setting->opens && !strcmp(r.setting->opens, "motion") && !r.value);
     }
     const Row* white_row = nullptr; const Row* peak_row = nullptr; const Row* extra_row = nullptr; const Row* heading = nullptr;
     for (const Row& r : rows) {

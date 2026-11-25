@@ -208,8 +208,7 @@ static std::atomic<bool> open_now;
 static int page, ask_sel, listening;
 [[maybe_unused]] static bool editing, tab_left, tab_right;
 namespace reshade_menu { static bool comparing() { return false; } }
-static constexpr int TAB_DEBUG = 1;
-static int cur_tab, tab_selected[2];
+[[maybe_unused]] static int cur_tab;
 [[maybe_unused]] static int warp_warning_action;
 static bool changed, host_listening;
 static std::mutex options_save_mu;
@@ -317,7 +316,7 @@ static bool menu_game_setting(const char*, int*) { return false; }   // (the Spr
 // (the game side, game/game.h: its settings, of which Sprint's is read here, and the options file's lines it keeps; the
 // keys it is handed as the file is read are noted)
 static int game_sprint;
-static int cheat_setting(const char* key) { return std::strcmp(key, "sprint") == 0 ? game_sprint : 0; }
+[[maybe_unused]] static int cheat_setting(const char* key) { return std::strcmp(key, "sprint") == 0 ? game_sprint : 0; }
 static std::vector<std::string> game_keys_read;
 static void menu_game_options_load(const char* key, const char*) { game_keys_read.push_back(key); }
 static bool menu_game_options_has(const char*) { return false; }

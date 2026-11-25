@@ -164,7 +164,7 @@ int mods_sel = 0;
 bool repeated[5] = {};   // (the menu's tick: the presses that are a held key's repeats)
 struct { int pressed = 0, wheel = 0; } ptr;
 namespace menu_hit { enum { kRow }; struct Hit { int part = kRow, index = 0; }; }
-struct { menu_hit::Hit at(float, float) { return {}; } } hits;
+[[maybe_unused]] struct { menu_hit::Hit at(float, float) { return {}; } } hits;
 bool pad(int button) { return (pad_press >> button & 1) != 0; }
 int held_key = 0;
 int GetAsyncKeyState(int vk) { return vk == held_key ? 0x8000 : 0; }

@@ -374,8 +374,11 @@ int hos_site_voice_written(Ctx *A64_NOESC c) {
 }
 
 void hos_oot_gpu_alloc(Ctx *A64_NOESC c, A64Fn game);   /* (host/oot_heap_retry.c) */
-int hos_oot_heap_refuse(void);
-void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr);
+extern int hos_oot_heap_test_enabled;
+int hos_oot_heap_refuse(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr);
+void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, uint64_t holder);
+void hos_oot_heap_rest_own(Ctx *c, uint64_t holder);
+void hos_oot_heap_rest_end(Ctx *c, uint64_t holder);
 
 /* heap.gpuAlloc and heap.gpuAllocOther (replace bl f_80522050, x30 set): the host's wrapper, given the game's function */
 int hos_site_gpu_alloc(Ctx *A64_NOESC c) {
@@ -383,13 +386,44 @@ int hos_site_gpu_alloc(Ctx *A64_NOESC c) {
     return 0;
 }
 
-/* heap.cpuAlloc and heap.cpuAllocOther (replace blr x8, x30 set): the heap's tryAlloc (not called while
-   HOS_GPU_ALLOC_TEST_FAIL refuses it: x0 = 0), and a null tried in the heap's parents */
-int hos_site_heap_alloc(Ctx *A64_NOESC c) {
+/* The CPU allocations (replace blr x8, x30 set; x0 the heap, x1 the size, x2 the alignment): the heap's tryAlloc (not
+   called while a test switch refuses it: x0 = 0), and a null tried in the heap's parents, which hands the rest of the
+   build to the parent that had room through the heaps' holder, read as the place reads it, before the call */
+static void heap_alloc(Ctx *A64_NOESC c, uint64_t holder) {
     const uint64_t heap = c->x[0], size = c->x[1], align = c->x[2], lr = c->x[30];
-    if (hos_oot_heap_refuse()) c->x[0] = 0;
+    if (hos_oot_heap_test_enabled && hos_oot_heap_refuse(c, heap, holder, lr)) c->x[0] = 0;
     else a64_icall(c, c->x[8]);
-    if (!c->x[0]) hos_oot_heap_retry(c, heap, size, align, lr);
+    if (!c->x[0]) hos_oot_heap_retry(c, heap, size, align, lr, holder);
+}
+/* heap.cpuAlloc and heap.cpuAllocOther, in f_804566e0: the holder is its second argument, kept at sp+56 */
+int hos_site_heap_alloc(Ctx *A64_NOESC c) {
+    heap_alloc(c, recomp_load64(c, c->x[31] + 56));
+    return 0;
+}
+/* heap.objectAlloc, f_8044f420's 0x238-byte object: the holder is x21 */
+int hos_site_heap_alloc_x21(Ctx *A64_NOESC c) {
+    heap_alloc(c, c->x[21]);
+    return 0;
+}
+/* heap.objectBuffer and heap.objectBufferOther, f_8044ed60's two buffers: the holder is x22 (its heap just loaded from x22+8) */
+int hos_site_heap_alloc_x22(Ctx *A64_NOESC c) {
+    heap_alloc(c, c->x[22]);
+    return 0;
+}
+/* heap.blockBuffer and heap.blockObject, f_80443000's buffer and 0x310-byte object: the holder is its fourth argument, kept
+   at sp+0 (its heap just loaded from there) */
+int hos_site_heap_alloc_sp0(Ctx *A64_NOESC c) {
+    heap_alloc(c, recomp_load64(c, c->x[31]));
+    return 0;
+}
+/* heap.restOwn and heap.restEnd (before blr x8, f_804566e0's getFreeSize calls of its heap: x0 the heap, x8 the method,
+   both just loaded through the holder at sp+56): a build handed to a parent reads its own heap */
+int hos_site_heap_rest_own(Ctx *A64_NOESC c) {
+    hos_oot_heap_rest_own(c, recomp_load64(c, c->x[31] + 56));
+    return 0;
+}
+int hos_site_heap_rest_end(Ctx *A64_NOESC c) {
+    hos_oot_heap_rest_end(c, recomp_load64(c, c->x[31] + 56));
     return 0;
 }
 

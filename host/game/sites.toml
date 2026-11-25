@@ -538,6 +538,67 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
 
+# What the material block's build takes further down from the same heap (issue 2437 and the v3.0.0 crash reports): a
+# null one is tried in the heap's parents too, and the parent that had room is written to the heaps' holder, so the rest of
+# the build takes its memory there. Each callback reads the holder where its function keeps it.
+[[site]]
+name = "heap.objectAlloc"
+doc = "A heap's tryAlloc for f_8044f420's 0x238-byte object (blr x8; x0 the heap, x1 the size, x2 the alignment, x21 the heaps' holder): the callback calls it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align", "x21:ptr:holder"]
+
+[[site]]
+name = "heap.objectBuffer"
+doc = "A heap's tryAlloc for the first of f_8044ed60's two buffers (blr x8; x0 the heap, x1 the size, x2 the alignment, x22 the heaps' holder): the callback calls it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align", "x22:ptr:holder"]
+
+[[site]]
+name = "heap.objectBufferOther"
+doc = "A heap's tryAlloc for the second of f_8044ed60's two buffers (blr x8; x0 the heap, x1 the size, x2 the alignment, x22 the heaps' holder): the callback calls it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align", "x22:ptr:holder"]
+
+[[site]]
+name = "heap.blockBuffer"
+doc = "A heap's tryAlloc for f_80443000's buffer (blr x8; x0 the heap, x1 the size, x2 the alignment; the heaps' holder at [sp]): the callback calls it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
+
+[[site]]
+name = "heap.blockObject"
+doc = "A heap's tryAlloc for f_80443000's 0x310-byte object (blr x8; x0 the heap, x1 the size, x2 the alignment; the heaps' holder at [sp]): the callback calls it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
+
+# f_804566e0's two reads of its heap's free size (the memory the build took): a build handed to a parent reads its own heap
+# both times, and the second puts it back in the holder.
+[[site]]
+name = "heap.restOwn"
+doc = "f_804566e0 is about to ask its heap's free size after the +200 buffer (before blr x8; x0 the heap, x8 its getFreeSize; the heaps' holder at [sp, #56]): the callback may name the build's own heap"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x8:ptr:method"]
+
+[[site]]
+name = "heap.restEnd"
+doc = "f_804566e0 is about to ask its heap's free size at the build's end (before blr x8; x0 the heap, x8 its getFreeSize; the heaps' holder at [sp, #56]): the callback puts the build's own heap back"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:heap", "x8:ptr:method"]
+
 # A song's playback after the ocarina above 60 fps (host/oot_high_fps.c hos_oot_song_cue, through host/oot_sites.c).
 [[site]]
 name = "song.noteCue"

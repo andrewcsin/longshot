@@ -567,6 +567,63 @@ offset = 0x6c0
 signature_offset = 0x6b4
 signature = "52800114 aa1603e1 f9401908 d63f0100"   # (mov w20, #8; mov x1, x22; ldr x8, [x8, #0x30]; blr x8)
 
+# What that build takes further down from the same heap, each a tryAlloc (blr x8: x0 the heap, x1 the size, x2 the
+# alignment) whose null the game wrote through (issue 2437 and the v3.0.0 crash reports): f_8044f420's 0x238-byte object,
+# f_8044ed60's two buffers for it and f_80443000's buffer and 0x310-byte object. A null one is tried in the heap's parents
+# and the parent that had room is written to the heaps' holder, which each callback reads where its function keeps it
+# (x21; x22; [sp]): the signatures cover the load of the heap from it, where there is one.
+[[site]]
+name = "heap.objectAlloc"
+function = "f_8044f420"
+offset = 0x24c
+signature_offset = 0x240
+signature = "52804701 52800102 f9401908 d63f0100 aa0003f7 91004000"   # (mov w1, #0x238; mov w2, #8; ldr x8, [x8, #0x30]; blr x8; mov x23, x0; add x0, x0, #0x10)
+
+[[site]]
+name = "heap.objectBuffer"
+function = "f_8044ed60"
+offset = 0x264
+signature_offset = 0x24c
+signature = "f94006c0 b4000000/ff00001f f9400008 52800102 aa1803e1 f9401908 d63f0100"   # (ldr x0, [x22, #8]; cbz x0, *; ldr x8, [x0]; mov w2, #8; mov x1, x24; ldr x8, [x8, #0x30]; blr x8)
+
+[[site]]
+name = "heap.objectBufferOther"
+function = "f_8044ed60"
+offset = 0x310
+signature_offset = 0x2f8
+signature = "f94006c0 b4000000/ff00001f f9400008 52800102 aa1703e1 f9401908 d63f0100"   # (ldr x0, [x22, #8]; cbz x0, *; ldr x8, [x0]; mov w2, #8; mov x1, x23; ldr x8, [x8, #0x30]; blr x8)
+
+[[site]]
+name = "heap.blockBuffer"
+function = "f_80443000"
+offset = 0x1fc
+signature_offset = 0x1e0
+signature = "f94003e8 f9400500 b4000000/ff00001f f9400008 52800102 aa1603e1 f9401908 d63f0100"   # (ldr x8, [sp]; ldr x0, [x8, #8]; cbz x0, *; ldr x8, [x0]; mov w2, #8; mov x1, x22; ldr x8, [x8, #0x30]; blr x8)
+
+[[site]]
+name = "heap.blockObject"
+function = "f_80443000"
+offset = 0xe2c
+signature_offset = 0xe10
+signature = "f94003e8 f9400500 b4000000/ff00001f f9400008 52806201 52800102 f9401908 d63f0100"   # (ldr x8, [sp]; ldr x0, [x8, #8]; cbz x0, *; ldr x8, [x0]; mov w1, #0x310; mov w2, #8; ldr x8, [x8, #0x30]; blr x8)
+
+# f_804566e0's two getFreeSize calls of its heap (x0 the heap and x8 the method, loaded through the holder at sp+56), for the
+# MatBlock's count of the memory the build took: a build handed to a parent reads its own heap both times, and the second
+# puts it back in the holder (before sites on each blr x8).
+[[site]]
+name = "heap.restOwn"
+function = "f_804566e0"
+offset = 0x248
+signature_offset = 0x238
+signature = "f9401fe8 f9400500 f9400008 f9404108 d63f0100 f9400b68"   # (ldr x8, [sp, #0x38]; ldr x0, [x8, #8]; ldr x8, [x0]; ldr x8, [x8, #0x80]; blr x8; ldr x8, [x27, #0x10])
+
+[[site]]
+name = "heap.restEnd"
+function = "f_804566e0"
+offset = 0xaa8
+signature_offset = 0xa98
+signature = "f9401fe8 f9400500 f9400008 f9404108 d63f0100 f9400fe8"   # (ldr x8, [sp, #0x38]; ldr x0, [x8, #8]; ldr x8, [x0]; ldr x8, [x8, #0x80]; blr x8; ldr x8, [sp, #0x18])
+
 # A song's playback after the ocarina above 60 fps (host/oot_high_fps.c hos_oot_song_cue, through host/oot_sites.c). The
 # ocarina's state machine f_8019bad0 runs f_832b2af0 in state 5 (the song just played) and f_832b2dc0 in state 6 (its other
 # melody playback): each update while the melody plays it calls f_832b7b50, whether the note flag the sound engine sets for one

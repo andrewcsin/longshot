@@ -121,7 +121,7 @@ in the list wins a file two mods have. Each entry is one of two kinds (`api::loa
 | Entry | What it is |
 |---|---|
 | `{ "id", "path": "mods/<name>", "on" }` | A **manual mod**: the folder or package `<folder>/mods/<name>` the player put there. A manual mod new to the list is written with its `"path"`, after the named ones |
-| `{ "id", "version", "hash", "on" }` | A **source mod**: a version the builder installed in its mod store (the builder cache's `mods/`), read through the loader's `ModStore`. This build has no store (`NoStore`): a source mod is said in the log to be not readable yet and left out, its entry kept. A store that has it unpacks it once into `modcache/sources/<hash>` |
+| `{ "id", "version", "hash", "on" }` | A **source mod**: a version the builder installed in its mod store (the builder cache's `mods/`), read in place through the store's record when the builder names its store (`LONGSHOT_MOD_STORE`). Without it there are no source mods: the log says so in one line and they are left out, their entries kept |
 
 An entry without `"on"` is on. Keys the game does not know (`"granted"` is the loader's own) and entries of mods that
 are not there are kept as written, in their places. A `"mods"` that is not an array of objects with one string `"id"`

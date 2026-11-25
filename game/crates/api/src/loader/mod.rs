@@ -275,8 +275,6 @@ pub struct LoaderConfig {
     /// The development mods' folders (`LONGSHOT_DEV_MODS`: `longshot-builder mod run`, or the game's test mode's),
     /// each a mod's folder, loaded beside the profile's mods and never written into its list.
     pub dev_mods: Vec<PathBuf>,
-    /// The mod store, the source mods' files ([`source::NoStore`] until the modtool's `mod-store` is in).
-    pub store: Arc<dyn source::ModStore>,
     /// The game folder's `modcache/`.
     pub cache_dir: PathBuf,
     /// This Longshot's release, `None` when its version is not one.
@@ -1446,22 +1444,8 @@ impl Loader {
                         warn(&format!("mods: {}: its folder mods/{name} is not in the profile", m.id));
                     }
                 }
-                // (with the builder's mod store laid over the disk, find_pins reads it in place)
-                source::Entry::Source { .. }
-                    if (self.cfg.switch)(crate::store_disk::SWITCH).is_some_and(|s| !s.is_empty()) => {}
-                source::Entry::Source { version, hash } => {
-                    let Some(to) = source::unpacked_dir(&self.cfg.cache_dir, &hash) else {
-                        warn(&format!("mods: {} {version}: its hash is not one", m.id));
-                        continue;
-                    };
-                    let got = self.cfg.store.open(&m.id, &version, &hash).and_then(|files| {
-                        source::unpack(self.cfg.disk.as_ref(), files.as_ref(), &to, source::FILE_MAX)
-                    });
-                    match got {
-                        Ok(()) => self.find_mods(&to, &m.id, 1),
-                        Err(why) => warn(&format!("mods: {} {version}: a source mod, left out: {why}", m.id)),
-                    }
-                }
+                // (a source mod is find_pins': the store read in place)
+                source::Entry::Source { .. } => {}
                 // (a system mod's entry, or a mod's the scan found, holds its switch alone: no more is needed)
                 source::Entry::Bad(why) if !m.id.starts_with("system/") && !self.rows.iter().any(|r| r.id == m.id) => {
                     warn(&format!("mods: {}: the profile's entry is not a mod's: {why}", m.id));
@@ -1552,11 +1536,20 @@ impl Loader {
     /// left out: the builder fetches it again at Play. A manual mod (`"path"`, in the profile's `mods/`) is the
     /// folders' scan's.
     fn find_pins(&mut self) {
-        let Some(store) = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()) else { return };
-        let store = PathBuf::from(store);
         let Some(path) = self.cfg.list_path() else { return };
         let Ok(text) = self.cfg.disk.read(&path, list::LIST_MAX - 1) else { return };
         let Ok(list) = ModsList::parse(&text) else { return };
+        let Some(store) = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()) else {
+            let n = list.mods.iter().filter(|e| matches!(source::Entry::of(e), source::Entry::Source { .. })).count();
+            if n > 0 {
+                log(&format!(
+                    "mods: no mod store ({}): the profile's {n} source mods are left out, their entries kept",
+                    crate::store_disk::SWITCH
+                ));
+            }
+            return;
+        };
+        let store = PathBuf::from(store);
         let mut n = 0usize;
         for e in &list.mods {
             let (Some(Some(version)), Some(Some(hash))) = (e.string("version"), e.string("hash")) else { continue };

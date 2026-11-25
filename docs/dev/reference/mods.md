@@ -74,9 +74,10 @@ type, and no host code runs from a mod.
 - **The list.** The profile's `profile.json` is the only list: its `"mods"`, each entry's switch under `"on"`
   ([profiles](profiles.md#mods)). An entry is a manual mod, `{ "id", "path": "mods/<name>", "on" }`, the folder
   `<profile>/mods/<name>`, or a source mod, `{ "id", "version", "hash", "on" }`, a version the builder installed in
-  its mod store, read through `source.rs`'s `ModStore`. This build has no store (`NoStore`): a source mod is logged as
-  not readable yet (`mods: <id> <version>: a source mod, left out: ...`) and left out, its entry kept. A store that has
-  it unpacks it once into `modcache/sources/<hash>`. The game writes only what the tab changed, onto the file as it is
+  its mod store, read in place through the store's record (`store_disk.rs`'s `StoreDisk`, at the folder `pin_dir`
+  names) when the builder names the store (`LONGSHOT_MOD_STORE`); a pin the store does not hold whole with that hash
+  is said and left out. Without the store there are no source mods: one log line (`mods: no mod store
+  (LONGSHOT_MOD_STORE): the profile's <n> source mods are left out, their entries kept`). The game writes only what the tab changed, onto the file as it is
   then, written in place; the profile's other keys, keys of an entry it doesn't know and entries of mods that aren't
   there are kept, in their places, and the file is never put aside. Files of 1 MB or more are refused. No `mods.json`
   (nor `longshot_mods.txt`, the list of builds before it) is read, and the builder reads the profile it was given.

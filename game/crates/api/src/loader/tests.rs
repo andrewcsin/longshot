@@ -87,7 +87,6 @@ fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
         game_dir: "/g".into(),
         profile: Some("/p".into()),
         dev_mods: Vec::new(),
-        store: Arc::new(source::NoStore),
         cache_dir: "/g/modcache".into(),
         longshot: Some(Version::new(0, 9, 0)),
         api: (0, 3),
@@ -765,43 +764,18 @@ fn a_development_mod_loads_and_is_never_the_profiles() {
     assert!(text.contains("\"on\": false") && !text.contains("a/hud"), "{text}");
 }
 
-/// A store that has one source mod, from a folder of the test's disk.
-struct OneStore(Arc<MemDisk>);
-
-impl source::ModStore for OneStore {
-    fn open(&self, id: &str, version: &str, hash: &str) -> Result<Box<dyn source::ModFiles>, String> {
-        if (id, version, hash) != ("a/hud", "1.0.0", "sha256:aa") {
-            return Err("not installed".into());
-        }
-        Ok(Box::new(source::Folder::new(Arc::clone(&self.0) as Arc<dyn Disk>, "/store/hud")))
-    }
-}
-
-/// A source mod (`{id, version, hash, on}`) is read through the mod store: none in this build, so it is left out and
-/// its entry kept; a store that has it unpacks it into the cache once, where it loads as a folder.
+/// Without the builder's mod store (`LONGSHOT_MOD_STORE`) there are no source mods: one is left out, its entry kept,
+/// and nothing is unpacked or read for it.
 #[test]
-fn a_source_mod_is_read_through_the_store() {
+fn without_the_store_a_source_mod_is_left_out() {
     let list = "{\"mods\": [{\"id\": \"a/hud\", \"version\": \"1.0.0\", \"hash\": \"sha256:aa\", \"on\": true}]}";
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/profile.json", list);
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
-    assert!(l.rows().is_empty(), "not readable yet: left out");
+    assert!(l.rows().is_empty(), "no store: left out");
     assert_eq!(disk.text("/p/profile.json").as_deref(), Some(list), "its entry kept");
-
-    let store = Arc::new(MemDisk::new());
-    store.put("/store/hud/mod.json", script_mod("a/hud", ""));
-    store.put("/store/hud/main.js", "");
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/p/profile.json", list);
-    let mut cfg = config(&disk, Vec::new());
-    cfg.store = Arc::new(OneStore(store));
-    let mut l = Loader::new(cfg);
-    l.scan();
-    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["a/hud"]);
-    assert!(l.rows()[0].enabled);
-    assert!(disk.get("/g/modcache/sources/sha256aa/main.js").is_some(), "unpacked into the cache");
+    assert!(disk.get("/g/modcache/sources/sha256aa/main.js").is_none(), "nothing unpacked");
 }
 
 /// The profile's list changed while the game runs (the launcher's, the builder's `set_mods`): a switch it changed is

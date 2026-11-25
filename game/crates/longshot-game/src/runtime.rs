@@ -266,7 +266,6 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         game_dir: game_dir.to_path_buf(),
         profile: profile_dir(),
         dev_mods: api::loader::dev_mods(paths::switch(api::loader::DEV_MODS_SWITCH).as_deref()),
-        store: Arc::new(api::loader::source::NoStore),
         cache_dir: game_dir.join("modcache"),
         longshot: release_of(&release),
         api: api_of(api::bindings::API_VERSION),

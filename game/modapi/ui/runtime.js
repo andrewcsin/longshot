@@ -21,6 +21,13 @@
 // and returns { "longshot/ui": ..., "longshot/ui/jsx-runtime": ... }: the modules' objects by specifier, frozen, whose
 // own members are their exports (and the object itself their default).
 //
+// The same source is evaluated a second time, in a group of its own ("ui-next"), for UI2's channel (game/DESIGN.md, "The
+// mods' UI in Rust"): with `native.next` true it makes "longshot/ui/next" and "longshot/ui/next/jsx-runtime" instead,
+// whose elements are UI2's primitives (Box, Text, Pressable, List ...), whose nodes take interned styles (styles(), the
+// "style" op) and whose batches go to the UI2 host (the next group's commit). The reconciler, the hooks and the fibers are
+// the same code for both; the elements of either instance are the same marker (Symbol.for), so TSX, which the game always
+// compiles to "longshot/ui/jsx-runtime", makes elements the next instance takes.
+//
 // Handlers never cross to the host: a node's "onPress" is sent as true, the function stays here. The host checks every
 // batch whole (docs/modding/ui-channel.md); the elements and props it takes are host/modapi/ui.c's props_table.
 // Nothing here comes from the game.
@@ -33,6 +40,10 @@
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
     OBJECT_PROTO = ObjectC.prototype;
   const DISPOSE = typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : null;
+  const symbolFor = SymbolC.for, stringifyJSON = JSONC.stringify;
+  // (UI2's channel, the next group's: its own elements, styles and host; docs/modding/ui-next.md)
+  const NEXT = hasOwn.call(native, "next") && native.next === true;
+  const LABEL = NEXT ? "longshot/ui/next" : "longshot/ui";
   const game = api.game, L = api.longshot, P = api.permissions;
   // (each surface's permission, spec 11.6: the host refuses a mount without it, so it is asked here first and the mod gets
   //  a PermissionError naming it; a slot is drawn in another mod's surface, and takes any of the three)
@@ -45,7 +56,9 @@
 
   // ---- elements ----
 
-  const ELEMENT = SymbolC("longshot/ui element");
+  // (one marker for both instances, old and next: an element TSX made through either jsx-runtime is an element of both)
+  const ELEMENT = symbolFor("longshot/ui element");
+  const FRAGMENT = symbolFor("longshot/ui fragment");
   const SLOT = SymbolC("longshot/ui slot");
   const DRAW = SymbolC("longshot/ui draw");   // (a Canvas's draw list, made when it renders: sent as the "draw" op)
   const HOST = new MapC();    // the element components -> the host's element name
@@ -86,6 +99,9 @@
   function Fragment(props) {
     return props.children;
   }
+  Fragment[FRAGMENT] = true;
+  /** Either instance's Fragment (TSX's <>...</> is the old jsx-runtime's) */
+  const isFragment = (t) => t === Fragment || (typeof t === "function" && t[FRAGMENT] === true);
 
   const componentName = (fn) => (fn && (fn.displayName || fn.name)) || "Anonymous";
 
@@ -129,6 +145,239 @@
 
   const wrapped = new WeakSetC();
 
+  // ---- styles (the next channel's: docs/modding/ui-next.md, Styles) ----
+  //
+  // A definition is interned once, by its canonical JSON (its keys sorted), as one id of the mod's: styles() returns the
+  // ids, and a node's style prop names them (or gives a plain object, interned the same way on the fly). Each is sent as
+  // ["style", sid, def] before the first op of a batch that names it, and again after a reset (the host forgets them all
+  // with it). A style is never changed and never let go: 4096 a mod at most, the host's cap.
+
+  // (the keys are the fields' own names, camelCase, of what UI2 resolves a style into (game/DESIGN.md, "Styles"): taffy's
+  //  Style for the layout, parley's text properties, and its visual's; the sides are taffy's physical ones)
+  const STYLE_PROPS = ["display", "boxSizing", "position", "direction", "overflow", "inset", "margin", "padding", "border",
+    "size", "minSize", "maxSize", "aspectRatio", "alignItems", "alignSelf", "justifyItems", "justifySelf", "alignContent",
+    "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
+    "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
+    "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
+    "boxShadow", "opacity", "accent"];
+  const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled"];
+  // (CSS's names a mod may reach for, and UI2's)
+  const STYLE_HINTS = { width: "size: { width }", height: "size: { height }", minWidth: "minSize: { width }",
+    maxWidth: "maxSize: { width }", minHeight: "minSize: { height }", maxHeight: "maxSize: { height }",
+    paddingLeft: "padding: { left }", paddingRight: "padding: { right }", paddingTop: "padding: { top }",
+    paddingBottom: "padding: { bottom }", marginLeft: "margin: { left }", marginRight: "margin: { right }",
+    marginTop: "margin: { top }", marginBottom: "margin: { bottom }", left: "inset: { left }", right: "inset: { right }",
+    top: "inset: { top }", bottom: "inset: { bottom }", backgroundColor: "background", borderWidth: "border",
+    radius: "borderRadius", shadow: "boxShadow", grow: "flexGrow", shrink: "flexShrink", basis: "flexBasis",
+    wrap: "flexWrap", justify: "justifyContent", align: "alignItems", rowGap: "gap: { height }",
+    columnGap: "gap: { width }", textWrap: "textWrapMode" };
+  const ALIGN_ITEMS = ["start", "end", "flexStart", "flexEnd", "center", "baseline", "stretch"];
+  const ALIGN_CONTENT = ["start", "end", "flexStart", "flexEnd", "center", "stretch", "spaceBetween", "spaceAround",
+    "spaceEvenly"];
+  const STYLE_ENUMS = {
+    display: ["flex", "grid", "block", "none"], boxSizing: ["borderBox", "contentBox"], position: ["relative", "absolute"],
+    direction: ["ltr", "rtl"], alignItems: ALIGN_ITEMS, alignSelf: ["auto", ...ALIGN_ITEMS], justifyItems: ALIGN_ITEMS,
+    justifySelf: ["auto", ...ALIGN_ITEMS], alignContent: ALIGN_CONTENT, justifyContent: ALIGN_CONTENT,
+    flexDirection: ["row", "column", "rowReverse", "columnReverse"], flexWrap: ["noWrap", "wrap", "wrapReverse"],
+    gridAutoFlow: ["row", "column", "rowDense", "columnDense"], fontStyle: ["normal", "italic"],
+    textAlign: ["start", "end", "left", "right", "center", "justify"], textWrapMode: ["wrap", "noWrap"],
+  };
+  const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
+  const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
+  const STYLE_NUMBERS = ["flexGrow", "flexShrink", "aspectRatio", "opacity", "letterSpacing", "wordSpacing"];
+  const STYLE_SIDES = ["inset", "margin", "padding", "border"];
+  const STYLE_SIZES = ["size", "minSize", "maxSize", "gap"];
+  const TOKEN = /^\$[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)?$/;
+  const LENGTH_TEXT = /^(?:-?\d+(?:\.\d+)?%|auto|\$[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)?)$/;
+  const MAX_STYLES = 4096, MAX_STYLE_BYTES = 4096;
+  const styleIds = new MapC();   // canonical JSON -> sid
+  const styleDefs = new MapC();  // sid -> its definition (canonical)
+  const styleSent = new SetC();  // the sids the host has, since the last reset
+  const styleAt = new MapC();    // sid -> the index of its "style" op in this flush's ops (a torn-down root drops it)
+  let nextStyle = 1;
+
+  /** v as a style's value: plain JSON (finite numbers, text, booleans, null, arrays and plain objects of them), an
+   *  object's keys sorted, so two equal definitions are one text */
+  function canon(v, where, depth) {
+    if (v === null || typeof v === "string" || typeof v === "boolean")
+      return v;
+    if (typeof v === "number") {
+      if (!finite(v))
+        throw new TypeErrorC(where + " is a finite number (it was " + v + ")");
+      return v;
+    }
+    if (depth > 4 || typeof v !== "object" || !plain(v))
+      throw new TypeErrorC(where + " is a plain value: a number, text, true or false, or an array or object of them");
+    if (isArray(v))
+      return v.map((x, i) => canon(x, where + "[" + i + "]", depth + 1));
+    const out = {};
+    for (const k of keysOf(v).sort())
+      if (v[k] !== undefined)
+        out[k] = canon(v[k], where + "." + k, depth + 1);
+    return out;
+  }
+
+  const isColor = (v) => typeof v === "string" && (HEX.test(v) || TOKEN.test(v));
+  const isLength = (v) => finite(v) || (typeof v === "string" && LENGTH_TEXT.test(v));
+
+  /** One property's value checked for its shape (its range is the host's to check) */
+  function styleValue(k, v, where) {
+    const bad = (what) => {
+      throw new TypeErrorC(where + "." + k + " is " + what + " (it was " + stringifyJSON(v) + ")");
+    };
+    if (v === null)
+      return;
+    const keysIn = (o, allowed, what) => {
+      if (typeof o !== "object" || isArray(o))
+        bad(what);
+      for (const sk of keysOf(o))
+        if (!allowed.includes(sk))
+          bad(what + ": it has no \"" + sk + "\"");
+    };
+    const lengthOr = (x, keys, what) => {
+      if (isLength(x))
+        return;
+      keysIn(x, keys, what);
+      for (const sk of keysOf(x))
+        if (!isLength(x[sk]))
+          bad(what + " whose " + sk + " is a length");
+    };
+    if (hasOwn.call(STYLE_ENUMS, k)) {
+      if (!STYLE_ENUMS[k].includes(v))
+        bad(STYLE_ENUMS[k].map((x) => "\"" + x + "\"").join(", "));
+    } else if (STYLE_COLORS.includes(k)) {
+      if (!isColor(v))
+        bad("a colour: \"#rrggbb\", \"#rrggbbaa\" or a theme token such as \"$accent\"");
+    } else if (STYLE_NUMBERS.includes(k)) {
+      if (!finite(v))
+        bad("a number");
+    } else if (STYLE_SIDES.includes(k)) {
+      lengthOr(v, ["left", "right", "top", "bottom"], "a length, or { left, right, top, bottom }");
+    } else if (STYLE_SIZES.includes(k)) {
+      lengthOr(v, ["width", "height"], "a length, or { width, height }");
+    } else if (k === "overflow") {
+      if (!OVERFLOW.includes(v)) {
+        keysIn(v, ["x", "y"], "\"visible\", \"clip\", \"hidden\", \"scroll\", or { x, y } of them");
+        for (const sk of keysOf(v))
+          if (!OVERFLOW.includes(v[sk]))
+            bad("{ x, y } of \"visible\", \"clip\", \"hidden\" or \"scroll\"");
+      }
+    } else if (k === "fontWeight") {
+      if (!finite(v) && v !== "normal" && v !== "bold")
+        bad("100 to 900, \"normal\" or \"bold\"");
+    } else if (k === "lineHeight") {
+      if (!finite(v)) {
+        keysIn(v, ["px"], "a multiple of the size, or { px }");
+        if (!finite(v.px))
+          bad("{ px } a number");
+      }
+    } else if (k === "boxShadow") {
+      keysIn(v, ["x", "y", "blur", "spread", "color"], "{ x, y, blur, spread, color } (or null: none)");
+      if (v.color !== undefined && !isColor(v.color))
+        bad("{ x, y, blur, spread, color } with a colour");
+    } else if (k === "borderRadius") {
+      lengthOr(v, ["topLeft", "topRight", "bottomRight", "bottomLeft"],
+        "a length, or { topLeft, topRight, bottomRight, bottomLeft }");
+    } else if (k === "gridTemplateColumns" || k === "gridTemplateRows") {
+      const track = (x) => finite(x) || x === "auto" || (typeof x === "string" && /^\d+(?:\.\d+)?fr$/.test(x));
+      if (!(finite(v) || (isArray(v) && v.length && v.every(track))))
+        bad("a count of equal tracks, or an array of tracks (n, \"nfr\", \"auto\")");
+    } else if (k === "gridRow" || k === "gridColumn") {
+      keysIn(v, ["start", "end", "span"], "{ start, end } lines or { span }");
+    } else if (!isLength(v)) {
+      bad("a length: virtual px, \"n%\", \"auto\" or a size token such as \"$space.2\"");
+    }
+  }
+
+  /** A style's definition (or a state's block of it) checked for its keys and its values' shapes */
+  function styleBlock(def, where, inState) {
+    for (const k of keysOf(def)) {
+      const v = def[k];
+      if (STYLE_STATES.includes(k)) {
+        if (inState)
+          throw new TypeErrorC(where + "." + k + ": a state's block holds properties only (states do not nest)");
+        if (v === null || typeof v !== "object" || isArray(v))
+          throw new TypeErrorC(where + "." + k + " is an object of the properties that apply while it is " + k
+            + (k === "press" ? "ed" : k === "focus" ? "ed" : ""));
+        styleBlock(v, where + "." + k, true);
+        continue;
+      }
+      if (!STYLE_PROPS.includes(k))
+        throw new TypeErrorC(where + " has no property \"" + k + "\"" + (hasOwn.call(STYLE_HINTS, k)
+          ? ": it is " + STYLE_HINTS[k] + " (UI2's keys are taffy's, parley's and its visual's own names)"
+          : " (the properties are in docs/modding/ui-next.md, Styles)"));
+      styleValue(k, v, where);
+    }
+  }
+
+  /** A definition's id: the one it has, or a new one */
+  function intern(def, where) {
+    if (def === null || typeof def !== "object" || isArray(def) || !plain(def))
+      throw new TypeErrorC(where + " is a style: an object of properties (and of states' blocks)");
+    const c = canon(def, where, 0);
+    styleBlock(c, where, false);
+    const text = stringifyJSON(c);
+    const had = styleIds.get(text);
+    if (had !== undefined)
+      return had;
+    if (text.length > MAX_STYLE_BYTES)
+      throw new RangeErrorC(where + ": a style's definition is at most " + MAX_STYLE_BYTES + " bytes: split it into two "
+        + "styles a node names together (style={[a, b]})");
+    if (styleDefs.size >= MAX_STYLES)
+      throw new RangeErrorC(LABEL + ": the mod has made " + MAX_STYLES + " styles, the most it may (a style made anew "
+        + "for each value of a number?): make styles once with styles(), and leave changing numbers to the widgets' props");
+    const sid = nextStyle++;
+    styleIds.set(text, sid);
+    styleDefs.set(sid, c);
+    return sid;
+  }
+
+  /** styles({ name: def, ... }): each definition interned, its id by its name (frozen). A def is an object of the
+   *  properties and of the states' blocks (hover, focus, press, selected, disabled) */
+  function styles(defs) {
+    if (defs === null || typeof defs !== "object" || isArray(defs))
+      throw new TypeErrorC("styles() takes an object of named styles: styles({ card: { padding: 16 }, title: { ... } })");
+    const out = {};
+    for (const k of keysOf(defs))
+      out[k] = intern(defs[k], "styles()'s " + k);
+    return freezeOne(out);
+  }
+
+  /** A node's style prop as the host takes it: a style id, or an array of them (later ones win); null for none. It
+   *  takes an id of styles(), a plain object (interned), or an array of them, with null, undefined and false as holes */
+  function styleRef(v, where) {
+    const ids = [];
+    const add = (x, depth) => {
+      if (x === null || x === undefined || x === false)
+        return;
+      if (typeof x === "number") {
+        if (!styleDefs.has(x))
+          throw new TypeErrorC(where + ": " + x + " is no style of styles() (a style is an id styles() gave, or an "
+            + "object of properties)");
+        ids.push(x);
+      } else if (isArray(x) && depth < 4) {
+        for (const y of x)
+          add(y, depth + 1);
+      } else {
+        ids.push(intern(x, where));
+      }
+    };
+    add(v, 0);
+    return ids.length === 0 ? null : ids.length === 1 ? ids[0] : ids;
+  }
+
+  /** The styles a style ref names that the host has not had since the last reset sent now, before the op naming them */
+  function sendStyles(ref) {
+    if (ref === null || ref === undefined)
+      return;
+    for (const sid of isArray(ref) ? ref : [ref])
+      if (!styleSent.has(sid)) {
+        styleSent.add(sid);
+        styleAt.set(sid, ops.length);
+        ops.push(["style", sid, styleDefs.get(sid)]);
+      }
+  }
+
   function describe(e) {
     if (e !== null && typeof e === "object" && "message" in e)
       return (e.name ? StringC(e.name) + ": " : "") + StringC(e.message);
@@ -142,7 +391,7 @@
   function owners(f) {
     const names = [];
     for (let p = f; p; p = p.parent)
-      if (p.kind === COMPONENT_F && p.type !== Fragment && !p.type.internal)
+      if (p.kind === COMPONENT_F && !isFragment(p.type) && !p.type.internal)
         names.push(componentName(p.type));
     return names.reverse().join(" > ");
   }
@@ -156,7 +405,7 @@
       if (p.kind === COMPONENT_F && !p.type.internal)
         name = componentName(p.type);
     const where = owners(f);
-    const err = new ErrorC("longshot/ui: <" + (name || "root") + "> " + what + ": " + describe(e)
+    const err = new ErrorC(LABEL + ": <" + (name || "root") + "> " + what + ": " + describe(e)
       + (where && where !== name ? " (in " + where + ")" : ""), { cause: e });
     wrapped.add(err);
     return err;
@@ -203,7 +452,7 @@
       throw new TypeErrorC("a child is " + (typeof c === "function" ? "a function (call it, or use it as <" +
         componentName(c) + " />)" : "an object, not an element, a string or a number") );
     const key = c.key !== null ? prefix + "$" + StringC(c.key) : prefix + "#" + i;
-    if (c.type === Fragment) {
+    if (isFragment(c.type)) {
       flatten(c.props.children, out, key + ":", seen, f);
       return;
     }
@@ -229,6 +478,14 @@
       if (k === "children")
         continue;   // ("key" is never in props: h() and jsx() take it out; ButtonPrompt's own key is its keyName)
       const v = props[k];
+      if (NEXT && k === "style") {   // (ids, interned here and sent before the op that names them)
+        const ref = styleRef(v, "<" + f.host + ">'s style");
+        if (ref !== null) {
+          sendStyles(ref);
+          out.style = ref;
+        }
+        continue;
+      }
       if (v === undefined || (v === null && isHandler(k)))
         continue;
       if (isHandler(k)) {
@@ -247,7 +504,7 @@
     // closed it, or opened it)
     if (f.host === "Window" || f.host === "DebugPage")
       out.onClose = true;
-    if (f.host === "DebugPage")
+    if (f.host === "DebugPage" || (NEXT && f.host === "Window"))   // (next: a debug page's root is a Window)
       out.onOpen = true;
     f.handlers = handlers;
     return out;
@@ -632,7 +889,7 @@
   function hook(kind, name) {
     const f = current;
     if (!f)
-      throw new ErrorC("longshot/ui " + name + "(): hooks are called only while a component renders (in its function "
+      throw new ErrorC(LABEL + " " + name + "(): hooks are called only while a component renders (in its function "
         + "body, not in a handler, an effect or at the top of a module)");
     const i = hookIndex++;
     let hk = f.hooks[i];
@@ -889,10 +1146,26 @@
 
   // ---- mounts ----
 
-  const SURFACE_OF = { Hud: "hud", Window: "window", SettingsPage: "settings", DebugPage: "debug", World: "world" };
+  const SURFACE_OF = NEXT ? { Window: "window" }
+    : { Hud: "hud", Window: "window", SettingsPage: "settings", DebugPage: "debug", World: "world" };
+  const SURFACES = NEXT ? ["hud", "window", "settings", "debug"] : ["hud", "window", "settings", "debug", "world", "slot"];
+  const MOUNT_OPTS = NEXT ? ["surface", "open", "focus", "hideWithGame", "region"]
+    : ["surface", "mod", "name", "open", "focus", "hideWithGame"];
+  const REGIONS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 
   function mountOpts(r, f) {
     const o = {};
+    if (NEXT) {   // (the next channel's: a HUD root's region is the mount's, its root any element)
+      if (r.surface === "hud") {
+        if (r.opts.region !== undefined)
+          o.region = r.opts.region;
+        if (r.opts.hideWithGame === false)
+          o.hideWithGame = false;
+      }
+      if (r.surface === "window" && r.opts.focus !== undefined)
+        o.focus = !!r.opts.focus;
+      return o;
+    }
     if (r.surface === "hud") {
       for (const k of ["region", "anchor", "margin"])
         if (f.sent[k] !== undefined)
@@ -935,6 +1208,20 @@
     if (!id)
       return;
     const f = nodes.get(id);
+    if (NEXT) {   // (the surface is the mount's; a window's and a debug page's root is a Window, and only theirs)
+      const surface = r.opts.surface || (f.host === "Window" ? "window" : null);
+      if (!surface)
+        throw uiError(new ErrorC("its root is a " + f.host + ": say where it goes, mount(element, { surface: \"hud\" }) "
+          + "(or \"settings\"); a window's root is a Window"), f, "cannot be mounted");
+      const windowed = surface === "window" || surface === "debug";
+      if (windowed !== (f.host === "Window"))
+        throw uiError(new ErrorC(windowed ? "a " + surface + "'s root is a Window (it was a " + f.host + ")"
+          : "a Window is mounted as a window or a debug page, not on the " + surface), f, "cannot be mounted");
+      needSurface(surface, f.host);
+      r.surface = surface;
+      syncMount(r);
+      return;
+    }
     const own = SURFACE_OF[f.host];
     const surface = r.opts.surface === "slot" ? "slot" : own;
     if (!surface)
@@ -987,6 +1274,11 @@
    *  mount gone (the handle says so) */
   function tearDown(r, mark, idMark, id) {
     ops.length = mark;
+    for (const [sid, at] of [...styleAt])   // (their ops dropped with the rest: sent again by the next that names them)
+      if (at >= mark) {
+        styleAt.delete(sid);
+        styleSent.delete(sid);
+      }
     for (const [nid, f] of [...nodes])   // (made by what was dropped: the host never had them)
       if (nid >= idMark) {
         f.alive = false;
@@ -1012,7 +1304,7 @@
    */
   function mount(el, opts) {
     if (current)
-      throw new ErrorC("longshot/ui mount(): not while a component renders (mount in an effect, a handler or at the top "
+      throw new ErrorC(LABEL + " mount(): not while a component renders (mount in an effect, a handler or at the top "
         + "of the module)");
     if (!isElement(el))
       throw new TypeErrorC("mount() takes an element, such as <Hud>...</Hud> or h(MyWindow, null)");
@@ -1020,13 +1312,17 @@
     if (typeof o !== "object")
       throw new TypeErrorC("mount()'s options are an object: { surface, mod, name, open, focus, hideWithGame }");
     for (const k of keysOf(o))
-      if (!["surface", "mod", "name", "open", "focus", "hideWithGame"].includes(k))
-        throw new TypeErrorC("mount()'s options have no \"" + k + "\" (surface, mod, name, open, focus, hideWithGame)");
+      if (!MOUNT_OPTS.includes(k))
+        throw new TypeErrorC("mount()'s options have no \"" + k + "\" (" + MOUNT_OPTS.join(", ") + ")");
     if (o.hideWithGame !== undefined && typeof o.hideWithGame !== "boolean")
       throw new TypeErrorC("mount()'s hideWithGame is true (the default: a HUD root hidden while the game hides its own HUD) "
         + "or false");
-    if (o.surface !== undefined && !["hud", "window", "settings", "debug", "world", "slot"].includes(o.surface))
-      throw new TypeErrorC("mount()'s surface is \"hud\", \"window\", \"settings\", \"debug\", \"world\" or \"slot\"");
+    if (o.surface !== undefined && !SURFACES.includes(o.surface))
+      throw new TypeErrorC("mount()'s surface is " + SURFACES.slice(0, -1).map((x) => "\"" + x + "\"").join(", ")
+        + " or \"" + SURFACES[SURFACES.length - 1] + "\"");
+    if (NEXT && o.region !== undefined && (!REGIONS.includes(o.region) || o.surface !== "hud"))
+      throw new TypeErrorC("mount()'s region is a HUD root's place: " + REGIONS.map((x) => "\"" + x + "\"").join(", ")
+        + ", with surface \"hud\"");
     if (o.surface === "slot" && (typeof o.mod !== "string" || typeof o.name !== "string"))
       throw new TypeErrorC("a slot's mount() names its owner and the slot: { surface: \"slot\", mod: \"owner/mod\", "
         + "name: \"its-slot\" }");
@@ -1039,7 +1335,8 @@
           world: "World" }[surface]);
     }
     wire();
-    const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame },
+    const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame,
+      region: o.region },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false, debugOpen: false };
     r.fiber = newFiber(ROOT_F, null, "", null, null);
     r.fiber.root = r;
@@ -1098,7 +1395,7 @@
 
   const HANDLER_OF = { press: "onPress", change: "onChange", submit: "onSubmit", focus: "onFocus", blur: "onBlur",
     close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer", open: "onOpen",
-    reset: "onReset" };
+    reset: "onReset", range: "onRange" };
 
   /** The host's events of the last frame: [[nodeId, eventName, payload], ...], each to the handler it holds */
   function onEvents(list) {
@@ -1189,6 +1486,8 @@
         nodes.delete(f.id);
       f.id = newId();
       nodes.set(f.id, f);
+      if (NEXT)
+        sendStyles(f.sent.style);
       ops.push(["create", f.id, f.host, f.sent]);
       if (f.host === "Text")
         ops.push(["text", f.id, f.text]);
@@ -1218,6 +1517,8 @@
     try {
       if (resync) {   // (everything the host holds removed, whatever it kept; every live tree sent again)
         resync = false;
+        styleSent.clear();   // (the next channel's reset forgets the styles too: each sent again with its first node)
+        styleAt.clear();
         ops.push(["reset"]);
         for (const r of roots) {
           r.shown = false;
@@ -1256,6 +1557,7 @@
       if (ops.length) {
         const batch = ops;
         ops = [];
+        styleAt.clear();
         const ok = native.commit(batch);
         if (!ok)   // (refused whole, a fault already, which the log explains: the host kept what it had, so that is
                    //  reset and every tree sent again, next frame)
@@ -1319,13 +1621,16 @@
     return fn;
   }
 
+  // (the next channel's elements are UI2's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
   const E = {};
-  for (const name of ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tab", "Section", "Text", "Image",
-    "Icon", "Badge", "Progress", "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "Hud",
-    "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
+  for (const name of NEXT ? ["Box", "Text", "Image", "Icon", "Pressable", "Slider", "Choice", "Keybind", "TextInput",
+    "Scroll", "ButtonPrompt", "Window"]
+    : ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tab", "Section", "Text", "Image",
+      "Icon", "Badge", "Progress", "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "Hud",
+      "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
     E[name] = hostElement(name);
   const HostTabs = hostElement("Tabs"), HostList = hostElement("List"), HostCanvas = hostElement("Canvas"),
-    HostButtonPrompt = hostElement("ButtonPrompt"), HostWorld = hostElement("World");
+    HostButtonPrompt = NEXT ? null : hostElement("ButtonPrompt"), HostWorld = NEXT ? null : hostElement("World");
 
   const internal = (fn, label) => {
     fn.internal = true;
@@ -1482,6 +1787,91 @@
   }
   internal(List, "List");
 
+
+  // (the rows a next List renders before the UI thread says which show: a screenful of the menu's rows)
+  const LIST_FIRST_ROWS = 24;
+
+  /** List (the next channel's): virtualised. `items` (an array) or `count` (render(index, index) then), every row
+   *  `itemSize` virtual px along the list; render(item, index) makes a row (a component of its own: it may use hooks),
+   *  keyOf(item, index) its key. Only the rows that show are rendered: the UI thread says which (its "range" event,
+   *  with some to spare), and lays row k of the children out at (first + k) * itemSize. onPress(item, index),
+   *  onChange(index, item) as the selection moves, onRange({ first, last }) as it scrolls */
+  function VirtualList(props) {
+    const items = props.items, render = props.render, keyOf = props.keyOf;
+    if (items !== undefined && !isArray(items))
+      throw new TypeErrorC("<List>'s items is an array (or leave it out and give count)");
+    const count = items !== undefined ? items.length : props.count;
+    if (typeof count !== "number" || !(count >= 0) || count % 1 !== 0)
+      throw new TypeErrorC("<List> needs its items (an array) or its count (a whole number of rows)");
+    if (typeof render !== "function")
+      throw new TypeErrorC("<List>'s render is a function (item, index) => element");
+    if (typeof props.itemSize !== "number" || !(props.itemSize > 0))
+      throw new TypeErrorC("<List>'s itemSize is every row's size along the list, virtual px, more than 0: the game "
+        + "lays the rows out by it, and renders only those that show");
+    const [range, setRange] = useState(() => [0, LIST_FIRST_ROWS - 1]);
+    const first = MathC.max(0, MathC.min(range[0], count - 1)), last = MathC.min(range[1], count - 1);
+    const item = (i) => items !== undefined ? items[i] : i;
+    const p = {};
+    for (const k of keysOf(props))
+      if (!["items", "count", "render", "keyOf", "onPress", "onChange", "onRange"].includes(k))
+        p[k] = props[k];
+    p.count = count;
+    p.first = first;
+    p.onRange = (r) => {
+      const a = r !== null && typeof r === "object" ? r.first : NaN, b = r !== null && typeof r === "object" ? r.last : NaN;
+      if (finite(a) && finite(b) && (a !== range[0] || b !== range[1]))
+        setRange([a, b]);
+      if (props.onRange)
+        props.onRange(r);
+    };
+    if (props.onPress)
+      p.onPress = (i) => props.onPress(item(i), i);
+    if (props.onChange)
+      p.onChange = (i) => props.onChange(i, item(i));
+    const kids = [];
+    for (let i = first; i <= last; i++)
+      kids.push(element(ListItem, { item: item(i), index: i, render }, typeof keyOf === "function" ? keyOf(item(i), i)
+        : i));
+    p.children = kids;
+    return element(HostList, p, null);
+  }
+  internal(VirtualList, "List");
+
+  /** settingSpec(id): one of the mod's declared settings as its row takes it ({ id, type, label, help, options, min, max,
+   *  step, unit, maxLength, secret, restart }), null for an id mod.json does not declare: the kit's SettingRow reads it */
+  function settingSpec(id) {
+    const s = hasOwn.call(native, "settings") ? native.settings : undefined;
+    if (!s || typeof s.spec !== "function")
+      throw new L.NotAvailableError("settingSpec: this build has no declared settings' rows for mods (spec 11.5)", {});
+    return JSONC.parse(s.spec(StringC(id)));
+  }
+
+  /** measure(text, style?): text's size as the game lays it out ({ width, height }, virtual px): its fonts, its
+   *  shaping and its line height, in a style (an id of styles(), an object, or an array of them: their properties
+   *  merged, later ones winning), on one line per line of the text */
+  function measure(text, style) {
+    if (typeof native.measure !== "function")
+      throw new L.NotAvailableError("measure: this game build cannot measure text", { feature: "ui.measure" });
+    const t = wellFormed(typeof text === "string" ? text : StringC(text));
+    let sid = null;
+    if (style !== undefined && style !== null) {
+      const ref = styleRef(style, "measure()'s style");
+      if (isArray(ref)) {   // (one style of their properties merged: the host measures by one)
+        const merged = {};
+        for (const id of ref)
+          for (const k of keysOf(styleDefs.get(id)))
+            if (!STYLE_STATES.includes(k))
+              merged[k] = styleDefs.get(id)[k];
+        sid = intern(merged, "measure()'s style");
+      } else {
+        sid = ref;
+      }
+    }
+    // (the definition too: the host may not have had the style yet, which a batch sends with its first node)
+    const r = native.measure(t, sid, sid === null ? null : stringifyJSON(styleDefs.get(sid)));
+    return freezeOne({ width: r && finite(r.width) ? r.width : 0, height: r && finite(r.height) ? r.height : 0 });
+  }
+
   const SLOT_AS = { Row: E.Row, Column: E.Column, Stack: E.Stack, Grid: E.Grid, Scroll: E.Scroll, Section: E.Section,
     Button: E.Button, Badge: E.Badge };
 
@@ -1507,6 +1897,8 @@
   // The caps the host keeps (host/modapi/ui.h): over one, the call throws here, with what to do, before a batch is refused
   const CANVAS_CMDS = 10000, PATH_POINTS = 1024, DRAW_TEXT = 1024, CLIP_DEPTH = 16, COORD = 16384;
   const COLOR_TOKENS = ["accent", "muted", "danger", "ink"];
+  // (the next channel's canvas: its colours "#rrggbb", "#rrggbbaa" or the theme's tokens, "$accent"; its ink "$ink")
+  const INK = NEXT ? "$ink" : "ink";
   const HEX = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
   const ALIGNS = ["start", "center", "end"], FITS = ["contain", "cover", "fill", "none"];
 
@@ -1529,9 +1921,9 @@
     const color = (fn, name, v) => {
       if (v === undefined || v === null)
         return null;
-      if (typeof v !== "string" || !(COLOR_TOKENS.includes(v) || HEX.test(v)))
-        throw new TypeErrorC(where(fn) + ": " + name + " is \"accent\", \"muted\", \"danger\", \"ink\", \"#rrggbb\" or "
-          + "\"#rrggbbaa\" (it was " + StringC(v) + ")");
+      if (typeof v !== "string" || !((NEXT ? TOKEN.test(v) : COLOR_TOKENS.includes(v)) || HEX.test(v)))
+        throw new TypeErrorC(where(fn) + ": " + name + " is " + (NEXT ? "a theme token (\"$accent\")"
+          : "\"accent\", \"muted\", \"danger\", \"ink\"") + ", \"#rrggbb\" or \"#rrggbbaa\" (it was " + StringC(v) + ")");
       return v;
     };
     const opts = (fn, o) => {
@@ -1547,7 +1939,7 @@
     // (a shape with neither fill nor stroke is filled with the ink)
     const paint = (fn, o) => {
       const fill = color(fn, "fill", o.fill), stroke = color(fn, "stroke", o.stroke);
-      return fill === null && stroke === null && o.fill === undefined && o.stroke === undefined ? ["ink", null]
+      return fill === null && stroke === null && o.fill === undefined && o.stroke === undefined ? [INK, null]
         : [fill, stroke];
     };
     const C = COORD;
@@ -1564,7 +1956,7 @@
       line(o) {
         opts("line", o);
         push(["line", num("line", "x1", o.x1, -C, C), num("line", "y1", o.y1, -C, C), num("line", "x2", o.x2, -C, C),
-          num("line", "y2", o.y2, -C, C), o.color === undefined ? "ink" : color("line", "color", o.color),
+          num("line", "y2", o.y2, -C, C), o.color === undefined ? INK : color("line", "color", o.color),
           num("line", "lineWidth", o.lineWidth, 0, 64, 2)]);
       },
       circle(o) {
@@ -1587,7 +1979,7 @@
         }
         if (flat.length % 2 || flat.length < 4 || flat.length > 2 * PATH_POINTS)
           throw new RangeErrorC("d.path: a path has 2 to " + PATH_POINTS + " points (it has " + flat.length / 2 + ")");
-        const [fill, stroke] = o.fill === undefined && o.stroke === undefined ? [null, "ink"]
+        const [fill, stroke] = o.fill === undefined && o.stroke === undefined ? [null, INK]
           : [color("path", "fill", o.fill), color("path", "stroke", o.stroke)];
         push(["path", flat, fill, stroke, num("path", "lineWidth", o.lineWidth, 0, 64, 2), o.closed === true]);
       },
@@ -1604,7 +1996,7 @@
         if (!ALIGNS.includes(align))
           throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
         push(["text", num("text", "x", o.x, -C, C), num("text", "y", o.y, -C, C), text,
-          o.color === undefined ? "ink" : color("text", "color", o.color), textSize("text", o.size), align,
+          o.color === undefined ? INK : color("text", "color", o.color), textSize("text", o.size), align,
           o.weight === "bold"]);
       },
       image(src, o) {
@@ -1644,6 +2036,8 @@
       measure(text, o) {
         const size = textSize("measure", o && o.size);
         const t = typeof text === "string" ? text : StringC(text);
+        if (NEXT && typeof native.measure === "function")   // (the next channel's: the game's own layout of it)
+          return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "regular" });
         // (an estimate: the renderer's font is not the mod's to read. Its letters average about 0.52 em; bold 0.56)
         const em = o && o.weight === "bold" ? 0.56 : 0.52;
         let n = 0;
@@ -1781,6 +2175,32 @@
 
   // ---- the modules ----
 
+  const seen = new SetC();
+  function freeze(o) {
+    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o))
+      return o;
+    seen.add(o);
+    freezeOne(o);
+    for (const k of keysOf(o))
+      freeze(o[k]);
+    return o;
+  }
+  const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
+
+  if (NEXT) {   // (UI2's: docs/modding/ui-next.md; its kit is longshot/ui/next/kit, TypeScript over these)
+    const next = {
+      h, Fragment, mount, memo, styles, measure, settingSpec,
+      useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
+      Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
+      Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
+      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs,
+      hideGameHud, project,
+    };
+    for (const k of keysOf(next))
+      freeze(next[k]);
+    return { "longshot/ui/next": freeze(next), "longshot/ui/next/jsx-runtime": freeze(jsxRuntime) };
+  }
+
   const ui = {
     h, Fragment, mount, memo,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
@@ -1794,18 +2214,6 @@
     Compare: E.Compare, ModPage: E.ModPage,
     hideGameHud, project,
   };
-  const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
-
-  const seen = new SetC();
-  function freeze(o) {
-    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o))
-      return o;
-    seen.add(o);
-    freezeOne(o);
-    for (const k of keysOf(o))
-      freeze(o[k]);
-    return o;
-  }
   for (const k of keysOf(ui))
     freeze(ui[k]);
   return { "longshot/ui": freeze(ui), "longshot/ui/jsx-runtime": freeze(jsxRuntime) };

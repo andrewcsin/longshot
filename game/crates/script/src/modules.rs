@@ -1,6 +1,7 @@
-//! Modules: the API's by name, the JavaScript Longshot ships (`longshot/ui`, `longshot/behaviour`, the together
-//! source's `longshot/mods`, `/net`, `/ipc`, `/worker`), the mod's own files by relative path, compiled from source
-//! (never bytecode), and JSON files imported `with { type: "json" }` (spec 7.2). `import()` is refused (crate::qjs).
+//! Modules: the API's by name, the JavaScript Longshot ships (`longshot/ui`, `longshot/ui/next`, `longshot/behaviour`,
+//! the together source's `longshot/mods`, `/net`, `/ipc`, `/worker`) and the TypeScript it ships (`longshot/ui/next/kit`),
+//! the mod's own files by relative path, compiled from source (never bytecode), and JSON files imported `with { type:
+//! "json" }` (spec 7.2). `import()` is refused (crate::qjs).
 
 use api::Context as Place;
 
@@ -273,6 +274,9 @@ fn api_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
         return Err(cx.throw_reference(&format!("import \"{name}\": no such module")));
     };
     let obj = if let Some((src, path)) = md.js {
+        if is_ts(path) {
+            return shipped_ts(m, name, src, path);
+        }
         js_module(m, name, src, path)?
     } else {
         match md.ns.and_then(|i| m.bind.borrow().ns.get(i).cloned()) {
@@ -290,10 +294,27 @@ fn api_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
     cx.new_module(name, ModuleKind::Members, obj, &exports)
 }
 
-/// Which of Longshot's sources a module's JavaScript is, by the path the generated table gives
+/// A module Longshot ships as TypeScript (`longshot/ui/next/kit`: `game/modapi/ui/kit.tsx`), an ES module of its own
+/// over the API's modules: compiled by the game's compiler at its first import in a run (a trusted compile, kept in
+/// memory and never in the cache, as a system mod's), then by each mod that imports it from that copy.
+fn shipped_ts(m: &ModState, name: &str, src: &str, path: &'static str) -> JsResult<ModuleDef> {
+    let cx = &m.cx;
+    let compiler = std::sync::Arc::clone(&m.shared.ts);
+    compiler.prepare(path, src);
+    let compiled = compiler.compile(path, src, true).map_err(|why| cx.throw_syntax(&why))?;
+    let v = cx.compile_module(&compiled.code, name)?;
+    cx.module_def(&v)
+        .ok_or_else(|| cx.throw_internal(&format!("{name} did not compile to a module (a bug in Longshot)")))
+}
+
+/// Which of Longshot's sources a module's JavaScript is, by its name and the path the generated table gives
 /// (`game/modapi/ui/runtime.js`: "ui"): what its native members and its label go by, and what makes it once for all
-/// the modules it makes.
-fn group_of(path: &'static str) -> &'static str {
+/// the modules it makes. UI2's modules (`longshot/ui/next`, its jsx-runtime) are the same source as `longshot/ui`
+/// evaluated again as a group of their own, "ui-next" (its `native.next` true).
+fn group_of(name: &str, path: &'static str) -> &'static str {
+    if name == "longshot/ui/next" || name.starts_with("longshot/ui/next/") {
+        return "ui-next";
+    }
     match path.rsplit('/').nth(1) {
         Some(dir @ ("ui" | "behaviour")) => dir,
         _ => "together",
@@ -305,7 +326,7 @@ fn group_of(path: &'static str) -> &'static str {
 /// native part and the mod's own frozen API objects; the modules' objects by specifier.
 pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str) -> JsResult<Val> {
     let cx = &m.cx;
-    let group = group_of(path);
+    let group = group_of(name, path);
     let have = m.bind.borrow().js_groups.iter().find(|(g, _)| *g == group).map(|(_, v)| v.clone());
     let made = match have {
         Some(v) => v,
@@ -319,7 +340,9 @@ pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str)
             crate::natives::define(m, group, &native)?;
             let api = cx.new_object()?;
             let wanted: &[(&str, &str)] = match group {
-                "ui" => &[("permissions", "longshot/permissions"), ("game", "longshot/game"), ("longshot", "longshot")],
+                "ui" | "ui-next" => {
+                    &[("permissions", "longshot/permissions"), ("game", "longshot/game"), ("longshot", "longshot")]
+                }
                 "behaviour" => &[
                     ("longshot", "longshot"),
                     ("actors", "longshot/actors"),
@@ -372,8 +395,18 @@ mod tests {
 
     #[test]
     fn the_host_javascript_is_grouped_by_its_source() {
-        assert_eq!(group_of("game/modapi/ui/runtime.js"), "ui");
-        assert_eq!(group_of("game/modapi/behaviour/runtime.js"), "behaviour");
-        assert_eq!(group_of("game/modapi/together/runtime.js"), "together");
+        assert_eq!(group_of("longshot/ui", "game/modapi/ui/runtime.js"), "ui");
+        assert_eq!(group_of("longshot/ui/jsx-runtime", "game/modapi/ui/runtime.js"), "ui");
+        assert_eq!(group_of("longshot/behaviour", "game/modapi/behaviour/runtime.js"), "behaviour");
+        assert_eq!(group_of("longshot/mods", "game/modapi/together/runtime.js"), "together");
+    }
+
+    /// UI2's modules are the UI's source evaluated again, as a group of their own (their own natives and instance).
+    #[test]
+    fn the_next_ui_is_a_group_of_its_own() {
+        assert_eq!(group_of("longshot/ui/next", "game/modapi/ui/runtime.js"), "ui-next");
+        assert_eq!(group_of("longshot/ui/next/jsx-runtime", "game/modapi/ui/runtime.js"), "ui-next");
+        assert_eq!(group_of("longshot/ui/nextish", "game/modapi/ui/runtime.js"), "ui");
+        assert!(is_ts("game/modapi/ui/kit.tsx"));
     }
 }

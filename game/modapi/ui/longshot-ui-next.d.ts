@@ -1,0 +1,321 @@
+// The types of "longshot/ui/next", "longshot/ui/next/jsx-runtime" and "longshot/ui/next/kit", written by hand: UI2, a
+// spike behind LONGSHOT_UI2 (game/DESIGN.md, "The mods' UI in Rust"). The first two are modapi/ui/runtime.js evaluated
+// as the next group, the kit modapi/ui/kit.tsx; schema-gen includes this file in @longshot/api's longshot.d.ts. The
+// elements are components (JSX.IntrinsicElements is empty), their props the wire format's (game/DESIGN.md), and the
+// guide is docs/modding/ui-next.md. A tsconfig.json for UI2 says "jsxImportSource": "longshot/ui/next".
+
+declare module "longshot/ui/next" {
+  import type { Event, Frame, Handle, SettingId, SettingValue } from "longshot";
+  import type { Draw, IconName, PointerEvent, Projected, WorldPoint } from "longshot/ui";
+
+  /** A key: what tells siblings apart across renders (`key={item.id}`). */
+  export type Key = string | number;
+  /** What `h()` and JSX make: a component and its props. */
+  export interface UiElement<P = any> {
+    readonly type: Component<P>;
+    readonly props: P;
+    readonly key: Key | null;
+  }
+  /** What a component returns and what children are. */
+  export type UiNode = UiElement | string | number | boolean | null | undefined | readonly UiNode[];
+  export type Component<P = {}> = (props: P) => UiNode;
+  export interface Size {
+    readonly width: number;
+    readonly height: number;
+  }
+
+  // ---- styles: taffy's, parley's and the visual's fields, interned (docs/modding/ui-next.md, Styles) ----
+
+  /** A theme token: the player's Menu theme decides its value ("$accent", "$space.2", "$text.body"). */
+  export type Token = `$${string}`;
+  /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $surface,
+   *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected. */
+  export type Color = `#${string}` | Token;
+  /** Virtual px of the 1920 x 1080 screen, "n%", "auto", or a size token: $text.small ... $text.title, $space.0 ...
+   *  $space.8, $radius, $row. */
+  export type Length = number | `${number}%` | "auto" | Token;
+  export interface Shadow {
+    x?: number;
+    y?: number;
+    blur?: number;
+    spread?: number;
+    color?: Color;
+  }
+  /** One length for all four sides, or each (taffy's physical sides; a side left out keeps what it had). */
+  export type Sides = Length | { left?: Length; right?: Length; top?: Length; bottom?: Length };
+  /** One length for both, or each. */
+  export type Sizes = Length | { width?: Length; height?: Length };
+  export type AlignItems = "start" | "end" | "flexStart" | "flexEnd" | "center" | "baseline" | "stretch";
+  export type AlignContent = "start" | "end" | "flexStart" | "flexEnd" | "center" | "stretch" | "spaceBetween"
+    | "spaceAround" | "spaceEvenly";
+  export type Overflow = "visible" | "clip" | "hidden" | "scroll";
+  export type Tracks = number | readonly (number | `${number}fr` | "auto")[];
+  export type GridLine = { start?: number; end?: number; span?: number };
+  /** The properties: each key is a field of what UI2 resolves a style into (game/DESIGN.md, "Styles"), by its own name:
+   *  taffy's `Style` (the layout), parley's text properties, and UI2's visual. Direction is taffy's: "rtl" runs a row
+   *  from the right; the sides are physical. Text properties and direction are inherited. */
+  export interface StyleProps {
+    // (taffy's Style)
+    display?: "flex" | "grid" | "block" | "none";
+    boxSizing?: "borderBox" | "contentBox";
+    position?: "relative" | "absolute";
+    direction?: "ltr" | "rtl";
+    overflow?: Overflow | { x?: Overflow; y?: Overflow };
+    inset?: Sides;
+    margin?: Sides;
+    padding?: Sides;
+    /** The border's widths (its colour is borderColor). */
+    border?: Sides;
+    size?: Sizes;
+    minSize?: Sizes;
+    maxSize?: Sizes;
+    aspectRatio?: number | null;
+    alignItems?: AlignItems;
+    alignSelf?: AlignItems | "auto";
+    justifyItems?: AlignItems;
+    justifySelf?: AlignItems | "auto";
+    alignContent?: AlignContent;
+    justifyContent?: AlignContent;
+    /** { width } between columns, { height } between rows. */
+    gap?: Sizes;
+    flexDirection?: "row" | "column" | "rowReverse" | "columnReverse";
+    flexWrap?: "noWrap" | "wrap" | "wrapReverse";
+    flexBasis?: Length;
+    flexGrow?: number;
+    flexShrink?: number;
+    /** A count of equal tracks, or the tracks: n, "nfr", "auto". */
+    gridTemplateRows?: Tracks;
+    gridTemplateColumns?: Tracks;
+    gridAutoFlow?: "row" | "column" | "rowDense" | "columnDense";
+    gridRow?: GridLine;
+    gridColumn?: GridLine;
+    // (parley's text properties)
+    color?: Color;
+    fontSize?: Length;
+    fontWeight?: number | "normal" | "bold";
+    fontStyle?: "normal" | "italic";
+    /** A multiple of the size, or { px }. */
+    lineHeight?: number | { px: number };
+    letterSpacing?: number;
+    wordSpacing?: number;
+    textAlign?: "start" | "end" | "left" | "right" | "center" | "justify";
+    textWrapMode?: "wrap" | "noWrap";
+    // (UI2's visual)
+    background?: Color;
+    borderColor?: Color;
+    borderRadius?: Length | { topLeft?: Length; topRight?: Length; bottomRight?: Length; bottomLeft?: Length };
+    boxShadow?: Shadow | null;
+    /** 0 to 1: the node and what is under it. */
+    opacity?: number;
+    /** A widget's fill, thumb, caret and selection. */
+    accent?: Color;
+  }
+  /** A style's definition: its properties, and those that apply while the node (or its nearest Pressable) is in a state,
+   *  in this order over the base: hover, focus, press, selected, disabled. */
+  export interface StyleDef extends StyleProps {
+    hover?: StyleProps;
+    focus?: StyleProps;
+    press?: StyleProps;
+    selected?: StyleProps;
+    disabled?: StyleProps;
+  }
+  /** An interned style's id (from styles()). */
+  export type StyleId = number & { readonly __style: unique symbol };
+  /** A node's style: an id, a definition (interned as it is first seen), or a list of them, later ones winning; null,
+   *  undefined and false are holes (`[base, on && lit]`). */
+  export type StyleRef = StyleId | StyleDef | null | undefined | false | readonly StyleRef[];
+  /** Each definition interned once (sent to the game with the first node that names it): its id by its name. A mod
+   *  has 4,096 styles at most, never let go: make them once, at the top of a module. */
+  export function styles<T extends Record<string, StyleDef>>(defs: T): { readonly [K in keyof T]: StyleId };
+  /** A text's size as the game lays it out (its fonts, shaping and line height), in a style, one line a line. */
+  export function measure(text: string | number, style?: StyleRef): Size;
+
+  // ---- the primitives ----
+
+  /** What every primitive takes. */
+  export interface NodeProps {
+    style?: StyleRef;
+    /** Its laid-out size (virtual px), when it changes: the game's own layout. */
+    onLayout?: (size: Size) => void;
+  }
+  export interface ChildrenProps {
+    children?: UiNode;
+  }
+  /** What every input takes. */
+  export interface InputProps extends NodeProps {
+    disabled?: boolean;
+    /** Shown while it has the focus (the window's help line). */
+    help?: string;
+    /** Its name for the focus: the same control across renders keeps the focus. */
+    focusKey?: string;
+    autoFocus?: boolean;
+    onFocus?: () => void;
+    onBlur?: () => void;
+    /** Delete on it: the player asks for its default (the mod sets it). */
+    onReset?: () => void;
+  }
+  /** A box: a flex (or grid) container, its look its style. */
+  export function Box(props: NodeProps & ChildrenProps): UiNode;
+  /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
+  export function Text(props: NodeProps & { maxLines?: number; children?: string | number | boolean | null | undefined |
+    readonly (string | number | boolean | null | undefined)[] }): UiNode;
+  /** A PNG of the mod's folder. */
+  export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none" }): UiNode;
+  /** A built-in icon, in the text's colour and size. */
+  export function Icon(props: NodeProps & { name: IconName }): UiNode;
+  /** What the focus reaches and the player presses: any children. Its states (hover, focus, press, selected, disabled)
+   *  are its styles' and its children's. */
+  export function Pressable(props: InputProps & ChildrenProps & { selected?: boolean; onPress?: () => void }): UiNode;
+  export interface ListProps<T> extends InputProps {
+    /** The rows' items, or count alone (render then gets the index as its item). */
+    items?: readonly T[];
+    count?: number;
+    /** Every row's size along the list, virtual px: the game lays row i out at i * itemSize. */
+    itemSize: number;
+    /** A row: a component of its own (it may use hooks). Only the rows that show are rendered. */
+    render: (item: T, index: number) => UiNode;
+    keyOf?: (item: T, index: number) => Key;
+    selected?: number;
+    onPress?: (item: T, index: number) => void;
+    onChange?: (index: number, item: T) => void;
+    /** The rows that show (with some to spare) changed. */
+    onRange?: (range: { first: number; last: number }) => void;
+  }
+  /** A virtualised list: thousands of rows cost the rows that show. Up and Down walk it row by row. */
+  export function List<T>(props: ListProps<T>): UiNode;
+  export function Slider(props: InputProps & { value: number; min: number; max: number; step?: number;
+    commitOnRelease?: boolean; onChange?: (value: number) => void }): UiNode;
+  export function Choice(props: InputProps & { options: readonly string[]; value: number;
+    onChange?: (index: number) => void }): UiNode;
+  /** A key (or with pad, a controller's button) the player binds: its name. */
+  export function Keybind(props: InputProps & { value: string; pad?: boolean; onChange?: (key: string) => void }): UiNode;
+  /** A text field: typed in Rust (IME included); onChange as it is typed, onSubmit on Enter. */
+  export function TextInput(props: InputProps & { value: string; placeholder?: string; maxLength?: number;
+    multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
+  export function Scroll(props: NodeProps & ChildrenProps & { axis?: "block" | "inline" | "both";
+    follow?: "none" | "end" }): UiNode;
+  /** Free drawing: onDraw(d) as longshot/ui's Canvas (colours "#rrggbb", "#rrggbbaa" or tokens), its size its style's. */
+  export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void }): UiNode;
+  export function ButtonPrompt(props: NodeProps & { action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key";
+    keyName?: string }): UiNode;
+  /** A window: a window's and a debug page's root. The player drags it by its title bar; dock puts it at an edge;
+   *  passInput leaves the game its keys and controller while it has the focus. */
+  export function Window(props: NodeProps & ChildrenProps & {
+    title?: string; x?: number; y?: number; width?: number; height?: number; resizable?: boolean;
+    dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
+    onClose?: () => void; onMove?: (at: { x: number; y: number }) => void;
+    onResize?: (size: { width: number; height: number }) => void;
+  }): UiNode;
+  /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
+  export function Tabs(props: NodeProps & ChildrenProps & { titles: readonly string[]; selected?: number;
+    onChange?: (index: number) => void }): UiNode;
+
+  // ---- making elements, mounting them ----
+
+  export function h<P extends object>(type: Component<P>, props?: (Omit<P, "children"> & { key?: Key }) | null,
+    ...children: UiNode[]): UiElement<P>;
+  export function Fragment(props: { children?: UiNode }): UiNode;
+  export interface MountOptions {
+    /** Where it goes: a HUD root (any element), a window or a debug page (a Window), or the settings page. A Window
+     *  root is a window by default; anything else names its surface. */
+    surface?: "hud" | "window" | "settings" | "debug";
+    /** A HUD root's cell of the screen. */
+    region?: "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
+    open?: boolean;
+    focus?: boolean;
+    hideWithGame?: boolean;
+  }
+  export interface Mounted {
+    update(element: UiElement): void;
+    open(): void;
+    close(): void;
+    readonly isOpen: boolean;
+    readonly isMounted: boolean;
+    unmount(): void;
+    [Symbol.dispose](): void;
+  }
+  export function mount(element: UiElement, options?: MountOptions): Mounted;
+  export function hideGameHud(): Handle;
+  export function project(position: WorldPoint): Projected | null;
+  /** A declared setting as its row takes it (null: mod.json declares none of that id): the kit's SettingRow's. */
+  export function settingSpec(id: string): {
+    readonly id: string; readonly type: "toggle" | "choice" | "slider" | "number" | "text" | "keybind" | "color";
+    readonly label: string; readonly help: string | null; readonly options: readonly string[] | null;
+    readonly min: number | null; readonly max: number | null; readonly step: number | null;
+    readonly unit: string | null; readonly maxLength: number | null; readonly secret: boolean; readonly restart: boolean;
+  } | null;
+
+  // ---- hooks: as longshot/ui's ----
+
+  export function useState<S>(initial: S | (() => S)): [S, (next: S | ((previous: S) => S)) => void];
+  export function useReducer<S, A>(reducer: (state: S, action: A) => S, initial: S): [S, (action: A) => void];
+  export function useRef<T>(initial: T): { current: T };
+  export function memo<P extends object>(component: Component<P>,
+    isEqual?: (before: Readonly<P>, now: Readonly<P>) => boolean): Component<P>;
+  export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
+  export function useEffect(fn: () => void | (() => void), deps?: readonly unknown[]): void;
+  export function useGame<T>(selector: () => T, isEqual?: (previous: T, next: T) => boolean): T;
+  export function useSetting<K extends SettingId>(id: K): [SettingValue<K>, (value: SettingValue<K> | null) => void];
+  export function useEvent<T>(event: Event<T>, fn: (payload: T) => void): void;
+  export function useFrame(fn: (frame: Frame) => void): void;
+}
+
+declare module "longshot/ui/next/jsx-runtime" {
+  import type { Component, Key, UiElement } from "longshot/ui/next";
+  export { Fragment } from "longshot/ui/next";
+  export function jsx(type: Component<any>, props: object, key?: Key): UiElement;
+  export function jsxs(type: Component<any>, props: object, key?: Key): UiElement;
+  export namespace JSX {
+    type Element = UiElement;
+    /** Elements are components: there are no tag names. */
+    type ElementType = Component<any>;
+    interface ElementChildrenAttribute {
+      children: {};
+    }
+    interface IntrinsicAttributes {
+      key?: Key;
+    }
+    interface IntrinsicElements {}
+  }
+}
+
+declare module "longshot/ui/next/kit" {
+  import type { SettingId } from "longshot";
+  import type { StyleRef, UiNode } from "longshot/ui/next";
+
+  export interface FlexProps {
+    gap?: number | string;
+    padding?: number | string;
+    align?: "start" | "center" | "end" | "stretch" | "baseline";
+    justify?: "start" | "center" | "end" | "between" | "around" | "evenly";
+    wrap?: boolean;
+    grow?: number;
+    /** Given after the kit's own: the mod's wins. */
+    style?: StyleRef;
+    onLayout?: (size: { width: number; height: number }) => void;
+    children?: UiNode;
+  }
+  export function Row(props: FlexProps): UiNode;
+  export function Column(props: FlexProps): UiNode;
+  /** The first child in the flow, the others over it. */
+  export function Stack(props: FlexProps): UiNode;
+  export function Grid(props: FlexProps & { columns?: number | readonly (number | string)[] }): UiNode;
+  export function Spacer(props: { size?: number }): UiNode;
+  export function Divider(props: { vertical?: boolean; style?: StyleRef }): UiNode;
+  export function Section(props: FlexProps & { title: string }): UiNode;
+  export function Card(props: FlexProps): UiNode;
+  export function Badge(props: { tone?: "plain" | "accent" | "danger"; style?: StyleRef; children?: UiNode }): UiNode;
+  export function Progress(props: { value: number; max?: number; style?: StyleRef }): UiNode;
+  export function Button(props: {
+    onPress?: () => void; disabled?: boolean; help?: string; focusKey?: string; autoFocus?: boolean;
+    onFocus?: () => void; onBlur?: () => void; style?: StyleRef; children?: UiNode;
+  }): UiNode;
+  export function Toggle(props: {
+    label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
+    focusKey?: string; autoFocus?: boolean; style?: StyleRef;
+  }): UiNode;
+  /** A labelled row: the label at the start, the control at the end. */
+  export function Field(props: { label: string; style?: StyleRef; children?: UiNode }): UiNode;
+  /** A declared setting as its standard row, bound to its value. */
+  export function SettingRow(props: { id: SettingId; style?: StyleRef }): UiNode;
+}

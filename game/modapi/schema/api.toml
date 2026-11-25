@@ -64,6 +64,31 @@ guide = "ui.md"
 doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec 11.2): jsx, jsxs and Fragment."
 
 [[module]]
+name = "longshot/ui/next"
+js = "modapi/ui/runtime.js"
+types = "modapi/ui/longshot-ui-next.d.ts"
+guide = "ui-next.md"
+doc = """UI2's custom UI, a spike behind `LONGSHOT_UI2` (off by default: its commits throw NotAvailableError): the same \
+reconciler and hooks as `longshot/ui` over UI2's primitives (Box, Text, Pressable, List, Slider, Window ...), interned \
+styles with state blocks and theme tokens, laid out, shaped and drawn by the game in Rust."""
+
+[[module]]
+name = "longshot/ui/next/jsx-runtime"
+js = "modapi/ui/runtime.js"
+types = "modapi/ui/longshot-ui-next.d.ts"
+guide = "ui-next.md"
+doc = """UI2's JSX runtime: jsx, jsxs and Fragment, the same elements as `longshot/ui/jsx-runtime`'s (the game compiles \
+TSX to that one), for a `tsconfig.json`'s `jsxImportSource: \"longshot/ui/next\"`."""
+
+[[module]]
+name = "longshot/ui/next/kit"
+js = "modapi/ui/kit.tsx"
+types = "modapi/ui/longshot-ui-next.d.ts"
+guide = "ui-next.md"
+doc = """UI2's kit: Button, Toggle, Row, Column, Card, Section, Badge, Progress, SettingRow and the rest, TypeScript \
+Longshot ships over `longshot/ui/next`'s primitives and styles, compiled by the game at its first import."""
+
+[[module]]
 name = "longshot/storage"
 doc = "The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`."
 

@@ -16,6 +16,9 @@
 //! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui`): a UI member's array or object
 //!   argument crosses as its JSON text (`JSON.stringify`), and a function argument of any member is a callback slot
 //!   kept past the call only when its service keeps it;
+//! - UI2's (the next group's, `longshot/ui/next`: `api::services::ui2`): `commit(ops)`, `onEvents(fn)` and
+//!   `requestFlush(fn)` as the UI's, and `measure(text, style, def)`, a text's size as UI2 lays it out; with the UI's
+//!   `project`, `hideGameHud` and `showGameHud`;
 //! - the together source's `inspect()`, `logs(id)`, `restart(id)`, `setEnabled(id, on)` and `reload(id)`
 //!   (`api::services::inspect`, a system mod's alone).
 //!
@@ -27,7 +30,7 @@
 //! arrives), `checkPermission`, `caller` and `callerHas` (the mod whose call of an export runs now, and what it holds),
 //! `netLimits`, `ipcLimits` and `ipcPid` (any context: a worker's source reads them), and the workers' members
 //! (crate::worker); the UI's `settings` (`longshot/settings`' `get`, `set` and `onChange` over its `changed` event) and
-//! `actorRef` (an actor's handle object as `[id, generation]`).
+//! `actorRef` (an actor's handle object as `[id, generation]`), both the next group's too, whose `next` is `true`.
 //!
 //! Every member the sources name is given: the UI's, the together source's (exports, events and registries between
 //! mods, the network and IPC) and the inspector's.
@@ -50,6 +53,8 @@ use crate::runtime::ModState;
 pub enum NativeGroup {
     /// `longshot/ui` and its jsx-runtime (`game/modapi/ui/runtime.js`).
     Ui,
+    /// UI2's `longshot/ui/next` and its jsx-runtime: the same source, evaluated again with `native.next`.
+    UiNext,
     /// `longshot/mods`, `/net`, `/ipc`, `/worker` (`game/modapi/together/runtime.js`).
     Together,
     /// `longshot/behaviour` (`game/modapi/behaviour/runtime.js`).
@@ -60,6 +65,7 @@ impl NativeGroup {
     fn name(self) -> &'static str {
         match self {
             NativeGroup::Ui => "ui",
+            NativeGroup::UiNext => "ui-next",
             NativeGroup::Together => "together",
             NativeGroup::Behaviour => "behaviour",
         }
@@ -94,6 +100,11 @@ const fn tg(name: &'static str, length: i32, rejects: bool, call: NativeFn) -> N
 /// A native member's call over the services.
 type NativeFn = fn(&Services, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>;
 
+/// A member of a UI group (`Ui` or `UiNext`) that answers at once.
+const fn ui(group: NativeGroup, name: &'static str, length: i32, call: NativeFn) -> NativeSpec {
+    NativeSpec { group, name, length, call, undo: None, rejects: false }
+}
+
 /// The game's native members: the ones whose service side the API has (the module's documentation lists the rest).
 pub static NATIVES: &[NativeSpec] = &[
     tg("running", 1, false, running),
@@ -115,7 +126,7 @@ pub static NATIVES: &[NativeSpec] = &[
     tg("ipcSend", 2, false, together::ipc_send),
     tg("ipcClose", 1, false, together::ipc_close),
     tg("ipcConnected", 1, false, together::ipc_connected),
-    NativeSpec { group: NativeGroup::Ui, name: "project", length: 3, call: project, undo: None, rejects: false },
+    ui(NativeGroup::Ui, "project", 3, project),
     NativeSpec {
         group: NativeGroup::Ui,
         name: "hideGameHud",
@@ -124,14 +135,7 @@ pub static NATIVES: &[NativeSpec] = &[
         undo: Some("showGameHud"),
         rejects: false,
     },
-    NativeSpec {
-        group: NativeGroup::Ui,
-        name: "showGameHud",
-        length: 1,
-        call: show_game_hud,
-        undo: None,
-        rejects: false,
-    },
+    ui(NativeGroup::Ui, "showGameHud", 1, show_game_hud),
     NativeSpec {
         group: NativeGroup::Behaviour,
         name: "attached",
@@ -141,16 +145,24 @@ pub static NATIVES: &[NativeSpec] = &[
         rejects: false,
     },
     // (the UI channel: api::services::ui)
-    NativeSpec { group: NativeGroup::Ui, name: "commit", length: 1, call: ui_commit, undo: None, rejects: false },
-    NativeSpec { group: NativeGroup::Ui, name: "onEvents", length: 1, call: ui_on_events, undo: None, rejects: false },
+    ui(NativeGroup::Ui, "commit", 1, ui_commit),
+    ui(NativeGroup::Ui, "onEvents", 1, ui_on_events),
+    ui(NativeGroup::Ui, "requestFlush", 1, ui_request_flush),
+    // (UI2's channel, the next group's: api::services::ui2; the game's own parts as the UI's)
+    ui(NativeGroup::UiNext, "commit", 1, ui2_commit),
+    ui(NativeGroup::UiNext, "onEvents", 1, ui2_on_events),
+    ui(NativeGroup::UiNext, "requestFlush", 1, ui2_request_flush),
+    ui(NativeGroup::UiNext, "measure", 3, ui2_measure),
+    ui(NativeGroup::UiNext, "project", 3, project),
     NativeSpec {
-        group: NativeGroup::Ui,
-        name: "requestFlush",
-        length: 1,
-        call: ui_request_flush,
-        undo: None,
+        group: NativeGroup::UiNext,
+        name: "hideGameHud",
+        length: 0,
+        call: hide_game_hud,
+        undo: Some("showGameHud"),
         rejects: false,
     },
+    ui(NativeGroup::UiNext, "showGameHud", 1, show_game_hud),
     // (the inspector and the loader's switches, a system mod's: api::services::inspect)
     tg("inspect", 0, false, inspect),
     tg("logs", 1, false, logs),
@@ -181,6 +193,44 @@ fn ui_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiRes
         return Err(ApiError::argument("longshot/ui requestFlush: a function"));
     };
     s.ui_request_flush(cx, *cb).map(|()| Value::Null)
+}
+
+/// UI2's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
+fn ui2_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let text = text_arg(args, 0, "longshot/ui/next commit: ops are an array of ops; the argument")?;
+    s.ui2_commit(cx, text).map(Value::Bool)
+}
+
+/// UI2's `onEvents(fn)` (or null).
+fn ui2_on_events(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let f = match args.first() {
+        Some(Value::Callback(cb)) => Some(*cb),
+        Some(Value::Null) => None,
+        _ => return Err(ApiError::argument("longshot/ui/next onEvents: a function (or null)")),
+    };
+    s.ui2_on_events(cx, f).map(|()| Value::Null)
+}
+
+/// UI2's `requestFlush(fn)`.
+fn ui2_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let Some(Value::Callback(cb)) = args.first() else {
+        return Err(ApiError::argument("longshot/ui/next requestFlush: a function"));
+    };
+    s.ui2_request_flush(cx, *cb).map(|()| Value::Null)
+}
+
+/// UI2's `measure(text, style, def)`: `{ width, height }` of a text as UI2 lays it out (virtual px), in the mod's style
+/// `style` (an id, or null: the default text). (`def`, the style's definition as JSON text, is the reconciler's for a
+/// style no batch has sent yet; the service reads the ids it was committed.)
+fn ui2_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let text = text_arg(args, 0, "longshot/ui/next measure: the text")?;
+    let style = match args.get(1) {
+        None | Some(Value::Null) => None,
+        Some(Value::Int(n)) if *n >= 1 => u32::try_from(*n).ok(),
+        _ => return Err(ApiError::argument("longshot/ui/next measure: a style is an id of styles() (or null)")),
+    };
+    let (width, height) = s.ui2_measure(cx, text, style)?;
+    Ok(Value::Record(vec![("width".into(), Value::Number(width)), ("height".into(), Value::Number(height))]))
 }
 
 /// `inspect()`: every mod the loader has a row of, with its numbers (one frozen value a frame).
@@ -365,7 +415,7 @@ fn call_native(m: &ModState, spec: &NativeSpec, args: &[Val]) -> JsResult<Val> {
         }
         // (the UI's arrays and objects cross as their JSON text, as the C's commit made them: JSON.stringify, the
         // script's getters run once inside its call, up to the batch's 1 MiB, read by the game's strict reader)
-        if spec.group == NativeGroup::Ui && cx.is_object(a) && cx.handle_of(a).is_none() {
+        if matches!(spec.group, NativeGroup::Ui | NativeGroup::UiNext) && cx.is_object(a) && cx.handle_of(a).is_none() {
             let t = cx.stringify(a)?;
             match cx.is_string(&t).then(|| cx.to_text(&t)).transpose()? {
                 Some(Ok(text)) => vals.push(Value::String(text)),
@@ -646,17 +696,19 @@ fn define_together(m: &ModState, native: &Val) -> JsResult<()> {
     crate::worker::define(m, native)
 }
 
-/// Every native member of `group` ("ui", "together", "behaviour") defined on `native`.
+/// Every native member of `group` ("ui", "ui-next", "together", "behaviour") defined on `native`.
 pub(crate) fn define(m: &ModState, group: &str, native: &Val) -> JsResult<()> {
-    let g = match group {
-        "ui" => NativeGroup::Ui,
-        "behaviour" => NativeGroup::Behaviour,
-        _ => NativeGroup::Together,
-    };
+    let g = group_named(group);
     match g {
         NativeGroup::Ui => {
             define_settings(m, native)?;
             define_actor_ref(m, native)?;
+        }
+        NativeGroup::UiNext => {
+            define_settings(m, native)?;
+            define_actor_ref(m, native)?;
+            // (what tells the source it is UI2's: it makes longshot/ui/next and its elements, styles and host)
+            cx_define(m, native, "next", m.cx.bool(true))?;
         }
         NativeGroup::Together => define_together(m, native)?,
         NativeGroup::Behaviour => {}
@@ -673,9 +725,33 @@ pub(crate) fn define(m: &ModState, group: &str, native: &Val) -> JsResult<()> {
     Ok(())
 }
 
+/// A group by the name `modules::js_module` gives it.
+fn group_named(group: &str) -> NativeGroup {
+    match group {
+        "ui" => NativeGroup::Ui,
+        "ui-next" => NativeGroup::UiNext,
+        "behaviour" => NativeGroup::Behaviour,
+        _ => NativeGroup::Together,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each group's name is the one `define` is given back, and the next group has the UI's channel members as its own.
+    #[test]
+    fn the_next_ui_has_its_own_members() {
+        for g in [NativeGroup::Ui, NativeGroup::UiNext, NativeGroup::Together, NativeGroup::Behaviour] {
+            assert_eq!(group_named(g.name()), g);
+        }
+        let of = |g: NativeGroup| -> Vec<&str> { NATIVES.iter().filter(|n| n.group == g).map(|n| n.name).collect() };
+        let next = of(NativeGroup::UiNext);
+        for name in ["commit", "onEvents", "requestFlush", "measure", "project", "hideGameHud", "showGameHud"] {
+            assert!(next.contains(&name), "{name}");
+        }
+        assert!(!of(NativeGroup::Ui).contains(&"measure"));
+    }
 
     /// `<SettingRow>`'s description of each declared type, with the fields its type has; nothing for an id the
     /// manifest does not declare.

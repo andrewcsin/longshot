@@ -390,6 +390,7 @@ core's site through its manifest's `sites`, and the shared game access stays in 
 | Site | Used by | Why it stays the core's |
 |---|---|---|
 | `camera.lens` | Field of view; the camera API | The core's engine callback there tells a mod's camera the angle and puts an override's in place (`api::services::camera`, over `oot::camera`), whether Field of view runs or not. Field of view's handler only hands its row down the chain |
+| `player.lifeHit`, `player.lifeWrite` | Damage taken; heart protection (the Cheats mod's Debug row, input movies, the test runs' switch) | The core's engine callbacks there are heart protection, which works whether Damage taken runs or not. Owned by Damage taken, they would make Cheats depend on it and heart protection go with it. `rules.lifeHit`, the mods' damage rules at the same instruction, is the core's too |
 
 A setting of a built-in Rust mod may say what an Insert menu row has that a mod's own setting has not, in a `"native"`
 object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which never changes; `"run"`: never kept),

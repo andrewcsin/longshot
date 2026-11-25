@@ -173,7 +173,10 @@ rule = "life_rules_hit"
 value = "rules.life"
 args = ["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]
 
-# The Debug tab's Damage taken and heart protection (mods/damage).
+# The Debug tab's Damage taken and heart protection (mods/damage, oot::sysmods::damage). The core's, not the Damage
+# taken mod's: the core's engine callbacks here are heart protection (oot::debug::hearts_protected: the Cheats mod's
+# row, an input movie's, the test runs' switch), which must work whether Damage taken runs or not; the mod's handlers
+# scale before them. Owned by the damage mod, they would make Cheats depend on it.
 [[site]]
 name = "player.lifeHit"
 doc = "An actor's life is about to be written by the damage's compare-and-swap (w11 the life, w12 the new life, w9 the hit)"

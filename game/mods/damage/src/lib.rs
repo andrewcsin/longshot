@@ -9,6 +9,10 @@
 //! (`oot::rules::hit`: the rules first, then this scale, then heart protection), and `player.lifeWrite` the life the
 //! write leaves. Only Link's own life field is changed ([`oot::sysmods::damage::is_player`]).
 //!
+//! Both sites are the core's, not this mod's (it has no `sites.toml`): the core's engine callbacks there are heart
+//! protection, which the Cheats mod's row, input movies and the test runs' switch turn on whether this mod runs or not.
+//! This mod's handlers run before them on the same sites, and the shared life logic stays in `oot::sysmods::damage`.
+//!
 //! The setting is read on the game's threads through a published value; the handlers are the journal's, so turning
 //! the mod off takes them off both sites and Link takes the game's own damage.
 

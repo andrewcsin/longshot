@@ -307,7 +307,9 @@ pub unsafe extern "C" fn hos_modsite_call(c: *mut Ctx, slot: u32) -> c_int {
     for (i, a) in args.iter().enumerate().take(n) {
         visit.v[i] = a.map_or(0, |a| a.read_from(&g));
     }
+    let timed = crate::stats::begin(crate::stats::Counted::Slot(s));
     let answer = handler(&mut visit, &mut g);
+    crate::stats::end(crate::stats::Counted::Slot(s), timed);
     if answer.write_back {
         for (i, a) in args.iter().enumerate().take(n) {
             if let Some(a) = a {

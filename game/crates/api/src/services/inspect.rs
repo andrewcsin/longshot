@@ -343,6 +343,16 @@ impl Services {
                 faults += s.faults;
                 let (nodes, ops) = self.ui_numbers(&id);
                 let claims: Vec<String> = self.claims.borrow().held_by(&r.id).into_iter().map(str::to_owned).collect();
+                // (its sites' last frame: hits and time, and whether one is over its budget)
+                let sites: Vec<J> = self
+                    .hooks_site_stats(&id)
+                    .into_iter()
+                    .map(|(name, at, f)| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let ms = f.ns as f64 / 1e6;
+                        json!({"name": name, "at": at, "hits": f.hits, "timeMs": ms, "overBudget": f.over_budget()})
+                    })
+                    .collect();
                 #[allow(clippy::cast_precision_loss)]
                 let used = last as f64 / (view.budget.frame_fault_ms.max(1e-9) * 1e6);
                 json!({
@@ -355,6 +365,7 @@ impl Services {
                     "lastBreakdown": s.last_breakdown, "lastSlow": s.last_slow,
                     "heapBytes": s.heap, "heapLimit": s.heap_limit, "gcMs": ms(s.gc_last_ns), "gcRuns": s.gc_runs,
                     "subscriptions": s.subscriptions, "ui": {"nodes": nodes, "ops": ops}, "claims": claims,
+                    "sites": sites,
                     "native": J::Null,
                 })
             })

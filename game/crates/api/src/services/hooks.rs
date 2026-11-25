@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use game_sites::chain::{self, Handler, HandlerHandle, Retired};
 use game_sites::modsite::{self, Answer, Arg, ArgType, Visit};
 use game_sites::phase::{self, Phase};
+use game_sites::stats::{self, Counted};
 use game_sites::{MainThread, SiteCx, SiteError, SiteId};
 use game_sites::{program, snapshot};
 
@@ -103,6 +104,17 @@ struct Row {
 impl Row {
     fn built(&self) -> bool {
         (self.slot.is_some() || !self.engine.is_empty()) && !self.refused
+    }
+
+    /// Where its hits are counted: its slot, or the game's site it hooks.
+    fn counted(&self) -> Option<Counted> {
+        if !self.built() {
+            return None;
+        }
+        match self.slot {
+            Some(s) => Some(Counted::Slot(s as usize)),
+            None => SiteId::by_name(&self.engine).map(|s| Counted::Site(s.index())),
+        }
     }
 
     /// The hooks tier a listener of it needs (docs/dev/reference/hooks.md#permissions): one of the game's own sites
@@ -396,6 +408,8 @@ pub(crate) struct HooksService {
     rules: BTreeMap<ModId, ModRules>,
     /// Each site's program of rules in its chain (by the site's index), every mod's in load order.
     programs: BTreeMap<usize, (HandlerHandle, Arc<program::Program>)>,
+    /// The hits and time of the sites the mods use, each frame.
+    frames: stats::Frames,
 }
 
 /// A running mod's rules, checked against their sites, and their captures by name.
@@ -1004,6 +1018,7 @@ impl Services {
 
     /// The visits recorded since the last frame told to their sites' listeners (after the actors' events).
     pub(crate) fn hooks_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        self.hooks_frame_stats();
         let shared = Arc::clone(&self.hooks.get_mut().shared);
         let (visits, lost) = {
             let mut ring = shared.ring.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1089,6 +1104,57 @@ impl Services {
                 snapshot::CELLS
             )),
         }
+    }
+
+    /// One frame of the sites' hits and time: the sites the mods' rows and rules use followed, each one's last frame
+    /// measured, and a site over budget said once in the log while it stays over.
+    fn hooks_frame_stats(&mut self) {
+        let h = self.hooks.get_mut();
+        let mut at: Vec<Counted> = h.rows.iter().filter_map(Row::counted).collect();
+        at.extend(h.programs.keys().map(|&i| Counted::Site(i)));
+        at.sort_unstable();
+        at.dedup();
+        h.frames.follow(at);
+        let rows = &h.rows;
+        h.frames.step(|c, f| {
+            let name = match c {
+                Counted::Site(i) => SiteId::all().nth(i).map_or_else(String::new, |s| s.name().to_owned()),
+                Counted::Slot(s) => rows
+                    .iter()
+                    .filter(|r| r.slot == Some(s as u32))
+                    .map(|r| format!("{}'s {}", r.owner, r.name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            host_sys::log::warn(&format!(
+                "mods: the site {name} has taken {} us a frame for {} frames, past its {} us budget ({} hits a frame)",
+                f.ns / 1000,
+                stats::OVER_FRAMES,
+                stats::BUDGET_NS / 1000,
+                f.hits
+            ));
+        });
+    }
+
+    /// Each site a running mod uses (its rows', then its rules' not among them) with its last frame's hits and time:
+    /// `(name, the game's site it is at or "", its last frame)`.
+    pub(crate) fn hooks_site_stats(&self, id: &ModId) -> Vec<(String, String, stats::Frame)> {
+        let h = self.hooks.borrow();
+        let mut out: Vec<(String, String, stats::Frame)> = h
+            .rows
+            .iter()
+            .filter(|r| r.owner == id.as_str() && r.name != "*")
+            .map(|r| (r.name.clone(), r.engine.clone(), r.counted().map(|c| h.frames.frame(c)).unwrap_or_default()))
+            .collect();
+        if let Some(rules) = h.rules.get(id) {
+            for c in &rules.compiled {
+                let s = c.site();
+                if !out.iter().any(|(n, e, _)| n == s.name() || e == s.name()) {
+                    out.push((s.name().to_owned(), s.name().to_owned(), h.frames.frame(Counted::Site(s.index()))));
+                }
+            }
+        }
+        out
     }
 
     /// A starting mod's rules: its `rules.toml` read (when its folder has one), checked against their sites and its
@@ -1279,8 +1345,11 @@ impl HooksApi for Services {
     }
 
     fn sites(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<SiteInfo>> {
+        let stats = self.hooks_site_stats(cx.mod_id);
+        let of = |name: &str| stats.iter().find(|(n, _, _)| n == name).map(|(_, _, f)| *f).unwrap_or_default();
         let h = self.hooks.borrow();
-        Ok(h.rows
+        let mut out: Vec<SiteInfo> = h
+            .rows
             .iter()
             .filter(|r| r.owner == cx.mod_id.as_str() && r.name != "*")
             .map(|r| {
@@ -1298,9 +1367,33 @@ impl HooksApi for Services {
                     engine: r.engine.clone(),
                     place: if b { r.place as i64 } else { 0 },
                     chain: if b { r.chain as i64 } else { 0 },
+                    hits: i64::try_from(of(&r.name).hits).unwrap_or(i64::MAX),
+                    time_us: of(&r.name).ns as f64 / 1000.0,
+                    over_budget: of(&r.name).over_budget(),
                 }
             })
-            .collect())
+            .collect();
+        // (the sites its rules use that are no row of its own)
+        for (name, engine, f) in &stats {
+            if out.iter().any(|s| &s.name == name) {
+                continue;
+            }
+            let serial = SiteId::by_name(engine).and_then(SiteId::form).is_some_and(|f| f.serial);
+            out.push(SiteInfo {
+                name: name.clone(),
+                thread: if serial { SiteThread::Serial } else { SiteThread::Worker },
+                shape: SiteShape::Data,
+                built: true,
+                why: String::new(),
+                engine: engine.clone(),
+                place: 0,
+                chain: 0,
+                hits: i64::try_from(f.hits).unwrap_or(i64::MAX),
+                time_us: f.ns as f64 / 1000.0,
+                over_budget: f.over_budget(),
+            });
+        }
+        Ok(out)
     }
 
     fn publish(&self, cx: &mut CallCx<'_>, values: &Json) -> ApiResult<()> {
@@ -1553,7 +1646,6 @@ mod tests {
         );
         assert!(e.unwrap_err().to_string().contains("hooks.unsafe"), "a pointer changed needs the unsafe tier");
         assert_eq!(hit(30.0), 60.0, "a refused text changes nothing");
-        drop(cx);
         s.mod_stopped(&main, &id);
         assert_eq!(hit(30.0), 30.0, "stopped: its rules gone");
     }

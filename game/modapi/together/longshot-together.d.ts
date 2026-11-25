@@ -177,6 +177,16 @@ declare module "longshot/mods" {
     readonly ui: { readonly nodes: number; readonly ops: number };
     /** The claims it holds now (`camera`, `input.pad`). */
     readonly claims: readonly string[];
+    /** Its hook sites (its `sites.toml`'s rows, then the sites its rules use) in the last frame: `at` the game's site it
+     *  is at ("" for one of its own), its hits, its time (one hit in 16 a thread is timed), and whether it has been over
+     *  its budget (0.5 ms a frame) for 30 frames in a row. */
+    readonly sites: readonly {
+      readonly name: string;
+      readonly at: string;
+      readonly hits: number;
+      readonly timeMs: number;
+      readonly overBudget: boolean;
+    }[];
     /** Its native code's time (a native source mod whose library started), else null. Native code is never stopped for its
      * time: this is what it took. */
     readonly native: NativeTime | null;

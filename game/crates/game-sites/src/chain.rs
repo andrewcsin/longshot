@@ -205,6 +205,7 @@ static PLAIN: [AtomicPtr<()>; SITE_COUNT] = [const { AtomicPtr::new(core::ptr::n
 
 /// The site's dispatcher: what the slot holds while the site has more than a plain owner.
 pub(crate) fn dispatch(i: usize, c: *mut Ctx) -> c_int {
+    let timed = crate::stats::begin(crate::stats::Counted::Site(i));
     // (in, then the chain: seq_cst both, as the publisher's swap and the reclaim's look at the count are)
     READERS[i].fetch_add(1, Ordering::SeqCst);
     let p = CHAINS[i].load(Ordering::SeqCst);
@@ -217,6 +218,7 @@ pub(crate) fn dispatch(i: usize, c: *mut Ctx) -> c_int {
         r = cx.run_link();
     }
     READERS[i].fetch_sub(1, Ordering::Release);
+    crate::stats::end(crate::stats::Counted::Site(i), timed);
     r
 }
 

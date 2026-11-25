@@ -1663,7 +1663,7 @@ values = [
 [[record]]
 name = "SiteInfo"
 since = "0.1"
-doc = "One of the mod's own sites, as the game was built with it."
+doc = "One of the mod's sites, as the game was built with it (its rows of `sites.toml`, then the sites its rules use), with its last frame's hits and time."
 fields = [
   { name = "name", type = "string", doc = "Its name in the mod's `sites.toml`." },
   { name = "thread", type = "SiteThread", doc = "Where it is reached." },
@@ -1673,6 +1673,9 @@ fields = [
   { name = "engine", type = "string", doc = "The game's own site it hooks by name (`site = \"items.pouchAdd\"` in `sites.toml`); empty for a site of its own signature." },
   { name = "place", type = "int", doc = "Its place in the chain of the mods' handlers at its point, 1 first (mods in load order); 0 when not built." },
   { name = "chain", type = "int", doc = "How many mods' sites are in that chain: 1 when it is alone there; 0 when not built." },
+  { name = "hits", type = "int", doc = "Hits in the last frame (counted while something of a mod's is on the site; 0 otherwise)." },
+  { name = "timeUs", type = "number", doc = "Time the site's handlers, rules and listeners took in the last frame, in microseconds (one hit in 16 a thread is timed)." },
+  { name = "overBudget", type = "bool", doc = "Whether that time has been over the site's budget (0.5 ms a frame) for 30 frames in a row." },
 ]
 
 

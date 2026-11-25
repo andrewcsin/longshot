@@ -731,6 +731,11 @@ function Detail({ mod, budget, view, set, tick, size }:
       h(Text, { size: "small", color: mod.native.frameMs > budget.frameWarnMs ? "danger" : "ink" }, nativeLine(mod.native)),
       h(Text, { size: "small", color: "muted" }, `${ms(mod.native.totalMs)} since it started. Native code is never stopped `
         + "for its time: this is what it took.")) : null,
+    mod.sites.length ? h(Column, { gap: 6 },
+      h(Heading, { text: "Its hook sites (last frame)" }),
+      ...mod.sites.map((s) => h(Text, { size: "small", color: s.overBudget ? "danger" : "ink" },
+        `${s.name}${s.at && s.at !== s.name ? ` at ${s.at}` : ""}: ${plural(s.hits, "hit")}, ${ms(s.timeMs)}`
+          + (s.overBudget ? " (over its 0.5 ms budget)" : "")))) : null,
     slow ? h(Column, { gap: 6 },
       h(Heading, { text: `Its last slow frame (frame ${slow.frame}, ${slow.faulted ? "a fault for time" : "over the warning"})` }),
       h(Breakdown, { slow, width: w })) : null,

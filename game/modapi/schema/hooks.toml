@@ -47,8 +47,8 @@ name = "sites"
 since = "0.1"
 permission = "hooks.observe"
 contexts = ["mod"]
-doc = "The mod's own sites as this game was built with them: which resolved, why the others did not, and each one's place in its chain."
-returns = { type = "list<SiteInfo>", doc = "Each site of its `sites.toml`, in its order." }
+doc = "The mod's sites as this game was built with them (its `sites.toml`'s rows, then the sites its rules use): which resolved, why the others did not, each one's place in its chain, and its hits and time in the last frame."
+returns = { type = "list<SiteInfo>", doc = "Each site of its `sites.toml`, in its order, then each its rules use." }
 
 [[function]]
 name = "publish"

@@ -14,10 +14,10 @@
 //! ends gives its lane back; a thread past the [`LANES`]th live one that writes is counted as dropped. Captured game data is game content: it never leaves the PC.
 
 use core::cell::UnsafeCell;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-/// Game threads that write captures, at most (each claims a lane once, for the run).
-pub const LANES: usize = 32;
+pub use crate::lane::LANES;
+
 /// Records one lane's ring holds.
 pub const RING: usize = 16;
 /// Values one record holds.
@@ -143,39 +143,6 @@ pub struct Taken {
     pub records: Vec<Record>,
 }
 
-static NEXT_LANE: AtomicUsize = AtomicUsize::new(0);
-/// Lanes whose threads have ended, to be claimed again (a lane has one writer: its thread, alive).
-static FREE_LANES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-
-/// A thread's lane, given back when the thread ends.
-struct LaneClaim(core::cell::Cell<usize>);
-
-impl Drop for LaneClaim {
-    fn drop(&mut self) {
-        let i = self.0.get();
-        if i < LANES {
-            FREE_LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(i);
-        }
-    }
-}
-
-thread_local! {
-    /// This thread's lane, `usize::MAX` until it writes its first capture, past `LANES` when none was left.
-    static LANE: LaneClaim = const { LaneClaim(core::cell::Cell::new(usize::MAX)) };
-}
-
-fn my_lane() -> Option<usize> {
-    LANE.try_with(|l| {
-        if l.0.get() == usize::MAX {
-            let free = FREE_LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
-            l.0.set(free.unwrap_or_else(|| NEXT_LANE.fetch_add(1, Ordering::Relaxed)));
-        }
-        Some(l.0.get()).filter(|&i| i < LANES)
-    })
-    .ok()
-    .flatten()
-}
-
 impl Buffer {
     /// An empty buffer of this kind.
     #[must_use]
@@ -226,7 +193,7 @@ impl Buffer {
         if self.kind == Kind::Count {
             return;
         }
-        let Some(i) = my_lane() else {
+        let Some(i) = crate::lane::mine() else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         };

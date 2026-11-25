@@ -542,6 +542,19 @@ them) and outside the core. A mod's start, stop or `setRules` makes every site's
 one before is retired once no hit runs it. The inline value templates (`scale_f32`, the damage rules: a load and a
 branch built into the slot) are unchanged: still the fastest form for the hottest sites.
 
+## Hits, time and budgets
+
+Hot is measured, not declared. Every hit of a site's dispatcher (a site whose chain holds more than a plain owner: a
+mod's listener, rules, a handler) and of a mod's own site's slot is counted in the hitting thread's own lane
+(`game_sites::stats`, over `game_sites::lane`: 32 live threads, a thread that ends gives its lane back), with no lock
+and no contention; one hit in 16 a thread is timed and counts for the others. A site with only its owner in its slot
+(the plain trampoline) counts nothing, so the game's own callbacks cost what they did.
+
+The hooks service reads the totals once a frame (`stats::Frames`, at the hooks step): each site its mods' rows and
+rules use gets its last frame's hits and time, and a site whose time stays over 0.5 ms a frame for 30 frames in a row
+is said once in the log. `longshot/hooks`' `sites()` gives each of the mod's sites (its rows, then the sites its rules
+use) with `hits`, `timeUs` and `overBudget`, and the mod inspector's page of a mod lists them (`inspect()`'s `sites`).
+
 ## A mod's own sites (the unsafe tier)
 
 A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the

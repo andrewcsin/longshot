@@ -394,12 +394,6 @@ pub mod skip_title {
     pub const SITES_BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 }
 
-/// Cheats (the mods' Atmosphere cheat files): the regions their addresses count from.
-pub mod cheats {
-    /// The heap's base: region 1 (`HOS_HEAP_BASE`).
-    pub const HEAP_BASE: u64 = 0x10_0000_0000;
-}
-
 /// Shadow resolution (the hook site `shadow.cascadeSize`, after the game rounded this frame's cascade size to a
 /// multiple of 8, before it stores it; x19 the shadow object) and steady sun shadows (`shadow.fitBasis`, x19 the
 /// cascade, after the light basis main+0x713620; `shadow.fitBox`, x20 the cascade, where the box fit's modes meet,

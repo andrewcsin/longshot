@@ -50,6 +50,18 @@ whether each started, and why not.
   runs on Intel Arc and Iris Xe GPUs, and on other GPUs whose Vulkan driver has what XeSS needs. There is no XeSS for
   Linux.
 
+## Headset
+
+The **Headset** row needs your headset's OpenXR runtime (SteamVR, Meta Quest Link, Monado, WiVRn), set as the active one,
+and Khronos' OpenXR loader, which Longshot does not include:
+
+- **Windows:** put `openxr_loader.dll` (x64, from an [OpenXR-SDK](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases)
+  release) in the game folder.
+- **Linux:** install your distribution's OpenXR loader package, which has `libopenxr_loader.so.1` (Debian and Ubuntu:
+  `libopenxr-loader1`).
+
+The log's `vk: headset:` lines say whether it started, and why not.
+
 ## Switches: longshot_env.txt
 
 Some workarounds are switches: lines of `NAME=VALUE` in a text file named `longshot_env.txt` in the game folder, read

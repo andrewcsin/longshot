@@ -130,7 +130,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (4096 at 16:9; on a picture wider than 16:9 larger, 4512 at 21:9 and 5120 at 32:9): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | Steady sun shadows | Off, With Highest, Always: keeps the nearest sun shadows from shimmering as you turn, by fitting them on whole texels independent of the camera; below Highest the steady square is coarser standing still, so the default keeps it to Highest | With Highest |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
-| | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart) | Off |
+| | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |

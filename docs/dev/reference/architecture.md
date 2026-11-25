@@ -923,7 +923,7 @@ output effects ([screen effects](#screen-effects)); the menu's own palette follo
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
 panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. While the Debug tab's Menu drawn by
-mods row is on (`menu_mod_ui`), the menu hosts the Settings system mod's tree as its body instead, the Mods tab mod's in
+mods row is on (`menu_mod_ui`, the default), the menu hosts the Settings system mod's tree as its body instead, the Mods tab mod's in
 its Mods tab, and gives it the keys (`menu_host_draw`, `menu_host_tick`;
 [settings declarations](settings-declarations.md#hosting-the-menu-drawn-by-mods-row)): both drawings stay until the old one goes. Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a

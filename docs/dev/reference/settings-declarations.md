@@ -163,7 +163,7 @@ Not on it yet: a mod's debug page opened from the tab (its key in play opens it)
 
 ## Hosting: the Menu drawn by mods row
 
-The Debug tab's **Menu drawn by mods** row (`menu_mod_ui`, off by default; `gpu/vk/menu/mod_ui_menu.cpp`) makes the
+The Debug tab's **Menu drawn by mods** row (`menu_mod_ui`, on by default; off goes back to the menu's own drawing for one step, until it goes; `gpu/vk/menu/mod_ui_menu.cpp`) makes the
 Insert menu host `system/menu`'s settings page as its body (`vk_menu.cpp` `hosted_mod`, `menu_host_draw`,
 `menu_host_tick`) instead of drawing its own. When `system/menu` has no page (the script engine or its script did not
 start), or while `system/mods-tab` does not run, it hosts the fallback's: engine code, no mod

@@ -253,7 +253,13 @@ actors (the slot of the hookshot and its upgrade holds both, and the menu shows 
 finds the slot in the player's own pause-menu table (`UI/Pouch/PouchTable`) when it makes your content, and adds the
 item to that slot's list: a copy of `with`'s entry (its strings and switches: the pouch model it shows, the ages that may
 use it) under your item's name. A `with` no slot holds stops your content with the stage's error, naming it. A **new**
-slot is not yet: the grid is a layout of the game's, its panes fixed.
+grid button requires a corresponding pane in the layout.
+
+Use `slot: { id: "Beacon" }` for an independent item. The ID belongs to the mod and follows the same naming rules as
+an item ID. The content stage appends a shortcut row for both ages using the donor's pouch model. The + Items page
+looks for `Pa_<mod word>_Beacon`. Until the layout supplies that button, the item stays available in the L menu and
+the donor keeps its own button. Require `content.item.independentSlot` in the manifest. When migrating a hand-written
+selector patch, remove its extra row for the item.
 
 `icon` is a PNG of yours, made the game's icon texture on the player's PC as a [skin](#components)'s images are, under
 your item's name: the menu finds an item's icon by its actor's name (`UI/Tex/Icon/<name>` and its shadow

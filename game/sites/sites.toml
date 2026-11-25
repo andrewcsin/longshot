@@ -2352,6 +2352,97 @@ signature = "d10183a0 910183e1 94000000/fc000000 2a1f03f5 f85a03a8"
 guards = [{ offset = 0x98, signature = "f90033f8 f81a03a8 52800808 b81a83a8" }]
 builds.e0f3ccfa = { fn = "f_80a95770", offset = 0xe4 }
 
+[[site]]
+name = "items.inventoryBind"
+engine = "game_equipment_inventoryBind"
+doc = "Bind an independent item row only when its named pause-menu pane exists"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:page", "x22:u64:index", "x24:ptr:row"]
+signature_offset = 0x29c
+signature = "f8767918 90000008/9f00001f f947f908"
+guards = [{ offset = 0x5c8, signature = "f9400be8 910006d6" }]
+builds.e0f3ccfa = { fn = "f_80f985b0", offset = 0x2a0, to = 0x5c8 }
+
+[[site]]
+name = "items.inventoryRefreshRow"
+engine = "game_equipment_inventoryRefreshRow"
+doc = "Refresh only inventory rows that have a layout widget"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:page", "x23:u64:index"]
+signature_offset = 0xc8
+signature = "b90013e8 f9400380 12800008"
+guards = [{ offset = 0x5dc, signature = "910006f7 aa1903e0" }]
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0xcc, to = 0x5dc }
+
+[[site]]
+name = "items.inventoryUpdateWidget"
+engine = "game_equipment_inventoryUpdateWidget"
+doc = "Skip unbound widgets in the Items page update"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x21:ptr:widget"]
+signature_offset = 0x20
+signature = "f9406af7 f94002e8 f9400508 f940a900 94000000/fc000000 aa0003f4 94000000/fc000000 7100041f"
+guards = [{ offset = 0x58, signature = "f8687935 f94012b6 3940eac8" }, { offset = 0xa4, signature = "91000718 aa1403e0" }]
+builds.e0f3ccfa = { fn = "f_80a8c630", offset = 0x5c, to = 0xa4 }
+
+[[site]]
+name = "items.inventoryFocusWidget"
+engine = "game_equipment_inventoryFocusWidget"
+doc = "Skip an unbound widget during the equipped-item focus search"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x12:ptr:widget"]
+signature_offset = 0x1138
+signature = "f868796c b940e18d b94033ee"
+guards = [{ offset = 0x114c, signature = "91000508 eb08013f" }]
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x113c, to = 0x114c }
+
+[[site]]
+name = "items.inventoryButtonWidget"
+engine = "game_equipment_inventoryButtonWidget"
+doc = "Skip unbound widgets while finding the activated inventory button"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x70
+signature = "f9400348 f9407509 eb13013f"
+guards = [{ offset = 0x80, signature = "9100235a eb16035f" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x74, to = 0x80 }
+
+[[site]]
+name = "items.inventoryEquipWidget"
+engine = "game_equipment_inventoryEquipWidget"
+doc = "Skip unbound widgets while matching the equipped inventory button"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:widget"]
+signature_offset = 0xe4
+signature = "f8686ab8 f940770a eb13015f"
+guards = [{ offset = 0xf4, signature = "91002108 eb08013f" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0xe8, to = 0xf4 }
+
+[[site]]
+name = "items.inventoryEquipRefresh"
+engine = "game_equipment_inventoryEquipRefresh"
+doc = "Refresh only bound widgets after equipping an inventory item"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:widget"]
+signature_offset = 0x110
+signature = "f94002b8 f9407708 eb13011f"
+guards = [{ offset = 0x154, signature = "910022b5 eb1b02bf" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x114, to = 0x154 }
+
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").

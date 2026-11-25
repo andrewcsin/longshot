@@ -201,6 +201,64 @@ pub(crate) fn inventory_current(site: &mut SiteCx<'_, '_>) -> i32 {
     }
     0
 }
+
+// The page has one widget pointer per ItemArray row. The shortcut stores indices
+// into that same array, so an absent layout part leaves a hole at exactly its row.
+fn widget_slot(page: u64, index: u64) -> Option<(u64, u64)> {
+    let count: u32 = mem::read(page, 0x70)?;
+    if index >= u64::from(count) {
+        return None;
+    }
+    Some((mem::read(page, 0x78)?, index * 8))
+}
+
+fn independent_pane(name: &[u8]) -> bool {
+    name.starts_with(b"Pa_M") && name.get(12) == Some(&b'_') && name[4..12].iter().all(u8::is_ascii_hexdigit)
+}
+
+pub(crate) fn inventory_bind(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let page = c.x(19);
+    // A generated row explicitly supplies BtnName. Inherited names and native
+    // pane paths continue through the game's normal binding code.
+    let Some(key) = mem::read(c.x(24), 0x60) else { return 0 };
+    if !name_at(key, &mut [0; CAP]).is_some_and(independent_pane) {
+        return 0;
+    }
+    let Some((widgets, offset)) = widget_slot(page, c.x(22)) else { return 0 };
+    let Some(layout) = mem::read(page, 0x20) else { return 0 };
+    if matches!(c.call(crate::layout::menus::LAYOUT_PANE, &[layout, key]), Ok(pane) if pane != 0) {
+        return 0;
+    }
+    i32::from(mem::write(widgets, offset, 0u64))
+}
+
+pub(crate) fn inventory_refresh_row(site: &mut SiteCx<'_, '_>) -> i32 {
+    let c = site.guest();
+    let widget = widget_slot(c.x(19), c.x(23)).and_then(|(table, off)| mem::read::<u64>(table, off));
+    i32::from(widget == Some(0))
+}
+pub(crate) fn inventory_missing_update(site: &mut SiteCx<'_, '_>) -> i32 {
+    i32::from(site.guest().x(21) == 0)
+}
+pub(crate) fn inventory_missing_focus(site: &mut SiteCx<'_, '_>) -> i32 {
+    i32::from(site.guest().x(12) == 0)
+}
+pub(crate) fn inventory_missing_button(site: &mut SiteCx<'_, '_>) -> i32 {
+    i32::from(site.guest().x(8) == 0)
+}
+pub(crate) fn inventory_missing_equip(site: &mut SiteCx<'_, '_>) -> i32 {
+    i32::from(site.guest().x(24) == 0)
+}
+
+/// Whether independent shortcut rows can safely wait for a pause-menu pane on this build.
+pub fn independent_slots_available() -> bool {
+    [
+        "items.inventoryBind", "items.inventoryRefreshRow", "items.inventoryUpdateWidget",
+        "items.inventoryFocusWidget", "items.inventoryButtonWidget", "items.inventoryEquipWidget",
+        "items.inventoryEquipRefresh",
+    ].iter().all(|name| game_sites::placed(name))
+}
 pub(crate) fn inventory_selected(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();
     if let Some(selected) = registry().inventory_slot_selected(c.x(25)) {
@@ -285,6 +343,21 @@ pub(crate) fn custom_hud_name(site: &mut SiteCx<'_, '_>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_buttons_have_a_mod_prefix_and_keep_their_table_index() {
+        assert!(independent_pane(b"Pa_M123abcde_Primary"));
+        assert!(!independent_pane(b"Pa_ItemIcon_07"));
+        assert!(!independent_pane(b"Pa_M"));
+        let page = 0x8800_0000;
+        let table = page + 0x100;
+        host_sys::fake::map(page, 0x200);
+        assert!(mem::write(page, 0x70, 2u32));
+        assert!(mem::write(page, 0x78, table));
+        assert_eq!(widget_slot(page, 0), Some((table, 0)));
+        assert_eq!(widget_slot(page, 1), Some((table, 8)));
+        assert_eq!(widget_slot(page, 2), None);
+    }
 
     #[test]
     fn inventory_highlight_follows_the_equipped_actor() {

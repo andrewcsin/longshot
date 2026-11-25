@@ -322,7 +322,7 @@ To try the selector on a build with `items.registerUsable`, create a folder mod 
 `items.grant`, `items.read` and `input.write` in `permissions`. See [Getting started](getting-started.md).
 
 In `src/content.ts`, give the item its own actor. Clearing the donor's assignable action lets the real
-Hookshot keep its native behavior. The content log prints the generated actor name for the next step.
+Hookshot keep its native behavior. Require `content.item.independentSlot` in the manifest to use a dedicated slot.
 
 ```ts
 import { item } from "longshot/content";
@@ -333,22 +333,17 @@ const pouch = {
   PouchStockable: true, IsAutoSaveAfterGet: false,
 };
 const actor = item({
-  id: "SignalStone", from: "Item_Hookshot", name: { en: "Signal Stone" },
+  id: "SignalStone", from: "Item_Hookshot", name: { en: "Signal Stone" }, slot: { id: "SignalStone" },
   pouch, params: { PouchContent: pouch },
 });
 log.info(actor);
 ```
 
-The native menu also needs a row, independent ownership and icon textures. Prepare these for your game build
+The slot declaration adds the L-menu row. Prepare independent ownership and icon textures for your game build
 using the actor name returned above. For mod ID `local/signal-stone` it is `Item_M9f6ca3e9_SignalStone`.
 Use that generated name in game data and `:SignalStone` in script calls. [How game names are formed](content.md#names-ids-and-game-names).
 
-1. Under `patches/`, add a [typed patch](files.md) targeting
-   `UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml`. Add a row at `ItemArray/0` to put the
-   item on the left in by-type order. Use the donor row's `BtnName` (the layout pane). In its `Actor` array,
-   use the generated actor as `ActorShort`, keep the donor's `PouchActorShort`, and set
-   `IsUsableAdult` and `IsUsableChild` for the ages you want to test.
-2. In your build's `GameData/GameDataList.Product.<version>.byml.zs`, find the `Data/Struct` records whose
+1. In your build's `GameData/GameDataList.Product.<version>.byml.zs`, find the `Data/Struct` records whose
    `DefaultValue` contains the donor actor's key (MurmurHash3 x86 32-bit of the actor name, seed zero).
    For each match, add a member keyed by the generated actor's hash. Give it its own copy of the record
    referenced by the donor member's `Value`. Recursively copy any values referenced by that record's struct
@@ -356,7 +351,7 @@ Use that generated name in game data and `:SignalStone` in script calls. [How ga
    mod-namespaced hashes and point the new references at those copies. Preserve unsigned BYML types for
    hashes and references. For this session-only test use `ResetTypeValue = 0` and `SaveFileIndex = -1` on
    the copies. Generate these patch operations against your own dump so both ownership and quantity resolve.
-3. Supply your own icon textures at `romfs/UI/Tex/Icon/<actor>.bntx.zs` and
+2. Supply your own icon textures at `romfs/UI/Tex/Icon/<actor>.bntx.zs` and
    `romfs/UI/Tex/IconSh/<actor>_Sh.bntx.zs`. A distinct silhouette makes a stale donor icon easy to spot.
 
 In `src/main.ts`, register the item, give Link one when his inventory is available, and display seven charges.

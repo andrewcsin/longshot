@@ -203,3 +203,10 @@ items.customFocusMatch	core
 items.customHudTick	core
 items.customHudCurrent	core
 items.customHudName	core
+items.inventoryBind	core
+items.inventoryRefreshRow	core
+items.inventoryUpdateWidget	core
+items.inventoryFocusWidget	core
+items.inventoryButtonWidget	core
+items.inventoryEquipWidget	core
+items.inventoryEquipRefresh	core

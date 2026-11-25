@@ -534,9 +534,9 @@ It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `bu
    The pack writer (`sources::write`) combines these artifacts with the source's `TREE` and `LEFT_OUT` file selection,
    `VERSION` and the tools. Each member is compressed quickly (zstd `-3`, else ruzstd's fastest).
 6. **The builder** (`builder`): `cargo build --profile dist -p longshot-builder --target <triple> --locked --offline`
-   with the pack inside (`LONGSHOT_SOURCES`) and the release's flags (no path of this PC in it; Linux: linked by the
-   tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
-   Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
+   with the release's flags (no path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
+   Then the pack is appended to it (`sources::attach`, as a release's; a source from before the pack was appended
+   embeds it as it compiles, `LONGSHOT_SOURCES`, and is taken as it is). Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
    builder). Then `<out>/Longshot.x86_64` (`Longshot.exe`) through a `.new` file, and `source.json`.
 
 Cargo and every compiler run at a low priority (nice 10; Windows' below-normal class), with as many cargo jobs as the

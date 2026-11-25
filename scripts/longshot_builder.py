@@ -5,7 +5,6 @@ library only.
 
     python -I scripts/longshot_builder.py build [--target linux|windows] [--profile dist|release] [--llvm-mingw <folder>]
                                               [--linker <cc>] [--cache <folder>] [--out <file>] [--jobs N]
-                                              [--sources <pack>]
     python -I scripts/longshot_builder.py check <file> [--target linux|windows]
     python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host linux]
 
@@ -13,7 +12,8 @@ Only what must run before there is a longshot-builder stays here; the rest of a 
 `longshot-builder dev release` (builder/crates/longshot-builder/src/dev/release_cmd.rs: the pack it carries, `sources`
 and `unpack`, whose one writer and reader is build-driver's sources.rs; `dry-run`; the earlier releases' files, the
 deltas and the manifest, `fetch-bases`, `deltas`, `files`; RecompLauncher's zip, `recomplauncher`). CI runs it with the
-runner's own longshot-builder, built first by `build --target linux --profile release`.
+Linux job's shipped longshot-builder before its pack is attached (`build --target linux`, the dist profile); the Windows
+job takes that program from the Linux job as its tool.
 - `build`: the program itself, from nothing but the pinned Rust (a builder cannot build its first self).
 - `llvm-mingw`: llvm-mingw unpacked into <folder>, its SHA-256 checked, and its folder printed (--name: only its name, a
   cache key): the Linux build of tools.lock's release (builder/tools/pins.sh pins it), which links the Windows
@@ -32,8 +32,9 @@ units; release, a developer's quicker one):
   program can't; it loads glibc's own libraries and libgcc_s only;
 - windows (the default on Windows): x86_64-pc-windows-gnullvm, linked by llvm-mingw (--llvm-mingw, else LONGSHOT_MINGW),
   the one the game is built with, its unwinder linked in and the C runtime Windows' own UCRT.
-No time stamp and no path of this machine go in. --sources: the pack it carries (`longshot-builder dev release sources`
-makes it; builder/crates/longshot-builder/build.rs embeds it). Its output (--out, default
+No time stamp and no path of this machine go in, and no pack: a release's program carries its pack appended after the
+link (`longshot-builder dev release sources` makes it, `dev release attach` appends it: build-driver's sources.rs). Its
+output (--out, default
 build-<system>/longshot-builder[.exe]) is checked as `check` checks it.
 
 The release builds both in CI (.forgejo/workflows/build-linux.yml, build-windows.yml) and publishes them as they are:
@@ -122,13 +123,31 @@ def problems(data, target, this_pc=False):
     return out
 
 
+# (the trailer after the pack a release's program carries: build-driver's sources.rs, TRAILER_MAGIC and TRAILER_LEN)
+TRAILER_MAGIC = b"LSPKEND\n"
+TRAILER_LEN = 64
+
+
+def program_part(data):
+    """A program's bytes without the pack appended to it, and the pack's size (0 when it carries none): its headers are
+    checked, not the pack's compressed bytes"""
+    if len(data) >= TRAILER_LEN and data[-TRAILER_LEN:].startswith(TRAILER_MAGIC):
+        offset = int.from_bytes(data[-TRAILER_LEN + 16:-TRAILER_LEN + 24], "little")
+        if offset <= len(data) - TRAILER_LEN:
+            return data[:offset], len(data) - TRAILER_LEN - offset
+    return data, 0
+
+
 def cmd_check(a):
     if not os.path.isfile(a.file):
         fail("%s is not there (python -I scripts/longshot_builder.py build makes it)" % a.file)
     with open(a.file, "rb") as f:
-        data = f.read()
+        whole = f.read()
+    data, pack = program_part(whole)
+    if pack:
+        print("%s: carries a pack of %d bytes (the program's own headers checked)" % (a.file, pack))
     target = a.target or ("windows" if a.file.lower().endswith(".exe") else "linux")
-    print("%s: %d bytes, sha256 %s" % (a.file, len(data), hashlib.sha256(data).hexdigest()))
+    print("%s: %d bytes, sha256 %s" % (a.file, len(whole), hashlib.sha256(whole).hexdigest()))
     bad = problems(data, target)
     for p in bad:
         print("  " + p)
@@ -223,10 +242,9 @@ def cmd_build(a):
         "CARGO_TARGET_DIR": os.path.join(work, "target"),
         "CARGO_TARGET_%s_LINKER" % under.upper(): linker,
         "RUSTFLAGS": flags,
-        # (the sources it carries: builder/crates/longshot-builder/build.rs; none, a program that builds from --root)
-        "LONGSHOT_SOURCES": os.path.abspath(a.sources) if a.sources else "",
     })
-    for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_DIST_LTO"):
+    for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_DIST_LTO",
+              "LONGSHOT_SOURCES"):
         env.pop(k, None)
     cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--profile", a.profile, "--locked", "--offline",
            "-p", "longshot-builder", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])
@@ -321,7 +339,6 @@ def main(argv=None):
     b.add_argument("--this-pc", action="store_true",
                    help="linux: a builder for this machine only (a runner's own), never shipped: the glibc floor does not "
                         "apply, every other check does")
-    b.add_argument("--sources", help="the pack it carries (`longshot-builder dev release sources` makes it): a release's")
     b.set_defaults(fn=cmd_build)
     m = s.add_parser("llvm-mingw", help="llvm-mingw unpacked, its folder printed")
     m.add_argument("folder", nargs="?", default="")

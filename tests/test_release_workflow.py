@@ -121,6 +121,30 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertGreater(check.start(), upload)
         self.assertEqual(sorted(jobs(text("build-windows.yml"))), ["package"])
 
+    def test_the_builder_is_compiled_once_per_platform(self):
+        # (each job compiles the program it ships once, the dist profile, and attaches its pack to it after the link: no
+        # second builder for the runner, no pack compiled in. Windows runs after Linux and takes the Linux program, before
+        # its pack, as its tool: an artifact of the same run, fetched after the release runner's guard)
+        for name, target in (("build-linux.yml", "linux"), ("build-windows.yml", "windows")):
+            wf = text(name)
+            with self.subTest(name):
+                builds = re.findall(r"^(?![ \t]*#).*longshot_builder\.py build .*", wf, re.M)
+                self.assertEqual(len(builds), 1, builds)
+                self.assertIn("--target %s --profile dist" % target, builds[0])
+                for gone in ("--this-pc", "--sources", "--profile release", "LONGSHOT_SOURCES"):
+                    self.assertNotIn(gone, wf)
+                self.assertIn("dev release attach", wf)
+                attach, check = wf.index("dev release attach"), wf.index("scripts/longshot_builder.py check")
+                self.assertLess(attach, check)
+        linux, windows = text("build-linux.yml"), text("build-windows.yml")
+        self.assertIn("name: longshot-builder-linux-tool\n          path: ${{ runner.temp }}/host/longshot-builder", linux)
+        tool = windows.index("name: longshot-builder-linux-tool")
+        self.assertLess(windows.index("run: scripts/ci_release_runner.sh"), tool)
+        self.assertLess(tool, windows.index("- name: The tools"))
+        self.assertIn("needs: [version, linux]", jobs(text("release.yml"))["windows"])
+        # (publish takes the release's files only, never the tool)
+        self.assertNotIn("longshot-builder-linux-tool", text("release.yml"))
+
     def test_the_version_builds_nothing(self):
         version = jobs(text("release.yml"))["version"]
         for gone in ("cargo", "ci_rust.sh", "longshot-builder dev", "actions/cache"):

@@ -5,7 +5,8 @@
 # it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
 # Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and the
 # release's manifest for this platform (`longshot-builder dev release files`) and RecompLauncher's zip (`dev release
-# recomplauncher`), by the runner's own longshot-builder, and uploads them before the build checks. It runs only on the server's
+# recomplauncher`), and uploads them before the build checks. The program is compiled once: before its pack is attached
+# (`dev release attach`) it is this job's tool for all of it, and build-windows.yml's (an artifact). It runs only on the server's
 # release runner (scripts/ci_release_runner.sh), checks tools.lock with that builder before anything is uploaded, and
 # restores only the release's own cache of downloads, each checked by its SHA-256 when used. It carries the version, so a tag
 # always builds it again; a tag whose commit CI released already (release.yml's `checked`) skips only the build checks
@@ -51,7 +52,7 @@ jobs:
       - name: Package installs without fsync
         run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
       # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from), Python
-      # for the scripts, gcc for the links: RenHDrum's and the runner's longshot-builder against this glibc (2.35))
+      # for the scripts, gcc for the links: RenHDrum's and longshot-builder's, against this glibc (2.35))
       - name: System packages
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -115,16 +116,18 @@ jobs:
           restore-keys: release-downloads-linux-
       # (the pinned Rust (scripts/renhdrum.py's RUST) and Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
-      # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
-      # (--root), packs what the release's program carries, runs its dry run, makes the deltas and the manifest
-      # (`dev release`), and builds the back end's checks)
-      - name: longshot-builder for this runner
+      # (the program this release ships, the dist profile, compiled once, before it carries anything: linked by gcc against
+      # this container's glibc, Ubuntu 22.04's 2.35, the game's floor, which the build checks. Until its pack is attached
+      # it is this job's tool: it installs the tools, makes the third-party objects from the checkout (--root), packs what
+      # the release carries, runs the dry run, makes the deltas and the manifest (`dev release`) and builds the back
+      # end's checks; build-windows.yml takes it too, uploaded below)
+      - name: longshot-builder-<version>-linux-x64, before its pack
         run: >-
-          python3 -I scripts/longshot_builder.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
-          --out "$RUNNER_TEMP/host/longshot-builder" --this-pc --jobs "$(nproc)"
+          python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust"
+          --out "$RUNNER_TEMP/host/longshot-builder" --jobs "$(nproc)"
 
       # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's,
-      # and every line's archive there with its size and SHA-256: checked here, with the runner's builder, before anything
+      # and every line's archive there with its size and SHA-256: checked here, with the builder above, before anything
       # is uploaded. A release uploads no tool: a line whose archive is not there yet is the Make tools workflow's to make
       # and upload. publish needs both builds, so a refusal here ships nothing)
       - name: The tools
@@ -140,8 +143,8 @@ jobs:
           fi
 
       # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
-      # tools/<name>/ of the checkout (`longshot-builder dev tools install`, by the runner's longshot-builder above: the
-      # builder needs none of these tools to be built), where longshot-builder --root <checkout> takes them
+      # tools/<name>/ of the checkout (`longshot-builder dev tools install`, by the longshot-builder above: the builder
+      # needs none of these tools to be built), where longshot-builder --root <checkout> takes them
       # (build-driver's tools))
       - name: The build tools (tools.lock, linux-x64)
         run: |
@@ -172,8 +175,9 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
-      # own (`longshot-builder dev release sources`); then the program, the dist profile, with it inside, linked by the
-      # bundle's clang against its sysroot (glibc 2.35, as the game; its windows load X11 or Wayland at run time))
+      # own (`longshot-builder dev release sources`); then a copy of the program with it appended and read back (`dev
+      # release attach`), and that copy's headers checked: x86-64, glibc 2.35 at most, glibc's libraries only (its windows
+      # load X11 or Wayland at run time))
       - name: longshot-builder-<version>-linux-x64
         run: |
           "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
@@ -181,10 +185,9 @@ jobs:
             --add "longshot-rs/prebuilt/linux-x64/liblongshot_rs.a=$RUNNER_TEMP/longshot-rs/linux-x64/liblongshot_rs.a" \
             --add "longshot-rs/prebuilt/linux-x64/sources.key=$RUNNER_TEMP/longshot-rs/linux-x64/sources.key" \
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
-          mkdir -p dist
-          python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
-            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-linux-x64" --jobs "$(nproc)" \
-            --linker "$BUNDLE/tools/llvm/bin/clang" --sysroot "$BUNDLE/tools/sysroot"
+          "$RUNNER_TEMP/host/longshot-builder" dev release attach "$RUNNER_TEMP/host/longshot-builder" \
+            "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-linux-x64"
+          python3 -I scripts/longshot_builder.py check "dist/longshot-builder-$TAG-linux-x64"
           ls -l dist
 
       # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is
@@ -204,8 +207,8 @@ jobs:
           "$RUNNER_TEMP/host/longshot-builder" dev release files "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
           --platform linux-x64 --work "$RUNNER_TEMP/release"
 
-      # (RecompLauncher's release file: the same program as Longshot.x86_64, and recomplauncher.json, zipped by this
-      # runner's longshot-builder into dist/, so it travels with the rest and SHA256SUMS names it: the deploy runner, which
+      # (RecompLauncher's release file: the same program as Longshot.x86_64, and recomplauncher.json, zipped by the
+      # job's longshot-builder into dist/, so it travels with the rest and SHA256SUMS names it: the deploy runner, which
       # signs, builds and runs no Rust)
       - name: longshot-builder-<version>-linux-x64-recomplauncher.zip
         run: |
@@ -236,6 +239,20 @@ jobs:
         with:
           name: longshot-builder-linux
           path: dist/
+          if-no-files-found: error
+      # (the program before its pack: build-windows.yml's tool, not a release file (publish takes the artifact above only))
+      - id: upload_tool_1
+        continue-on-error: true
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
+        with:
+          name: longshot-builder-linux-tool
+          path: ${{ runner.temp }}/host/longshot-builder
+          if-no-files-found: error
+      - if: steps.upload_tool_1.outcome == 'failure'
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
+        with:
+          name: longshot-builder-linux-tool
+          path: ${{ runner.temp }}/host/longshot-builder
           if-no-files-found: error
 
       # (the back end alone (compile --only renderer: no lift, no game), as a player's build compiles it, without and with

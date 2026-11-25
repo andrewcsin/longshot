@@ -299,11 +299,11 @@ fn every_example_passes_its_tests() {
 
 /// The Insert menu's system mods (TypeScript, `game/mods/menu` and `game/mods/mods-tab`) pass their own tests on the fake
 /// game: the menu's parity with the C++ menu's every row, the Mods tab's lines and edits; and the system mods that were
-/// Rust (the CRT filter, Colour vision) theirs: the effects, rows and options lines the Rust mods made.
+/// Rust (the CRT filter, Colour vision, Area names) theirs: the effects, rows and options lines the Rust mods made.
 #[test]
 fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
-    for name in ["menu", "mods-tab", "crt", "colour-vision"] {
+    for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names"] {
         let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
         let failed: Vec<String> = r
             .tests

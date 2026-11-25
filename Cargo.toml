@@ -45,7 +45,6 @@ members = [
     "game/crates/longshot-game",
     "game/tools/schema-gen",
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
-    "game/mods/area-names",
     "game/mods/cheats",
     "game/mods/damage",
     "game/mods/fov",
@@ -105,7 +104,6 @@ profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
 modtool = { path = "game/crates/modtool" }
 # (the native system mods, for longshot-game's list)
-sysmod-area-names = { path = "game/mods/area-names" }
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-damage = { path = "game/mods/damage" }
 sysmod-fov = { path = "game/mods/fov" }

@@ -408,7 +408,7 @@ frame's start (`Services::capture_frame`); an ask unanswered for 4 s fails.
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
 | `gpu/vk/vk_replay.cpp` option 1 | the game's input held back while a mod window has the focus |
 
-A native system mod draws through the same batches: `ModApi::ui_commit(ops)` (the Area names banner is one).
+A native system mod draws through the same batches: `ModApi::ui_commit(ops)`.
 
 ## Not yet
 

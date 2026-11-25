@@ -2981,7 +2981,6 @@ dependencies = [
  "profile-mods",
  "script",
  "serde_json",
- "sysmod-area-names",
  "sysmod-cheats",
  "sysmod-damage",
  "sysmod-fov",
@@ -5737,14 +5736,6 @@ dependencies = [
  "libc",
  "wasm-bindgen",
  "web-sys",
-]
-
-[[package]]
-name = "sysmod-area-names"
-version = "0.1.0"
-dependencies = [
- "api",
- "oot",
 ]
 
 [[package]]

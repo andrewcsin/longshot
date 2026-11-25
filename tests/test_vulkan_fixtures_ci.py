@@ -123,7 +123,7 @@ class Output(unittest.TestCase):
                 self.assertEqual(command[-len(fixture[1]) - 1:], [*fixture[1], "llvmpipe"])
                 self.assertEqual(used_env["VK_INSTANCE_LAYERS"], runner.LAYER)
                 self.assertEqual(used_env["VK_LOADER_DEBUG"], "layer")
-            self.assertIn("3 passed, 1 failed, 0 skipped", summary.read_text(encoding="utf-8"))
+            self.assertIn("%d passed, 1 failed, 0 skipped" % (len(runner.FIXTURES) - 1), summary.read_text(encoding="utf-8"))
 
 
 class Workflow(unittest.TestCase):

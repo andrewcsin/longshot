@@ -103,8 +103,9 @@ GLSL_CASES = {   # name: (declarations, body, what the check says: "ok cost N" o
     "buffer": ("layout(set = 0, binding = 1) buffer B { vec4 v[]; } b;", "b.v[0] = color;", "buffer"),
     "storage image": ("layout(set = 0, binding = 1, rgba8) uniform writeonly image2D im;", "imageStore(im, ivec2(0), color);",
                       "an image that is not the picture"),
-    "second sampler": ("layout(set = 0, binding = 1) uniform sampler2D other;", "color += texture(other, uv);",
-                       "more than the picture"),
+    # (bindings 0 to 3 are an output effect's pass's inputs, which the template takes; a fifth is past them)
+    "sampler past the inputs": ("layout(set = 0, binding = 4) uniform sampler2D other;", "color += texture(other, uv);",
+                                "bindings 1 to 3"),
     "uniform block": ("layout(set = 0, binding = 2) uniform U { vec4 k; } u;", "color += u.k;", "storage class 2"),
     "matrix param": ("layout(push_constant) uniform P { mat4 m; } p;", "color = p.m * color;", "member 0 is not"),
     "recursion": ("float g(float x);\nfloat g(float x) { return x > 1.0 ? g(x * 0.5) : x; }", "color.r = g(color.r);", None),

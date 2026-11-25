@@ -97,10 +97,11 @@ local paths. The game draws them as opaque images and never fetches anything its
 | `update` | `id`, `source`, `version`, `sha256` (as `install`) | `{id, from, to, code}` (a pinned mod: `refused`) | yes |
 | `pin` | `id`, `version` | `{id, pinned, moved}`: installed at `version` first when it is at another | no |
 | `unpin` | `id` | `{id, was_pinned}` | no |
-| `enable`, `disable` | `id` | `{id, on, changed, code, restart}`: its switch in `profile.json`, in place | no |
-| `remove` | `id`, *`all_profiles`* (bool; not from the game), *`keep_files`* (bool) | `{id, profiles, deleted}`: a mod of the profile's own folder has its files deleted unless `keep_files` | yes |
+| `enable`, `disable` | `id` | `{id, on, changed, code, restart}`: its switch in `profile.json`, in place; refused as `set_mods` is (below) | no |
+| `order` | `id`, one of *`up`*, *`down`*, *`to`* (a place from 1) | `{id, from, to, order}`; a system mod: `system_mod` | no |
+| `remove` | `id` (or a folder of `mods/` no entry names), *`all_profiles`* (bool; not from the game), *`keep_files`* (bool) | `{id, profiles, deleted}`: a mod of the profile's own folder has its files deleted unless `keep_files`; a folder: `{id: null, path, profiles: [], deleted}` | yes |
 | `set_mods` | `mods`: `[{id, on}]`, the profile's mods in their new order | the profile's mods | yes |
-| `request_trust` | `id`, *`permissions`* (names to grant) | `{accepted}` | yes |
+| `request_trust` | `id`, *`permissions`* (names to grant), *`confirmed`* (bool: the asker's own prompt was accepted; never the game's), *`sha256`* (the content hash shown; needed with `confirmed`) | `{accepted}`; `content_changed` when the files are not `sha256` | yes |
 | `add_file` | `path`: a local `.lsmod`, `.zip` or mod folder, *`plan`*, *`replace`* (bool) | `{id, version, sha256, replaced, grants_dropped, code, restart}`: copied into the profile's `mods/`; over a mod of the same id `refused` without `replace`, and a replace with other content drops its grants (`profile.json`'s `granted`, `trust.json`'s entry). With `plan`, only `{id, version, sha256, replaces, same_content, code, permissions}` | no |
 | `import` | `path`: a folder (emulator mods up to four folders deep) or a `.zip`, *`name`* (the one mod's name) | `[{id, sha256, left_out, code, restart}]`: each converted once into a manifest mod `local/<name>` in the profile's `mods/` | no |
 | `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version, hash}], in_grace: [{id, version, hash}], blobs: [sha256], freed}`: versions no profile pins and the blobs only they named ([the collection's rules](mod-store.md#the-collection-store_gc)); `freed` in bytes | no |
@@ -190,6 +191,11 @@ Mods' own network stays with the broker ([broker-net](broker-net.md)); it is not
 
 | Code | Meaning |
 |---|---|
+| `system_required` | A required system mod switched off |
+| `system_not_loaded` | A system mod this build does not have, switched |
+| `needs_trust` | A mod switched on while its code or unsafe permissions wait for the player's acceptance |
+| `system_mod` | A system mod moved |
+| `content_changed` | A mod's files are not the ones the player was shown |
 | `unknown_op` | No such op |
 | `bad_args` | Arguments the op does not take |
 | `refused` | Not allowed for this caller |

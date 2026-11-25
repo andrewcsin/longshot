@@ -424,8 +424,9 @@ operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs
 | `install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]` | A mod into the store and the profile (newest by default), with every required dependency the profile lacks. `--plan`: only what it would fetch |
 | `update [id] [--refresh]` | One mod, or every one with an update (a pinned mod stays) |
 | `pin <id> <version>`, `unpin <id>` | A mod kept at a version (installed at it first), or let move again |
-| `enable <id>`, `disable <id>` | A mod of the profile switched on or off (`profile.json`, in place, under its lock) |
-| `remove <id> [--all-profiles] [--keep-files]` | A mod out of the profile (or of every profile); a mod of your own has its files in `mods/` deleted unless `--keep-files` |
+| `enable <id>`, `disable <id>` | A mod of the profile switched on or off (`profile.json`, in place, under its lock), by the Mods tab's rules |
+| `order <id> --up\|--down\|--to N` | A mod moved in the profile's load order (system mods stay first) |
+| `remove <id \| mods/folder> [--all-profiles] [--keep-files]` | A mod out of the profile (or of every profile); a mod of your own has its files in `mods/` deleted unless `--keep-files`. A folder of `mods/` that no entry names is deleted the same way |
 | `installed` | The profile's mods, with their updates and pins |
 | `show <id>[@version]` | A version in the store: its files, source, hash and dates, and its other versions |
 | `add <file.lsmod \| file.zip \| folder> [--plan] [--replace]` | A mod of your own copied into the profile's `mods/`. Over a mod of the same id it is refused without `--replace`, and a replace with other files drops the old mod's grants. `--plan`: only what it would add |
@@ -461,13 +462,22 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - `installed`: `[{"id", "name", "version", "sha256", "on", "source", "pinned", "update", ...}]`, `pinned` the version
   it is pinned at or `null` (a pinned mod's `update` is `null`). `pin`: `{"id", "pinned", "moved"}` (`moved`: the update
   it made, or `null`); `unpin`: `{"id", "was_pinned"}`.
-- `enable`, `disable`: `{"id", "on", "changed", "code", "restart"}`.
+- `enable`, `disable`: `{"id", "on", "changed", "code", "restart"}`. Refused, with these codes (`set_mods` too):
+  `system_required` (a required system mod switched off), `system_not_loaded` (a system mod this build lacks),
+  `not_found`, `needs_trust` (switched on while its code or unsafe permissions wait for the player's acceptance).
+- `order`: `{"id", "from", "to", "order"}`, places from 1, `order` the ids as they now are; `system_mod` for a
+  system mod.
+- `allow <id> --yes --sha256 HASH [--permissions a,b]` (a launcher that showed its own prompt): `{"accepted": true}`,
+  written as the window's Accept writes it; `content_changed` when the files are not `HASH` now.
 - `add --plan`: `{"id", "version", "sha256", "replaces", "same_content", "code", "permissions"}`. `add`: `{"id",
   "version", "sha256", "replaced", "grants_dropped", "code", "restart"}`.
 - `import`: `[{"id", "sha256", "left_out", "code", "restart"}]`.
-- `remove`: `{"id", "profiles", "deleted"}`.
+- `remove`: `{"id", "profiles", "deleted"}`; for a folder no entry names, `{"id": null, "path", "profiles": [],
+  "deleted"}`.
 - `emulators`: `{"emulators": [{"name", "data_folder", "mod_folders", "problem"}], "mods": [{"emulator", "name",
-  "folder", "source", "enabled", "code"}], "looked"}`; `enabled` is the emulator's own switch.
+  "folder", "source", "enabled", "code", "romfs_files", "romfs_bytes", "patches", "modules", "cheats", "already"}],
+  "looked"}`; `enabled` is the emulator's own switch, `already` the profile's `mods/` folder with the same files, or
+  `null`.
 - `source refresh`: the `source list` array.
 
 A repo's `longshot-repo.json` may give a release `dependencies` (as `mod.json` writes them), `licence`, `withdrawn`,

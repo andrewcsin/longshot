@@ -451,6 +451,85 @@ fn rail_ok(rail: &Value) -> Result<(), Why> {
     Ok(())
 }
 
+/// A flow op's text member: a name of the flow's (an event, an actor, an action, a flag), as a patch names one.
+fn flow_name(o: &Value, key: &str) -> bool {
+    o.get(key).and_then(Value::as_str).is_some_and(|s| name_ok(s, KEY_MAX))
+}
+
+/// A flow op ([`crate::evfl`]): its keys, and each one's type and text, checked; its id is its path. What the flow has
+/// (its events, actors, actions) is checked as it is applied.
+fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(
+        o,
+        &["op", "id", "actor", "action", "params", "next", "before", "flag", "then"],
+        "op, id, actor, action, params, next, before, flag, then",
+    )?;
+    let action = match o.get("op").and_then(Value::as_str) {
+        Some("action") => true,
+        Some("branch") => false,
+        _ => {
+            return Err("a flow op is \"action\" (a new action event) or \"branch\" (a flag checked before an event)"
+                .to_owned());
+        }
+    };
+    let id = match o.get("id").and_then(Value::as_str) {
+        Some(id) if crate::plan::id_ok(id) => id,
+        _ => {
+            return Err(
+                "a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
+                    .to_owned(),
+            );
+        }
+    };
+    let (others, kind): (&[&str], &str) = if action {
+        (&["before", "flag", "then"], "n action")
+    } else {
+        (&["actor", "action", "params", "next"], " branch")
+    };
+    if let Some(other) = others.iter().find(|k| o.get(k).is_some()) {
+        return Err(format!("a{kind} op has no \"{other}\""));
+    }
+    if action {
+        if !flow_name(o, "actor") || !flow_name(o, "action") {
+            return Err("an action op names its \"actor\" and its \"action\", as the flow names them (text)".to_owned());
+        }
+        if o.get("next").is_some() && !flow_name(o, "next") {
+            return Err("an action op's \"next\" is an event's name or an id (text)".to_owned());
+        }
+        if let Some(params) = o.get("params") {
+            let Value::Obj(m) = params else {
+                return Err("an action op's \"params\" is an object of at most 32 values".to_owned());
+            };
+            if m.len() > 32 {
+                return Err("an action op's \"params\" is an object of at most 32 values".to_owned());
+            }
+            for (k, v) in m {
+                let fits = match v {
+                    Value::Bool(_) | Value::Str(_) => true,
+                    Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
+                    _ => false,
+                };
+                if !name_ok(k, KEY_MAX) || !fits {
+                    return Err(format!(
+                        "an action op's params are named, each a bool, a number (a whole one fits 32 bits) or text: \
+                         \"{}\" is not",
+                        cut(k, 60)
+                    ));
+                }
+            }
+        }
+    } else if !flow_name(o, "before") || !flow_name(o, "then") || !flow_name(o, "flag") {
+        return Err(
+            "a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)"
+                .to_owned(),
+        );
+    }
+    let mut op = new_op(OpKind::Add);
+    set_value(&mut op, o);
+    key_path(&mut op, id, None)?;
+    Ok(op)
+}
+
 /// A texts op.
 fn read_text_op(o: &Value) -> Result<PatchOp, Why> {
     keys_only(o, &["op", "label", "text"], "op, label, text")?;
@@ -662,21 +741,28 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
     let file = |why: String| PatchError::File { line, why };
     let Value::Obj(m) = &root else { return Err(file("the file is not one JSON object".to_owned())) };
-    const KNOWN: [&str; 10] =
-        ["target", "ops", "rows", "placements", "texts", "flags", "rails", "column", "file", "create"];
+    const KNOWN: [&str; 11] =
+        ["target", "ops", "rows", "placements", "texts", "flags", "rails", "flow", "column", "file", "create"];
     for (k, _) in m {
         if !allowed(k, &KNOWN) {
             return Err(file(format!(
-                "the key \"{}\" is not target, ops, rows, placements, texts, flags, rails, column, file or create",
+                "the key \"{}\" is not target, ops, rows, placements, texts, flags, rails, flow, column, file or create",
                 cut(k, 60)
             )));
         }
     }
-    let kinds =
-        [PatchKind::Keys, PatchKind::Rows, PatchKind::Placements, PatchKind::Texts, PatchKind::Flags, PatchKind::Rails];
+    let kinds = [
+        PatchKind::Keys,
+        PatchKind::Rows,
+        PatchKind::Placements,
+        PatchKind::Texts,
+        PatchKind::Flags,
+        PatchKind::Rails,
+        PatchKind::Flow,
+    ];
     let present: Vec<PatchKind> = kinds.into_iter().filter(|k| root.get(k.key()).is_some()).collect();
     if present.len() > 1 {
-        return Err(file("one kind of ops a file: ops, rows, placements, texts, flags or rails".to_owned()));
+        return Err(file("one kind of ops a file: ops, rows, placements, texts, flags, rails or flow".to_owned()));
     }
     let kind = present.first().copied().unwrap_or(PatchKind::Keys);
     let ops = root.get(kind.key());
@@ -730,6 +816,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
             PatchKind::Texts => read_text_op(o),
             PatchKind::Flags => read_flag_op(o),
             PatchKind::Rails => read_rail_op(o),
+            PatchKind::Flow => read_flow_op(o),
         }
         .map_err(|why| PatchError::Op { op: i + 1, why })?;
         out.push(op);
@@ -784,11 +871,11 @@ mod tests {
         assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
         assert_eq!(
             err("{\"target\": \"a\",\n \"x\": 1}"),
-            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, rails, column, file or create"
+            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, rails, flow, column, file or create"
         );
         assert_eq!(
             err(r#"{"target": "a", "ops": [], "rows": []}"#),
-            "line 1: one kind of ops a file: ops, rows, placements, texts, flags or rails"
+            "line 1: one kind of ops a file: ops, rows, placements, texts, flags, rails or flow"
         );
         assert_eq!(err(r#"{"target": "/a", "ops": [1]}"#).split(':').next(), Some("line 1"));
         assert_eq!(

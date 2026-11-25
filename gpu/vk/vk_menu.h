@@ -52,6 +52,11 @@ struct Options {
     int dlss_pre_bloom = 0;   // (longshot) DLAA before the bloom: 0 off (DLAA after the game's bloom and tone map), 1 on
                               // (vk_temporal.cpp pre_bloom_wanted; DLAA only). Saved as dlss_pre_bloom; RX_VK_DLSS_PRE_BLOOM over it
     int sharpness = 0;    // 0 to 100
+    int dlss5_scale = 100; // NR pass dimensions, independent of render/output resolution.
+    int dlss5_stage = 0;   // Before SR; Native HDR always runs after SR.
+    int dlss5 = 0;       // Experimental Neural Rendering request.
+    int dlss5_intensity = 35;
+    int dlss5_debug = 0; // Session-only RX_VK_DLSS_NR_DEBUG, never persisted.
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int grass_distance = 0;   // short blades: 0 the game's, 1 2x, 2 3x, 3 4x (RX_VK_GRASS_DISTANCE over it)
@@ -192,6 +197,8 @@ bool output_preview_answer(bool keep);
 uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
+bool menu_nr_editing();       // A model slider is held: defer expensive feature recreation until release.
+bool menu_comparing();        // Comparison owns input but compares the paused scene and unobscured.
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();

@@ -9,6 +9,9 @@ from pathlib import Path
 import re
 import sys
 import unittest
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from srccut import between
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_sources  # noqa: E402
@@ -59,6 +62,34 @@ class MenuI18nTests(unittest.TestCase):
         # (the prompt bar's key caps, which vk_ui.h's prompt draws through i18n::tr: Clear's "Del" since #2126)
         ui = (VK / "vk_ui.h").read_text(encoding="utf-8")
         self.menu.update(re.findall(r'\bkey\(p\.x[^,()]*, "((?:[^"\\\n]|\\.)+)"\)', ui))
+        # NR labels and recoverable availability messages live in shared, GPU-free headers.
+        for name in ("dlss_nr_controls.h", "dlss_nr_support.h"):
+            self.menu.update(c_strings((VK / name).read_text(encoding="utf-8")))
+
+    def test_neural_rendering_coverage(self):
+        menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+        rows = between(menu, "    // NR has one enable request", "    // Audio")
+        required = set()
+        for name, hint in re.findall(r'\{TAB_DLSS5, "([^"]+)".*?, "([^"]+)", nullptr,', rows):
+            required.update((name, hint))
+        required.update(c_strings(menu[menu.index("const char* tx_nr("):menu.index("dlss_nr::Settings nr_model(")]))
+        for name in ("dlss_nr_support.h",):
+            text = (VK / name).read_text(encoding="utf-8")
+            required.update(c_strings(text))
+        required.discard("")
+        required.update(("DLSS 5 Neural Rendering", "NR unavailable", "NR applying...", "NR ON", "NR OFF",
+                         "Intensity %d%%", "Save", "Cancel", "Compare",
+                         " | Arrows: choose/adjust | Enter: select | Esc: Cancel",
+                         "Experimental Neural Rendering controls and comparison. Requires DLSS, DLAA or FSR and a compatible user-supplied NR runtime."))
+        for table, pairs in self.tables.items():
+            self.assertFalse(required - dict(pairs).keys(), "%s: untranslated NR text: %s" % (table, required - dict(pairs).keys()))
+            for en, text in pairs:
+                if en not in required:
+                    continue
+                identifiers = re.findall(r'RX_[A-Z0-9_]+(?:=\d)?|(?:ngx/)?nvngx_\w+\.dll|libnvidia-ngx-dlss\.so', en)
+                for identifier in identifiers:
+                    self.assertEqual(en.count(identifier), text.count(identifier),
+                                     "%s: NR runtime identifier changed: %s" % (table, identifier))
 
     def test_languages(self):
         self.assertEqual(self.langs[0], ("en", "English", "nullptr", "0"))

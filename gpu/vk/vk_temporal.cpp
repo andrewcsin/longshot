@@ -1084,8 +1084,10 @@ void temporal_reset_failure() {
 
 void temporal_idle() {
     State& s = st();
-    if (!s.holding.load(std::memory_order_relaxed)) return;
+    if (!s.holding.load(std::memory_order_relaxed) && !dlss_nr_pending()) return;
     std::lock_guard lk(s.mu);
+    dlss_nr_idle();
+    if (!s.holding.load(std::memory_order_relaxed)) return;
     const uint64_t now = texture_frame_no();
     if (now - s.asked <= 120) return;   // (in use, or off for under 120 frames (2 s): kept, a row stepped through comes back at once)
     // (longshot, a stutter: kept too while DLSS or FSR 4 is still the Upscaler's choice. Each area change's loading screen has no
@@ -1753,8 +1755,17 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         logf("vk: upscaler: the scene's camera: near %.3f, far %.1f, vertical field of view %.1f degrees", cam.near_z,
              cam.far_z, cam.fov_y * 57.29578f);
     }
-    if (!engine.e->evaluate(cmd, f)) {
-        if (engine.e->retry || (engine.e->retry_evaluation && engine.e->retry_evaluation())) {
+    static int previous_nr_stage=-1;
+    const int nr_stage=dlss_nr_stage();
+    f.nr_stage=nr_stage; f.nr_scale=dlss_nr_scale();
+    if (previous_nr_stage!=nr_stage) f.reset=true, previous_nr_stage=nr_stage;
+    TemporalImage nr_picture;
+    bool nr_debug=false;
+    const bool nr_pre = (!upscaler_rows::is_dlss(mode) || f.nr_scale < 100) && dlss_nr_chain(cmd,f,false,hdr,nr_picture,nr_debug);
+    const TemporalImage original_color=f.color;
+    if (nr_pre && !nr_debug) f.color=nr_picture;
+    if (!(nr_pre && nr_debug) && !engine.e->evaluate(cmd, f)) {
+        if (engine.e->retry || (engine.e->retry_evaluation && engine.e->retry_evaluation())) {   // (longshot: this frame only, TemporalEngine::retry; a new history next)
             s.last_frame = 0;
             return no("its evaluation failed this frame");
         }
@@ -1762,9 +1773,13 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         engine.failed = true;
         return false;   // (the network writes its output over whatever the evaluation did)
     }
+    f.color=original_color;
+    full_barrier(cmd);
+    TemporalImage final_picture=f.output;
+    if (!(nr_pre && nr_debug) && dlss_nr_chain(cmd,f,true,hdr,nr_picture,nr_debug)) final_picture=nr_picture;
     {
         const int32_t opc[2] = {(int32_t)ow, (int32_t)oh};
-        const VkDescriptorImageInfo info[2] = {{native ? s.linear : s.point, s.output.view, VK_IMAGE_LAYOUT_GENERAL},
+        const VkDescriptorImageInfo info[2] = {{native ? s.linear : s.point, final_picture.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, out_view, VK_IMAGE_LAYOUT_GENERAL}};
         VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
         w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;

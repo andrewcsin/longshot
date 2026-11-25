@@ -330,3 +330,9 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `RX_VK_REFLEX_LOG=1`, `RX_VK_DLSS_LOG=1` | NVIDIA Reflex's latency timings, NGX's own lines ([upscalers](upscalers.md#dlsss-log-and-memory)) |
 | `HOS_MIC_LOG=1` | Each microphone stream's frames read and its peak, once a second (`audio in:`) |
 | `HOS_MOTION_DEBUG=1` | The motion sensors: what the game gets, twice a second |
+
+## Experimental Neural Rendering
+
+| Switch | Use |
+|---|---|
+| `RX_VK_DLSS_NR=0/1`, `RX_VK_DLSS_NR_INTENSITY=0..2`, `RX_VK_DLSS_NR_DEBUG=0..5`, `RX_VK_DLSS_NR_LINUX=1` | Experimental Neural Rendering: override the saved request and intensity for one run; debug 0 Normal, 1 original input, 2 raw NR, 3 difference x20, 4 device depth, 5 motion. Linux requires opt-in and a native NGX capability. NR requires a validated DLSS/DLAA/FSR route; XeSS is excluded. Native HDR runs the NR residual-composition path after the upscaler. No public NR runtime distribution or private-key contract is established; see [runtime provenance and validation limits](../../dlss5-neural-rendering.md). |

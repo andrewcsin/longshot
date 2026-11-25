@@ -4,15 +4,42 @@
 #pragma once
 
 #include <vector>
+#include "dlss_nr_support.h"
+#include "dlss_nr_settings.h"
+#include "nr_metrics.h"
 
 #include "vk_internal.h"
 
 namespace mkwvk {
 
 struct TemporalEngine;
+struct TemporalFrame;
+struct TemporalImage;
+int dlss_nr_stage();
+int dlss_nr_scale();
+void dlss_nr_idle();
+bool dlss_nr_pending(); // An explicit UI retry awaits the recording thread (including NR Off).
+bool dlss_nr_chain(VkCommandBuffer, TemporalFrame&, bool after, bool native_hdr, TemporalImage&, bool& debug);
 
 /// Whether this build has DLSS in it (LONGSHOT_NGX)
 bool dlss_built();
+enum DlssNrStatus { NR_WAITING, NR_ACTIVE, NR_PENDING, NR_FAILED };
+DlssNrStatus dlss_nr_status(); // Last NR evaluation, for the live menu (never inferred from the enable switch).
+dlss_nr::Issue dlss_nr_check(bool refresh = false); // Cached result. refresh queues a render-thread recheck; never starts NGX on the UI thread.
+dlss_nr::Issue dlss_nr_issue();                   // Persistent, non-modal diagnostic, independent of requested enable.
+void dlss_nr_retry();
+void dlss_nr_compare(int override_value);         // -1 saved choice, 0 bypass, 1 request NR (never saves).
+struct DlssNrControls {
+    bool requested = false;
+    dlss_nr::Settings model;
+    int color = 100, history = 0, debug = 0;
+    bool native_hdr = false;
+    int stage = 0; // 0 before upscaler (legacy), 1 after.
+    int scale = 100;
+};
+void dlss_nr_publish(const DlssNrControls& controls); // Immutable per-frame snapshot, separate from persisted UI options.
+// Lock-free telemetry; owned_bytes excludes opaque allocations inside the NVIDIA runtime.
+dlss_nr::MetricsView dlss_nr_metrics();
 /// Why DLSS cannot be chosen here (the Insert menu's Upscaler row says it), DLSS_OK when it can or is not known yet
 enum DlssWhy { DLSS_OK, DLSS_NOT_BUILT, DLSS_ENV_OFF, DLSS_NEEDS_RTX, DLSS_NEEDS_DRIVER, DLSS_NO_RUNTIME,
                DLSS_RUNTIME_NOT_ASCII, DLSS_WHY_COUNT };

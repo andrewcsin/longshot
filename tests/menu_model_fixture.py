@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_MOTION", "TAB_SPEAKER", "TAB_FPS_DEV", "TAB_RECORDINGS", "TAB_SIM_TURF", "TAB_PAGE"]
+TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_MOTION", "TAB_SPEAKER", "TAB_FPS_DEV", "TAB_RECORDINGS", "TAB_SIM_TURF", "TAB_DLSS5", "TAB_PAGE"]
 
 # (an item of a page as built: heading, its key (a section's id), label, shown (a module's row with a shown() of its own, which
 # can hide it), and value: the core row's value expression in vk_menu.cpp ("&opts.x", "nullptr"), "" for a module's)
@@ -57,7 +57,7 @@ def menu_sources(root=None):
 TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "controls": "TAB_CONTROLS",
                "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "motion": "TAB_MOTION", "controller_speaker": "TAB_SPEAKER",
                "fps_details": "TAB_FPS_DEV", "recordings": "TAB_RECORDINGS", "sim_turf_settings": "TAB_SIM_TURF",
-               "controls_page": "TAB_PAGE"}
+               "dlss5": "TAB_DLSS5", "controls_page": "TAB_PAGE"}
 
 
 def _fields(text):
@@ -175,6 +175,9 @@ def menu_text(root=None):
 def core_rows(menu):
     """vk_menu.cpp's own rows in the table's order: (tab, label, value expression, heading)"""
     table = re.sub(r"//[^\n]*", "", block(menu, "Row rows[] = {"))
+    # Read one platform branch for rows whose help varies by platform.
+    table = re.sub(r"^#if defined\(__linux__\) && !defined\(_WIN32\)\n.*?^#else\n(.*?)^#endif\n",
+                   r"\1", table, flags=re.M | re.S)
     rows = re.findall(r'\{\s*(TAB_\w+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(&[\w.]+|nullptr)', table)
     headings = set(re.findall(r'\{\s*TAB_\w+\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*nullptr\s*,\s*0\s*,\s*0\s*,\s*0\s*,\s*nullptr\s*,\s*nullptr'
                               r'\s*,\s*nullptr\s*,\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*-1\s*,\s*true\s*\}', table))
@@ -184,8 +187,8 @@ def core_rows(menu):
 def core_module(menu):
     """The core module as vk_menu.cpp registers it (MENU_MODULE(core)), from its text: C++, and the value of each row by its
     key ({key: value expression})"""
-    tab_ids = re.findall(r'"([a-z_]+)"', block(menu, "const char* const kTabIds[TAB_PAGE + 1] = {"))
-    sections = dict(re.findall(r'\{"([^"]+)", "([a-z_]+)"\}', block(menu, "const char* const kCoreSections[][2] = {")))
+    tab_ids = re.findall(r'"([a-z_0-9]+)"', block(menu, "const char* const kTabIds[TAB_PAGE + 1] = {"))
+    sections = dict(re.findall(r'\{"([^"]+)", "([a-z_0-9]+)"\}', block(menu, "const char* const kCoreSections[][2] = {")))
     if len(tab_ids) != len(TABS) or not sections:
         raise SystemExit("vk_menu.cpp: kTabIds or kCoreSections not as menu_model_fixture.py reads them")
     fn = block(menu, "const char* ini_key(const Row& r) {")

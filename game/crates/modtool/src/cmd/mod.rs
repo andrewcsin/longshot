@@ -16,6 +16,7 @@ pub(crate) mod run;
 pub(crate) mod serve;
 pub(crate) mod shaders;
 pub(crate) mod show;
+pub(crate) mod sites;
 pub(crate) mod skeleton;
 pub(crate) mod source;
 pub(crate) mod test;

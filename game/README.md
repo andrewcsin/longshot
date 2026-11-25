@@ -179,7 +179,8 @@ What stands in for something not in this tree yet, or binds what will move:
   game's last module and translated (`game_files::modules`, `exefs_modules.txt`); one that makes code memory at its
   start-up is left out. Not built:
   running an exlaunch-style start-up at build time in a confined emulator, reading a package's `sites.toml`
-  before the game has unpacked it, a table checker without a build and a `sites port` (the old Node tools' command, not in the builder's).
+  before the game has unpacked it, and a table checker without a build (`Longshot.exe mod check` reads a table, and `mod sites port`
+  finds its sites in a lift's image of another build, with the lift's own search).
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with

@@ -76,6 +76,9 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         a glTF's animations as an animation file the game reads
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
+    sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
+                                        an unsafe mod's sites.toml found again in another game build (IMAGE: what
+                                        a lift made of it, <work>/sa/image)
     publish [folder] [--git] [--url URL] [--repo DIR --key FILE [--name NAME]]
                                         the release: check, pack (or pin the commit), the repo entry; with --repo
                                         added to a static repo's longshot-repo.json and signed
@@ -159,6 +162,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "skeleton" => cmd::skeleton::run(rest, cx, out),
+        "sites" => cmd::sites::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
         "serve" => cmd::serve::run(rest, cx, out),

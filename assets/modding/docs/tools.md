@@ -283,7 +283,32 @@ must end in `.skeleton.gltf`: the file is made of your game's model, so **never 
 
 Result: `{"file", "bones"}`.
 
-### shaders
+### sites port
+
+```text
+Longshot.exe mod sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
+```
+
+An [unsafe mod](unsafe.md)'s own hook sites (`sites.toml`) found again in another game build. IMAGE is what a lift made
+of that build on this PC from your own dump: a folder with `image.json` and `image.bin`, or the lift's work folder
+(`<work>/sa/image`). The table is read by the builder's own reader, and each site is looked for in the build's code as
+the build looks for it, so a site found here is one the build will find:
+
+- **found**: its signature is there once (or its `builds` names the place among several) and its guards hold: the
+  function's name in that build, which `--write` puts into the site's `builds` (an inline table on one line, made after
+  its `signature` line when it has none; a `builds` written another way is named for you to edit);
+- **needs a person**: not there, or there several times. With `--from` (the image of a build the site is known in), a
+  longer signature that finds it once is offered: its words, then the words after them in that build, up to 16.
+
+A row that names one of the game's own sites is the game's table's to find, and left out. Nothing is sent anywhere;
+the suggestion's words are your build's, so check them before you publish them. `--json` prints the result; the
+command fails when a site is not found. Result: `{"build", "sites": [{"name", "ok", "function", "why", "suggest":
+{"signature", "function"} | null}]}`.
+
+### Screen effects: glslang
+
+A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file compiled beside it into a `.glsl.spv` with the pinned
+glslang (16.6.0); the builder has no command for it yet:
 
 ```sh
 Longshot.exe mod shaders [folder] [--check]
@@ -470,4 +495,4 @@ declares, granted on Accept too. A coding agent cannot answer the window. Exit 1
 ## What the builder's tools do not do yet
 
 The game binary's old `longshot mod` (and Node's `longshot-mod` before it) had commands the builder has not taken over:
-`lint` (part of `check`) and `sites port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.
+`lint` (part of `check`). `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.

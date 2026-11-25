@@ -147,8 +147,8 @@ times, the listed one is taken. Found nowhere, or several times and not settled,
 "not available for your game version". So one release works on game versions you never saw, and never hooks a guess.
 The build checks your table and finds each site in the player's game: its log says, a line a mod, whether the sites
 were placed or why not, and the game folder's `mod_sites.txt` keeps the same with a line a site (the Mods tab shows the
-reason). `Longshot.exe mod check` reads a table without a build, with the builder's reader of it; finding your sites
-again in a new game version (the old tools' `sites port`) is not in the builder's tools yet.
+reason). `Longshot.exe mod check` reads a table without a build, with the builder's reader of it, and `Longshot.exe mod
+sites port` finds your sites again in a new game version ([tools](tools.md#sites-port)).
 
 **What a table may hold** is what the repository's tables hold: names, offsets and a few instruction words, most with
 their operands masked. Never more of the game's code than the signature needs, nor any other bytes of your dump.

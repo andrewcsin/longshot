@@ -357,10 +357,10 @@ The loop is: edit, `Longshot.exe mod check --types` (and your editor's red marks
 | `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
 | `Longshot.exe mod publish [folder] ...` | Check, pack and the release's repo entry, signed ([publishing](publishing.md)) |
 
-Screen effects' shaders are compiled by `Longshot.exe mod shaders` ([shaders](tools.md#shaders)). The game's test
-mode runs the tests in the real game ([testing](testing.md#in-the-game)). Not in the builder's tools yet: a library's
-`mod.d.ts`, `types --game`, `sites port`, and the commands that drove a running game (`reload`, `restart`, `log`,
-`eval`; [what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
+Screen effects' shaders are compiled with glslang by hand ([glslang](tools.md#screen-effects-glslang)). The game's test
+mode runs the tests in the real game ([testing](testing.md#in-the-game)). Not in the builder's tools yet: the commands
+that drove a running game (`reload`, `restart`, `log`, `eval`; [what they do not do
+yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 `pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
 and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`, `vendor/`), and leaves out

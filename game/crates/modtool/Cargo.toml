@@ -52,7 +52,9 @@ oxc_resolver.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
 oxc_syntax.workspace = true
-# (mod check: a mod's sites.toml, by the builder's own reader of it)
+# (mod check: a mod's sites.toml, by the builder's own reader of it; mod sites port: its sites found in a lift's image
+#  of another build, read by the lift's own image reader)
+image.workspace = true
 sites.workspace = true
 
 [dev-dependencies]

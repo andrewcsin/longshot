@@ -63,17 +63,40 @@ pub fn find(root: &Path) -> Result<Vec<PathBuf>, OpError> {
     if is_emulator_mod(root) {
         return Ok(vec![root.to_path_buf()]);
     }
-    let read = std::fs::read_dir(root).map_err(|e| fail(root, e))?;
-    let mut found: Vec<PathBuf> =
-        read.flatten().map(|e| e.path()).filter(|p| p.is_dir() && is_emulator_mod(p)).collect();
+    let mut found = Vec::new();
+    walk(root, 1, &mut found);
     found.sort();
     if found.is_empty() {
         return Err(OpError::new(
             "not_found",
-            format!("{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.json)", root.display()),
+            format!(
+                "{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.json) within {DEPTH} folders",
+                root.display()
+            ),
         ));
     }
     Ok(found)
+}
+
+/// How deep below the folder given mods are looked for: an emulator's `contents/<title id>/<name>/romfs` is at 3.
+pub const DEPTH: usize = 4;
+
+/// The emulator mods in `dir`'s folders, `depth` deep (a mod's own folders not looked in; links and dot folders
+/// never followed).
+fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for e in read.flatten() {
+        let hidden = e.file_name().to_string_lossy().starts_with('.');
+        if hidden || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let p = e.path();
+        if is_emulator_mod(&p) {
+            out.push(p);
+        } else if depth < DEPTH && !p.join("mod.json").exists() {
+            walk(&p, depth + 1, out);
+        }
+    }
 }
 
 /// The slug of a folder's name: lower case, `a`-`z`, `0`-`9`, `.`, `_`, `-`, at most 64 bytes, not starting with
@@ -199,6 +222,15 @@ mod tests {
         }
         let want = crate::hash::of_files(c.files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
         assert_eq!(crate::hash::of_dir(out.path()).unwrap(), want);
+    }
+
+    #[test]
+    fn mods_are_found_four_folders_deep_and_not_deeper() {
+        let s = Scratch::new("import-deep");
+        s.write("contents/0100F2C0115B6000/Faster Text/romfs/a.bin", "a");
+        s.write("a/b/c/d/too-deep/romfs/x", "x");
+        let found = find(s.path()).unwrap();
+        assert_eq!(found, [s.path().join("contents/0100F2C0115B6000/Faster Text")]);
     }
 
     #[test]

@@ -754,7 +754,7 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
     let one = mod_files("me/own", "0.1.0", "first");
     let f1 = src.write("one.lsmod", lsmod(&borrowed(&one)));
     let add = |f: &std::path::Path, plan: bool, replace: bool| {
-        w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), plan, replace }))
+        w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), plan, replace, name: None }))
     };
     add(&f1, false, false).unwrap();
     // (the player granted it things)
@@ -810,4 +810,21 @@ fn a_zip_is_added_or_imported_through_the_archive_readers_rules() {
         w.op(Caller::Cli, Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }))
             .is_err()
     );
+}
+
+#[test]
+fn import_names_one_mod_as_asked() {
+    let w = World::new("import-name");
+    let src = Scratch::new("import-name-src");
+    src.write("x1/romfs/a.bin", "a");
+    let one = src.path().join("x1").to_string_lossy().into_owned();
+    let r = w.cli(Op::Import(PathArgs { path: one, name: Some("Better Grass".into()), ..PathArgs::default() }));
+    assert_eq!(r[0]["id"], "local/better-grass");
+    let made = w.b.profile_dir.as_ref().unwrap().join("mods/local~better-grass/mod.json");
+    let m = api::manifest::parse(&std::fs::read(made).unwrap(), api::manifest::Reader::Player).unwrap();
+    assert_eq!(m.name, "Better Grass");
+    src.write("x2/romfs/b.bin", "b");
+    let both = src.path().to_string_lossy().into_owned();
+    let e = w.op(Caller::Cli, Op::Import(PathArgs { path: both, name: Some("One".into()), ..PathArgs::default() }));
+    assert_eq!(e.unwrap_err().code, "bad_args", "one name, two mods");
 }

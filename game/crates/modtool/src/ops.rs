@@ -236,6 +236,9 @@ pub struct PathArgs {
     /// Replace a mod of the same id the profile has (refused without it).
     #[serde(default)]
     pub replace: bool,
+    /// `import`: the name the mod is shown by (its id is made from it), for a path that holds one mod.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// `store_gc`'s arguments.

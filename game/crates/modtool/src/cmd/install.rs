@@ -193,9 +193,15 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
         Op::Add | Op::Import => {
             let cmd = if op == Op::Add { "add" } else { "import" };
             let flags: &[&'static str] = if op == Op::Add { &["--plan", "--replace"] } else { &[] };
-            let a = Args::parse(cmd, args, flags, &[])?;
+            let valued: &[&'static str] = if op == Op::Import { &["--name"] } else { &[] };
+            let a = Args::parse(cmd, args, flags, valued)?;
             let path = one(&a, cmd, "path")?;
-            let arg = ops::PathArgs { path, plan: a.has("--plan"), replace: a.has("--replace") };
+            let arg = ops::PathArgs {
+                path,
+                plan: a.has("--plan"),
+                replace: a.has("--replace"),
+                name: a.value("--name").map(str::to_owned),
+            };
             let r = perform(cx, if op == Op::Add { ops::Op::AddFile(arg) } else { ops::Op::Import(arg) })?;
             if a.has("--plan") {
                 let replaces =

@@ -122,7 +122,9 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     add <file.lsmod | folder> [--plan] [--replace]
                                         a mod of your own, copied into the profile's mods/ (--plan: only say
                                         what it adds; --replace: over a mod of the same id, its grants dropped)
-    import <folder>                     emulator mods (romfs, exefs) converted into the profile's mods/
+    import <folder | file.zip> [--name NAME]
+                                        emulator mods (romfs, exefs; four folders deep) converted into the
+                                        profile's mods/ (--name: the one mod's name)
     gc [--dry-run]                      the store's versions no profile uses, removed
 
   folder: the mod's folder, with mod.json (default: here).";

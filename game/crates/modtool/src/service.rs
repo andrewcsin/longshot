@@ -1150,7 +1150,16 @@ fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let stem = given.file_stem().map(|s| s.to_string_lossy().into_owned());
     let found = crate::import::find(root);
     let result = found.and_then(|found| {
-        import_found(env, &found, |d| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten())
+        if a.name.is_some() && found.len() != 1 {
+            return Err(OpError::new("bad_args", format!("--name names one mod: {} holds {}", a.path, found.len())));
+        }
+        if let Some(n) =
+            a.name.as_deref().filter(|n| n.trim().is_empty() || n.len() > 128 || n.chars().any(char::is_control))
+        {
+            return Err(OpError::new("bad_args", format!("{n:?} is not a mod's name")));
+        }
+        let zip_name = |d: &Path| (unpacked.is_some() && d == root).then(|| stem.clone()).flatten();
+        import_found(env, &found, |d| a.name.clone().or_else(|| zip_name(d)))
     });
     if let Some(u) = &unpacked {
         let _ = std::fs::remove_dir_all(u.parent().unwrap_or(u));

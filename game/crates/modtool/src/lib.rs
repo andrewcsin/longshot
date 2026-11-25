@@ -20,6 +20,7 @@ mod cmd;
 mod components;
 pub mod cx;
 mod declarations;
+pub mod emulators;
 pub mod error;
 pub mod files;
 mod gamedata;
@@ -125,6 +126,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     import <folder | file.zip> [--name NAME]
                                         emulator mods (romfs, exefs; four folders deep) converted into the
                                         profile's mods/ (--name: the one mod's name)
+    emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
 
   folder: the mod's folder, with mod.json (default: here).";
@@ -187,6 +189,22 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "unpin" => cmd::install::run(Op::Unpin, rest, cx, out),
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),
+        "emulators" => {
+            let a = crate::args::Args::parse("emulators", rest, &[], &[])?;
+            a.at_most("emulators", 0)?;
+            let getenv = |k: &str| std::env::var(k).ok();
+            let r = emulators::scan(&emulators::Places::here(&getenv));
+            for m in r["mods"].as_array().into_iter().flatten() {
+                out.line(format!(
+                    "{}: {} ({})",
+                    m["emulator"].as_str().unwrap_or(""),
+                    m["name"].as_str().unwrap_or(""),
+                    m["folder"].as_str().unwrap_or("")
+                ));
+            }
+            out.result(r);
+            Ok(())
+        }
         "gc" => cmd::install::run(Op::Gc, rest, cx, out),
         other => match cmd::live::named(other) {
             Some(c) => cmd::live::run(c, rest, cx, out),

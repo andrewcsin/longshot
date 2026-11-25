@@ -108,7 +108,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     source add <url> [--path DIR] [--follow-branch] [--accept-key KEY] [--yes]
                                         a source: a git repository (a repo, or one mod), a longshot-repo.json or
                                         an .lsmod (https://); what it is is shown, --yes adds it
-    source list [--refresh] | remove <url> | refresh | order <url>...
+    source list [--refresh] | remove <url> | refresh [url] | order <url>...
     tags [--source URL]                 the tags and categories the sources' mods have
     search [words] [--tag T] [--sort relevance|name|updated] [--page N] [--per-page N] [--source URL]
            [--unsafe] [--fits]          --unsafe: unsafe-tier mods too; --fits: only what fits this game

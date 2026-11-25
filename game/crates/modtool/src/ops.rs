@@ -43,6 +43,8 @@ pub enum Op {
     Search(SearchArgs),
     /// The tags and categories the sources' mods have, each with how many mods.
     Tags(TagsArgs),
+    /// One source fetched again (`url`), or every one (none).
+    SourceRefresh(RefreshArgs),
     /// One mod's details: its manifest, readme, media, releases, licences and vendored packages.
     Details(DetailsArgs),
     /// The profile's mods, each with the newest release its source has.
@@ -267,6 +269,15 @@ pub struct TagsArgs {
     /// Only this source's mods.
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// `source_refresh`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshArgs {
+    /// The source, as `sources` lists it (none: every source).
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// `pin`'s arguments.

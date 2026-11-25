@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
-use crate::ops::{Op, SourceAdd, SourceOrder, SourceUrl, SourcesArgs};
+use crate::ops::{Op, RefreshArgs, SourceAdd, SourceOrder, SourceUrl, SourcesArgs};
 use crate::out::Out;
 
 /// Runs `mod source`.
@@ -33,13 +33,17 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
             say_found(out, &r);
             out.result(r);
         }
-        "list" | "refresh" => {
+        "list" => {
             let a = Args::parse(&cmd, rest, &["--refresh"], &[])?;
             a.at_most(&cmd, 0)?;
-            let r = super::install::perform(
-                cx,
-                Op::Sources(SourcesArgs { refresh: sub == "refresh" || a.has("--refresh") }),
-            )?;
+            let r = super::install::perform(cx, Op::Sources(SourcesArgs { refresh: a.has("--refresh") }))?;
+            say_list(out, &r);
+            out.result(r);
+        }
+        "refresh" => {
+            let a = Args::parse(&cmd, rest, &[], &[])?;
+            let url = a.at_most(&cmd, 1)?.first().cloned();
+            let r = super::install::perform(cx, Op::SourceRefresh(RefreshArgs { url }))?;
             say_list(out, &r);
             out.result(r);
         }

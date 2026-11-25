@@ -720,7 +720,7 @@ fn a_pinned_mod_stays_at_its_version() {
 }
 
 #[test]
-fn tags_and_categories_across_the_sources() {
+fn tags_and_categories_across_the_sources_and_one_source_refreshed() {
     let w = World::new("tag-counts");
     let r = |h: char| release("1.0.0", &h.to_string().repeat(64), "https://cdn.example/x.lsmod");
     let one = json!([{"id": "a/hud", "tags": ["HUD", "ui"], "categories": ["ui"], "releases": [r('1')]}]);
@@ -732,4 +732,13 @@ fn tags_and_categories_across_the_sources() {
     let t = w.cli(Op::Tags(crate::ops::TagsArgs::default()));
     assert_eq!(t["tags"], json!([{"name": "hud", "mods": 1}, {"name": "ui", "mods": 2}]));
     assert_eq!(t["categories"], json!([{"name": "maps", "mods": 1}, {"name": "ui", "mods": 1}]));
+    // (one source fetched again: the other's listing is not)
+    let before = w.net.log.lock().unwrap().len();
+    let r = w
+        .cli(Op::SourceRefresh(crate::ops::RefreshArgs { url: Some("https://two.example/longshot-repo.json".into()) }));
+    assert_eq!(r.as_array().unwrap().len(), 1);
+    let fetched: Vec<String> = w.net.log.lock().unwrap()[before..].to_vec();
+    assert!(fetched.iter().all(|u| u.starts_with("https://two.example/")), "{fetched:?}");
+    let all = w.cli(Op::SourceRefresh(crate::ops::RefreshArgs::default()));
+    assert_eq!(all.as_array().unwrap().len(), 2);
 }

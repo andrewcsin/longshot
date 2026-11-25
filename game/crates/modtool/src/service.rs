@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::cx::BuilderCx;
 use crate::net::{Net, Watch};
 use crate::ops::{
-    Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RemoveArgs,
-    SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
+    Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RefreshArgs,
+    RemoveArgs, SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs, TagsArgs,
 };
 use crate::profile::{self, Pin, Profile};
 use crate::repo::{self, Release, RepoMod};
@@ -91,6 +91,10 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
         }
         Op::Search(a) => search(&a, env),
         Op::Tags(a) => tags(&a, env),
+        Op::SourceRefresh(a) => {
+            not_game("refresh a source by itself")?;
+            source_refresh(&a, env)
+        }
         Op::Details(a) => details(&a, env),
         Op::Installed(a) => {
             if a.profile.is_some() {
@@ -386,6 +390,26 @@ fn tags(a: &TagsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         m.into_iter().map(|(name, mods)| json!({"name": name, "mods": mods})).collect::<Vec<_>>()
     };
     Ok(json!({"tags": list(tags), "categories": list(categories)}))
+}
+
+fn source_refresh(a: &RefreshArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let place = env.place();
+    let mut list = place.read()?;
+    let spec = a.url.as_deref().map(|u| configured(&list.sources, u).map(Source::spec)).transpose()?;
+    let mut notes = Vec::new();
+    for s in &mut list.sources {
+        if spec.as_deref().is_some_and(|u| s.spec() != u) {
+            continue;
+        }
+        env.check()?;
+        notes.extend(refresh_one(s, env)?);
+    }
+    place.write(&list)?;
+    let mut out = sources_list(env)?;
+    if let (Some(u), Value::Array(all)) = (&spec, &mut out) {
+        all.retain(|s| s["url"].as_str() == Some(u.as_str()));
+    }
+    Ok(out)
 }
 
 fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {

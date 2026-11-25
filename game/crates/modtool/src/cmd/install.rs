@@ -22,6 +22,8 @@ pub(crate) enum Op {
     Search,
     Details,
     Installed,
+    Pin,
+    Unpin,
     Add,
     Import,
     Gc,
@@ -146,6 +148,20 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             }
             out.result(r);
         }
+        Op::Pin => {
+            let a = Args::parse("pin", args, &[], &[])?;
+            let [id, version] = a.at_most("pin", 2)? else { return Err(Error::Usage("mod pin <id> <version>".into())) };
+            let r = perform(cx, ops::Op::Pin(ops::PinArgs { id: id.clone(), version: version.clone() }))?;
+            out.line(format!("{id} pinned at {version}: updates leave it there"));
+            out.result(r);
+        }
+        Op::Unpin => {
+            let a = Args::parse("unpin", args, &[], &[])?;
+            let id = one(&a, "unpin", "id")?;
+            let r = perform(cx, ops::Op::Unpin(ops::IdArgs { id: id.clone() }))?;
+            out.line(format!("{id} unpinned: updates move it again"));
+            out.result(r);
+        }
         Op::Installed => {
             let a = Args::parse("installed", args, &[], &[])?;
             a.at_most("installed", 0)?;
@@ -153,6 +169,7 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             for m in r.as_array().into_iter().flatten() {
                 let up = m["update"]["version"].as_str().map(|v| format!(" (update: {v})")).unwrap_or_default();
                 let on = if m["on"] == true { "" } else { " [off]" };
+                let on = if m["pinned"].is_string() { format!("{on} [pinned]") } else { on.to_owned() };
                 out.line(format!("{} {}{on}{up}", s(m, "id"), m["version"].as_str().unwrap_or("(own)")));
             }
             out.result(r);

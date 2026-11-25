@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::cx::BuilderCx;
 use crate::net::{Net, Watch};
 use crate::ops::{
-    Caller, DetailsArgs, Event, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, RemoveArgs, SearchArgs, Sort,
-    SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
+    Caller, DetailsArgs, Event, GcArgs, IdArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RemoveArgs,
+    SearchArgs, Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
 };
 use crate::profile::{self, Pin, Profile};
 use crate::repo::{self, Release, RepoMod};
@@ -99,7 +99,23 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
         }
         Op::CheckUpdates(a) => check_updates(&a, env),
         Op::Install(p) => install(caller, &p, env, false),
-        Op::Update(p) => install(caller, &p, env, true),
+        Op::Update(p) => {
+            if let Some(v) = pinned_at(env, &p.id) {
+                return Err(OpError::refused(format!(
+                    "{} is pinned at {v} (mod unpin {} lets updates move it)",
+                    p.id, p.id
+                )));
+            }
+            install(caller, &p, env, true)
+        }
+        Op::Pin(a) => {
+            not_game("pin a mod")?;
+            pin(caller, &a, env)
+        }
+        Op::Unpin(a) => {
+            not_game("unpin a mod")?;
+            unpin(&a, env)
+        }
         Op::Remove(a) => {
             if a.all_profiles {
                 not_game("remove a mod from other profiles")?;
@@ -509,6 +525,50 @@ fn is_update(version: &str, hash: &str, to: &Release) -> bool {
     to.sha256 != hash && (to.prerelease || to.version == version || v(&to.version) > v(version))
 }
 
+/// The version a mod is pinned at in the profile, when the player pinned it.
+fn pinned_at(env: &Env<'_, '_>, id: &str) -> Option<String> {
+    entries_or_none(env).into_iter().find(|e| e.id() == id && e.pinned()).and_then(|e| match e.pin() {
+        Some(Pin::Source { version, .. }) => Some(version),
+        _ => None,
+    })
+}
+
+fn pin(caller: Caller, a: &PinArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    let at = Profile::read(&dir)?.entry(&a.id).and_then(profile::Entry::pin);
+    let moved = match at {
+        Some(Pin::Source { version, .. }) if version == a.version => None,
+        Some(Pin::Source { .. }) => {
+            let p =
+                Pick { id: a.id.clone(), source: None, version: Some(a.version.clone()), sha256: None, plan: false };
+            Some(install(caller, &p, env, true)?)
+        }
+        Some(Pin::Manual { .. }) => {
+            return Err(OpError::new("failed", format!("{}: a mod of the profile's own folder has no versions", a.id)));
+        }
+        None => return Err(OpError::new("not_found", format!("{}: not installed", a.id))),
+    };
+    profile::edit(&dir, |p| {
+        if let Some(e) = p.entry_mut(&a.id) {
+            e.set_pinned(true);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"id": a.id, "pinned": a.version, "moved": moved}))
+}
+
+fn unpin(a: &IdArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    let was = profile::edit(&dir, |p| {
+        let e =
+            p.entry_mut(&a.id).ok_or_else(|| profile::ProfileError::NotFound(format!("{}: not installed", a.id)))?;
+        let was = e.pinned();
+        e.set_pinned(false);
+        Ok(was)
+    })?;
+    Ok(json!({"id": a.id, "was_pinned": was}))
+}
+
 fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> {
     let p = Profile::read(dir)?;
     let place = env.place();
@@ -525,8 +585,11 @@ fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> 
                 let update =
                     listed.as_ref().and_then(|(s, m)| sources::newest(m, s)).filter(|r| is_update(&version, &hash, r));
                 let name = listed.as_ref().and_then(|(_, m)| m.name.clone()).unwrap_or_else(|| id.clone());
+                let pinned = e.pinned().then(|| version.clone());
+                let update = update.filter(|_| pinned.is_none());
                 out.push(json!({
                     "id": id, "name": name, "version": version, "sha256": hash, "on": on, "source": source,
+                    "pinned": pinned,
                     "update": update.map(|r| json!({"version": r.version, "sha256": r.sha256})),
                 }));
             }

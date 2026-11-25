@@ -689,3 +689,32 @@ fn a_withdrawn_release_is_never_the_newest_and_releases_say_their_licence() {
     assert_eq!(d["versions"][1]["withdrawn"], true);
     assert_eq!(d["licences"], json!(["MIT"]));
 }
+
+#[test]
+fn a_pinned_mod_stays_at_its_version() {
+    let w = World::new("pins");
+    let (one, two) = (mod_files("a/hud", "1.0.0", ""), mod_files("a/hud", "1.1.0", ""));
+    w.net.serve("https://cdn.example/1.lsmod", lsmod(&borrowed(&one)));
+    w.net.serve("https://cdn.example/2.lsmod", lsmod(&borrowed(&two)));
+    let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&one), "https://cdn.example/1.lsmod"),
+                                                   release("1.1.0", &hash(&two), "https://cdn.example/2.lsmod")]}]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    w.cli(Op::Install(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
+    // (pinned at the older release: it moves there once, then updates leave it)
+    let r = w.cli(Op::Pin(crate::ops::PinArgs { id: "a/hud".into(), version: "1.0.0".into() }));
+    assert_eq!(r["moved"]["to"], "1.0.0");
+    assert_eq!(w.pin("a/hud"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&one) }));
+    let inst = w.cli(Op::Installed(InstalledArgs::default()));
+    assert_eq!((inst[0]["pinned"].as_str(), inst[0]["update"].is_null()), (Some("1.0.0"), true));
+    assert_eq!(w.cli(Op::CheckUpdates(SourcesArgs::default())), json!([]));
+    let e = w.op(
+        Caller::Cli,
+        Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }),
+    );
+    assert_eq!(e.unwrap_err().code, "refused");
+    assert_eq!(w.op(Caller::Game, Op::Unpin(crate::ops::IdArgs { id: "a/hud".into() })).unwrap_err().code, "refused");
+    w.cli(Op::Unpin(crate::ops::IdArgs { id: "a/hud".into() }));
+    let inst = w.cli(Op::Installed(InstalledArgs::default()));
+    assert_eq!((inst[0]["pinned"].is_null(), inst[0]["update"]["version"].as_str()), (true, Some("1.1.0")));
+}

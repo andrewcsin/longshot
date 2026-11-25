@@ -115,7 +115,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     source list [--refresh] | remove <url> | refresh | order <url>...
     search [words] [--tag T] [--sort relevance|name|updated] [--page N] [--per-page N] [--source URL]
     details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
-    installed                           the profile's mods, with their updates
+    installed                           the profile's mods, with their updates and pins
+    pin <id> <version> | unpin <id>     keep a mod at a version (updates leave it), or let it move again
     install <id> [--version V] [--source URL] [--sha256 HASH]
     update [id] [--refresh]             one mod, or every mod with an update
     remove <id> [--all-profiles]
@@ -178,6 +179,8 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "search" => cmd::install::run(Op::Search, rest, cx, out),
         "details" => cmd::install::run(Op::Details, rest, cx, out),
         "installed" => cmd::install::run(Op::Installed, rest, cx, out),
+        "pin" => cmd::install::run(Op::Pin, rest, cx, out),
+        "unpin" => cmd::install::run(Op::Unpin, rest, cx, out),
         "add" => cmd::install::run(Op::Add, rest, cx, out),
         "import" => cmd::install::run(Op::Import, rest, cx, out),
         "gc" => cmd::install::run(Op::Gc, rest, cx, out),

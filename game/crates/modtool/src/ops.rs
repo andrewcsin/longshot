@@ -51,6 +51,11 @@ pub enum Op {
     Install(Pick),
     /// A mod already installed to another release of its source.
     Update(Pick),
+    /// A source mod pinned at a version (installed at it first when the profile has another): updates leave it there
+    /// (not from the game).
+    Pin(PinArgs),
+    /// A mod's pin taken off: updates move it again (not from the game).
+    Unpin(IdArgs),
     /// A mod out of the profile (the store keeps its files while another profile uses them).
     Remove(RemoveArgs),
     /// Ask the player, in the builder's own window, to trust a mod's code (its content hash and permissions).
@@ -250,6 +255,24 @@ pub struct Pick {
     /// Only the plan: every mod an install would fetch (the release and the dependencies it needs), nothing done.
     #[serde(default)]
     pub plan: bool,
+}
+
+/// `pin`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinArgs {
+    /// The mod's id.
+    pub id: String,
+    /// The version to keep it at (its source's release).
+    pub version: String,
+}
+
+/// A mod named by its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdArgs {
+    /// The mod's id.
+    pub id: String,
 }
 
 /// `remove`'s arguments.

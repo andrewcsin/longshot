@@ -337,6 +337,21 @@ impl Entry {
         put(&mut self.members, "on", raw(on.to_string()));
     }
 
+    /// Whether the player pinned it at its version (`"pinned": true`): an update leaves it where it is.
+    #[must_use]
+    pub fn pinned(&self) -> bool {
+        self.raw("pinned").is_some_and(|v| v.get() == "true")
+    }
+
+    /// Pinned at its version, or not (the key taken out).
+    pub fn set_pinned(&mut self, pinned: bool) {
+        if pinned {
+            put(&mut self.members, "pinned", raw("true".into()));
+        } else {
+            self.members.retain(|(k, _)| k != "pinned");
+        }
+    }
+
     /// What it pins: `path` (a mod of the player's own), else `version` and `hash` (a source's); `None` for an entry
     /// with neither (written by hand, or by an older launcher: it names a mod the profile does not hold).
     #[must_use]

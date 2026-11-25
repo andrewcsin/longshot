@@ -310,11 +310,8 @@ impl Session {
                     matches!(g.started, Some(Ok(()))) && g.stopped.is_none()
                 };
                 if running {
-                    self.stop_mod("the game restarted");
                     // (the old session's mod let go now: its stop is not the new one's)
-                    for (gone, _) in self.scripts.reap(&self.main) {
-                        self.services.mod_stopped(&self.main, &gone);
-                    }
+                    self.stop_mod("the game restarted");
                 }
                 let mut g = self.game.borrow_mut();
                 g.started = None;
@@ -440,9 +437,17 @@ impl Session {
         }
     }
 
+    /// The mod stopped and let go at once, as the loader stops one between frames: what it set up is taken down
+    /// (its rules are taken back at the next frame's end).
     fn stop_mod(&mut self, why: &str) {
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.stop(&self.main, &id, why);
+        for (gone, why) in self.scripts.reap(&self.main) {
+            self.services.mod_stopped(&self.main, &gone);
+            if gone == id {
+                self.game.borrow_mut().stopped = Some(why);
+            }
+        }
     }
 
     /// One frame of the game.

@@ -47,6 +47,8 @@ export default {
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
     await game.frames(1);
     game.stop();
+    // (the mod stops at the game's next step, and its rules are taken back at that frame's end)
+    await game.frames(1);
     assert.deepEqual(game.rules, []);
     assert.equal(game.damage({ hit: 4 }).life, 8);
   },

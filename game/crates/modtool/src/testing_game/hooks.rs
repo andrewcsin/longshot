@@ -545,6 +545,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             });
             Ok(J::Array(lines.collect()))
         }
+        "rules" => Ok(json!(World::life_rules())),
+        "answers" => {
+            let name = str_of(a, "answers(query): the query's name")?;
+            g.world.answers(name).map(J::Object).ok_or_else(|| format!("answers(\"{name}\"): no such query"))
+        }
+        "rulesPublished" => Ok(json!(g.world.rules_published)),
         "writes" => {
             // (the game's trace of the mod's flag writes, oldest first: what became of each)
             let Some(s) = services else { return Ok(json!([])) };
@@ -556,7 +562,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     let result = match w.status {
                         api::services::writes::WriteStatus::Ok => "ok".to_owned(),
                         api::services::writes::WriteStatus::Later => "later".to_owned(),
-                        api::services::writes::WriteStatus::Refused(c) => format!("{}Error", c.name().trim_end_matches("Error")),
+                        api::services::writes::WriteStatus::Refused(c) => {
+                            format!("{}Error", c.name().trim_end_matches("Error"))
+                        }
                     };
                     json!({ "call": w.call, "flag": w.flag, "before": w.before, "value": w.value, "result": result })
                 })
@@ -666,6 +674,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "damage" => {
+            // (a hit as the game deals it where it writes a life: through the rules it was given)
             let target = a.get("target").and_then(J::as_str).unwrap_or("Player");
             let hit = a
                 .get("hit")
@@ -673,19 +682,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 .filter(|&h| h >= 0)
                 .ok_or("damage: hit is a whole number of quarter hearts from 0")?;
             let hit = i32::try_from(hit).unwrap_or(i32::MAX);
-            if target == "Player" {
-                let old =
-                    g.world.number(World::LIFE).ok_or("damage: there is no Link (enterMap or setPlayer first)")?;
-                let life = (old - i64::from(hit)).max(0);
-                g.world.set_number(World::LIFE, life);
-                return Ok(json!({ "life": life, "hit": old - life }));
-            }
-            let old = g
-                .world
-                .actor_life(target)
-                .ok_or_else(|| format!("damage: no actor {target:?} with a life (setActor first)"))?;
-            let life = old.saturating_sub(hit).max(0);
-            g.world.set_actor(target, &ActorSpec { life: Some(Some(life)), ..ActorSpec::default() });
+            let from_player = a.get("sourceKind").and_then(J::as_str) == Some("player");
+            let (old, life) = if target == "Player" {
+                g.world.damage_link(hit, from_player).ok_or("damage: there is no Link (enterMap or setPlayer first)")?
+            } else {
+                g.world
+                    .damage_actor(target, hit, from_player)
+                    .ok_or_else(|| format!("damage: no actor {target:?} with a life (setActor first)"))?
+            };
             Ok(json!({ "life": life, "hit": old - life }))
         }
         "removeFeature" => {

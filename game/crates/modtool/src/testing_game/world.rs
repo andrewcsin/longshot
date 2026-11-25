@@ -145,6 +145,11 @@ pub struct World {
     serial: u32,
     /// The writes the game made to the actors (`game.actorWrites`): each its key and the fields written.
     pub actor_writes: Vec<serde_json::Value>,
+    /// The damage rules' table last seen, and how many tables the game was given (`game.rulesPublished`).
+    life_table: usize,
+    pub rules_published: u32,
+    /// Link's life component.
+    link_life: u64,
     /// Scratch for the pouch's site calls (the name's pointer, a name).
     cell: u64,
     /// Each save slot's flags, as the game saved them.
@@ -277,6 +282,9 @@ impl World {
             bool64: 0,
             bool64_used: 0,
             cell: 0,
+            link_life: 0,
+            life_table: 0,
+            rules_published: 0,
             pickups: Vec::new(),
             saves: HashMap::new(),
             slot: None,
@@ -392,6 +400,10 @@ impl World {
         self.function(Location::actors_cctChangeRotation);
         self.function(Location::actors_cctSetVelocity);
         self.function(Location::actors_bodySetVelocity);
+        // (the behaviour trees' queries the mods may answer: their sites read the answers' tables)
+        for q in oot::queries::Query::ALL {
+            self.function(q.location());
+        }
         // (the game's Bool setter: the value queued for its next update, made at the frame's end)
         let set_bool = self.alloc(8);
         host_sys::fake::add_function(set_bool, |a| {
@@ -408,6 +420,69 @@ impl World {
         host_sys::fake::write_u64(components + lp::COMPONENTS_MOVEMENT.offset(), movement);
         host_sys::fake::write_u64(movement + lp::MOVEMENT_ACTOR.offset(), link);
         self.link = link;
+        // (his life component: the life components' class, its resource named "Player", its life and maximum
+        // parameters, which the game keeps in step with his save's flags)
+        let lc = self.alloc(la::LIFE_MAX.offset() + 8);
+        let resource = self.alloc(la::RESOURCE_NAME + la::RESOURCE_NAME_SIZE as u64);
+        let class = self.method(Location::rules_lifeVtable);
+        host_sys::fake::write_u64(lc, class);
+        host_sys::fake::write(resource + la::RESOURCE_NAME, b"Player\0");
+        host_sys::fake::write_u64(lc + la::LIFE_RESOURCE.offset(), resource);
+        let (life, max) = (self.alloc(0x10), self.alloc(0x10));
+        host_sys::fake::write_u64(lc + la::LIFE_CURRENT.offset(), life);
+        host_sys::fake::write_u64(lc + la::LIFE_MAX.offset(), max);
+        host_sys::fake::write_u64(lc + oot::layout::rules::LIFE_ACTOR.offset(), link);
+        self.link_life = lc;
+        let components = read_u64(link + lp::COMPONENTS.offset());
+        host_sys::fake::write_u64(components + la::LIFE_COMPONENT.offset(), lc);
+    }
+
+    /// A hit as the game deals it where it writes a life (the site rules.lifeHit, played): the hit the game would
+    /// make, through the rules the game was given (the table "rules.life", when one is published), the life written at
+    /// most the maximum and at least 0. `component` is the life component; `from_player` whether Link dealt it. The
+    /// life written.
+    fn hit_life(component: u64, old: i32, max: Option<i32>, hit: i32, from_player: bool) -> i32 {
+        use oot::layout::rules as lr;
+        host_sys::fake::write(component + lr::LIFE_FROM_PLAYER.offset(), &[u8::from(from_player)]);
+        let next = (old - hit).max(0);
+        let at = read_u64(component + lr::LIFE_CURRENT.offset()) + lr::PARAM_VALUE_AT;
+        let to_u = |n: i32| u32::try_from(n.max(0)).unwrap_or(0);
+        let ruled = game_sites::rules::TableId::by_name("rules.life").and_then(|id| {
+            game_sites::rules::with_published::<oot::rules::LifeTable, _>(id, |t| {
+                t.map(|t| oot::rules::life(t, component, at, to_u(old), to_u(next), to_u(hit)))
+            })
+        });
+        let life = ruled.map_or(next, |l| i32::try_from(l).unwrap_or(i32::MAX));
+        max.map_or(life, |m| life.min(m)).max(0)
+    }
+
+    /// Link hit (`game.damage`): his life lowered as the game lowers it, through the rules. His life before and
+    /// after, `None` when he has none.
+    pub fn damage_link(&mut self, hit: i32, from_player: bool) -> Option<(i32, i32)> {
+        let old = i32::try_from(self.number(Self::LIFE)?).ok()?;
+        let max = self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok());
+        let lc = self.link_life;
+        // (the component's parameters as his flags have them)
+        host_sys::fake::write(read_u64(lc + la::LIFE_CURRENT.offset()) + 8, &old.to_le_bytes());
+        host_sys::fake::write(read_u64(lc + la::LIFE_MAX.offset()) + 8, &max.unwrap_or(old).to_le_bytes());
+        let life = Self::hit_life(lc, old, max, hit, from_player);
+        self.set_number(Self::LIFE, i64::from(life));
+        Some((old, life))
+    }
+
+    /// An actor hit (`game.damage({ target })`), as [`World::damage_link`]. `None` when it has no life.
+    pub fn damage_actor(&mut self, key: &str, hit: i32, from_player: bool) -> Option<(i32, i32)> {
+        let old = self.actor_life(key)?;
+        let a = self.actor(key)?.clone();
+        let lc = self.life_of(&a);
+        let mp = read_u64(lc + la::LIFE_MAX.offset());
+        let max = (mp != 0).then(|| {
+            let b = host_sys::fake::read(mp + 8, 4);
+            i32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        });
+        let life = Self::hit_life(lc, old, max, hit, from_player);
+        self.set_actor(key, &ActorSpec { life: Some(Some(life)), ..ActorSpec::default() });
+        Some((old, life))
     }
 
     fn make_clock(&mut self) {
@@ -996,7 +1071,45 @@ impl World {
 
     /// The rest of the frame, after the mods' phase: each actor's update in play makes the writes published for it
     /// (the site actors.write, played here), seen at the next frame's poll.
+    /// What the mods answer the game's query `name` ("isDead") for now, the table its site reads: each answered actor's
+    /// key and answer. `None` for no such query.
+    pub fn answers(&self, name: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let q = oot::queries::Query::ALL.into_iter().find(|q| q.name() == name)?;
+        let id = game_sites::rules::TableId::by_name(q.table_name())?;
+        let entries: Vec<(u64, u32)> = game_sites::rules::with_published::<oot::queries::AnswerTable, _>(id, |t| {
+            t.map_or_else(Vec::new, |t| t.entries().iter().map(|e| (e.actor, e.value)).collect())
+        });
+        let mut out = serde_json::Map::new();
+        for (actor, value) in entries {
+            if let Some((key, _)) = self.actors.iter().find(|(_, a)| a.address == actor) {
+                out.insert(key.clone(), serde_json::Value::Bool(value != 0));
+            }
+        }
+        Some(out)
+    }
+
+    /// The damage rules the game was given now ("rules.life"), as text each, in their order.
+    pub fn life_rules() -> Vec<String> {
+        let Some(id) = game_sites::rules::TableId::by_name("rules.life") else { return Vec::new() };
+        game_sites::rules::with_published::<oot::rules::LifeTable, _>(id, |t| {
+            t.map_or_else(Vec::new, |t| t.rules().iter().map(|r| format!("{r:?}")).collect())
+        })
+    }
+
+    /// The tables the game was given at this frame's end that it had not before: counted (`game.rulesPublished`).
+    fn count_published(&mut self) {
+        let Some(id) = game_sites::rules::TableId::by_name("rules.life") else { return };
+        let at = game_sites::rules::with_published::<oot::rules::LifeTable, _>(id, |t| {
+            t.map_or(0, |t| core::ptr::from_ref(t) as usize)
+        });
+        if at != 0 && at != self.life_table {
+            self.rules_published += 1;
+        }
+        self.life_table = at;
+    }
+
     pub fn after_phase(&mut self) {
+        self.count_published();
         self.pick_up();
         for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Bool(v));
@@ -1031,8 +1144,12 @@ impl World {
         if oot::items::watching() {
             self.pick_up();
         }
-        // (each actor's update, while the game plays: what the site `actors.update` records)
+        // (each actor's update, while the game plays: what the site `actors.update` records; Link is a GameActor too,
+        // updated each frame he plays)
         if matches!(self.mode, Mode::Play | Mode::Movie) {
+            if self.link_here {
+                oot::actors::fake_update(self.link);
+            }
             for (_, a) in &self.actors {
                 if a.here {
                     oot::actors::fake_update(a.address);

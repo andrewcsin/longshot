@@ -47,6 +47,9 @@ impl Registry {
     fn current(&self) -> Option<&Item> {
         self.items.get(self.equipped?)?.as_ref()
     }
+    fn inventory_slot_selected(&self, _slot_key: u64) -> Option<bool> {
+        None
+    }
     fn select(&mut self, item: Option<usize>) {
         if self.equipped != item {
             self.equipped = item;
@@ -251,6 +254,25 @@ pub(crate) fn custom_hud_name(site: &mut SiteCx<'_, '_>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_highlight_follows_the_equipped_actor() {
+        let mut r = Registry::default();
+        r.items.push(Some(Item { owner: "test".into(), name: "Item_TestBeacon".into(), count: -1 }));
+        // The Items page passes a string object holding the slot's actor name.
+        let key = 0x8800_0000;
+        host_sys::fake::map(key, 0x100);
+        host_sys::fake::write_u64(key, key + 0x20);
+        assert!(mem::write_bytes(key + 0x20, 0, b"Item_Hookshot\0"));
+        assert_eq!(r.inventory_slot_selected(key), None);
+        r.select(Some(0));
+        assert_eq!(r.inventory_slot_selected(key), Some(false), "previous native item");
+        assert_eq!(r.inventory_slot_selected(0), Some(false), "empty slot");
+        assert!(mem::write_bytes(key + 0x20, 0, b"Item_TestBeacon\0"));
+        assert_eq!(r.inventory_slot_selected(key), Some(true), "same actor in a different slot");
+        r.select(None);
+        assert_eq!(r.inventory_slot_selected(key), None, "resume native highlighting");
+    }
 
     #[test]
     fn confirmation_count_and_mod_shutdown_follow_the_registered_owner() {

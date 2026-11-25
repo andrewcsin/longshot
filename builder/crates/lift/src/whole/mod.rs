@@ -180,12 +180,12 @@ const LIFTER: &str = env!("LIFTER_SOURCES");
 /// of it is a lift to do, whose functions' own keys say which units it changes.
 const EDITS: &str = env!("EDITS_SOURCES");
 
-/// The files of the site tables a lift of the build `build_id` reads, into `k`.
-fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
+/// The files of the site tables a lift reads, into `k`: every owner's sites (each with its place in every build), the
+/// host's list and the game's list of named locations.
+fn tables_key(k: &mut Key, tables: &Path) -> Result<()> {
     let t = sites::Tables::new(tables);
-    let id: String = build_id.to_ascii_lowercase().chars().take(40).collect();
     let defs = t.definition_files().into_iter().map(|(_, p)| p);
-    for path in defs.chain([t.locations(&id), t.host_list(), t.game_list()]) {
+    for path in defs.chain([t.host_list(), t.game_list()]) {
         if path.is_file() {
             k.file(tables, &path)?;
         } else {
@@ -201,7 +201,7 @@ fn codegen_text(o: &LiftOptions) -> String {
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
-fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> Result<String> {
+fn whole_key(o: &LiftOptions, host: &Host, base: &str) -> Result<String> {
     let mut k = Key::new();
     k.text("base", base).text("host", &host.key_text());
     for name in ["image.bin", "image.json"] {
@@ -209,8 +209,7 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
     }
     k.text("plan", &format!("{:?} {:?} {:?}", o.sizing, o.entries, o.devirt));
     if let Some(t) = &o.tables {
-        let build = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
-        tables_key(&mut k, t, &build)?;
+        tables_key(&mut k, t)?;
     }
     mod_sites::key(&mut k, &o.mod_sites);
     if !o.switches.is_empty() {
@@ -678,7 +677,7 @@ impl Texts {
                     None => Host::default(),
                 };
                 let base = base_key(&self.o);
-                let key = whole_key(&self.o, &image, &host, &base)?;
+                let key = whole_key(&self.o, &host, &base)?;
                 Session::new(&self.o, image, &host, base, key, &quiet)
             };
             again().map(Arc::new).map_err(|e| e.to_string())
@@ -797,7 +796,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         None => Host::default(),
     };
     let base = base_key(o);
-    let key = whole_key(o, &image, &host, &base)?;
+    let key = whole_key(o, &host, &base)?;
     std::fs::create_dir_all(&o.gen_dir).at(&o.gen_dir)?;
     let keep_text = o.keeps_text();
     // (a lift given mods' sites has their list beside it)

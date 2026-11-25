@@ -51,7 +51,7 @@ pub mod watch;
 /// Why a call into the game was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GameCallError {
-    /// This game build names no such function (another build's, or a location the build's `locations.toml` lacks).
+    /// This game build names no such function (another build's, or a location with no entry for this build).
     #[error("this game build has no {0}")]
     NotInBuild(&'static str),
     /// The host refused the call, or it had too many arguments.

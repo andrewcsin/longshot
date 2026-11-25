@@ -1,7 +1,8 @@
-//! Makes the site table from `game/sites.def` (and each site's form from the site tables, `game/sites/sites.toml` and
-//! the built-in mods' `game/mods/<name>/sites.toml`). A built-in mod's own site that is not a data rule and has no
-//! line in `sites.def` gets one made from its definition, as a `HOS_SITE` line (after the file's, in the mods'
-//! folders' order): the mod's folder says the site is the game's, and the mod puts its handler on it by name.
+//! Makes the site table from `game/sites.def` (and each site's form, and which sites each supported build places, from
+//! the site tables, `game/sites/sites.toml` and the built-in mods' `game/mods/<name>/sites.toml`, read by the lifter's
+//! own reader, site-table). A built-in mod's own site that is not a data rule and has no line in `sites.def` gets one
+//! made from its row, as a `HOS_SITE` line (after the file's, in the mods' folders' order): the mod's folder says the
+//! site is the game's, and the mod puts its handler on it by name.
 //!
 //! For each site the lifted code names two symbols, which must be defined with exactly these names:
 //! `hos_site_on_<ident>` (a byte: the hook calls the slot when it is not 0) and `hos_site_fn_<ident>` (the slot: the
@@ -13,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// One line of sites.def.
 enum Line {
@@ -87,40 +88,16 @@ struct Form {
     args: String,
 }
 
-fn parse_forms(path: &Path) -> BTreeMap<String, Form> {
-    let mut out = BTreeMap::new();
-    let Ok(text) = std::fs::read_to_string(path) else { return out };
-    let Ok(doc) = text.parse::<toml::Table>() else { return out };
-    let Some(sites) = doc.get("site").and_then(toml::Value::as_array) else { return out };
-    for s in sites {
-        let Some(t) = s.as_table() else { continue };
-        let Some(name) = t.get("name").and_then(toml::Value::as_str) else { continue };
-        let at = t.get("at").and_then(toml::Value::as_str).unwrap_or("entry").to_owned();
-        let serial = t.get("thread").and_then(toml::Value::as_str) == Some("serial");
-        let can_return = t.get("can_return").and_then(toml::Value::as_bool).unwrap_or(false);
-        let args = t
-            .get("args")
-            .and_then(toml::Value::as_array)
-            .map(|a| a.iter().filter_map(toml::Value::as_str).collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
-        out.insert(name.to_owned(), Form { at, serial, can_return, args });
-    }
-    out
-}
-
-/// The names of the sites a built-in mod's table defines that are not data rules (a rule has no flag or slot: its
-/// value's or table's line is in `sites.def`).
-fn slot_sites(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let doc: toml::Table = text.parse().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    doc.get("site")
+fn form_of(t: &toml::Table) -> Form {
+    let at = t.get("at").and_then(toml::Value::as_str).unwrap_or("entry").to_owned();
+    let serial = t.get("thread").and_then(toml::Value::as_str) == Some("serial");
+    let can_return = t.get("can_return").and_then(toml::Value::as_bool).unwrap_or(false);
+    let args = t
+        .get("args")
         .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
-        .filter(|t| !t.contains_key("rule"))
-        .filter_map(|t| t.get("name").and_then(toml::Value::as_str).map(str::to_owned))
-        .collect()
+        .map(|a| a.iter().filter_map(toml::Value::as_str).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    Form { at, serial, can_return, args }
 }
 
 fn rust_int(c_type: &str) -> &'static str {
@@ -143,43 +120,23 @@ fn form_variant(at: &str) -> &'static str {
         "branch" => "Branch",
         "allow" => "Allow",
         "jump" => "Jump",
-        other => panic!("game/sites/sites.toml: a site at {other:?}, which build.rs does not know"),
+        other => panic!("the site tables: a site at {other:?}, which build.rs does not know"),
     }
 }
 
-/// Each `<dir>/<build id>/locations.toml`: its `build`, and the `name` of each `[[site]]`, sorted by build.
-fn placed_tables(dir: &Path) -> Vec<(String, Vec<String>)> {
-    println!("cargo::rerun-if-changed={}", dir.display());
+/// Each supported build (by its id's first digits, as the core's `builds` keys name it) and the sites it places,
+/// sorted: the sites its entries locate, a built-in mod one of whose required sites the build has no place for left
+/// out whole (`site_table::load`, as the lift reads them). A site found by its signature alone in a build is not here:
+/// the game holds back a built-in mod that needs one.
+fn placed_tables(tables: &site_table::Tables, host: &site_table::HostList) -> Vec<(String, Vec<String>)> {
+    let builds = tables.builds().unwrap_or_else(|e| panic!("{e}"));
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for e in entries.flatten() {
-        let path = e.path().join("locations.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        println!("cargo::rerun-if-changed={}", path.display());
-        let value = |line: &str, key: &str| {
-            let rest = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim();
-            let rest = rest.split('#').next()?.trim();
-            rest.strip_prefix('"')?.strip_suffix('"').map(str::to_owned)
-        };
-        let mut build = None;
-        let mut names = Vec::new();
-        let mut in_site = false;
-        for line in text.lines().map(str::trim) {
-            if line.starts_with("[[") {
-                in_site = line == "[[site]]";
-            } else if in_site {
-                if let Some(n) = value(line, "name") {
-                    names.push(n);
-                }
-            } else if build.is_none() {
-                build = value(line, "build");
-            }
-        }
-        if let Some(b) = build {
-            names.sort();
-            names.dedup();
-            out.push((b.to_ascii_lowercase(), names));
-        }
+    for b in builds {
+        let Some(loaded) = site_table::load(tables, &b, Some(host)).unwrap_or_else(|e| panic!("{e}")) else { continue };
+        let mut names: Vec<String> = loaded.sites.into_iter().filter(|s| s.located).map(|s| s.name).collect();
+        names.sort();
+        names.dedup();
+        out.push((b, names));
     }
     out.sort();
     out
@@ -189,38 +146,28 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let game = manifest.join("../..");
     let def_path = game.join("sites.def");
-    // (the site table moves to game/sites/ with the game/ boundary; until then it is the host's)
-    let toml_path = [game.join("sites/sites.toml"), game.join("../host/game/sites.toml")]
-        .into_iter()
-        .find(|p| p.exists())
-        .unwrap_or_else(|| game.join("sites/sites.toml"));
     println!("cargo::rerun-if-changed={}", def_path.display());
-    println!("cargo::rerun-if-changed={}", toml_path.display());
+    // (every owner's sites: the core's, then each built-in mod's, as the lift reads them)
+    println!("cargo::rerun-if-changed={}", game.join("sites").display());
+    println!("cargo::rerun-if-changed={}", game.join("mods").display());
+    let tables = site_table::Tables::new(&game);
 
     let def = std::fs::read_to_string(&def_path).expect("game/sites.def is read");
     let mut lines = parse_def(&def);
-    let mut forms = parse_forms(&toml_path);
-    // (the built-in mods' own sites: game/mods/<name>/sites.toml, as the lifter gathers them, builder/crates/sites
-    // Tables::definition_files)
-    let mods = game.join("mods");
-    println!("cargo::rerun-if-changed={}", mods.display());
-    let mut own: Vec<PathBuf> = std::fs::read_dir(&mods)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|e| e.path().join("sites.toml"))
-        .filter(|p| p.is_file())
-        .collect();
-    own.sort();
-    for path in own {
-        println!("cargo::rerun-if-changed={}", path.display());
-        forms.extend(parse_forms(&path));
-        for name in slot_sites(&path) {
-            if !lines.iter().any(|l| matches!(l, Line::Site { name: n, .. } if *n == name)) {
-                lines.push(Line::Site { ident: name.replace('.', "_"), name, engine: None });
-            }
+    let owned = tables.owned_definitions().unwrap_or_else(|e| panic!("{e}"));
+    let forms: BTreeMap<String, Form> =
+        owned.iter().filter_map(|(_, t)| Some((t.get("name")?.as_str()?.to_owned(), form_of(t)))).collect();
+    // (a built-in mod's own site that is not a data rule, with no line of its own: its slot made from its row)
+    for (owner, t) in &owned {
+        let Some(name) = t.get("name").and_then(toml::Value::as_str) else { continue };
+        if owner == site_table::CORE || t.contains_key("rule") {
+            continue;
+        }
+        if !lines.iter().any(|l| matches!(l, Line::Site { name: n, .. } if n == name)) {
+            lines.push(Line::Site { ident: name.replace('.', "_"), name: name.to_owned(), engine: None });
         }
     }
+    let host = tables.host().unwrap_or_else(|e| panic!("{e}")).unwrap_or_default();
     let outcome: Vec<&str> =
         lines.iter().filter_map(|l| if let Line::Outcome { name } = l { Some(name.as_str()) } else { None }).collect();
 
@@ -274,12 +221,13 @@ fn main() {
         .unwrap();
     }
     writeln!(o, "/// How many sites the host knows.\npub const SITE_COUNT: usize = {n};\n").unwrap();
-    // ---- each build's placed sites (game/sites/<build id>/locations.toml): what the lift puts hooks at ----
+    // ---- each build's placed sites (each site's builds.<id> entry): what the lift puts hooks at ----
     o.push_str(
-        "/// Each game build's site table: its id, and the names of the sites it places (the lift hooks only those).\n",
+        "/// Each supported game build (its id's first digits) and the names of the sites it places (the lift hooks \
+         only those).\n",
     );
     o.push_str("pub static PLACED: &[(&str, &[&str])] = &[\n");
-    for (build, names) in placed_tables(&game.join("sites")) {
+    for (build, names) in placed_tables(&tables, &host) {
         writeln!(o, "    ({build:?}, &{names:?}),").unwrap();
     }
     o.push_str("];\n\n");

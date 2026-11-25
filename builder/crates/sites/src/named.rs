@@ -1,21 +1,24 @@
 //! The named locations (docs/dev/reference/hooks.md, "Named locations"): a function or a datum of the game's that the
-//! game side's Rust reads by its name (`game/crates/oot/src/locations.rs`, `Location`), and where each is in a build:
-//! that build's `locations.toml`, its `[[location]]` tables beside its sites. The port of nx2/hooks.py's
+//! game side's Rust reads by its name (`game/crates/oot/src/locations.rs`, `Location`), and where each is in each build:
+//! the core's `game/sites/sites.toml`, its `[[location]]` tables beside its sites, each with a `builds` entry a build. The port of nx2/hooks.py's
 //! `parse_named`, `check_named` and `locations_table_c`.
 //!
-//! A build's file names each location's function (`function = "f_<address>"`, one the lift must find) or datum
-//! (`data = <address>`, which must lie in main's read-only data, data or bss). The lift checks every one and writes
+//! A location's entry for a build (`builds.e0f3ccfa = { fn = "f_<address>" }`) names its function there (one the lift
+//! must find) or its datum (`{ data = <address> }`, which must lie in main's read-only data, data or bss). The lift checks every one and writes
 //! them into `gen/locations.c` ([`locations_c`]): the host's `hos_locations_resolved`, which the game's Rust reads
 //! once.
 
-use crate::table::{BUILD_KEYS, FORMAT, TableError, function_address, ident, is_name, parse_toml, top};
+use crate::table::{FILE_KEYS, FORMAT, TableError, function_address, ident, is_name, parse_toml, top};
+use site_table::{build_entry, is_build_key};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 use toml::Value;
 
 /// The keys a `[[location]]` table may have.
-const KEYS: &[&str] = &["name", "function", "data"];
+const KEYS: &[&str] = &["name", "builds"];
+/// The keys of a location's entry for one build.
+const ENTRY_KEYS: &[&str] = &["fn", "data"];
 
 /// What a named location is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,11 +45,12 @@ fn fault(place: &str, label: &str, what: impl std::fmt::Display) -> TableError {
     TableError { place: place.into(), site: None, what: format!("location {label}: {what}") }
 }
 
-/// A build's `[[location]]` tables (in its `locations.toml`, beside its sites), checked, in the file's order. Each is
-/// `{ name, function = "f_<address>" }` or `{ name, data = <address> }`, nothing else; no name twice.
-pub fn parse_named(text: &str, place: &str, build_id: Option<&str>) -> Result<Vec<Named>, TableError> {
+/// The core's `[[location]]` tables (in `game/sites/sites.toml`, beside its sites) as build `build_id` has them,
+/// checked, in the file's order: each `{ name, builds = { <build> = { fn = "f_<address>" } or { data = <address> } } }`,
+/// nothing else; no name twice. A location with no entry for the build is not in it.
+pub fn parse_named(text: &str, place: &str, build_id: &str) -> Result<Vec<Named>, TableError> {
     let doc = parse_toml(text, place)?;
-    top(&doc, place, BUILD_KEYS, FORMAT, build_id)?;
+    top(&doc, place, FILE_KEYS, FORMAT, None)?;
     let raw = match doc.get("location") {
         None => return Ok(Vec::new()),
         Some(Value::Array(list)) => list,
@@ -72,10 +76,28 @@ pub fn parse_named(text: &str, place: &str, build_id: Option<&str>) -> Result<Ve
             unknown.sort_unstable();
             return Err(fault(place, &label, format!("{} unknown", unknown.join(", "))));
         }
-        let (kind, address) = match (t.get("function"), t.get("data")) {
+        match t.get("builds") {
+            Some(Value::Table(b)) if b.iter().all(|(k, v)| is_build_key(k) && v.is_table()) => {}
+            _ => {
+                return Err(fault(
+                    place,
+                    &label,
+                    "builds: a table from each build (its id's first 8 or more hex digits) to { fn = \"f_<address>\" } \
+                     or { data = <address> }",
+                ));
+            }
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(fault(place, &label, "named twice"));
+        }
+        let Some(e) = build_entry(t, build_id) else { continue };
+        if let Some(k) = e.keys().find(|k| !ENTRY_KEYS.contains(&k.as_str())) {
+            return Err(fault(place, &label, format!("builds: {k} unknown (fn or data)")));
+        }
+        let (kind, address) = match (e.get("fn"), e.get("data")) {
             (Some(f), None) => {
                 let a = f.as_str().and_then(function_address).ok_or_else(|| {
-                    fault(place, &label, "function: the function's name in this build, f_ and 8 hex digits")
+                    fault(place, &label, "fn: the function's name in this build, f_ and 8 hex digits")
                 })?;
                 (NamedKind::Function, a)
             }
@@ -86,11 +108,8 @@ pub fn parse_named(text: &str, place: &str, build_id: Option<&str>) -> Result<Ve
                     .ok_or_else(|| fault(place, &label, "data: the datum's guest address in this build"))?;
                 (NamedKind::Data, a.unsigned_abs())
             }
-            _ => return Err(fault(place, &label, "one of function (\"f_<address>\") or data (an address)")),
+            _ => return Err(fault(place, &label, "one of fn (\"f_<address>\") or data (an address)")),
         };
-        if !seen.insert(name.to_string()) {
-            return Err(fault(place, &label, "located twice"));
-        }
         out.push(Named { name: name.to_string(), kind, address });
     }
     Ok(out)
@@ -203,11 +222,25 @@ mod tests {
     const BUILD: &str = "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff";
 
     fn file(locations: &str) -> String {
-        format!("format = 2\nbuild = \"{BUILD}\"\n\n{locations}")
+        format!("format = 3\n\n{locations}")
+    }
+
+    /// `[[location]]` tables written as `function = ...` / `data = ...` lines, each made the build's entry.
+    fn entries(text: &str) -> String {
+        let key = &BUILD[..8];
+        let mut out = String::new();
+        for line in text.split_inclusive('\n') {
+            match line.split_once(" = ") {
+                Some(("function", v)) => out.push_str(&format!("builds.{key} = {{ fn = {} }}\n", v.trim())),
+                Some(("data", v)) => out.push_str(&format!("builds.{key} = {{ data = {} }}\n", v.trim())),
+                _ => out.push_str(line),
+            }
+        }
+        out
     }
 
     fn parsed(locations: &str) -> Result<Vec<Named>, TableError> {
-        parse_named(&file(locations), "game/sites/x/locations.toml", Some(BUILD))
+        parse_named(&file(&entries(locations)), "game/sites/sites.toml", BUILD)
     }
 
     fn fails(locations: &str, words: &[&str]) {
@@ -220,8 +253,7 @@ mod tests {
     #[test]
     fn a_function_and_a_datum_in_the_files_order() {
         let locs = parsed(
-            "[[site]]\nname = \"a.site\"\nfunction = \"f_80001000\"\n\n\
-             [[location]]\nname = \"items.pouchAdd\"\nfunction = \"f_8112d570\"\n\
+            "[[location]]\nname = \"items.pouchAdd\"\nfunction = \"f_8112d570\"\n\
              [[location]]\nname = \"flags.manager\"\ndata = 0x84c9e180\n",
         )
         .unwrap();
@@ -240,15 +272,15 @@ mod tests {
         fails("location = 1\n", &["array of tables"]);
         fails("[[location]]\nfunction = \"f_80001000\"\n", &["#1", "a name of dot-separated words"]);
         fails("[[location]]\nname = \"Bad\"\ndata = 1\n", &["location Bad", "dot-separated"]);
-        fails("[[location]]\nname = \"a.b\"\n", &["location a.b", "one of function"]);
-        fails("[[location]]\nname = \"a.b\"\nfunction = \"f_80001000\"\ndata = 1\n", &["one of function"]);
+        fails("[[location]]\nname = \"a.b\"\n", &["location a.b", "builds"]);
+        fails("[[location]]\nname = \"a.b\"\nfunction = \"f_80001000\"\ndata = 1\n", &["one of fn"]);
         fails("[[location]]\nname = \"a.b\"\nfunction = \"80001000\"\n", &["f_ and 8 hex digits"]);
         fails("[[location]]\nname = \"a.b\"\ndata = 0\n", &["the datum's guest address"]);
         fails("[[location]]\nname = \"a.b\"\ndata = \"0x10\"\n", &["the datum's guest address"]);
         fails("[[location]]\nname = \"a.b\"\ndata = 1\nsignature = \"d503201f\"\n", &["signature unknown"]);
-        fails("[[location]]\nname = \"a.b\"\ndata = 1\n[[location]]\nname = \"a.b\"\ndata = 2\n", &["located twice"]);
-        let other = file("").replace(BUILD, "11ff00ff00ff00ff00ff00ff00ff00ff00ff00ff");
-        assert!(parse_named(&other, "x", Some(BUILD)).is_err(), "another build's file");
+        fails("[[location]]\nname = \"a.b\"\ndata = 1\n[[location]]\nname = \"a.b\"\ndata = 2\n", &["named twice"]);
+        let other = file("[[location]]\nname = \"a.b\"\nbuilds.11ff00ff = { data = 1 }\n");
+        assert_eq!(parse_named(&other, "x", BUILD).unwrap(), [], "another build's entry: not in this one");
     }
 
     #[test]

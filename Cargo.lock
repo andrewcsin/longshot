@@ -1776,6 +1776,7 @@ version = "0.1.0"
 dependencies = [
  "guest",
  "host-sys",
+ "site-table",
  "thiserror 2.0.21",
  "toml",
 ]
@@ -5364,6 +5365,7 @@ dependencies = [
  "a64",
  "cfg",
  "image 0.1.0",
+ "serde_json",
  "site-table",
  "thiserror 2.0.21",
  "toml",

@@ -1,7 +1,7 @@
 //! The named locations: a function or a datum of the game's by its name, its guest address in this build.
 //!
-//! Each supported game build's `locations.toml` (`game/sites/<build id>/`, its `[[location]]` tables beside its sites)
-//! gives the address of each name below; the lift checks every one a build names (a function the lift found, a datum
+//! The core's `game/sites/sites.toml` (its `[[location]]` tables beside its sites, each with an entry a supported game
+//! build) gives the address of each name below; the lift checks every one a build names (a function the lift found, a datum
 //! in main's data, a name of this list: builder/crates/sites, `named`) and writes them into `gen/locations.c`, the
 //! host's `hos_locations_resolved`. A build that does not name one has 0 for it, and what needs it is off there:
 //! [`Location::func`] is `None`, and a datum's reads are refused (nothing below the guest's first megabyte is read). No
@@ -28,7 +28,7 @@ macro_rules! locations {
             /// Every location, in `locations.def`'s order.
             pub const ALL: &'static [Location] = &[$(Location::$id),*];
 
-            /// Its name as the builds' `locations.toml` write it (`"items.pouchAdd"`).
+            /// Its name as `game/sites/sites.toml`'s `[[location]]` tables write it (`"items.pouchAdd"`).
             #[must_use]
             pub const fn name(self) -> &'static str {
                 match self {

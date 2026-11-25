@@ -115,15 +115,13 @@ fn compiles(cc: &str, file: &Path, include: &Path) {
 /// The site tables of one site, `t.one`, of form `at` in f1 (found by its add and its bl), in `dir/tables-<at>`.
 fn site_tables(dir: &Path, at: &str) -> PathBuf {
     let t = dir.join(format!("tables-{at}"));
-    let locs = t.join("sites").join(BUILD);
-    std::fs::create_dir_all(&locs).unwrap();
-    let def = "format = 2\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"AT\"\nshape = \"event\"\n\
-               thread = \"serial\"\n";
-    std::fs::write(t.join("sites").join("sites.toml"), def.replace("AT", at)).unwrap();
-    let loc = format!(
-        "format = 2\nbuild = \"{BUILD}\"\n\n[[site]]\nname = \"t.one\"\nfunction = \"f_{F1:08x}\"\nsignature = \"91000400 94000003\"\n"
+    std::fs::create_dir_all(t.join("sites")).unwrap();
+    let def = format!(
+        "format = 3\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"{at}\"\nshape = \"event\"\n\
+         thread = \"serial\"\nsignature = \"91000400 94000003\"\nbuilds.{} = {{ fn = \"f_{F1:08x}\" }}\n",
+        &BUILD[..8]
     );
-    std::fs::write(locs.join("locations.toml"), loc).unwrap();
+    std::fs::write(t.join("sites").join("sites.toml"), def).unwrap();
     std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\n").unwrap();
     t
 }
@@ -173,11 +171,12 @@ fn the_named_locations_are_checked_and_written_or_none() {
 
     // (a function the lift found and a datum in main's read-only data)
     let t = site_tables(&dir, "entry");
-    let locs = t.join("sites").join(BUILD).join("locations.toml");
+    let locs = t.join("sites").join("sites.toml");
     let sites = std::fs::read_to_string(&locs).unwrap();
+    let key = &BUILD[..8];
     let named = format!(
-        "{sites}\n[[location]]\nname = \"t.fn\"\nfunction = \"f_{F0:08x}\"\n\
-         [[location]]\nname = \"t.datum\"\ndata = {:#x}\n",
+        "{sites}\n[[location]]\nname = \"t.fn\"\nbuilds.{key} = {{ fn = \"f_{F0:08x}\" }}\n\
+         [[location]]\nname = \"t.datum\"\nbuilds.{key} = {{ data = {:#x} }}\n",
         BASE + 0x800
     );
     std::fs::write(&locs, &named).unwrap();
@@ -368,10 +367,8 @@ fn a_site_table_with_no_sites_lifts_the_same_files() {
     run(&bare, &quiet()).unwrap();
     let mut empty = options(&dir.join("empty"));
     let t = dir.join("tables");
-    std::fs::create_dir_all(t.join("sites").join(BUILD)).unwrap();
-    std::fs::write(t.join("sites").join("sites.toml"), "format = 2\n").unwrap();
-    std::fs::write(t.join("sites").join(BUILD).join("locations.toml"), format!("format = 2\nbuild = \"{BUILD}\"\n"))
-        .unwrap();
+    std::fs::create_dir_all(t.join("sites")).unwrap();
+    std::fs::write(t.join("sites").join("sites.toml"), "format = 3\n").unwrap();
     std::fs::write(t.join("sites.def"), "").unwrap();
     empty.tables = Some(t);
     let out = run(&empty, &quiet()).unwrap();
@@ -483,7 +480,7 @@ fn a_mods_own_sites_are_placed_keyed_and_listed() {
     assert!(!o.gen_dir.join("mod_sites.txt").exists(), "no mods' sites: no list");
     let table = |sig: &str| {
         format!(
-            "format = 1\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
+            "format = 3\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
              thread = \"worker\"\nsignature = \"{sig}\"\nargs = [\"x0:ptr:obj\"]\n"
         )
     };

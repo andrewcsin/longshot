@@ -1,11 +1,11 @@
 //! The hook-site runtime: what runs where the lifted game calls out to the game side.
 //!
-//! The builder places a hook at each site of the game's site tables (`game/sites/sites.toml`, one
-//! `locations.toml` per game build). The hook reads a flag and, when it is set, calls the site's slot with the
-//! guest thread's registers:
+//! The builder places a hook at each site of the game's site tables (`game/sites/sites.toml` and the built-in mods'
+//! `game/mods/<name>/sites.toml`, each site with its place in each supported game build). The hook reads a flag and,
+//! when it is set, calls the site's slot with the guest thread's registers:
 //!
 //! ```c
-//! if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);
+//! if (hos_site_on_camera_lens) hos_site_fn_camera_lens(c);
 //! ```
 //!
 //! This crate defines those flags and slots (from `game/sites.def`, by `build.rs`), and everything behind them:
@@ -42,12 +42,19 @@ pub use table::{CSiteFn, Form, SITE_COUNT, SiteForm};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SiteId(pub(crate) usize);
 
-/// Whether this game build's site table (`game/sites/<build id>/locations.toml`) places the site `name`: the lift put
-/// its hook in. A site a build does not place never runs, whatever functions the build has; a feature that needs one
+/// Whether this game build's site tables place the site `name` (its `builds` entry for the build: the lift put its
+/// hook in). A site a build does not place never runs, whatever functions the build has; a feature that needs one
 /// is absent there.
 #[must_use]
 pub fn placed(name: &str) -> bool {
     placed_here().is_some_and(|names| names.binary_search(&name).is_ok())
+}
+
+/// Whether this game build's site tables place the site `name`, `None` when they do not name the build at all (no site
+/// of the core's has an entry for it: the build is not supported, and nothing is placed).
+#[must_use]
+pub fn placed_in_build(name: &str) -> Option<bool> {
+    placed_here().map(|names| names.binary_search(&name).is_ok())
 }
 
 /// This build's placed sites, sorted; `None` for a build with no site table. Looked up once a run (every API call
@@ -55,7 +62,8 @@ pub fn placed(name: &str) -> bool {
 fn placed_here() -> Option<&'static [&'static str]> {
     let find = || {
         let build = host_sys::info::build_id();
-        table::PLACED.iter().find(|(b, _)| b.eq_ignore_ascii_case(&build)).map(|(_, names)| *names)
+        let build = build.to_ascii_lowercase();
+        table::PLACED.iter().find(|(b, _)| !b.is_empty() && build.starts_with(b)).map(|(_, names)| *names)
     };
     #[cfg(not(feature = "fake"))]
     {
@@ -69,7 +77,7 @@ fn placed_here() -> Option<&'static [&'static str]> {
 }
 
 impl SiteId {
-    /// The site of that name (`"text.letterStep"`), `None` when the host has none (another game build's).
+    /// The site of that name (`"camera.lens"`), `None` when the host has none (another game build's).
     #[must_use]
     pub fn by_name(name: &str) -> Option<Self> {
         table::SITES.iter().position(|s| s.name == name).map(SiteId)

@@ -14,6 +14,8 @@ host-sys.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]
+# (the site tables read with the lifter's own reader)
+site-table.workspace = true
 toml.workspace = true
 
 [features]

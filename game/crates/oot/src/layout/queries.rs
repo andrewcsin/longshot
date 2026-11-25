@@ -1,5 +1,5 @@
-//! The layout the answered behaviour-tree queries read (build e0f3ccfa; each function read, its sites in the build's
-//! `locations.toml`).
+//! The layout the answered behaviour-tree queries read (build e0f3ccfa; each function read, its sites' entries for the
+//! build in `game/sites/sites.toml`).
 //!
 //! A query node's main function (its vtable +0xa0) reads its actor at node +8 -> +8 -> +0x1f0 and stores its answer
 //! through the pointer at node +0x20 (masked with ~3), after a compare with the answer before it (a change calls a

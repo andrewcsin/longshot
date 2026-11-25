@@ -1,14 +1,14 @@
-"""The hook site tables (game/sites/sites.toml, game/sites/<build id>/locations.toml, game/sites.def) as the
-site tests read them, and the checks a feature's hook sites (docs/dev/reference/hooks.md) make of them, game-free.
-Standard library only. The builder's own reader and its every rule of the format are builder/crates/sites; here a site
+"""The hook site tables (game/sites/sites.toml and the built-in mods' game/mods/<name>/sites.toml, each site with its
+place in each supported build, its builds.<id> entry; game/sites.def) as the site tests read them, and the checks a feature's hook sites (docs/dev/reference/hooks.md) make of them, game-free.
+Standard library only. The builder's own reader and its every rule of the format are game/crates/site-table; here a site
 is only what a check needs of it: its name, form and place. Its hook as the lifted code runs it is tests/sitehooks.py's
 (the real lowering, through longshot-builder dev site-hooks).
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     from sitecheck import site, callback
 
-load(build): the build's sites (definitions joined with its locations, in the definitions' order), None for a build
-with no table; host_sites(), engine_sites(), engine_callback(ident), host_values(): game/sites.def's lines.
+load(build): the build's sites (each row with its entry for the build over it, in the rows' order), None for a build no
+site of the core's names; host_sites(), engine_sites(), engine_callback(ident), host_values(): game/sites.def's lines.
 site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that place and of
 that form, with its host slot (game/sites.def); the Site. callback(marker, source="host/render_sites.c"): the C of a
 callback of that host file, from its marker to its closing brace, after the file's block of the build's address names.
@@ -37,10 +37,8 @@ import sitehooks  # noqa: E402
 from srccut import block, between  # noqa: E402
 
 BUILD = sitehooks.BUILD   # (the supported dump's build: the one table)
-GAME = ROOT / "game" / "sites"   # (each build's folder: its locations.toml)
-DEFS = ROOT / "game" / "sites" / "sites.toml"   # (each site's definition: the same for every build)
+DEFS = ROOT / "game" / "sites" / "sites.toml"   # (each site's row: its definition and its builds.<id> entries)
 SITES_DEF = ROOT / "game" / "sites.def"   # (the host's flag and slot for each site)
-TABLE = "locations.toml"
 
 __all__ = ["BUILD", "ROOT", "check", "site", "callback", "slot", "engine_fn", "hooked", "load", "host_sites",
            "engine_sites", "engine_callback", "host_values", "ident", "Site", "run", "looks", "Looked", "REG", "hands", "CTX", "reg"]
@@ -92,7 +90,7 @@ def ident(name):
 
 
 class Site:
-    """One site of a build: its definition with its location"""
+    """One site of a build: its row with its entry for the build over it"""
     __slots__ = ("name", "kind", "doc", "function", "at", "offset", "signature", "signature_offset", "shape", "thread",
                  "args", "returns", "module", "vtable", "slot", "can_return", "rule", "value", "to", "guards", "inside",
                  "point", "fingerprint", "require")
@@ -109,7 +107,7 @@ class Site:
         self.args, self.returns, self.module = tuple(raw.get("args", ())), raw.get("returns", "void"), raw.get("module", "main")
         self.vtable, self.slot = raw.get("vtable"), raw.get("slot")
         self.can_return, self.rule, self.value = bool(raw.get("can_return", False)), raw.get("rule"), raw.get("value")
-        self.to, self.inside, self.fingerprint = raw.get("to"), raw.get("in"), raw.get("fingerprint")
+        self.to, self.inside, self.fingerprint = raw.get("to"), raw.get("within"), raw.get("fingerprint")
         self.point = Anchor(raw["point"]) if "point" in raw else None
         self.require = raw.get("require", True)
 
@@ -127,9 +125,8 @@ def _sites(path):
 
 
 def definitions(path=DEFS):
-    """[raw definition, ...] in the file's order; for the core's table, then each built-in mod's own
-    (game/mods/<name>/sites.toml, by folder name), as the lifter gathers them (builder/crates/sites
-    Tables::definition_files)"""
+    """[raw row, ...] in the file's order; for the core's file, then each built-in mod's own
+    (game/mods/<name>/sites.toml, by folder name), as the lifter reads them (game/crates/site-table Tables::folders)"""
     out = _sites(path)
     if Path(path) == DEFS:
         for own in sorted((ROOT / "game" / "mods").glob("*/sites.toml")):
@@ -137,31 +134,29 @@ def definitions(path=DEFS):
     return out
 
 
-def table_path(build_id, game=GAME):
-    return Path(game) / build_id / TABLE
+def entry(row, build_id):
+    """The row's builds entry for the build (its key a prefix of the build's id), or None"""
+    return next((e for k, e in row.get("builds", {}).items() if build_id.startswith(k)), None)
 
 
-def load(build_id, game=GAME, defs=DEFS):
-    """The build's sites, in the definitions' order (the order of several hooks at one instruction); None when the
-    repository has no locations for it. A required site the build does not locate, or a location of no site, raises
-    ValueError"""
+def load(build_id, defs=DEFS):
+    """The build's sites, in the rows' order (the order of several hooks at one instruction); None when no site of the
+    core's names the build. A required site with no entry for a build the core names raises ValueError (the lifter
+    would find one with a signature in any other build: not these checks')"""
     build_id = (build_id or "").lower()[:40]
-    path = table_path(build_id, game)
-    if not build_id or not path.is_file():
+    rows = definitions(defs)
+    if not build_id or not any(entry(r, build_id) is not None for r in _sites(defs)):
         return None
-    locs = {r["name"]: r for r in _sites(path)}
-    names = [d["name"] for d in definitions(defs)]
-    unknown = sorted(set(locs) - set(names))
-    if unknown:
-        raise ValueError("%s: %s is located but not defined" % (path, unknown[0]))
     out = []
-    for d in definitions(defs):
-        loc = locs.get(d["name"])
-        if loc is None:
-            if d.get("require", True):
-                raise ValueError("%s: %s is required and not located" % (path, d["name"]))
+    for r in rows:
+        e = entry(r, build_id)
+        if e is None:
+            if r.get("require", True):
+                raise ValueError("%s: %s is required and has no entry for %s" % (defs, r["name"], build_id))
             continue
-        out.append(Site(dict(d, **loc)))
+        merged = {k: v for k, v in r.items() if k != "builds"}
+        merged.update({("function" if k == "fn" else k): v for k, v in e.items()})
+        out.append(Site(merged))
     return out
 
 

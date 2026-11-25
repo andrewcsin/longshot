@@ -16,8 +16,8 @@
                                                    lines are not exactly the table's such sites
 
    A built-in mod's own site (game/mods/<name>/sites.toml, not a data rule) needs no line here: its flag and slot are
-   made from its definition, as a HOS_SITE line's (game-sites' build.rs, builder/crates/sites Tables::host), and its mod
-   puts its handler on it by name at start (Text speed and size's text.letterStep). A line here for one is taken as
+   made from its row, as a HOS_SITE line's (game-sites' build.rs, game/crates/site-table Tables::host), and its mod
+   puts its handler on it by name at start (game/mods/text's site, for one). A line here for one is taken as
    the line (the mods whose sites still have theirs).
 
    <ident> is the site's name with each dot an underscore (builder/crates/sites ident); the lifted code names

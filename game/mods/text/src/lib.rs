@@ -8,9 +8,9 @@
 //! - **Text size** scales the pane's text: each scaled field keeps the game's own value
 //!   ([`hooks::PaneSizes`]), so Original gives it back.
 //!
-//! Everything of the feature is in this folder: the site's definition (`sites.toml`, its slot made from it), its
-//! handler ([`hooks`]), put on the site by its name at the start, and the game's registers and fields it reads
-//! ([`layout`]). The settings are read on the game's threads through published values; the handler is the journal's,
+//! Everything of the feature is in this folder, and nothing outside it names the site: the site's row (`sites.toml`:
+//! its definition, its slot made from it, and where it is in each supported game build), its handler ([`hooks`]), put
+//! on the site by its name at the start, and the game's registers and fields it reads ([`layout`]). The settings are read on the game's threads through published values; the handler is the journal's,
 //! so turning the mod off takes it off the site and the game steps its text as shipped.
 
 pub mod hooks;

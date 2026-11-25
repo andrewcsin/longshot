@@ -1,6 +1,6 @@
-//! The site tables (docs/dev/reference/hooks.md, the format): each site's definition (`game/sites/sites.toml`: what it
-//! is and its callback's contract) joined with where it is in a build (`game/sites/<build id>/locations.toml`), and
-//! every rule of the format checked before anything is placed. A fault stops with the file, the site and the rule,
+//! The site tables (docs/dev/reference/hooks.md, the format): one file an owner (`sites.toml`), each site's row its
+//! definition (what it is and its callback's contract) and where it is in each supported build (its `builds.<id>`
+//! entry), read as one build has them, and every rule of the format checked before anything is placed. A fault stops with the file, the site and the rule,
 //! in the words nx2/hooks.py uses.
 
 use crate::signature::Signature;
@@ -34,11 +34,9 @@ fn whole_file(place: &str, what: impl Into<String>) -> TableError {
     TableError { place: place.into(), site: None, what: what.into() }
 }
 
-/// The format of the definitions and a build's locations (two files).
-pub const FORMAT: i64 = 2;
-/// The format of a table with both in one file (as the checks write them).
-#[cfg(any(test, feature = "fixtures"))]
-pub const ONE_FILE: i64 = 1;
+/// The format of every folder's tables, the core's and each mod's: its definitions (`sites.toml`) and each build's
+/// locations.
+pub const FORMAT: i64 = 3;
 /// The most places a fingerprint's most specific part may be found in.
 pub const MOST_PLACES: usize = 256;
 
@@ -56,6 +54,12 @@ const DEF_KEYS: &[&str] = &[
     "rule",
     "value",
     "require",
+    "hot",
+    // (a site's finder in any build, when its location for the build does not give one: a mod's)
+    "signature",
+    "signature_offset",
+    "guards",
+    "offset",
 ];
 const LOC_KEYS: &[&str] = &[
     "name",
@@ -65,12 +69,28 @@ const LOC_KEYS: &[&str] = &[
     "signature_offset",
     "guards",
     "to",
-    "in",
+    "within",
     "point",
     "fingerprint",
     "args",
 ];
 const VSLOT_LOC_KEYS: &[&str] = &["name", "function", "vtable", "slot", "args"];
+/// The keys a site's entry for one build may hold (`builds.<id> = { fn = "f_80b1e140", offset = 0x74 }`): where the
+/// site is in that build, and what of the rest differs there (`fn` is the site's `function` in that build).
+pub const BUILD_ENTRY_KEYS: &[&str] = &[
+    "fn",
+    "offset",
+    "signature",
+    "signature_offset",
+    "guards",
+    "to",
+    "within",
+    "point",
+    "fingerprint",
+    "args",
+    "vtable",
+    "slot",
+];
 const ANCHOR_KEYS: &[&str] = &["words", "call", "vcall", "string", "at", "from", "to", "ordinal", "of", "shift"];
 const FINGERPRINT_KEYS: &[&str] = &["calls", "strings", "words", "size", "blocks"];
 const MODULES: &[&str] = &["main"];
@@ -82,13 +102,18 @@ fn code_keys() -> BTreeSet<&'static str> {
 fn vslot_keys() -> BTreeSet<&'static str> {
     DEF_KEYS
         .iter()
-        .filter(|k| !matches!(**k, "at" | "can_return" | "rule" | "value"))
+        .filter(|k| {
+            !matches!(
+                **k,
+                "at" | "can_return" | "rule" | "value" | "signature" | "signature_offset" | "guards" | "offset"
+            )
+        })
         .chain(VSLOT_LOC_KEYS)
         .copied()
         .collect()
 }
 
-/// A site's name: dot-separated words, each a lower-case letter then letters and digits (`text.letterStep`).
+/// A site's name: dot-separated words, each a lower-case letter then letters and digits (`items.pouchAdd`).
 pub fn is_name(s: &str) -> bool {
     s.split('.').all(|w| {
         let mut c = w.chars();
@@ -696,7 +721,7 @@ pub enum Kind {
 /// One checked site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
-    /// Its name (`text.letterStep`).
+    /// Its name (`items.pouchAdd`).
     pub name: String,
     /// One line saying what it is.
     pub doc: String,
@@ -712,6 +737,11 @@ pub struct Site {
     pub module: String,
     /// Whether every build must locate it.
     pub require: bool,
+    /// Whether it is known to be reached often (many times a frame): metadata for now, nothing is placed otherwise.
+    pub hot: bool,
+    /// Whether its entry for the build located it (`builds.<id>`); else it is found by its signature alone, its
+    /// function `0` until then.
+    pub located: bool,
     /// Its kind and where it is.
     pub kind: Kind,
 }
@@ -821,7 +851,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         Some(n) if is_name(n) => n.to_string(),
         _ => {
             return Err(format!(
-                "name {}: dot-separated words, each a lower-case letter then letters and digits (text.letterStep)",
+                "name {}: dot-separated words, each a lower-case letter then letters and digits (items.pouchAdd)",
                 repr(raw.get("name"))
             ));
         }
@@ -881,6 +911,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         }
     };
     let require = flag(raw, "require", true).map_err(|_| "require is true or false".to_string())?;
+    let hot = flag(raw, "hot", false).map_err(|_| "hot is true or false".to_string())?;
     let site = |kind| Site {
         name: name.clone(),
         doc: doc.clone(),
@@ -890,6 +921,8 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         returns,
         module: module.clone(),
         require,
+        hot,
+        located: true,
         kind,
     };
     if kind == "vslot" {
@@ -996,21 +1029,21 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
             Some(RuleUse { rule, value })
         }
     };
-    let inside = raw.get("in");
+    let inside = raw.get("within");
     let has_signature = raw.contains_key("signature");
     let has_fingerprint = raw.contains_key("fingerprint");
     let inside = match inside {
         Some(v) => {
             if has_signature || has_fingerprint {
-                return Err("in names the function: no signature or fingerprint beside it".into());
+                return Err("within names the function: no signature or fingerprint beside it".into());
             }
             match v.as_str() {
                 Some(s) if is_name(s) && s != name => Some(s.to_string()),
-                _ => return Err("in: another site's name, whose function this site is in".into()),
+                _ => return Err("within: another site's name, whose function this site is in".into()),
             }
         }
         None if !has_signature && !has_fingerprint => {
-            return Err("signature, in or fingerprint: how the site's function is found".into());
+            return Err("signature, within or fingerprint: how the site's function is found".into());
         }
         None => None,
     };
@@ -1327,8 +1360,8 @@ fn sites(
     Ok(out)
 }
 
-/// A table with the definitions and the locations in one file (format = 1, as the checks write them), checked whole:
-/// the tests' form of a table.
+/// A table with the definitions and the locations in one file, each `[[site]]` both (the tests' form of a table, its
+/// `format` the tables' own and its `build`), checked whole.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn parse_table(
     text: &str,
@@ -1336,74 +1369,204 @@ pub fn parse_table(
     build_id: Option<&str>,
     engine: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Site>, TableError> {
-    let raw = top(&parse_toml(text, place)?, place, &["format", "build", "site"], ONE_FILE, build_id)?;
+    let raw = top(&parse_toml(text, place)?, place, &["format", "build", "site"], FORMAT, build_id)?;
     sites(&raw.into_iter().map(|r| (r, None)).collect::<Vec<_>>(), place, engine)
 }
 
-/// The sites' definitions (format = 2, no build): each a table with only a definition's keys, a name each, no name twice.
-pub fn parse_definitions(text: &str, place: &str) -> Result<Vec<Table>, TableError> {
-    let mut out: Vec<Table> = Vec::new();
+/// One row of a sites file: a site, or (a player mod's table only) a row naming one of the game's own sites
+/// (`site = "items.pouchAdd"`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    /// A site of the folder's own, as written: its keys, and its `builds` table (where it is in each build).
+    Site(Table),
+    /// A row with a `site` key, as it is (its own checks are the mods' rules').
+    Reference(Table),
+}
+
+/// The keys a site's row may hold besides `builds`: its definition, and what is the same in every build (its finder:
+/// `signature`, `signature_offset`, `guards`, `offset`; or an anchor, a fingerprint, a vslot's slot).
+fn row_keys() -> BTreeSet<&'static str> {
+    DEF_KEYS.iter().chain(BUILD_ENTRY_KEYS.iter().filter(|k| **k != "fn")).copied().chain(["builds"]).collect()
+}
+
+/// Whether `key` may name a build in a `builds` table: 8 to 40 lower-case hex digits, the build id's first ones.
+pub fn is_build_key(key: &str) -> bool {
+    (8..=40).contains(&key.len()) && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// Whether the `builds` key `key` names the build `id` (a prefix of it; either may be the shorter, so a key names the
+/// builds a list of keys names).
+pub fn names_build(key: &str, id: &str) -> bool {
+    id.starts_with(key) || key.starts_with(id)
+}
+
+/// A row's `builds` table checked: each key a build's (8 to 40 hex digits), none the start of another, each entry a
+/// table of [`BUILD_ENTRY_KEYS`] only.
+fn check_builds(row: &Table) -> Result<(), String> {
+    let Some(b) = row.get("builds") else { return Ok(()) };
+    let Some(b) = b.as_table() else {
+        return Err(
+            "builds: a table from each build (its id's first 8 or more hex digits) to where the site is there, \
+                    as builds.e0f3ccfa = { fn = \"f_80b1e140\", offset = 0x74 }"
+                .into(),
+        );
+    };
+    let keys: Vec<&String> = b.keys().collect();
+    for (k, v) in b {
+        if !is_build_key(k) {
+            return Err(format!("builds.{k}: a build is its id's first 8 to 40 lower-case hex digits"));
+        }
+        if let Some(other) = keys.iter().find(|o| o.as_str() != k && o.starts_with(k.as_str())) {
+            return Err(format!("builds.{k} and builds.{other}: one key names both builds"));
+        }
+        let Some(t) = v.as_table() else {
+            return Err(format!(
+                "builds.{k}: a table, {{ fn = \"f_<address>\", ... }} (a string here is the old format's: format = 3 \
+                 writes builds.{k} = {{ fn = \"...\" }})"
+            ));
+        };
+        let known: BTreeSet<&str> = BUILD_ENTRY_KEYS.iter().copied().collect();
+        let mut unknown = unknown_keys(t, &known);
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            let hint = if unknown == ["function"] {
+                "is fn in a build's entry"
+            } else if unknown.iter().all(|k| DEF_KEYS.contains(k)) {
+                "is the site's own, the same in every build: beside builds, not in it"
+            } else {
+                "unknown"
+            };
+            return Err(format!("builds.{k}: {} {hint}", unknown.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+/// A site's row checked for its keys alone: only a site's keys and `builds` ([`BUILD_ENTRY_KEYS`] in each entry), its
+/// `builds` keys each a build's and none the start of another. Its rules are [`check_site`]'s, as each build has it.
+pub fn check_row(t: &Table) -> Result<(), String> {
+    let mut unknown = unknown_keys(t, &row_keys());
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        let hint = match unknown[..] {
+            ["function"] | ["fn"] => "is where the site is in one build: builds.<build> = { fn = \"f_...\" }",
+            ["in"] => "is within now (the site whose function this one is in): in is no key",
+            _ => "unknown",
+        };
+        return Err(format!("{} {hint}", unknown.join(", ")));
+    }
+    check_builds(t)
+}
+
+/// A sites file's rows (`format`, its `[[site]]` tables; the core's also has `[[location]]`, its named locations), in
+/// order: each a site with a name of its own and only a site's keys, no name twice, its `builds` checked.
+/// `references`: whether a row may name another owner's site (`site = "..."`, a player mod's table); elsewhere such a
+/// row is refused.
+pub fn parse_rows(text: &str, place: &str, references: bool) -> Result<Vec<Row>, TableError> {
+    let mut out: Vec<Row> = Vec::new();
     let mut seen = BTreeSet::new();
-    for (i, raw) in top(&parse_toml(text, place)?, place, &["format", "site"], FORMAT, None)?.into_iter().enumerate() {
+    let doc = parse_toml(text, place)?;
+    for (i, raw) in top(&doc, place, FILE_KEYS, FORMAT, None)?.into_iter().enumerate() {
         let label = label(&raw, i);
         let err = |what: String| TableError { place: place.into(), site: Some(label.clone()), what };
         let t = match raw {
+            Value::Table(t) if t.contains_key("site") => {
+                if !references {
+                    return Err(err(
+                        "site: a row naming another owner's site is a player mod's; a built-in mod lists the core's \
+                         sites it uses in its mod.json's sites"
+                            .into(),
+                    ));
+                }
+                out.push(Row::Reference(t));
+                continue;
+            }
             Value::Table(t) if t.get("name").is_some_and(Value::is_str) => t,
             _ => return Err(err("a site is a table with a name".into())),
         };
-        let defs: BTreeSet<&str> = DEF_KEYS.iter().copied().collect();
-        let mut unknown = unknown_keys(&t, &defs);
-        if !unknown.is_empty() {
-            unknown.sort_unstable();
-            let all_locations = unknown.iter().all(|k| LOC_KEYS.contains(k) || VSLOT_LOC_KEYS.contains(k));
-            return Err(err(format!(
-                "{} {}",
-                unknown.join(", "),
-                if all_locations { "is where the site is in a build: its locations.toml" } else { "unknown" }
-            )));
-        }
+        check_row(&t).map_err(err)?;
         let name = str_of(&t, "name").unwrap_or_default().to_string();
         if !seen.insert(name.clone()) {
             return Err(err("defined twice".into()));
         }
-        out.push(t);
+        out.push(Row::Site(t));
     }
     Ok(out)
 }
 
-/// The top-level keys of a build's locations file: its sites' `[[site]]` and its named locations' `[[location]]`
-/// (the lifter's `sites::named`).
-pub const BUILD_KEYS: &[&str] = &["format", "build", "site", "location"];
+/// The sites' rows of a sites file (`sites.toml`): each as written, `builds` and all ([`parse_rows`] with no row naming
+/// another owner's site).
+pub fn parse_definitions(text: &str, place: &str) -> Result<Vec<Table>, TableError> {
+    Ok(parse_rows(text, place, false)?
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Site(t) => Some(t),
+            Row::Reference(_) => None,
+        })
+        .collect())
+}
 
-/// A build's locations (format = 2, its build): each name with its location's table, in the file's order. Its
-/// `[[location]]` tables are the named locations', read by the lifter's `sites::parse_named`.
-pub fn parse_locations(text: &str, place: &str, build_id: Option<&str>) -> Result<Vec<(String, Table)>, TableError> {
-    let mut out: Vec<(String, Table)> = Vec::new();
-    for (i, raw) in top(&parse_toml(text, place)?, place, BUILD_KEYS, FORMAT, build_id)?.into_iter().enumerate() {
-        let label = label(&raw, i);
-        let err = |what: String| TableError { place: place.into(), site: Some(label.clone()), what };
-        let t = match raw {
-            Value::Table(t) if t.get("name").is_some_and(Value::is_str) => t,
-            _ => return Err(err("a location is a table with the site's name".into())),
-        };
-        let locs: BTreeSet<&str> = LOC_KEYS.iter().chain(VSLOT_LOC_KEYS).copied().collect();
-        let mut unknown = unknown_keys(&t, &locs);
-        if !unknown.is_empty() {
-            unknown.sort_unstable();
-            let all_definitions = unknown.iter().all(|k| DEF_KEYS.contains(k));
-            return Err(err(format!(
-                "{} {}",
-                unknown.join(", "),
-                if all_definitions { "is the site's definition: game/sites/sites.toml" } else { "unknown" }
-            )));
+/// The top-level keys of a sites file: `format`, its sites (`[[site]]`) and, the core's only, its named locations
+/// (`[[location]]`, the lifter's `sites::named`).
+pub const FILE_KEYS: &[&str] = &["format", "site", "location"];
+
+/// A row's entry for build `id` (its `builds` key that names it, [`names_build`]), `None` when it has none.
+pub fn build_entry<'a>(row: &'a Table, id: &str) -> Option<&'a Table> {
+    row.get("builds")?.as_table()?.iter().find(|(k, _)| names_build(k, id)).and_then(|(_, v)| v.as_table())
+}
+
+/// What a row is in build `id`: its keys, its entry's for the build over them (`fn` as `function`), without `builds`,
+/// and whether the entry located it. With no entry, a site its signature alone can find ([`found_alone`]); any other
+/// is `None`. An entry's `args` are the definition's, each the same name and type, perhaps in
+/// another register: else the fault says so.
+pub fn for_build(row: &Table, id: &str) -> Result<Option<(Table, bool)>, String> {
+    let Some(entry) = build_entry(row, id) else { return Ok(found_alone(row).map(|m| (m, false))) };
+    let mut merged: Table =
+        row.iter().filter(|(k, _)| k.as_str() != "builds").map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in entry {
+        if k == "args"
+            && let Some(da) = row.get("args")
+            && !same_args(da, v)
+        {
+            let names: Vec<&str> =
+                da.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            return Err(format!(
+                "args: the site's arguments ({}), each the same name and type, in this build's registers",
+                names.join(", ")
+            ));
         }
-        let name = str_of(&t, "name").unwrap_or_default().to_string();
-        if out.iter().any(|(n, _)| *n == name) {
-            return Err(err("located twice".into()));
-        }
-        out.push((name, t));
+        merged.insert(if k == "fn" { "function".into() } else { k.clone() }, v.clone());
     }
-    Ok(out)
+    Ok(Some((merged, true)))
+}
+
+/// A row as a build with no entry for it has it, when its signature alone can find it there (a `signature`, its
+/// `offset` when its form is at one, no anchor, no `within`, no fingerprint, and not a vslot): its keys without
+/// `builds`, the function to be found (`f_00000000` until then). `None` for any other.
+pub fn found_alone(row: &Table) -> Option<Table> {
+    let at_offset = str_of(row, "at").and_then(Form::parse).is_some_and(Form::at_offset);
+    let alone = row.contains_key("signature")
+        && (!at_offset || row.contains_key("offset"))
+        && !["point", "within", "fingerprint", "kind"].iter().any(|k| row.contains_key(*k));
+    if !alone {
+        return None;
+    }
+    let mut merged: Table =
+        row.iter().filter(|(k, _)| k.as_str() != "builds").map(|(k, v)| (k.clone(), v.clone())).collect();
+    merged.insert("function".into(), Value::String("f_00000000".into()));
+    Some(merged)
+}
+
+/// Whether a row's site changes the game's outcome on a worker thread, read from its keys alone (the same in every
+/// build: [`Site::decides_on_worker`] of what it is in any build).
+pub fn row_decides_on_worker(row: &Table) -> bool {
+    let worker = str_of(row, "thread") != Some("serial");
+    let form = str_of(row, "at").and_then(Form::parse).unwrap_or(Form::Entry);
+    let can_return = row.get("can_return").and_then(Value::as_bool).unwrap_or(false);
+    worker
+        && str_of(row, "kind") != Some("vslot")
+        && !row.contains_key("rule")
+        && (form.changes_outcome() || can_return)
 }
 
 /// A location's arguments: the definition's, each the same type and name, perhaps in other registers.
@@ -1416,61 +1579,60 @@ fn same_args(defined: &Value, located: &Value) -> bool {
         })
 }
 
-/// The build's sites: each definition with its location, checked whole, in the definitions' order (the order of
-/// several hooks at one instruction). A required site the build does not locate, or a location of no defined site,
-/// stops naming both files.
-pub fn join(
-    defs: &[Table],
-    locs: &[(String, Table)],
-    defs_place: &str,
-    locs_place: &str,
-    engine: Option<&BTreeSet<String>>,
-) -> Result<Vec<Site>, TableError> {
-    let defined: BTreeSet<&str> = defs.iter().filter_map(|d| str_of(d, "name")).collect();
-    if let Some((name, _)) = locs.iter().filter(|(n, _)| !defined.contains(n.as_str())).min_by(|a, b| a.0.cmp(&b.0)) {
+/// One folder's rows as build `id` has them ([`for_build`]), in the rows' order: the merged tables (each with the file
+/// it came from, and whether its entry for the build located it) and the required sites the build has no place for
+/// (no entry, and no signature to find them by).
+pub fn merge(rows: &[Table], id: &str, place: &str) -> Result<(Vec<Merged>, Vec<String>), TableError> {
+    let mut raws = Vec::new();
+    let mut unlocated = Vec::new();
+    for row in rows {
+        let name = str_of(row, "name").unwrap_or_default();
+        let err = |what: String| TableError { place: place.into(), site: Some(name.into()), what };
+        match for_build(row, id).map_err(err)? {
+            Some((merged, located)) => raws.push(Merged { raw: Value::Table(merged), place: place.into(), located }),
+            None if row.get("require").and_then(Value::as_bool) != Some(false) => unlocated.push(name.to_owned()),
+            None => {}
+        }
+    }
+    Ok((raws, unlocated))
+}
+
+/// One site as a build has it, before its checks: its keys, its file, and whether its entry for the build located it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Merged {
+    /// Its keys (`function` for the entry's `fn`).
+    pub raw: Value,
+    /// Its file, as messages name it.
+    pub place: String,
+    /// Whether its entry for the build located it (else its signature is to find it).
+    pub located: bool,
+}
+
+/// Merged sites ([`merge`]'s, several folders' in order) checked whole: each site's rules, one name each, and every
+/// site another names (`within`, a point's ends) there as code. `place` names the whole in a fault of the last kind.
+pub fn check_sites(raws: &[Merged], place: &str, engine: Option<&BTreeSet<String>>) -> Result<Vec<Site>, TableError> {
+    let pairs: Vec<(Value, Option<String>)> = raws.iter().map(|m| (m.raw.clone(), Some(m.place.clone()))).collect();
+    let mut out = sites(&pairs, place, engine)?;
+    for (s, m) in out.iter_mut().zip(raws) {
+        s.located = m.located;
+    }
+    Ok(out)
+}
+
+/// One folder's sites in build `id`, checked whole, in the rows' order (the order of several hooks at one
+/// instruction). A required site the build has no place for stops, naming the file.
+pub fn join(rows: &[Table], id: &str, place: &str, engine: Option<&BTreeSet<String>>) -> Result<Vec<Site>, TableError> {
+    let (raws, unlocated) = merge(rows, id, place)?;
+    if let Some(name) = unlocated.first() {
         return Err(TableError {
-            place: locs_place.into(),
+            place: place.into(),
             site: Some(name.clone()),
-            what: format!("located, but {defs_place} does not define it"),
+            what: format!(
+                "no place in build {id}: builds has no entry for it and it has no signature (require = false lets a build leave it out)"
+            ),
         });
     }
-    let mut raws = Vec::new();
-    for d in defs {
-        let name = str_of(d, "name").unwrap_or_default();
-        let Some((_, loc)) = locs.iter().find(|(n, _)| n == name) else {
-            if d.get("require").and_then(Value::as_bool) != Some(false) {
-                return Err(TableError {
-                    place: locs_place.into(),
-                    site: Some(name.into()),
-                    what: format!(
-                        "not located in this build, and {defs_place} requires it (require = false lets a build leave it out)"
-                    ),
-                });
-            }
-            continue;
-        };
-        let mut merged = d.clone();
-        for (k, v) in loc {
-            if k == "args"
-                && let Some(da) = d.get("args")
-                && !same_args(da, v)
-            {
-                let names: Vec<&str> =
-                    da.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-                return Err(TableError {
-                    place: locs_place.into(),
-                    site: Some(name.into()),
-                    what: format!(
-                        "args: the definition's arguments ({}), each the same type and name, in this build's registers",
-                        names.join(", ")
-                    ),
-                });
-            }
-            merged.insert(k.clone(), v.clone());
-        }
-        raws.push((Value::Table(merged), Some(locs_place.to_string())));
-    }
-    sites(&raws, &format!("{defs_place} with {locs_place}"), engine)
+    check_sites(&raws, place, engine)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
-//! The repository's own tables (`game`): every build's locations read with its definitions, every site with its
-//! line in the host's list, and every engine site placed by a table. Game-free: the tables hold names, offsets and a
+//! The repository's own tables (`game`): every owner's sites read as each supported build has them, every site with
+//! its line in the host's list, every engine site placed by a table, and every mod using only the core's sites and its
+//! own. Game-free: the tables hold names, offsets and a
 //! few masked words per site, nothing else of the game.
 
 use sites::{HostList, ResolveError, Space, Tables, ident, is_name, load, resolve};
@@ -17,15 +18,8 @@ fn host_text() -> String {
 }
 
 fn builds() -> Vec<String> {
-    // (a build's folder each; sites.toml, the definitions, is beside them)
-    let mut b: Vec<String> = std::fs::read_dir(game().join("sites"))
-        .unwrap()
-        .map(|e| e.unwrap())
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    b.sort();
-    b
+    // (each build the core's sites name, by its id's first digits)
+    Tables::new(game()).builds().unwrap()
 }
 
 #[test]
@@ -33,12 +27,18 @@ fn every_table_reads_and_has_its_host_lines() {
     let tables = Tables::new(game());
     let host = tables.host().unwrap().expect("game/sites.def");
     let builds = builds();
-    assert!(builds.iter().any(|b| b == SUPPORTED), "no table for the supported build");
+    assert!(builds.iter().any(|b| SUPPORTED.starts_with(b.as_str())), "no entries for the supported build");
     let defs: Vec<toml::Table> = tables.owned_definitions().unwrap().into_iter().map(|(_, d)| d).collect();
     let mut placed = std::collections::BTreeSet::new();
     for b in &builds {
-        assert!(b.len() == 40 && b.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{b}: not a build id");
-        let sites = load(&tables, b, Some(&host)).unwrap().unwrap_or_else(|| panic!("{b} has no locations.toml"));
+        assert!(sites::is_build_key(b), "{b}: not a build's key");
+        let loaded = load(&tables, b, Some(&host)).unwrap().unwrap_or_else(|| panic!("{b}: not supported"));
+        // (every site is where its entry says in a supported build, none left to its signature alone nor left out:
+        // what the lift places there, byte for byte, is what the tables say)
+        assert!(loaded.left_out.is_empty(), "{b}: {:?}", loaded.left_out);
+        let alone: Vec<&str> = loaded.sites.iter().filter(|s| !s.located).map(|s| s.name.as_str()).collect();
+        assert!(alone.is_empty(), "{b}: sites with no entry for the build: {alone:?}");
+        let sites = loaded.sites;
         for s in &sites {
             placed.insert(s.name.clone());
             if let Some(r) = s.code().and_then(|c| c.rule.as_ref()) {
@@ -91,7 +91,7 @@ fn the_worker_outcome_sites_are_listed() {
     let tables = Tables::new(game());
     let host = tables.host().unwrap().expect("game/sites.def");
     for b in builds() {
-        let sites = load(&tables, &b, Some(&host)).unwrap().unwrap();
+        let sites = load(&tables, &b, Some(&host)).unwrap().unwrap().sites;
         let want: std::collections::BTreeMap<String, String> =
             sites.iter().filter(|s| s.decides_on_worker()).map(|s| (s.ident(), s.name.clone())).collect();
         assert!(!want.is_empty(), "no worker-thread outcome site in {b}: this check reads the table wrong");
@@ -119,23 +119,97 @@ fn the_host_list_names_each_site_once() {
 
 #[test]
 fn a_built_in_mod_s_site_has_its_slot_from_its_own_table() {
-    // (Text speed and size's text.letterStep has no line in game/sites.def: its slot is made from the mod's
-    // sites.toml, under the same identifier, so the lifted code names the same two symbols as before)
+    // (a built-in mod's own site with no line in game/sites.def has its slot made from its row, under the same
+    // identifier, so the lifted code names the same two symbols as before)
     let tables = Tables::new(game());
     let host = tables.host().unwrap().unwrap();
-    assert!(
-        !HostList::site_lines(&host_text()).iter().any(|(_, n)| n == "text.letterStep"),
-        "text.letterStep has a line in game/sites.def again"
-    );
-    assert_eq!(host.sites.get("text_letterStep").map(String::as_str), Some("text.letterStep"));
-    assert!(!host.engine.contains("text.letterStep"), "not an engine feature's: the mod's");
-    // (and every built-in mod's site that is not a rule has its slot, from a line or its table)
+    let lines = HostList::site_lines(&host_text());
+    let mut from_row = 0;
     for (owner, d) in tables.owned_definitions().unwrap() {
         let name = d.get("name").and_then(|v| v.as_str()).unwrap();
         if owner != sites::CORE && !d.contains_key("rule") {
             assert_eq!(host.sites.get(&ident(name)).map(String::as_str), Some(name), "{owner}'s {name}: no slot");
+            if !lines.iter().any(|(_, n)| n == name) {
+                assert!(!host.engine.contains(name), "{name}: not an engine feature's: the mod's");
+                from_row += 1;
+            }
         }
     }
+    assert!(from_row > 0, "no built-in mod's site has its slot from its row: this check reads the tables wrong");
+}
+
+#[test]
+fn a_mod_uses_only_the_core_s_sites_and_its_own() {
+    // (each built-in mod's sites, those its mod.json lists and every site name its sources write, are the core's or its
+    // own: a site of another mod's would leave the two tied, and one owner per site would mean nothing)
+    let tables = Tables::new(game());
+    let owners: std::collections::BTreeMap<String, String> = tables
+        .owned_definitions()
+        .unwrap()
+        .into_iter()
+        .map(|(o, d)| (d.get("name").and_then(|v| v.as_str()).unwrap().to_owned(), o))
+        .collect();
+    let mut checked = 0;
+    for e in std::fs::read_dir(game().join("mods")).unwrap() {
+        let dir = e.unwrap().path();
+        let id = format!("system/{}", dir.file_name().unwrap().to_string_lossy());
+        let ok = |site: &str| owners.get(site).is_none_or(|o| o == sites::CORE || *o == id);
+        let manifest = dir.join("mod.json");
+        if let Ok(text) = std::fs::read_to_string(&manifest) {
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for site in doc.get("sites").and_then(|v| v.as_array()).into_iter().flatten() {
+                let site = site.as_str().unwrap();
+                assert!(owners.contains_key(site), "{id}'s mod.json lists {site}, which no table defines");
+                assert!(ok(site), "{id}'s mod.json lists {site}, {}'s site", owners[site]);
+                checked += 1;
+            }
+        }
+        let mut todo = vec![dir.clone()];
+        while let Some(d) = todo.pop() {
+            for f in std::fs::read_dir(&d).into_iter().flatten().map(|e| e.unwrap().path()) {
+                if f.is_dir() {
+                    todo.push(f);
+                } else if f.extension().is_some_and(|x| x == "rs" || x == "ts") {
+                    let text = std::fs::read_to_string(&f).unwrap();
+                    for (site, owner) in &owners {
+                        let quoted = format!("\"{site}\"");
+                        assert!(
+                            !text.contains(&quoted) || ok(site),
+                            "{} names {site}, {owner}'s site: a mod uses the core's sites and its own",
+                            f.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no built-in mod lists a site: this check reads mod.json wrong");
+}
+
+#[test]
+fn the_text_mod_alone_names_its_site() {
+    // (Text speed and size is the first mod whose folder holds all of it: its site's row, its handler and its layout.
+    // Nothing outside game/mods/text names its site but the list of owners)
+    let root = game().join("..");
+    let site = "text.letterStep";
+    let mut todo: Vec<PathBuf> = ["game", "builder", "host", "gpu"].iter().map(|d| root.join(d)).collect();
+    let mut named = Vec::new();
+    while let Some(d) = todo.pop() {
+        for f in std::fs::read_dir(&d).into_iter().flatten().map(|e| e.unwrap().path()) {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            if f.is_dir() {
+                if name != "target" && name != "node_modules" && f != root.join("game/mods/text") {
+                    todo.push(f);
+                }
+            } else if name != "site_owners.txt"
+                && std::fs::read_to_string(&f).is_ok_and(|t| t.contains(site) || t.contains("text_letterStep"))
+            {
+                named.push(f);
+            }
+        }
+    }
+    let named: Vec<PathBuf> = named.into_iter().filter(|f| !f.ends_with("tests/repository.rs")).collect();
+    assert!(named.is_empty(), "{site} is named outside game/mods/text: {named:?}");
 }
 
 // ---- the drive target's two sites (tests/test_drive_target.py checks their callbacks)
@@ -180,7 +254,7 @@ fn the_drive_target_sites_are_each_found_once_at_their_copy() {
     // offsets the resolver finds each exactly once, and stops naming the site when its copy changes or a third appears)
     let tables = Tables::new(game());
     let host = tables.host().unwrap().unwrap();
-    let all = load(&tables, SUPPORTED, Some(&host)).unwrap().unwrap();
+    let all = load(&tables, SUPPORTED, Some(&host)).unwrap().unwrap().sites;
     let by = |n: &str| all.iter().find(|s| s.name == n).cloned().unwrap_or_else(|| panic!("no site {n}"));
     let sites = [by("physics.driveTarget"), by("physics.driveTargetOther")];
     let mut copies = Vec::new();
@@ -252,16 +326,20 @@ fn every_site_has_one_owner_and_the_sites_are_the_ones_before_the_split() {
     // (sites at one instruction run in the tables' order: the same as before)
     let at = |list: &[(String, String)], n: &str| list.iter().position(|(x, _)| x == n);
     for b in builds() {
-        let text = std::fs::read_to_string(game().join("sites").join(&b).join("locations.toml")).unwrap();
-        let doc: toml::Table = text.parse().unwrap();
         let mut by_place: std::collections::BTreeMap<(String, i64), Vec<String>> = Default::default();
-        for s in doc.get("site").and_then(|v| v.as_array()).into_iter().flatten() {
-            let (Some(name), Some(f)) =
-                (s.get("name").and_then(|v| v.as_str()), s.get("function").and_then(|v| v.as_str()))
+        for (_, d) in &owned {
+            let Some(e) = sites::build_entry(d, &b) else { continue };
+            let (Some(name), Some(f)) = (d.get("name").and_then(|v| v.as_str()), e.get("fn").and_then(|v| v.as_str()))
             else {
                 continue;
             };
-            let off = s.get("offset").or_else(|| s.get("signature_offset")).and_then(|v| v.as_integer()).unwrap_or(-1);
+            let off = e
+                .get("offset")
+                .or_else(|| d.get("offset"))
+                .or_else(|| e.get("signature_offset"))
+                .or_else(|| d.get("signature_offset"))
+                .and_then(|v| v.as_integer())
+                .unwrap_or(-1);
             by_place.entry((f.to_owned(), off)).or_default().push(name.to_owned());
         }
         for names in by_place.values().filter(|n| n.len() > 1) {

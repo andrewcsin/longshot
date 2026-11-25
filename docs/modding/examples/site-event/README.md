@@ -6,8 +6,9 @@ letter animation steps in) by a signature, and the mod's script hears it. The ex
 
 What it shows:
 
-- a `sites.toml` row: the format of the game's own table ([hooks.md](../../../../docs/dev/reference/hooks.md)), with `builds`
-  instead of `function` and the mods' rules (a worker site is an event, told at the next frame);
+- a `sites.toml` row: the format of the game's own table ([hooks.md](../../../../docs/dev/reference/hooks.md)), its
+  signature to find it in any game build and a `builds` entry where it is in one, with the mods' rules (a worker site is
+  an event, told at the next frame);
 - `listen(site, fn)` and `sites()` of `longshot/hooks`, behind `hooks.unsafe`;
 - that such a mod changes the game's code: the Mods tab asks the player to accept its warning, marks it **Unsafe**, and
   the game takes its sites at the next build (Restart to apply). Until then it is held back, and says why.
@@ -24,5 +25,6 @@ It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) sa
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 
-Checked against a game on your PC without a build: `python -I nx2/mod_sites.py docs/modding/examples/site-event` (it reads the
-image an earlier build wrote, `work/sa/image`, and sends nothing anywhere).
+Checked without a build: `Longshot.exe mod check docs/modding/examples/site-event`; found in the game on your PC, its
+entry for your build added: `Longshot.exe mod sites port docs/modding/examples/site-event --to <work>/sa/image --write` (it
+reads the image an earlier build wrote and sends nothing anywhere).

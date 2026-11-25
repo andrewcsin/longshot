@@ -3,7 +3,10 @@
 //! (`game/sites.def`). The lifter (`sites`) places what this reads; game-sites' `build.rs` makes the game side's slots
 //! from it, so both read the tables one way.
 //!
-//! - [`table`]: the format, [`parse_definitions`], [`parse_locations`], [`join`], [`check_site`], [`Site`];
+//! - [`table`]: the format, one `sites.toml` an owner, each site with its place in each build (`builds.<id>`):
+//!   [`parse_rows`], [`for_build`], [`join`], [`check_site`], [`Site`];
+//! - [`tables`]: the repository's files ([`Tables`]: the core's and each built-in mod's), and a build's sites read
+//!   whole ([`load`]);
 //! - [`signature`]: [`Signature`], a few instruction words with masked nibbles or bits;
 //! - [`host`]: [`HostList`], the host's list.
 //!
@@ -12,6 +15,7 @@
 pub mod host;
 pub mod signature;
 pub mod table;
+pub mod tables;
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
@@ -21,5 +25,10 @@ pub use signature::{MAX_WORDS, MaskedWord, Signature};
 pub use table::{
     Anchor, AnchorKind, Arg, ArgType, CodeSite, End, Fingerprint, Form, Guard, Kind, Part, RegClass, Returns, Rule,
     RuleUse, Shape, Site, TABLE_TYPE, TableError, Thread, check_site, function_address, ident, is_name, join,
-    parse_definitions, parse_locations, table_readers,
+    parse_definitions, table_readers,
 };
+pub use table::{
+    BUILD_ENTRY_KEYS, Row, build_entry, check_row, for_build, found_alone, is_build_key, names_build, parse_rows,
+    row_decides_on_worker,
+};
+pub use tables::{CORE, DEFINITIONS, Folder, LeftOut, Loaded, ReadError, Tables, load};

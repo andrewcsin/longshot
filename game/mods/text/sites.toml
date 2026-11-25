@@ -1,8 +1,9 @@
-# The hook sites the text built-in mod (system/text) owns: their definitions, in game/sites/sites.toml's format
-# (docs/dev/reference/hooks.md). The lifter gathers this file from the mod's folder beside the core's table
-# (builder/crates/sites Tables::definition_files); where each site is in a build is that build's
-# game/sites/<build id>/locations.toml, and its flag and slot a HOS_SITE line of game/sites.def.
-format = 2
+# The hook sites the text built-in mod (system/text) owns, in the core's format (game/sites/sites.toml,
+# docs/dev/reference/hooks.md): each site's definition and where it is in each supported game build (its builds.<build
+# id> entry). Read with the core's by the one reader (game/crates/site-table); each site's flag and slot is made from its
+# row (game-sites' build.rs). A build with no place for one of these sites leaves the whole mod out, and the game holds
+# it back with why.
+format = 3
 
 # The Insert menu's Text speed and Text size (mods/text).
 [[site]]
@@ -12,3 +13,9 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:anim", "w9:u32:letters", "s0:f32:time"]
+# e0f3ccfa: The Insert menu's Text speed and Text size (mods/text). f_80b1e140 steps a text pane's letter animation (a
+# LetterAnimControl, x19); after it loads the pane's letter count (ldrh w9, [x19, #0x6e]) it goes on to the letters'
+# block only when there are letters, with the step's time in s0.
+signature_offset = 0x74
+signature = "7940de69 34000009/ff00001f 37200008/fff8001f"   # (ldrh w9, [x19, #0x6e]; cbz w9, *; tbnz w8, #4, *)
+builds.e0f3ccfa = { fn = "f_80b1e140", offset = 0x74 }     # (ldrh w9, [x19, #0x6e]; then cbz w9 to the return)

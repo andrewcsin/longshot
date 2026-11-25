@@ -45,7 +45,7 @@ fn an_empty_table_reads() {
 #[test]
 fn the_table_itself() {
     bad("format = 1\nbuild = ", &["not TOML"]);
-    bad(&head().replace("format = 1", "format = 2"), &["format = 1"]);
+    bad(&head().replace("format = 3", "format = 2"), &["format = 3"]);
     bad(&head().replace(BUILD, "e0f3ccfa"), &["build"]);
     bad(&head().replace(BUILD, &format!("e{}", &BUILD[1..])), &["the folder's is"]);
     bad(&(head() + "sites = []\n"), &["unknown key", "sites"]);
@@ -193,7 +193,7 @@ fn points_ins_and_fingerprints_read() {
             ("point", "{ words = \"d503201f d65f03c0\", at = 1, from = \"a.c\", ordinal = 0, shift = -1 }"),
         ],
     );
-    let b = one("a.c", 0x8000_1000, "after", &[("in", "\"a.b\""), ("offset", "4")]);
+    let b = one("a.c", 0x8000_1000, "after", &[("within", "\"a.b\""), ("offset", "4")]);
     let c = one(
         "a.d",
         0x8000_1000,
@@ -226,10 +226,10 @@ fn each_rule_of_points_ins_and_fingerprints() {
     let s = |keys: &[(&str, &str)]| one("test.site", 0x8000_1000, "before", keys);
     let e = |keys: &[(&str, &str)]| one("test.site", 0x8000_1000, "entry", keys);
     let cases: Vec<(String, Vec<&str>)> = vec![
-        (s(&[("offset", "0")]), vec!["signature, in or fingerprint"]),
-        (s(&[("signature", SIG_F), ("offset", "0"), ("in", "\"x.y\"")]), vec!["in names the function"]),
-        (s(&[("in", "\"test.site\""), ("offset", "0")]), vec!["another site's name"]),
-        (s(&[("in", "\"x.y\""), ("offset", "0")]), vec!["names the site x.y"]),
+        (s(&[("offset", "0")]), vec!["signature, within or fingerprint"]),
+        (s(&[("signature", SIG_F), ("offset", "0"), ("within", "\"x.y\"")]), vec!["within names the function"]),
+        (s(&[("within", "\"test.site\""), ("offset", "0")]), vec!["another site's name"]),
+        (s(&[("within", "\"x.y\""), ("offset", "0")]), vec!["names the site x.y"]),
         (s(&[("fingerprint", "{ calls = [] }"), ("offset", "0")]), vec!["calls, strings or words"]),
         (s(&[("fingerprint", "{ calls = [\"a\"], size = [3, 1] }"), ("offset", "0")]), vec!["size"]),
         (s(&[("fingerprint", "{ calls = [\"a\"], arity = 2 }"), ("offset", "0")]), vec!["unknown key", "arity"]),
@@ -255,7 +255,7 @@ fn each_rule_of_points_ins_and_fingerprints() {
         (s(&[("signature", SIG_F), ("point", "{ vcall = 8, shift = 1.5 }")]), vec!["shift"]),
         (s(&[("signature", SIG_F), ("point", "{ vcall = 8, from = \"x.y\" }")]), vec!["names the site x.y"]),
         (
-            s(&[("in", "\"x.y\""), ("offset", "0"), ("signature_offset", "4")]),
+            s(&[("within", "\"x.y\""), ("offset", "0"), ("signature_offset", "4")]),
             vec!["signature_offset is for a signature"],
         ),
         (s(&[("signature", SIG_F), ("offset", "0"), ("require", "1")]), vec!["require"]),
@@ -268,7 +268,7 @@ fn each_rule_of_points_ins_and_fingerprints() {
     }
 }
 
-const DEFS: &str = r#"format = 2
+const DEFS: &str = r#"format = 3
 [[site]]
 name = "a.one"
 doc = "d"
@@ -276,6 +276,8 @@ at = "after"
 shape = "event"
 thread = "worker"
 args = ["x19:ptr:obj", "w9:u32"]
+signature = "d10043ff"
+builds.01234567 = { fn = "f_80001000", offset = 8 }
 
 [[site]]
 name = "a.two"
@@ -283,55 +285,66 @@ doc = "d"
 shape = "event"
 thread = "worker"
 require = false
+within = "a.one"
 "#;
 
-fn locs() -> String {
-    format!(
-        "format = 2\nbuild = \"{BUILD}\"\n[[site]]\nname = \"a.one\"\nfunction = \"f_80001000\"\noffset = 8\n\
-         signature = \"d10043ff\"\n"
-    )
-}
-
-fn joined(defs: &str, locs: &str) -> Result<Vec<Site>, TableError> {
-    join(&parse_definitions(defs, "d.toml")?, &parse_locations(locs, "l.toml", Some(BUILD))?, "d.toml", "l.toml", None)
+fn joined(defs: &str) -> Result<Vec<Site>, TableError> {
+    join(&parse_definitions(defs, "d.toml")?, BUILD, "d.toml", None)
 }
 
 #[test]
-fn definitions_and_locations_join() {
-    let s = joined(DEFS, &locs()).unwrap();
+fn each_site_is_where_its_builds_entry_says() {
+    let s = joined(DEFS).unwrap();
     assert_eq!(s.len(), 1, "a.two is not required: this build leaves it out");
     let c = s[0].code().unwrap();
-    assert_eq!((s[0].name.as_str(), c.form, c.offset), ("a.one", Form::After, Some(8)));
-    let two = locs() + "[[site]]\nname = \"a.two\"\nfunction = \"f_80002000\"\nsignature = \"d503201f\"\n";
-    let names: Vec<String> = joined(DEFS, &two).unwrap().into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["a.one", "a.two"], "the definitions' order");
-    let moved = locs() + "args = [\"x20:ptr:obj\", \"w8:u32\"]\n";
-    let args: Vec<String> = joined(DEFS, &moved).unwrap()[0].args.iter().map(ToString::to_string).collect();
+    assert_eq!((s[0].name.as_str(), c.form, c.offset, c.function), ("a.one", Form::After, Some(8), 0x8000_1000));
+    assert!(s[0].located, "its entry located it");
+    let two = DEFS.to_string() + "builds.0123456789 = { fn = \"f_80002000\" }\n";
+    let names: Vec<String> = joined(&two).unwrap().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a.one", "a.two"], "the rows' order");
+    let moved = DEFS.replace("offset = 8 }", "offset = 8, args = [\"x20:ptr:obj\", \"w8:u32\"] }");
+    let args: Vec<String> = joined(&moved).unwrap()[0].args.iter().map(ToString::to_string).collect();
     assert_eq!(args, ["x20:ptr:obj", "w8:u32"], "the same arguments in this build's registers");
+    // (no entry for the build: found by its signature alone, its function to be found; without one, no place)
+    let other = DEFS.replace("builds.01234567", "builds.fedcba98");
+    let s = joined(&other.replace(", offset = 8 }", " }\noffset = 8")).unwrap();
+    assert!(!s[0].located && s[0].code().unwrap().function == 0, "to be found by its signature");
+    let e = joined(&other.replace("signature = \"d10043ff\"\n", "")).unwrap_err().to_string();
+    assert!(e.contains("no place in build") && e.contains("a.one"), "{e}");
 }
 
 #[test]
-fn each_rule_of_the_split() {
-    let bad = |defs: &str, locs: &str, what: &str| {
-        let e = joined(defs, locs).unwrap_err().to_string();
+fn each_rule_of_the_builds_table() {
+    let bad = |defs: &str, what: &str| {
+        let e = joined(defs).map(|_| ()).unwrap_err().to_string();
         assert!(e.contains(what), "{what:?} not in {e}");
         e
     };
-    let none = format!("format = 2\nbuild = \"{BUILD}\"\n");
-    assert!(bad(DEFS, &none, "not located in this build").contains("l.toml"));
-    let three = locs() + "[[site]]\nname = \"a.three\"\nfunction = \"f_80001000\"\nsignature = \"d10043ff\"\n";
-    bad(DEFS, &three, "does not define it");
     for args in ["[\"x20:ptr:other\", \"w8:u32\"]", "[\"x20:u64:obj\", \"w8:u32\"]", "[\"x20:ptr:obj\"]"] {
-        bad(DEFS, &(locs() + &format!("args = {args}\n")), "args: the definition's arguments");
+        bad(&DEFS.replace("offset = 8 }", &format!("offset = 8, args = {args} }}")), "args: the site's arguments");
     }
-    let e = parse_definitions(&(DEFS.to_string() + "offset = 4\n"), "d.toml").unwrap_err().to_string();
-    assert!(e.contains("its locations.toml"), "{e}");
-    let e = parse_locations(&(locs() + "shape = \"data\"\n"), "l.toml", Some(BUILD)).unwrap_err().to_string();
-    assert!(e.contains("game/sites/sites.toml"), "{e}");
-    let e = parse_definitions(&(DEFS.to_string() + "[[site]]\nname = \"a.one\"\n"), "d.toml").unwrap_err().to_string();
-    assert!(e.contains("defined twice"), "{e}");
-    assert!(parse_definitions(&DEFS.replace("format = 2", "format = 1"), "d.toml").is_err());
-    assert!(parse_locations(&locs().replace(BUILD, &format!("e{}", &BUILD[1..])), "l.toml", Some(BUILD)).is_err());
+    bad(&DEFS.replace("builds.01234567", "builds.0123"), "8 to 40");
+    bad(&DEFS.replace("builds.01234567", "builds.0123456G"), "8 to 40");
+    bad(
+        &(DEFS.to_string()
+            + "builds.0123456789ab = { fn = \"f_80002000\" }\nbuilds.01234567 = { fn = \"f_80002000\" }\n"),
+        "one key names both",
+    );
+    bad(&DEFS.replace("fn = \"f_80001000\"", "function = \"f_80001000\""), "is fn in a build's entry");
+    bad(&DEFS.replace("offset = 8 }", "offset = 8, shape = \"data\" }"), "beside builds, not in it");
+    bad(
+        &DEFS.replace("builds.01234567 = { fn = \"f_80001000\", offset = 8 }", "builds.01234567 = \"f_80001000\""),
+        "the old format's",
+    );
+    bad(&(DEFS.to_string() + "function = \"f_80002000\"\n"), "builds.<build> = { fn");
+    bad(&DEFS.replace("within = ", "in = "), "is within now");
+    bad(&(DEFS.to_string() + "[[site]]\nname = \"a.one\"\n"), "defined twice");
+    bad(&DEFS.replace("format = 3", "format = 2"), "format = 3");
+    bad(&(DEFS.to_string() + "[[site]]\nsite = \"items.pouchAdd\"\n"), "a player mod's");
+    assert_eq!(
+        parse_rows(&(DEFS.to_string() + "[[site]]\nsite = \"items.pouchAdd\"\n"), "d.toml", true).unwrap().len(),
+        3
+    );
 }
 
 #[test]

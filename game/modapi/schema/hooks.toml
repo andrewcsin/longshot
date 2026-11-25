@@ -1,6 +1,7 @@
-# The module "longshot/hooks": the mod's own sites (spec 8.3), the unsafe tier. A mod declares them in its sites.toml; the
-# build resolves them like the engine's (nx2/mod_sites.py over nx2/hooks.py), and the game says which it was built with
-# (mod_sites.txt in the game folder). Game side: api::services::hooks over game_sites::modsite; the fake game: game/crates/modtool/src/testing_game/
+# The module "longshot/hooks": the mod's own sites (spec 8.3), the unsafe tier. A mod declares them in its sites.toml;
+# the build resolves them like the engine's (builder/crates/sites; Longshot.exe mod check and mod sites port read them
+# the same way), and the game says which it was built with (mod_sites.txt in the game folder). Game side:
+# api::services::hooks over game_sites::modsite; the fake game: game/crates/modtool/src/testing_game/
 # game.sites. The rule of who may change the outcome (docs/dev/reference/hooks.md): a listener runs only at a serial site; a
 # worker site's listener hears what was recorded at the next frame, and a data rule's value is the mod's to set.
 

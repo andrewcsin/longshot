@@ -9,7 +9,7 @@ const MOV: u32 = 0xaa00_03f3; // mov x19, x0: the mods' signature
 const FMUL: u32 = 0x1e20_0800; // fmul s0, s0, s0: a plain instruction
 
 fn table_of(rows: &str) -> String {
-    format!("format = 1\n{rows}")
+    format!("format = 3\n{rows}")
 }
 
 fn own(name: &str, extra: &str) -> String {
@@ -104,7 +104,7 @@ fn each_mod_is_placed_whole_or_left_out_and_one_point_is_one_slot() {
 }
 
 #[test]
-fn builds_settle_a_signature_found_twice_and_a_branch_is_one_sites() {
+fn an_entry_settles_a_signature_found_twice_and_a_branch_is_one_sites() {
     let fx = fx().func(G, &[MOV, NOP, RET]);
     let image = fx.image();
     let (game, mut placed) = game_site();
@@ -119,13 +119,13 @@ fn builds_settle_a_signature_found_twice_and_a_branch_is_one_sites() {
     });
     let wrapped = BTreeSet::new();
     let around = Around { placed: Some(&placed), sites: &game, wrapped: &wrapped };
-    let build = site_table::fixtures::BUILD;
+    let build = &site_table::fixtures::BUILD[..8];
     let mods = [
         module("a/twice", &own("step", "at = \"entry\"")),
-        module("b/named", &own("step", &format!("at = \"entry\"\nbuilds = {{ {build} = \"f_80002000\" }}"))),
+        module("b/named", &own("step", &format!("at = \"entry\"\nbuilds.{build} = {{ fn = \"f_80002000\" }}"))),
         module(
             "c/gate",
-            &own("gate", &format!("at = \"branch\"\noffset = 0xc\nbuilds = {{ {build} = \"f_80001000\" }}"))
+            &own("gate", &format!("at = \"branch\"\noffset = 0xc\nbuilds.{build} = {{ fn = \"f_80001000\" }}"))
                 .replace("event", "filter")
                 .replace("worker", "serial"),
         ),
@@ -134,6 +134,6 @@ fn builds_settle_a_signature_found_twice_and_a_branch_is_one_sites() {
     assert_eq!(out.sites.len(), 1, "{:#?}", out.log);
     assert_eq!(out.sites[0].entry, G, "the function its builds name");
     let list = out.list();
-    assert!(list.contains("found 2 times, and its builds do not name this build's"), "{list}");
+    assert!(list.contains("found 2 times in this game's code, and no builds entry names this build's"), "{list}");
     assert!(list.contains("has a branch or allow site of the game's or another mod's"), "{list}");
 }

@@ -775,7 +775,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
     uint64_t u = 0, t = 0, f = 0;
     for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
         if (dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-            u += b[h].usage, t += b[h].budget;
+            u += b[h].usage, t += std::min<uint64_t>(b[h].budget, test_vram_bytes(dev.memory.memoryHeaps[h].size));   // (RX_VK_TEST_VRAM_MB: a smaller card allows no more than it has)
             // (the free space in VMA's blocks: the driver counts it as the process's, new allocations take it first)
             f += b[h].statistics.blockBytes - std::min(b[h].statistics.blockBytes, b[h].statistics.allocationBytes);
         }

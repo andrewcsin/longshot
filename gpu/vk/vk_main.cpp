@@ -804,8 +804,8 @@ bool create_device() {
             uint64_t allowed = 0;
             for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
                 if (dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-                    allowed += ask ? std::min<uint64_t>(budget.heapBudget[h], dev.memory.memoryHeaps[h].size)
-                                   : dev.memory.memoryHeaps[h].size * 8 / 10;
+                    allowed += ask ? std::min<uint64_t>(budget.heapBudget[h], test_vram_bytes(dev.memory.memoryHeaps[h].size))
+                                   : test_vram_bytes(dev.memory.memoryHeaps[h].size) * 8 / 10;   // (RX_VK_TEST_VRAM_MB bounds it too)
             // (RX_VK_TEST_ALLOWED_MB, as vram_usage has it)
             const uint64_t test_allowed = getenv("RX_VK_TEST_ALLOWED_MB") ? (uint64_t)atoi(getenv("RX_VK_TEST_ALLOWED_MB")) << 20 : 0;
             pf.allowed_at_start = test_allowed && allowed > test_allowed ? test_allowed : allowed;

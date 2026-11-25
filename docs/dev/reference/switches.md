@@ -271,7 +271,7 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 |---|---|
 | `RX_VK_MIRROR=0/1` | VRAM mirrors of the game's buffer pools (on for discrete GPUs) |
 | `RX_VK_VRAM_MB=<MB>` | The texture budget, in place of the hardware rule |
-| `RX_VK_TEST_VRAM_MB=<MiB>` | Treat the card as having at most this much VRAM, to play a smaller card |
+| `RX_VK_TEST_VRAM_MB=<MiB>` | Treat the card as having at most this much VRAM, the driver's allowance included, to play a smaller card's whole policy (4096 makes a small card: the textures' smaller top levels, half-float HDR nits) |
 | `RX_VK_TEST_ALLOWED_MB=<MiB>` | Cap the VRAM allowance the renderer sees, to exercise eviction |
 | `RX_VK_LOW_SPEC=1` | A first run (no `longshot_options.ini` yet) starts on Minimum (4GB) with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
 | `RX_VK_WB_MAX_KB=<KB>` | Size from which a GPU-written binding is written back only where the CPU reads or writes it (1024; `0`: every written binding written back whole) |

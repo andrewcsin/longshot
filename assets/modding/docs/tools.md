@@ -36,8 +36,8 @@ are in).
 | [`types`](#types) | The API's types in `types/` written again |
 | [`check`](#check) | The mod as the game would take it; with `--types`, TypeScript's type check too |
 | [`format`](#format) | Its sources formatted |
-| [`test`](#test) | Its tests, headless, on the game's engine over a fake game |
-| [`run`](#run) | The game played with the mod linked in, in dev mode |
+| [`test`](#test) | Its tests, headless, on the game's engine over a fake game; or in the real game |
+| [`run`](#run) (`dev`) | The game played with the mod linked in, in dev mode, the control bridge on |
 | [`vendor`](#vendor) | The npm packages it imports copied into `vendor/` |
 | [`pack`](#pack) | Its `.lsmod` |
 | [`anim`](#anim) | A glTF's animations as a file the game plays |
@@ -45,6 +45,9 @@ are in).
 | [`data`](#data) | Your own game's names, on your PC alone |
 | [`source`, `search`, `details`, `install`, `update`, `remove`, `installed`, `show`, `add`, `import`, `gc`](#sources-and-the-store) | Mod sources, the store and the profile's mods |
 | [`serve`](#serve) | The mod operations as JSON lines, for a launcher |
+| [`where`, `doctor`](#where-and-doctor) | Where everything is, and what is missing |
+| [`status`, `log`, `reload`, `restart`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `stop`](#the-running-game) | The running game, over its control bridge |
+| [`allow`](#allow) | A mod of the profile trusted, in the builder's own window |
 
 ## What the tools run on your PC
 
@@ -149,10 +152,29 @@ prints the mod's log lines as they come. [Testing](testing.md) is the guide.
 Result: `{"mod", "tests": [{"name", "file", "ok", "status", "ms", "frames", "error"}], "passed", "failed",
 "skipped"}` (`error` null when it passed, why it was skipped when it was).
 
+```text
+Longshot.exe mod test [folder] --game [--save NAME] [--window] [--timeout S]
+Longshot.exe mod test [folder] --live [--filter TEXT] [--socket ADDR] [--timeout S]
+```
+
+The same test files in the real game ([testing](testing.md#in-the-game)):
+
+- `--game` plays the profile in the game's **test mode**: the mod (or every mod of a folder of mods) loads alone, in
+  dev mode; its tests run once a save is loaded, then the game quits. Headless and muted unless `--window`. `--save`
+  names the save the run says it started from (`HOS_MOD_TESTS_SAVE`, what `game.loadSave` checks); `--timeout` is the
+  game's own limit (1800 s; at least 30). The game writes `results.json` and `junit.xml` into a new folder of the
+  cache's `mod-tests/`, named in the first line; they are taken only whole and when the game's exit code is the one
+  they say.
+- `--live` runs them now in the game [`run`](#run) started (dev mode), over the control bridge, beside your play.
+
+Each test's line is printed as above, then `N passed, N failed (in the game)`. Result: the game's `results.json`:
+`{"passed", "failed", "skipped", "exit", "mods": [{"mod", "tests": [{"file", "name", "status", "message", "stack",
+"frames", "ms"}]}]}`.
+
 ### run
 
 ```text
-Longshot.exe mod run [folder] [-- game arguments]
+Longshot.exe mod run [folder] [--eval] [-- game arguments]
 ```
 
 The dev loop. The mod is checked as `check` checks it (without `--types`), then the profile is played through the
@@ -166,7 +188,12 @@ profile's `mods/` is walked **every 2 seconds**, so saving a file reloads the mo
 of `mod.json`, its sites or its `exefs/` waits for the next start, as for any mod. `HOS_MODS_WATCH=0` turns the watch
 off.
 
-The command ends when the game does: **its exit status is the game's**. Result: `null`.
+The game's [control bridge](#the-running-game) is on, at an address of the profile's own (a socket in a private
+folder of `$XDG_RUNTIME_DIR` on Linux, a named pipe on Windows; the second line says it), so the commands below find
+this game without being told. `--eval` lets [`eval`](#the-running-game) run code in the game (`HOS_CONTROL_EVAL=1`).
+`mod dev` is the same command, by its old name.
+
+The command ends when the game does: **its exit status is the game's**. Result: `{"id", "folder", "bridge"}`.
 
 ### vendor
 
@@ -336,10 +363,76 @@ The mod operations as JSON lines on stdin and stdout, for a launcher that keeps 
 the events (`progress`, `done`, `profile_changed`) as they come. The protocol is [the mod
 operations](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/mod-ops.md).
 
+## where and doctor
+
+```text
+Longshot.exe mod where [--socket ADDR]
+Longshot.exe mod doctor [--socket ADDR]
+```
+
+`where` says where the builder keeps what a mod author looks for: the profile and its `mods/`, the game input, the
+built game, its program and its log (`logs/longshot_log.txt`), the cache and the store, the control bridge's address,
+and whether a game answers there. Result: `{"profile", "profile_mods", "game_input", "game", "exe", "log", "cache",
+"store", "bridge", "running"}` (`running`: the bridge's `status`, or `null`).
+
+`doctor` says the same as checks, each with what to do: the built game and a profile are needed (exit 1 when one is
+missing); a running game is a note. Its result adds `"checks": [{"what", "ok", "fix"}]`.
+
+## The running game
+
+```text
+Longshot.exe mod status
+Longshot.exe mod log [id] [--lines N] [--follow]
+Longshot.exe mod reload [id]
+Longshot.exe mod restart [id] [--timeout S] | restart --manifest
+Longshot.exe mod eval <code> | -f FILE [--id ID] [--timeout S]
+Longshot.exe mod shot [PATH] [--timeout S]
+Longshot.exe mod press <BUTTONS> [--frames N] [--exclusive]
+Longshot.exe mod stick <L|R> <X> <Y> [--frames N] [--exclusive]
+Longshot.exe mod sequence <FILE> [--units frames|hos] [--exclusive]
+Longshot.exe mod teleport [DESTINATION] [--timeout S]
+Longshot.exe mod wait <STATE|EVENT> [ARG] [--timeout S]
+Longshot.exe mod raw <JSON> [--timeout S]
+Longshot.exe mod stop
+```
+
+These talk to the game [`run`](#run) started, over its control bridge (the game's local socket for tools; [the
+protocol](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/control-bridge.md)).
+Each takes `--socket ADDR` for another game's bridge (default `HOS_CONTROL`, else `run`'s own). A mod's `id` is the one
+given, else the `mod.json` of `--mod DIR`, else of the folder you are in. With nothing answering they fail with
+`no_game`; a refusal of the game keeps its code (`refused`, `busy`, `timeout`...) as `--output json`'s `error.code`.
+
+| Command | What it does |
+|---|---|
+| `status` | The game (its state, frame rate, version, map) and each mod's state, faults and last fault, and a question of a mod's that waits for the player |
+| `log` | A mod's last lines (50, `--lines`); `--follow` prints the new ones as they come until the game closes |
+| `reload` | A folder mod loaded again, at the game's next frame (the game does it by itself when a file changes); it keeps its `dev.keep` values |
+| `restart` | A folder mod started again from its entry, in a new runtime (its `dev.keep` values gone); `--manifest` starts the game itself again, which reads `mod.json` |
+| `eval` | Code run in the mod's own runtime, with its grants and budgets, as a module whose imports are the mod's; its default export printed as JSON, then its log lines and its error. Only with `run --eval`, for a folder mod that is no system mod and is granted nothing of the unsafe tier |
+| `shot` | A PNG of the next frame: at `PATH`, else in the bridge's `shots/` folder |
+| `press`, `stick`, `sequence` | Buttons (`"A"`, `"A+B"`, `"ZL+LUP"`) or a stick (x and y from -1 to 1) held for N frames (8), or a file of steps: JSON (`[{"buttons": "A", "at": 0, "frames": 8}]`) or `HOS_INPUT_SCRIPT`'s text (`0:A,30:B/12`) |
+| `teleport` | (OoT) to a destination's index or map; with none, the destinations |
+| `wait` | Until a state (`boot`, `intro`, `menu`, `loading`, `play`) or an event (`in_play`, `loading_start`, `loading_end`, `change`, `map [NAME]`, `frames N`); `--timeout` 60 s |
+| `raw` | One request of the bridge's protocol (`'{"cmd": "status"}'`), its reply printed |
+| `stop` | The game closed |
+
+Result: the bridge's reply (`status`: `{"status", "mods"}`; `shot` with a `PATH`: `path` is yours, `game_path` where
+the game wrote it).
+
+## allow
+
+```text
+Longshot.exe mod allow [id] [--grant PERMISSION]...
+```
+
+A mod of the profile trusted as the game's Mods tab asks it: the builder's own window shows the mod (its version,
+source, content and code hashes, code files and permissions), and **only the player's Accept** writes anything. Its
+code is accepted and the unsafe tier its `mod.json` requires granted; each `--grant` is one more permission it
+declares, granted on Accept too. A coding agent cannot answer the window. Exit 1 when the player declines. Result:
+`{"accepted"}`.
+
 ## What the builder's tools do not do yet
 
 The game binary's old `longshot mod` (and Node's `longshot-mod` before it) had commands the builder has not taken over:
-`dev` (`run` and the game's own reload do it), `lint` (part of `check`), `types --game`, `skeleton`, `shaders`
-([glslang](#screen-effects-glslang)), `sites port`, `test --game` and `test --live` (the game's [test
-mode](testing.md#in-the-game)), and the control bridge's commands (`status`, `log`, `reload`, `restart`, `eval`,
-`shot`, `press`...). `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.
+`lint` (part of `check`), `types --game`, `skeleton`, `shaders` ([glslang](#screen-effects-glslang)) and `sites
+port`. `longshot mod ...` on the game's exe now says to use `Longshot.exe mod`.

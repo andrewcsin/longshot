@@ -4,7 +4,7 @@ A mod's tests are one file format, run in two places:
 
 | | The fake game | The real game |
 |---|---|---|
-| Command | `Longshot.exe mod test` | the game started in its test mode (`--mod-tests <folder>`), or `dev.py game-tests` in a Longshot checkout |
+| Command | `Longshot.exe mod test` | `Longshot.exe mod test --game` (or `--live`), the game started in its test mode (`--mod-tests <folder>`), or `dev.py game-tests` in a Longshot checkout |
 | What runs it | the builder: the game's own script engine and API services, the game under them faked in Rust | Longshot itself, in its test mode |
 | Needs | nothing more: no game, no dump, no Node | the game, a save, a few minutes |
 | `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
@@ -116,7 +116,9 @@ What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `
 
 ## In the game
 
-The real game runs a mod's tests in its test mode. Start it yourself with the mod's folder:
+The real game runs a mod's tests in its test mode. `Longshot.exe mod test --game [--save NAME] [--window]` plays your
+profile in it and prints the results the way `mod test` does; `Longshot.exe mod test --live` runs them now in the game
+`mod run` started ([the tools](tools.md#test)). Or start it yourself with the mod's folder:
 
 ```sh
 ./longshot --mod-tests ~/mods/my-mod          # or HOS_MOD_TESTS=~/mods/my-mod ./longshot

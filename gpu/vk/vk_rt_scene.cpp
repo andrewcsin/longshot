@@ -74,6 +74,9 @@
 #include <deque>
 #include <chrono>
 #include <cmath>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -227,6 +230,15 @@ uint64_t mix(uint64_t h, uint64_t v) {
     h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
     return h * 0xff51afd7ed558ccdull;
 }
+/// A coordinate's step for a place's key: the nearest whole number (ties to even), one cvtsd2si where std::llround is a
+/// call into libm, 21 of them an instance. Every key of a kind is made by this alone, so the keys still agree
+inline int64_t key_round(double v) {
+#if defined(__SSE2__) || defined(_M_X64)
+    return _mm_cvtsd_si64(_mm_set_sd(v));
+#else
+    return std::llrint(v);
+#endif
+}
 struct GeoHash {
     size_t operator()(const Geo& g) const {
         uint64_t h = 0x5bd1e995;
@@ -249,6 +261,7 @@ struct Blas {
     uint64_t built = 0;      // (the frame it was last built; 0: never, it is in no top level)
     uint64_t queued = 0;     // (the frame its build was last recorded)
     uint64_t retry = 0;      // (not made: tried again from this frame)
+    uint64_t clean = 0;      // (the frame its streams were last found not written since gen: asked once a frame, not once an instance)
     uint32_t rebuilds = 0;
     VkMicromapEXT mm = VK_NULL_HANDLE;   // (an alpha-tested model's: its triangles' opacity, built with it)
     VkBuffer mm_buffer = VK_NULL_HANDLE;
@@ -2940,7 +2953,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // (a static caster once: by its geometry, its place and, a terrain patch, what places its vertices)
     const auto keep_static = [&](const Note& x) {
         uint64_t h = GeoHash{}(x.g);
-        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)x.m[i] * 1024.0));
+        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)key_round((double)x.m[i] * 1024.0));
         if (x.terrain) {
             uint32_t w[sizeof(TerrainPush) / 4];
             std::memcpy(w, &x.t, sizeof w);
@@ -3235,6 +3248,99 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
     return hit::cut(s, frame, why);
 }
 
+namespace {
+/// A set of 64-bit keys for a frame: open addressing in a table kept from frame to frame, emptied by its stamp (begin).
+/// The keys are mix()'s results, well spread: the top bits pick the slot.
+struct FlatSet {
+    std::vector<uint64_t> keys;
+    std::vector<uint32_t> stamp;
+    uint32_t now = 0, shift = 54;
+    size_t used = 0;
+    void size_for(size_t want) {
+        size_t n = 1024;
+        while (n < want * 4) n <<= 1;
+        keys.assign(n, 0), stamp.assign(n, 0), now = 1, used = 0;
+        shift = 64;
+        for (size_t v = n; v > 1; v >>= 1) shift--;
+    }
+    void begin(size_t expect) {
+        if (keys.size() < expect * 4 || keys.empty()) return size_for(expect);
+        used = 0;
+        if (++now == 0) std::fill(stamp.begin(), stamp.end(), 0u), now = 1;
+    }
+    size_t slot(uint64_t k) const { return (size_t)((k * 0x9e3779b97f4a7c15ull) >> shift); }
+    bool has(uint64_t k) const {
+        const size_t mask = keys.size() - 1;
+        for (size_t i = slot(k);; i = (i + 1) & mask) {
+            if (stamp[i] != now) return false;
+            if (keys[i] == k) return true;
+        }
+    }
+    /// true when the key was not in the set (as std::unordered_set's insert(...).second)
+    bool insert(uint64_t k) {
+        if ((used + 1) * 2 > keys.size()) {   // (more than the frame's guess: a table twice the size, the frame's keys put again)
+            std::vector<uint64_t> live;
+            live.reserve(used);
+            for (size_t i = 0; i < keys.size(); i++)
+                if (stamp[i] == now) live.push_back(keys[i]);
+            size_for(keys.size());
+            for (const uint64_t v : live) insert(v);
+        }
+        const size_t mask = keys.size() - 1;
+        for (size_t i = slot(k);; i = (i + 1) & mask) {
+            if (stamp[i] != now) {
+                stamp[i] = now, keys[i] = k, used++;
+                return true;
+            }
+            if (keys[i] == k) return false;
+        }
+    }
+};
+/// The rotations (3x3, as nine floats) placed in a cell this frame, by the cell's key: several a key, in a chain.
+struct FlatLoose {
+    struct Entry {
+        std::array<float, 9> r;
+        uint32_t next;   // (the entry before it of the same slot's key + 1; 0: none)
+        uint64_t key;
+    };
+    std::vector<uint32_t> head;    // (a slot's last entry + 1, while its stamp is the frame's)
+    std::vector<uint32_t> stamp;
+    std::vector<Entry> entries;
+    uint32_t now = 0, shift = 54;
+    void begin(size_t expect) {
+        size_t n = 1024;
+        while (n < expect * 4) n <<= 1;
+        if (head.size() < n) {
+            head.assign(n, 0), stamp.assign(n, 0), now = 0;
+            shift = 64;
+            for (size_t v = n; v > 1; v >>= 1) shift--;
+        }
+        entries.clear();
+        if (++now == 0) std::fill(stamp.begin(), stamp.end(), 0u), now = 1;
+    }
+    size_t slot(uint64_t k) const { return (size_t)((k * 0x9e3779b97f4a7c15ull) >> shift); }
+    /// whether a rotation less than `within` apart (the largest of the nine differences) was added under this key
+    bool close_to(uint64_t k, const std::array<float, 9>& r, float within) const {
+        const size_t s = slot(k);   // (keys that share a slot share its chain: told apart by the entry's key)
+        if (stamp[s] != now) return false;
+        for (uint32_t e = head[s]; e; e = entries[e - 1].next) {
+            const Entry& en = entries[e - 1];
+            if (en.key != k) continue;
+            float d = 0;
+            for (int i = 0; i < 9; i++) d = std::max(d, std::fabs(en.r[i] - r[i]));
+            if (d < within) return true;
+        }
+        return false;
+    }
+    void add(uint64_t k, const std::array<float, 9>& r) {
+        const size_t s = slot(k);
+        const uint32_t before = stamp[s] == now ? head[s] : 0;
+        entries.push_back({r, before, k});
+        head[s] = (uint32_t)entries.size(), stamp[s] = now;
+    }
+};
+}   // namespace
+
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (!scene_supported()) return VK_NULL_HANDLE;
     State& S = st();
@@ -3276,41 +3382,50 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<VkAccelerationStructureInstanceKHR> instances;
     S.placed_now.clear();
     instances.reserve(S.notes.size());
-    std::unordered_set<uint64_t> placed;   // (a geometry at a place once: the pre-pass and a later pass may both draw it)
+    // (the frame's sets as flat tables kept from frame to frame, emptied by a stamp: as std::unordered_set and multimap,
+    // made again every frame, their 54 lookups an instance (27 cells, two tables) and a node allocated for each were most of
+    // the top level's 4.4 ms of CPU at the Kokiri spawn, 4400 instances. The same keys, the same answers)
+    static FlatSet placed, placed_near;   // (placed: a geometry at a place once: the pre-pass and a later pass may both draw it)
+    static FlatLoose placed_loose;
+    static FlatSet clean_notes;   // (the kept notes' geometry and generation found not written since, this frame)
+    {
+        const size_t expect = S.notes.size() + S.carried.size() + S.statics.size() + S.remembered.size() + S.skin_notes.size() + 64;
+        placed.begin(expect), placed_near.begin(expect), placed_loose.begin(expect), clean_notes.begin(expect);
+    }
     // (and once within 2 cm: the exact hash above splits a cascade's copy from the camera's when their rounding falls on two
     // sides of a step. The rotation and scale to 1/256, the place in 2 cm cells, the 27 cells around looked at)
     // (kept: an instance not drawn this frame (of the static shadow map, remembered). It is also left out where the same
     // geometry stands within 2 cm with a rotation less than 0.05 apart: a card the wind turns (0.002 to 0.024 at the Kokiri
     // spawn, 30 a frame) was placed twice, as captured while the area loaded and as drawn now. Crossed cards of one geometry
     // stay apart. The frame's own draws come first)
-    std::unordered_set<uint64_t> placed_near;
-    std::unordered_multimap<uint64_t, std::array<float, 9>> placed_loose;
     static const bool near_dedupe = env_int("RX_VK_RT_NEAR_DEDUPE", 1) != 0;   // (0: the exact hash alone)
     const auto near_first = [&](const Geo& g, const float* m, bool kept = false) {
         if (!near_dedupe) return true;
         const uint64_t gh = GeoHash{}(g);
         uint64_t h = gh ^ 0x6e3aull;
-        for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)(int64_t)std::llround((double)m[i] * 256.0));
+        for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)key_round((double)m[i] * 256.0));
         int64_t c[3];
         for (int i = 0; i < 3; i++) c[i] = (int64_t)std::floor((double)m[i * 4 + 3] / 0.02);
-        const auto key = [&](uint64_t k, int64_t x, int64_t y, int64_t z) { return mix(mix(mix(k, (uint64_t)x), (uint64_t)y), (uint64_t)z); };
+        // (a cell's key is mix(mix(mix(k, x), y), z): the x and y steps shared by the cells of a row)
         const uint64_t loose = gh ^ 0x51c7ull;
-        for (int dx = -1; dx <= 1; dx++)
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++) {
-                    if (placed_near.count(key(h, c[0] + dx, c[1] + dy, c[2] + dz))) return false;
-                    if (!kept) continue;
-                    const auto range = placed_loose.equal_range(key(loose, c[0] + dx, c[1] + dy, c[2] + dz));
-                    for (auto it = range.first; it != range.second; ++it) {
-                        float d = 0;
-                        for (int i = 0; i < 9; i++) d = std::max(d, std::fabs(it->second[i] - m[i + i / 3]));
-                        if (d < 0.05f) return false;
-                    }
-                }
-        placed_near.insert(key(h, c[0], c[1], c[2]));
         std::array<float, 9> r;
         for (int i = 0; i < 9; i++) r[i] = m[i + i / 3];
-        placed_loose.emplace(key(loose, c[0], c[1], c[2]), r);
+        for (int dx = -1; dx <= 1; dx++) {
+            const uint64_t hx = kept ? 0 : mix(h, (uint64_t)(c[0] + dx)), lx = kept ? mix(loose, (uint64_t)(c[0] + dx)) : 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                const uint64_t hy = kept ? 0 : mix(hx, (uint64_t)(c[1] + dy)), ly = kept ? mix(lx, (uint64_t)(c[1] + dy)) : 0;
+                for (int dz = -1; dz <= 1; dz++) {
+                    // (a kept one asks the loose table alone: both are filled together, cell by cell, and a rotation
+                    // that is the same once rounded to 1/256 is less than 0.05 apart, so what the near table holds for it
+                    // the loose one answers too)
+                    if (kept ? placed_loose.close_to(mix(ly, (uint64_t)(c[2] + dz)), r, 0.05f) : placed_near.has(mix(hy, (uint64_t)(c[2] + dz))))
+                        return false;
+                }
+            }
+        }
+        const auto key = [&](uint64_t k) { return mix(mix(mix(k, (uint64_t)c[0]), (uint64_t)c[1]), (uint64_t)c[2]); };
+        placed_near.insert(key(h));
+        placed_loose.add(key(loose), r);
         return true;
     };
     static const bool remember_env = env_int("RX_VK_RT_REMEMBER", 1) != 0;
@@ -3344,8 +3459,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0,
                            const hit::Region& alpha = {}, hit::Why why = hit::Why::kNone) {
         VkAccelerationStructureInstanceKHR in{};
+        const uint64_t ngh = GeoHash{}(n.g);   // (once: the materials, the big list, the hit records and the logged frame ask it)
         std::memcpy(in.transform.matrix, m, 48);
-        const auto material = S.geo_material.find(GeoHash{}(n.g));
+        const auto material = S.geo_material.find(ngh);
         if (material != S.geo_material.end()) material->second.used = frame;
         const auto tinted = n.object ? S.object_material.find(mix(GeoHash{}(n.g), n.object)) : S.object_material.end();
         in.instanceCustomIndex = tinted != S.object_material.end() ? tinted->second : material != S.geo_material.end() ? material->second.slot : 0;
@@ -3373,7 +3489,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
                  n.cascade ? "cascade " : "", n.late ? "late " : "", shown ? "shown" : "", kept_gen, m[3], m[7], m[11],
-                 (unsigned long long)GeoHash{}(n.g), (unsigned long long)n.g.vbuf, (unsigned long long)n.g.ibuf, n.g.base_vertex,
+                 (unsigned long long)ngh, (unsigned long long)n.g.vbuf, (unsigned long long)n.g.ibuf, n.g.base_vertex,
                  m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
         if (debug_mode()) {
             State::Placed pl{n.program, n.g.count, in.mask, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm', {}};
@@ -3420,7 +3536,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // the vertices: a GPU fault (the device was lost with Kokiri's static shadow map's 3560 casters in the Market's first frame).
         // Noted before a loading screen: let go. Noted since (the area's own, its streams written as it streams in): its
         // indices read here first, and let go when one reaches past its vertices or they do not read. A static one is erased)
-        if (at >= own && n.checked && (memory_written_since(guest_of(g.vbuf), g.vsize, n.noted) || memory_written_since(guest_of(g.ibuf), ibytes, n.noted))) {
+        const uint64_t clean_key = at >= own && n.checked ? mix(mix(GeoHash{}(g), n.noted), 0x77c1ull) : 0;
+        if (at >= own && n.checked && !clean_notes.has(clean_key) &&
+            !(memory_written_since(guest_of(g.vbuf), g.vsize, n.noted) || memory_written_since(guest_of(g.ibuf), ibytes, n.noted)))
+            clean_notes.insert(clean_key);
+        if (at >= own && n.checked && !clean_notes.has(clean_key)) {
             const bool before_gap = n.noted_frame <= S.gap_from;
             bool bad = before_gap || n.terrain || n.skinned || !g.stride || g.count <= 0;
             uint64_t top = 0, verts = g.stride ? g.vsize / g.stride : 0;
@@ -3465,7 +3585,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 std::memcpy(&w, &n.m[i], 4);
                 h = mix(h, w);
             }
-            if (!placed.insert(h).second || !make_skin(S)) continue;   // (the same character drawn again by a later pass)
+            if (!placed.insert(h) || !make_skin(S)) continue;   // (the same character drawn again by a later pass)
             // (which object of this geometry it is: the one not drawn yet this frame whose bones were nearest, within 4 m. By
             // the order of the draws instead, an object the game culls gives its bottom level to the next one)
             float anchor[3]{};
@@ -3643,7 +3763,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 std::memcpy(&w, (const uint8_t*)n.t.place + i, 8);
                 ph = mix(ph, w);
             }
-            if (!placed.insert(ph).second || !make_terrain(S) || !make_skin(S)) continue;   // (the arena is the skinning's)
+            if (!placed.insert(ph) || !make_terrain(S) || !make_skin(S)) continue;   // (the arena is the skinning's)
             Strip& sp = S.strips[g];
             sp.used = frame;
             if (!sp.buffer) {
@@ -3794,9 +3914,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         Blas& b = S.blas[g];
         b.used = frame;
         bool stale = !b.built;
-        if (b.built && b.queued != frame &&
-            (memory_written_since(guest_of(g.vbuf), g.vsize, b.gen) || memory_written_since(guest_of(g.ibuf), ibytes, b.gen)))
-            stale = true, b.shown = false;   // (other geometry in that memory now)
+        if (b.built && b.queued != frame && b.clean != frame) {
+            if (memory_written_since(guest_of(g.vbuf), g.vsize, b.gen) || memory_written_since(guest_of(g.ibuf), ibytes, b.gen))
+                stale = true, b.shown = false;   // (other geometry in that memory now)
+            else
+                b.clean = frame;
+        }
         // (drawn by the scene's own pre-pass: when later only a cascade draws it, it is the world out of view, no blocker.
         // Kept with the bottom level, so it goes when the geometry does: a set of addresses outlived the area they were of)
         if (!n.cascade && !n.late) b.shown = true;
@@ -3921,14 +4044,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (once at a place, to about a millimetre: a cascade's draw of what the pre-pass drew has another origin and a matrix
         // moved by it, the same place but for the rounding)
         uint64_t h = GeoHash{}(g);
-        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)n.m[i] * 1024.0));
+        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)key_round((double)n.m[i] * 1024.0));
         // (the camera's draw is remembered also when a cascade's placed it at this place first: the cascades draw before it)
         if (remember && at < own && !n.cascade && !n.late && !n.skinned && !n.terrain) {
             Remembered& r = S.remembered[h];
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
-        if (!placed.insert(h).second || !near_first(g, n.m, at >= own)) continue;
+        if (!placed.insert(h) || !near_first(g, n.m, at >= own)) continue;
         hit::Why why;
         const hit::Region bits = cut_bits(n, frame, &why);
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
@@ -3979,7 +4102,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (r.frames >= 8 && instances.size() < 60000) {
                 b->second.used = frame;   // (its bottom level is in use: not let go)
-                if (placed.insert(it->first).second && near_first(g, r.n.m, true)) {
+                if (placed.insert(it->first) && near_first(g, r.n.m, true)) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     hit::Why why;

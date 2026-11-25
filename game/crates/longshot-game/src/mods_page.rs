@@ -759,11 +759,7 @@ impl Block {
             reload_paths: source.reload.paths,
             reload_busy: flag(source.reload.busy),
             reload_why: arena.s(&source.reload.why),
-            safe_start: match (source.safe_start, crate::safe_start::taken()) {
-                (false, _) => 0,
-                (true, false) => 1,
-                (true, true) => 2,
-            },
+            safe_start: c_int::from(safe_start_of(&source)),
             nrebuild: count(source.rebuild.len()),
             builder: flag(host_sys::builder::has_channel()),
         };
@@ -857,6 +853,23 @@ unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
     }
     // SAFETY: the caller's contract.
     unsafe { CStr::from_ptr(p) }.to_str().ok()
+}
+
+/// The Safe start as the tab says it: 0 none, 1 set for the game (`HOS_NO_MODS`), 2 the tab's, asked for this start.
+#[must_use]
+pub fn safe_start_of(snap: &TabSnapshot) -> u8 {
+    match (snap.safe_start, crate::safe_start::taken()) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
+}
+
+/// An edit queued for the main thread's next acquire phase (none before `game_init`'s scan).
+pub fn queue(e: Edit) {
+    if let Some(t) = tab() {
+        t.edit(e);
+    }
 }
 
 /// `game_mod_edit`'s op for the reload of the map (the list's first line; no row: its id is not read).

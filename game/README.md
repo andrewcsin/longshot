@@ -216,8 +216,8 @@ What stands in for something not in this tree yet, or binds what will move:
 - Hot reload (`api::watch`) reloads folder script mods, and rebuilds the layers when a folder mod's served files
   change (`Loader::hot_layers`: its content stage run again, the merged files made again where they changed, a path
   needing a larger size-table entry held to the next start), offering the map's reload when the map loaded a changed
-  path (`api::services::reload`, made at once in dev mode). The offer is in `RELOAD.offer()`/`now()`, but the Mods
-  tab does not draw its line yet (the Mods tab's page is another change's). A changed `profile.json` is read
+  path (`api::services::reload`, made at once in dev mode). The offer is in `RELOAD.offer()`/`now()`; the Mods tab's
+  Reload the map line asks for it (both drawings). A changed `profile.json` is read
   again and the switches it changed are applied (`Loader::files_changed`); a change of a mod's `mod.json`, `exefs/`,
   `sites.toml`, `native/` or `cheats/` checks the mods' code against the build again (`code_status`), and the Mods tab
   offers Restart to apply. Not ported: a mod added or removed (on disk or in `profile.json`) and a package replaced
@@ -226,6 +226,9 @@ What stands in for something not in this tree yet, or binds what will move:
   when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
   position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
+  The Mods tab's (`system/mods-tab`, `longshot-game/src/mods_tab`) is `longshot-game`'s own, as it reads the
+  loader's tab: the Mods tab on the mods' UI, in the Settings mod's tree
+  (`docs/dev/reference/settings-declarations.md`). None of it has run in the game.
 - `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
   copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the
   examples are not carried yet, so `new` says the game has no SDK and `where` lists none (`LONGSHOT_SDK` naming a

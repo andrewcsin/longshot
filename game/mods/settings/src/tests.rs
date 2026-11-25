@@ -435,3 +435,15 @@ fn a_toggle_asks_before_it_turns_on_and_a_choice_has_its_verb() {
         ["set debug_tools 1", "set debug_tools 0", "set @Set time 2", "press @Set time"]
     );
 }
+
+#[test]
+fn the_mods_tab_is_a_slot_the_mods_tab_mod_fills() {
+    let (mut decls, f) = small();
+    decls.insert(2, decl("", Kind::Tab, view::MODS_TAB, "Mods"));
+    let b = view::build(&decls, &View { tab: 2, ..View::default() }, &f);
+    assert!(b.ops.contains(&format!(",\"{}\"]", view::MODS_SLOT)), "{}", b.ops);
+    assert!(b.ops.contains("[\"slot\","), "the Mods tab's body is a slot: {}", b.ops);
+    // (another tab: no slot)
+    let b = view::build(&decls, &View { tab: 0, ..View::default() }, &f);
+    assert!(!b.ops.contains("[\"slot\","));
+}

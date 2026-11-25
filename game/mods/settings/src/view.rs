@@ -9,6 +9,11 @@ use std::fmt::Write as _;
 use api::json::string as js;
 use host_sys::renderer_settings::{Binding, Decl, Kind, State, bind};
 
+/// The Mods tab's id among the renderer's tabs: its body is a slot the Mods tab mod (`system/mods-tab`) fills.
+pub const MODS_TAB: &str = "mods";
+/// That slot's name.
+pub const MODS_SLOT: &str = "mods";
+
 /// The most options a `Choice` takes (the UI channel's cap).
 pub const CHOICES: usize = 64;
 
@@ -437,7 +442,11 @@ pub fn build(decls: &[Decl], view: &View, src: &dyn Source) -> Built {
         t.act(strip, Action::Tabs);
         for (i, tab) in tabs.iter().enumerate() {
             let id = t.node(strip, "Tab", &format!("\"title\":{}", js(&tab.label)));
-            if i == shown {
+            if i == shown && tab.key == MODS_TAB {
+                // (the Mods tab's body: the Mods tab mod's tree, in this slot)
+                let body = t.node(id, "Column", "");
+                t.ops.push(format!("[\"slot\",{body},{}]", js(MODS_SLOT)));
+            } else if i == shown {
                 page_rows(&mut t, id, decls, &tab.key, src);
             }
         }

@@ -97,12 +97,48 @@ button, off while the control is at its defaults; an input another control uses 
 first) or Cancel. A row with a `confirm` asks it first: the page gives way to a dialog
 of the question, a yes button (the row's verb, or its label) and Cancel, and only a yes presses (or turns the toggle on).
 
+A tab's body is the tree's to fill: the `mods` tab's is a `Slot` named `mods` (`view::MODS_SLOT`), which the Mods tab
+system mod fills (below).
+
+## The Mods tab system mod
+
+`system/mods-tab` (`game/crates/longshot-game/src/mods_tab`, a native system mod of `longshot-game`'s own: it reads
+the loader's tab, which lives there) draws the Mods tab with the same generic elements, mounted in the Settings mod's
+`mods` slot. Its texts are the old drawing's (`vk_menu.cpp` `draw_mods`) and the loader's (a row's detail, note,
+state, warning, changes). Its pages:
+
+- **The list**: Reload the map (while one is offered or the last one is said), Restart now (while the order or a switch
+  waits for the next start; "Build, then start" with the builder's channel), each mod a line (its name opens its page,
+  a `Toggle` its switch; a mod picked up to move shows Move up, Move down and Put down), Across mods (Keybinds,
+  Commands, HUD layout, and any page another part adds), and Safe start last: nothing to press, it says how to ask the
+  builder for one (`LONGSHOT_SAFE_START=1`) or that this start is one ("Started without mods (safe start)").
+- **A mod's page**: its switch (its state's words; Off for a mod running mods need asks once, naming them, and Off
+  again within 5 s turns them all off), its code's warning (the loader's) and Accept (none where the confined game cannot keep a yes: the warning says
+  where to accept it), Permissions (a page: each optional one a
+  `Toggle`), its settings as inputs (`SettingRow`s: toggle, choice, slider, number, text, color, keybind; the debug
+  page's key), About (Version, State, the **Changes** line of what its stop undid, Has, Code modules, Notes), Start
+  again, Move in the list.
+- **Across mods**: Keybinds (each mod's keys, a clash marked), Commands (each a button, run with its arguments'
+  defaults), HUD layout (each root a `Choice`: its own place, a region, hidden).
+
+Each page but the list has a Back button (`focusKey` `@back`, focused first); Back up a page focuses the line that
+opened it. Its edits are the loader's (`api::loader::Edit`, by the mod's id), the reload of the map and
+Restart now (the menu's `restart` row's press). **Another page** joins as a `view::Extra` (`ModsTab::add_page`): a
+line under Across mods opens it, and its own nodes (ids from `view::EXTRA_FIRST_ID`) and events are its own; the
+modtool's Get mods is meant to be one.
+
+Not on it yet, the old drawing's still: a folder's cheats and a mod's screen effects (the renderer's), its own settings
+page and its debug page opened from the tab, a Commands argument's value, a key rebound on the Keybinds page, and
+the permission prompt (drawn over everything by the menu).
+
 ## Where it stands
 
-The declarations are complete: every row of every page the menu draws. The mod draws them as its settings page in the
-Mods tab (the `settings` surface), beside the C++ menu that still draws them, so the two can be compared in the game.
-Every row is a generic kind, and the mod draws each. Still to do, in order: the Insert menu hosting the mod's tree as its
-body; the generic primitives the rows still want (a `Keybind` that takes a gamepad's input too, a multi-line text area,
-an image preview, a slider with its own value texts); the Mods tab on the mod UI path; then the C++ drawing of
-`gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer (opening and closing, input routing, the
-overlay).
+The declarations are complete: every row of every page the menu draws. The mod draws them as its settings page (the
+`settings` surface) in the Mods tab, beside the C++ menu that still draws them, so the two can be
+compared in the game.
+Every row is a generic kind, and the mod draws each. The Mods tab is on the mods' UI (`system/mods-tab`), drawn in the
+Settings mod's page. Still to do, in order: the Insert menu hosting the mod's tree as its body; the generic primitives the rows still
+want (a `Keybind` that takes a gamepad's input too, and a key bound on a settings page at all; a multi-line text area,
+an image preview, a slider with its own value texts); the Mods tab's lines still the old drawing's alone (above); then
+the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer (opening and closing,
+input routing, the overlay).

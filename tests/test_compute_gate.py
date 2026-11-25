@@ -56,9 +56,10 @@ def check_source():
         if "//" in line and line.index("//") < line.index(m.group(1)):
             continue   # (named in a comment after code)
         callers[m.group(1)].append(line)
+    # (the preparation's warm builds through the start's caches, start_create: pcache, or split, its parts, pcache_split.h)
     if sorted(callers["guarded_compute_held"]) != sorted(["return create_cached(guarded_compute_held, ci, pl);",
                                                           "return guarded_compute_held(cache, ci, out);",
-                                                          "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {"]):
+                                                          "if (turn.ok() && start_create(guarded_compute_held, &ci, &pl) == VK_SUCCESS && pl) {"]):
         raise SystemExit("guarded_compute_held is reached by something else than the three gated callers: %r"
                          % callers["guarded_compute_held"])
     # (the two wrappers: guarded_compute_held, which counts the driver running out of memory, and extern_guarded_compute,
@@ -76,7 +77,7 @@ def check_source():
             if m.group(1).strip() not in ("VK_NULL_HANDLE", "VkPipelineCache cache"):
                 raise SystemExit("%s: extern_guarded_compute is given a pipeline cache (a game compute program?)" % other.name)
     prepare = function(draw, "bool prepare_run(void (*progress)(size_t done, size_t total), bool background, bool refresh_states) {")
-    if prepare.index("const ComputeTurn turn(ci);") > prepare.index("guarded_compute_held(pcache, &ci, &pl)"):
+    if prepare.index("const ComputeTurn turn(ci);") > prepare.index("start_create(guarded_compute_held, &ci, &pl)"):
         raise SystemExit("prepare_run's warm compiles before it has its turn at the gate")
     # (Intel's lock on Windows, IntelDriverGate, is taken inside the turn: a worker holding it while it waited for a turn would
     # block the compiles that have theirs, and those hold the memory it waits for)

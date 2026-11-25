@@ -253,7 +253,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
-    mesh_fallback_strict_fmul, bc_copy_per_layer,
+    mesh_fallback_strict_fmul, bc_copy_per_layer, pcache_split,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -540,6 +540,13 @@ struct DevicePolicy {
     unsigned texture_threads = 1, texture_gather_threads = 1;
     // The preparation's workers in play (policy_rule::program_workers_in_play). No switch. Read (vk_draw.cpp prepare_run)
     unsigned program_workers_in_play = 2;
+    // Qualcomm's own driver: what the start-up compiles goes into another pipeline cache each time one's data is this large
+    // (bytes; 0: the one cache), as the driver keeps only the first 1024.5 MB put into a cache and drops what comes after with
+    // no error, so a start's graphics pipelines, built after its compute ones, were compiled again at every start (an Adreno
+    // X1-85 on Windows, issue 1551; seen on driver 31.0.178.0, 0x8037d000). 768 MB: under the cap, with room for the builds
+    // between two looks at the size. By the driver: Mesa's Turnip was not run. RX_VK_PCACHE_SPLIT_MB. Read (vk_draw.cpp
+    // pcache_init, pcache_split.h)
+    uint64_t pcache_split = 0;
     // Threaded rendering's Auto by the cores the process may use alone (threaded_rendering.h auto_picks): the render thread
     // and the recorder thread from 4 cores. The menu still turns Auto off where the mode is not safe on the run (the capture
     // off, ...), and without buffer-pool mirrors keeps only the recorder thread at 6 or more cores (without_mirrors), which
@@ -601,6 +608,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // builds to one at a time. To go back: f.intel())
     p.compute_builds_serial = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     p.pcache_fetch_lock = f.windows && f.intel();
+    p.pcache_split = f.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ? 768ull << 20 : 0;
     p.split_before_draw = f.intel();
     p.astc_on_cpu = false;
     p.inline_deku_web_loads = f.nvidia();
@@ -743,6 +751,11 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     if (number(Sw::cap_spare_max, "RX_VK_CAP_SPARE_MB", 0, 1048576, n)) p.cap_spare_max = n ? n << 20 : ~0ull;   // (0: no limit)
     if (number(Sw::staging_keep, "RX_VK_STAGING_KEEP_MB", 0, 1048576, n)) p.staging_keep = n << 20;
     if (number(Sw::workers, "RX_VK_WORKERS", 1, 16, n)) p.workers = (unsigned)n;
+    {   // (0 or an off word: the one cache; else a whole number of MB)
+        const char* e = nullptr;
+        if (word("RX_VK_PCACHE_SPLIT_MB", e) == 0) p.pcache_split = 0, mark(Sw::pcache_split, "RX_VK_PCACHE_SPLIT_MB", e);
+        else if (number(Sw::pcache_split, "RX_VK_PCACHE_SPLIT_MB", 1, 1048576, n)) p.pcache_split = n << 20;
+    }
 }
 
 /// The translation's three fixes' switches over them (RX_VK_FETCH_BOUNDS, RX_VK_NAN_BITS, RX_VK_GATHER_OFFSET), read once
@@ -827,6 +840,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("compute_builds_serial", p.compute_builds_serial, p.set(Sw::compute_builds_serial));
         l.flag("pcache_fetch_lock", p.pcache_fetch_lock, p.set(Sw::pcache_fetch_lock), "101.9175");
         l.flag("split_before_draw", p.split_before_draw, p.set(Sw::split_before_draw), "101.9154");
+        l.add(" pcache_split=%llu MB%s", (unsigned long long)(p.pcache_split >> 20), p.set(Sw::pcache_split) ? "*" : "");
         l.flag("astc_on_cpu", p.astc_on_cpu, p.set(Sw::astc_on_cpu));
         l.flag("inline_deku_web_loads", p.inline_deku_web_loads);
         l.flag("networks_left_out", p.networks_left_out);

@@ -34,6 +34,7 @@ namespace pcache_stamp {
 inline const char* kStampFile = "longshot_vk_pipelines.stamp";
 inline const char* kMainFile = "longshot_vk_pipelines.bin";
 inline const char* kPlayPrefix = "longshot_vk_pipelines_play_";
+inline const char* kPartPrefix = "longshot_vk_pipelines_part_";   // (pcache_split.h kPartPrefix: the start's caches past the main one)
 inline const char* kBaseFile = "longshot_vk_pipelines.base";
 inline const char* kBuiltFile = "longshot_pipelines.bin.built";   // (vk_draw.cpp precompile_built_write: its first word, the stamp)
 /// That record's fourth word (vk_draw.cpp precompile_built_whole): every note was built and the cache's file holds them. A record
@@ -119,10 +120,11 @@ inline Verdict judge(bool have_stamp, uint64_t kept, uint64_t stamp, bool (*also
     return finished || base.carries < kUnfinishedCarries ? Verdict::Carry : Verdict::Drop;
 }
 
-/// Whether name is one of the pipeline cache's files: the main one, or a play file (longshot_vk_pipelines_play_<n>.bin, also .tmp)
+/// Whether name is one of the pipeline cache's files: the main one, a play file (longshot_vk_pipelines_play_<n>.bin), or a part
+/// past the main one where the start's caches are split (longshot_vk_pipelines_part_<n>.bin, pcache_split.h); each also as .tmp
 inline bool is_cache_file(const std::string& name) {
     if (name == kMainFile || name == std::string(kMainFile) + ".tmp") return true;
-    const std::string pre = kPlayPrefix;
+    const std::string pre = name.compare(0, std::string(kPartPrefix).size(), kPartPrefix) ? kPlayPrefix : kPartPrefix;
     if (name.size() <= pre.size() || name.compare(0, pre.size(), pre)) return false;
     const std::string rest = name.substr(pre.size());
     const size_t dot = rest.find('.');

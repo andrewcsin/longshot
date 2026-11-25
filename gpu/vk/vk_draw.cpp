@@ -64,6 +64,7 @@
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "linux_pressure.h"
+#include "pcache_split.h"
 #include "pcache_stamp.h"
 #include "pcache_load.h"     // (longshot: whether the pipeline cache file is read)
 #include "nvidia_cache_limit.h"   // (longshot: how big NVIDIA's own shader cache may grow)
@@ -1112,6 +1113,121 @@ size_t play_file_write(VkPipelineCache cache, const std::string& path, int wait_
     return data.publish(n) ? n : 0;
 }
 extern bool pcache_no_save;   // (pcache_init, below: the file not read, RX_VK_PCACHE_LOAD or pcache_load.h)
+// ---- (longshot) The start's caches past pcache (pcache_split.h: Qualcomm's driver keeps 1024.5 MB of a cache) ----
+// pcache_split_at (bytes; 0: pcache alone, as before) is set by pcache_init from device_policy.h's pcache_split (Qualcomm's
+// driver; RX_VK_PCACHE_SPLIT_MB). Split, what the start-up
+// compiles goes into the open cache (pcache, then each part as the one before it passes the split), every cache is asked first
+// (start_create), and each part is read from and saved to its own file (pcache_split::part_name) as pcache is to its own
+size_t pcache_split_at = 0;
+VkPipelineCache pcache_parts[pcache_split::kMostParts]{};
+std::atomic<int> pcache_parts_n{0};   // (the parts in use: set before it counts them, never fewer)
+std::atomic<size_t> pcache_part_saved[pcache_split::kMostParts]{};   // (each part's data size last read or written)
+std::atomic<int> pcache_open{0};      // (where a compile goes: 0 pcache, n the n-th part)
+std::atomic<int> pcache_open_builds{0};
+std::mutex pcache_parts_mu;           // (a part being opened)
+VkPipelineCache pcache_at(int i) { return i ? pcache_parts[i - 1] : pcache; }
+std::string pcache_path_at(int i) { return i ? pcache_dir + pcache_split::part_name(i) : pcache_path; }
+/// The start's caches in use: pcache and its parts
+int pcache_count() { return 1 + pcache_parts_n.load(std::memory_order_acquire); }
+size_t pcache_size_of(VkPipelineCache c) {
+    size_t n = 0;
+    PcacheFetch fetch(-1);
+    return fetch.held() && vkGetPipelineCacheData(dev.device, c, &n, nullptr) == VK_SUCCESS ? n : 0;
+}
+/// (pcache_parts_mu held) Another part, empty, where the compiles go from now on; false when there is no room for one
+bool pcache_open_next(const char* why) {
+    const int n = pcache_parts_n.load();
+    if (n >= pcache_split::kMostParts) {
+        static bool told = false;
+        if (!told) told = true, logf("vk: pipeline cache: %d parts in use, no more made: what comes next goes into the last", n + 1);
+        return false;
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    VkPipelineCache c = VK_NULL_HANDLE;
+    if (vkCreatePipelineCache(dev.device, &ci, nullptr, &c) != VK_SUCCESS || !c) return false;
+    pcache_parts[n] = c;
+    pcache_part_saved[n] = pcache_size_of(c);   // (empty: nothing to write until a pipeline goes in)
+    pcache_parts_n.store(n + 1, std::memory_order_release);
+    pcache_open.store(n + 1);
+    logf("vk: pipeline cache: %s: the pipelines compiled from now on go into %s", why, pcache_split::part_name(n + 1).c_str());
+    return true;
+}
+/// (a compile went into the open cache, open) every kLookEvery of them its size is looked at: past the split, another part
+void pcache_built_into(int open) {
+    if ((pcache_open_builds.fetch_add(1) + 1) % pcache_split::kLookEvery) return;
+    std::lock_guard lk(pcache_parts_mu);
+    if (pcache_open.load() != open || pcache_size_of(pcache_at(open)) < pcache_split_at) return;
+    pcache_open_next("the open one passed the split");
+}
+/// (pcache_init, pcache made and split) the parts the last starts wrote, read in order up to the first missing; a part another
+/// driver made (or a damaged one) is removed, with those after it. The open one: the last, unless past the split
+void pcache_parts_read() {
+    int n = 0;
+    for (int i = 1; i <= pcache_split::kMostParts; i++) {
+        const std::string path = pcache_path_at(i);
+        auto part = pcache_file_read(path);
+        VkPipelineCache c = VK_NULL_HANDLE;
+        VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        ci.initialDataSize = part.size(), ci.pInitialData = part.data();
+        if (part.empty() || vkCreatePipelineCache(dev.device, &ci, nullptr, &c) != VK_SUCCESS || !c) {
+            const bool there = part.rejected() || !part.empty();
+            if (part.reset() && there)
+                for (int j = i; j <= pcache_split::kMostParts; j++) remove(pcache_path_at(j).c_str());
+            // (what the marker says was built is gone with it, as with pcache's own file: precompile_run builds them again)
+            if (there) pcache_file_rejected = true;
+            break;
+        }
+        pcache_parts[i - 1] = c;
+        pcache_parts_n.store(i, std::memory_order_release);
+        n = i;
+    }
+    pcache_open.store(n);
+    std::lock_guard lk(pcache_parts_mu);
+    if (pcache_size_of(pcache_at(n)) >= pcache_split_at) pcache_open_next("the last one read is past the split");
+    logf("vk: pipeline cache: split at %.0f MB (device policy, RX_VK_PCACHE_SPLIT_MB): %d part%s read beside it, the compiles go into %s",
+         pcache_split_at / 1048576.0, n, n == 1 ? "" : "s",
+         pcache_open.load() ? pcache_split::part_name(pcache_open.load()).c_str() : "it");
+}
+/// (pipeline_cache_save, after pcache's own) each part written to its own file when its size is not the one last read or written,
+/// through play_file_write (the fetch lock around its fetches); how many were written. A part grows before play only: in play
+/// the compiles go into play's generations
+int pcache_parts_save(int wait_ms, bool queue) {
+    int written = 0;
+    for (int i = 1; i < pcache_count(); i++) {
+        size_t m = 0;
+        {
+            PcacheFetch lock(wait_ms, queue);
+            if (!lock.held() || vkGetPipelineCacheData(dev.device, pcache_at(i), &m, nullptr) != VK_SUCCESS) continue;
+        }
+        if (!m || m == pcache_part_saved[i - 1].load()) continue;
+        if (const size_t wrote = play_file_write(pcache_at(i), pcache_path_at(i), wait_ms, queue)) {
+            pcache_part_saved[i - 1] = wrote;
+            written++;
+            logf("vk: pipeline cache %s saved (%zu KB)", pcache_split::part_name(i).c_str(), wrote >> 10);
+        }
+    }
+    return written;
+}
+/// Before play, a pipeline made with the start's caches. Split: asked of each in turn without compiling, and compiled into the
+/// open one when none has it (one asked without compiling is not compiled). Else made with pcache, as before
+template <class CI>
+VkResult start_create(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    if (!pcache_split_at) return create(pcache, ci, pl);
+    CI ask = *ci;
+    ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    VkResult r = VK_PIPELINE_COMPILE_REQUIRED;
+    const int n = pcache_count();
+    for (int i = 0; i < n && r == VK_PIPELINE_COMPILE_REQUIRED; i++) {
+        *pl = VK_NULL_HANDLE;
+        r = create(pcache_at(i), &ask, pl);
+    }
+    if (r != VK_PIPELINE_COMPILE_REQUIRED || (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)) return r;
+    const int open = pcache_open.load();
+    *pl = VK_NULL_HANDLE;
+    r = create(pcache_at(open), ci, pl);
+    if (r == VK_SUCCESS) pcache_built_into(open);
+    return r;
+}
 /// (pcache_init, before any other thread has pcache) the play files the last starts wrote, merged into pcache; at kPlayFilesKept
 /// of them pcache is written into its file and they are removed. A file of another driver is of no use: removed. The number merged
 size_t play_files_merge() {
@@ -1119,6 +1235,8 @@ size_t play_files_merge() {
     // written over the file at kPlayFilesKept (a session without it would write its few MB over a GB file a start loading
     // programs before the title then lacks). The play files stay for a start that reads the file
     if (pcache_no_save) return 0;
+    // (into the open cache: pcache, or split, the part the compiles go into; a full one would drop them)
+    const int open = pcache_open.load();
     std::vector<std::string> merged;
     size_t merged_kb = 0;
     std::error_code ec;
@@ -1144,12 +1262,14 @@ size_t play_files_merge() {
             if (part.reset()) remove(path.c_str()); // Release a mapped Windows view before removing rejected bytes.
             continue;
         }
-        if (vkMergePipelineCaches(dev.device, pcache, 1, &tmp) == VK_SUCCESS) merged.push_back(path), merged_kb += part.size() >> 10;
+        if (vkMergePipelineCaches(dev.device, pcache_at(open), 1, &tmp) == VK_SUCCESS)
+            merged.push_back(path), merged_kb += part.size() >> 10;
         vkDestroyPipelineCache(dev.device, tmp, nullptr);
     }
     if (!merged.empty()) logf("vk: pipeline cache: %zu play files merged (%zu KB)", merged.size(), merged_kb);
     if (merged.size() >= kPlayFilesKept) {   // (into the one file, here at the start, and out of the play files)
-        if (const size_t wrote = play_file_write(pcache, pcache_path)) {
+        if (const size_t wrote = play_file_write(pcache_at(open), pcache_path_at(open))) {
+            if (open) pcache_part_saved[open - 1] = wrote;
             for (const std::string& path : merged) remove(path.c_str());
             logf("vk: pipeline cache: the play files written into it (%zu KB)", wrote >> 10);
         }
@@ -1255,7 +1375,7 @@ thread_local bool ask_start_first = false;
 template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
     PlayCache* g = play_cache.load();
-    if (!g) return create(pcache, ci, pl);
+    if (!g) return start_create(create, ci, pl);   // (pcache, or split, the start's caches: start_create)
     const bool ask_only = (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
     // (counted in before it is used: a save takes the generation away only once its count is back to 0)
     for (;;) {
@@ -1267,7 +1387,7 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     CI ask = *ci;
     ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     if (ask_only && ((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) || ask_start_first)) {
-        VkResult r = create(pcache, &ask, pl);
+        VkResult r = start_create(create, &ask, pl);   // (asked, not compiled: of each of the start's caches when split)
         // (the census counts what a draw or dispatch asked for; what the load at create asks for is counted there)
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start += !ask_start_first, use_counters.made_how = 2;
@@ -1285,7 +1405,7 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
         g->built.fetch_add(1), g->from_driver.fetch_add(1), census.play_from_driver++, use_counters.made_how = 1;
     } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *pl = VK_NULL_HANDLE;
-        r = create(pcache, &ask, pl);
+        r = start_create(create, &ask, pl);
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start++, use_counters.made_how = 2;
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED && !ask_only) {
@@ -1433,7 +1553,12 @@ void pcache_init() {
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
     data = {};
+    // (longshot) the start's caches past pcache (pcache_split.h), where a cache is asked without compiling: the parts the last
+    // starts wrote, read before the play files are merged into the open one
+    pcache_split_at = pcache && !off && dev.vk13.pipelineCreationCacheControl ? (size_t)dev.policy.pcache_split : 0;   // (device_policy.h)
+    if (pcache_split_at) pcache_parts_read();
     if (pcache && !off) play_files_merge();
+    for (int i = 1; i < pcache_count(); i++) pcache_part_saved[i - 1] = pcache_size_of(pcache_at(i));   // (as read, merged in)
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)
     size_t held = 0;
     PcacheFetch fetch(-1);
@@ -10744,10 +10869,20 @@ bool pcache_saved_now() {
         PcacheFetch fetch(-1);
         if (vkGetPipelineCacheData(dev.device, pcache, &before, nullptr) != VK_SUCCESS) return false;
     }
+    // (longshot) and each of the start's caches past it (pcache_split.h): every one of them in its file
+    std::vector<size_t> parts_before;
+    for (int i = 1; i < pcache_count(); i++) parts_before.push_back(pcache_size_of(pcache_at(i)));
     pipeline_cache_save(true);
     std::error_code ec;
     const auto size = std::filesystem::file_size(pcache_path, ec);
-    return !ec && size >= before;
+    bool parts_in = true;
+    for (size_t i = 0; i < parts_before.size(); i++) {
+        std::error_code part_ec;
+        const auto part = std::filesystem::file_size(pcache_path_at((int)i + 1), part_ec);
+        // (an empty part, opened after the last compile, has no file: nothing of it to be in one)
+        parts_in = parts_in && (part_ec ? parts_before[i] == pcache_part_saved[i].load() : part >= parts_before[i]);
+    }
+    return !ec && size >= before && parts_in;
 }
 /// (longshot) The threads a preparation step builds graphics pipelines on: want, or where Intel's compiler takes them side by
 /// side only while its gate holds play's (intel_prepare_open: an Arc A-series or Core Ultra on Auto, driver 101.9175 or
@@ -11034,7 +11169,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         {
             const ComputeTurn turn(ci);   // (as cached_compute: as many of the driver's compiles at once as the memory holds)
             IntelDriverGate gate;   // (inside the turn, as cached_compute)
-            if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {
+            if (turn.ok() && start_create(guarded_compute_held, &ci, &pl) == VK_SUCCESS && pl) {
                 vkDestroyPipeline(dev.device, pl, nullptr);
                 libs++;
                 pcache_built_since_save++;
@@ -11608,7 +11743,13 @@ static bool pcache_in_file() {
     PcacheFetch lock(-1);
     size_t n = 0;
     const bool sized = lock.held() && vkGetPipelineCacheData(dev.device, pcache, &n, nullptr) == VK_SUCCESS;
-    return precompile_save::unchanged(sized, n, pcache_saved_size.load());
+    if (!precompile_save::unchanged(sized, n, pcache_saved_size.load())) return false;
+    for (int i = 1; i < pcache_count(); i++) {   // (longshot) and each part (pcache_split.h): none with anything its file lacks
+        size_t m = 0;
+        const bool part_sized = vkGetPipelineCacheData(dev.device, pcache_at(i), &m, nullptr) == VK_SUCCESS;
+        if (!precompile_save::unchanged(part_sized, m, pcache_part_saved[i - 1].load())) return false;
+    }
+    return true;
 }
 
 void precompile_run(void (*progress)(size_t done, size_t total)) {
@@ -13272,6 +13413,9 @@ void pipeline_cache_save(bool force) {
                     pcache_save_outcome.detail = pcache_path;
                 }
             }
+            // (longshot) and the start's caches past it, each to its own file (pcache_parts_save, pcache_split.h)
+            if (pcache_parts_save(wait_ms, queue) && pcache_save_outcome.what != Outcome::kWritten)
+                pcache_save_outcome.what = Outcome::kWritten, pcache_save_outcome.bytes = n;
             put_off = 0;
         } catch (const std::exception& e) {
             pcache_save_outcome.what = Outcome::kError, pcache_save_outcome.detail = e.what();

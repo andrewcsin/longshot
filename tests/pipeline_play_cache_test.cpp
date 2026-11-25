@@ -257,6 +257,7 @@ using mkwvk::PipelineCacheFile;
 // (the census's counters, gpu/vk/vk_programs.h: counted, not checked here)
 struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
 thread_local struct { uint8_t made_how = 0; } use_counters;
+#include "pcache_split.h"   // (the start's caches past pcache, in the play caches' block)
 #include "pipeline_play_cache.inc"
 #include "precompile_save.h"
 thread_local precompile_save::Outcome pcache_save_outcome;   // (vk_draw.cpp's: what the last save on this thread did)

@@ -34,6 +34,10 @@ int main(int argc, char** argv) {
           !is_cache_file("longshot_vk_pipelines_play_1.txt") && !is_cache_file("longshot_vk_pipelines_play_1"));
     CHECK(!is_cache_file("old_longshot_vk_pipelines.bin") && !is_cache_file("save.bin"));
     CHECK(!is_cache_file(kBaseFile));   // (the base goes by write_base, not with the cache's files)
+    // (the parts past the main file where the start's caches are split: Qualcomm's driver, pcache_split.h)
+    CHECK(is_cache_file("longshot_vk_pipelines_part_1.bin") && is_cache_file("longshot_vk_pipelines_part_8.bin.tmp"));
+    CHECK(!is_cache_file("longshot_vk_pipelines_part_.bin") && !is_cache_file("longshot_vk_pipelines_part_x.bin") &&
+          !is_cache_file("longshot_vk_pipelines_part_1.txt"));
 
     // a folder from before the stamp file: its cache files go, the others stay, and the stamp is written
     put(dir + "longshot_vk_pipelines.bin", 3000);

@@ -137,7 +137,7 @@ def check_source():
         raise SystemExit("ComputeTurn does not refuse a program too big for the driver before it waits at the gate")
     if "if (!turn.ok()) return *pl = VK_NULL_HANDLE," not in block(draw, "VkResult cached_compute("):
         raise SystemExit("cached_compute compiles a refused program")
-    if "if (turn.ok() && guarded_compute_held(" not in prepare:
+    if "if (turn.ok() && start_create(guarded_compute_held, " not in prepare:   # (through the start's caches, pcache_split.h)
         raise SystemExit("the preparation's warm compiles a refused program")
 
 

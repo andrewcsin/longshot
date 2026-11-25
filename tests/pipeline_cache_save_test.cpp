@@ -117,6 +117,7 @@ int save_replace(const char* from, const char* to, unsigned flags) {
 // cache's own part, whatever that did.
 std::atomic<int> play_saves{0};
 void play_cache_save(int = -1, bool = true) { ++play_saves; }
+int pcache_parts_save(int, bool) { return 0; }   // (vk_draw.cpp: the start's caches past pcache, none here: pcache_split.h)
 std::atomic<bool> in_play{false};
 bool play_cache_in_use() { return in_play.load(); }
 

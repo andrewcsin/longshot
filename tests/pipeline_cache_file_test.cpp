@@ -15,6 +15,7 @@ static void cleanup_cases(const std::filesystem::path& parent, int& checks) {
     auto seed=[&](const char* name,bool aged){const auto p=root/name;std::ofstream out(p,std::ios::binary);out<<"keep";out.close();CHECK(out.good());if(aged)fs::last_write_time(p,old);return p;};
     const auto abandoned=seed("longshot_vk_pipelines.bin.tmp-aB12cD",true);
     const auto play=seed("longshot_vk_pipelines_play_7.bin.tmp-1234-99",true);
+    const auto part=seed("longshot_vk_pipelines_part_2.bin.tmp-1234-98",true);   // (a part past the main file: pcache_split.h)
     const auto young=seed("longshot_vk_pipelines.bin.tmp-12-1",false);
     const auto other=seed("other.bin.tmp-abcdef",true);
     const auto malformed=seed("longshot_vk_pipelines_play_x.bin.tmp-abcdef",true);
@@ -26,8 +27,8 @@ static void cleanup_cases(const std::filesystem::path& parent, int& checks) {
 #ifndef _WIN32
     const auto link=root/"longshot_vk_pipelines.bin.tmp-a2B3c4";CHECK(symlink(target.c_str(),link.c_str())==0);
 #endif
-    CHECK(mkwvk::PipelineCacheFile::cleanup_temporaries(folder)==2);
-    CHECK(!fs::exists(abandoned)&&!fs::exists(play));
+    CHECK(mkwvk::PipelineCacheFile::cleanup_temporaries(folder)==3);
+    CHECK(!fs::exists(abandoned)&&!fs::exists(play)&&!fs::exists(part));
     for(const auto& p:{young,other,malformed,suffix,published,directory,target,hard})CHECK(fs::exists(p));
 #ifndef _WIN32
     CHECK(fs::is_symlink(link)&&fs::exists(target));

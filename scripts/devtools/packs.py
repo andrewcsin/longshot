@@ -86,6 +86,8 @@ CACHES = ("longshot_programs.bin", "longshot_programs.idx", "longshot_programs.z
           # (AMD FSR 4's unrolled layers' own pipeline cache: gpu/vk/vk_fsr4.cpp own_cache)
           "longshot_fsr4_pipelines.bin")
 PLAY_FILES = re.compile(r"longshot_vk_pipelines_play_[0-9]+\.bin")   # (what play adds to the pipeline cache: gpu/vk/vk_draw.cpp play_path)
+# (the start's caches past the main file, where they are split: gpu/vk/pcache_split.h part_name)
+PART_FILES = re.compile(r"longshot_vk_pipelines_part_[1-9][0-9]?\.bin")
 # (what the game writes into its folder at run time, never a build's output: the caches (and the button prompts it makes) in
 # cache/, the logs in logs/ (game/game_layout.c)
 RUNTIME_DIRS = (CACHE_DIR + "/", "logs/")
@@ -901,7 +903,7 @@ def cmd_rt(a):
 
 
 def is_cache(name):
-    return name in CACHES or bool(PLAY_FILES.fullmatch(name))
+    return name in CACHES or bool(PLAY_FILES.fullmatch(name)) or bool(PART_FILES.fullmatch(name))
 
 
 def runtime_file(rel):

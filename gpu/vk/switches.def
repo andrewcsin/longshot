@@ -645,6 +645,7 @@ SW(RX_VK_PASS_TRACE, diag, bool, "off", "Records the passes and dispatches of th
 SW(RX_VK_PASS_TRACE_AT, diag, int, "0: off", "<n> logs the passes of the frame at every nth present.")
 SW(RX_VK_PCACHE_FETCH_LOCK, hw, bool, "on for Intel on Windows, off elsewhere (off on Linux)", "1/0 forces on or off fetching pipeline cache data only while no pipeline build uses a cache.")
 SW(RX_VK_PCACHE_LOAD, hw, bool, "read, except with NVIDIA's own driver (Linux or Windows), 20 GB of RAM or less, its shader cache warm and programs loaded at create", "0 never reads or saves the pipeline cache file and its play files; 1 reads it whatever the automatic rule says.")
+SW(RX_VK_PCACHE_SPLIT_MB, hw, int, "768 with Qualcomm's own driver, which keeps only the first 1024.5 MB put into a pipeline cache (device_policy.h pcache_split); 0 (the one cache) elsewhere", "<MB>: what the start-up compiles goes into another pipeline cache, with a file of its own (longshot_vk_pipelines_part_<n>.bin), each time the one before is that large; 0 or off: the one cache.")
 SW(RX_VK_PEEK_PROG, diag, string, "unset: nothing logged", "Logs the first words of the storage buffers of programs matching a key prefix, 60 lines.")
 SW(RX_VK_PERF_INTERVAL, tune, int, "300 s between summaries", "Seconds of play between two performance summaries (60 to 840) while Send performance statistics is on.")
 SW(RX_VK_PERF_TEST_CURL, diag, string, "off: the system's curl", "In a test build, sends the summaries to this stand-in instead of curl (gpu/vk/perf_report.cpp).")

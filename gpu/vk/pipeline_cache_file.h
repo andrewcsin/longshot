@@ -80,7 +80,7 @@ class PipelineCacheFile {
         return true;
     }
     static bool temporary_name(const std::string& name) {
-        const std::string marker = ".bin.tmp-", play = "longshot_vk_pipelines_play_";
+        const std::string marker = ".bin.tmp-", play_or_part = "longshot_vk_pipelines_play_", part = "longshot_vk_pipelines_part_";
         const size_t at = name.find(marker);
         if (at == std::string::npos) return false;
         const std::string stem = name.substr(0, at), suffix = name.substr(at + marker.size());
@@ -88,6 +88,8 @@ class PipelineCacheFile {
             return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
         };
         if (stem != "longshot_vk_pipelines" && stem != "longshot_fsr4_pipelines") {   // (vk_fsr4.cpp's own cache too)
+            // (a play file, or a part past the main file: pcache_split.h)
+            const std::string& play = stem.compare(0, part.size(), part) ? play_or_part : part;
             if (stem.compare(0, play.size(), play)) return false;
             const std::string number = stem.substr(play.size());
             if (number.size() > 9 || !digits(number)) return false;

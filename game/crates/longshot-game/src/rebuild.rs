@@ -19,7 +19,9 @@ pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bo
 fn ask_builder() -> bool {
     match crate::builder_link::link() {
         Some(l) if !crate::mods_store::set_mods_settled(l) => {
-            host_sys::log::info("mods: the builder did not answer the Mods tab's last switch: the restart is not asked");
+            host_sys::log::info(
+                "mods: the builder did not answer the Mods tab's last switch: the restart is not asked",
+            );
             false
         }
         Some(l) => match l.call("restart_to_apply", serde_json::json!({})) {

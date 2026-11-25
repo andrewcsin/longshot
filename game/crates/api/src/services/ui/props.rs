@@ -173,7 +173,7 @@ const CONTAINERS: u32 = e(El::Row)
     | e(El::List);
 const INPUTS: u32 =
     e(El::Button) | e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::TextInput) | e(El::Keybind) | e(El::List);
-const ELEMENTS_MASK: u32 = u32::MAX & !1 & !SURFACES;
+const ELEMENTS_MASK: u32 = !1 & !SURFACES;
 /// The elements that hold children: the containers, the surfaces, and Button and Badge (their label).
 const PARENTS: u32 = CONTAINERS | SURFACES | e(El::Button) | e(El::Badge) | e(El::Compare);
 
@@ -418,7 +418,13 @@ static PROPS: [Prop; P_COUNT] = [
         -1e9,
         1e9,
         &[],
-        e(El::Toggle) | e(El::Choice) | e(El::Slider) | e(El::Progress) | e(El::TextInput) | e(El::Keybind) | e(El::Compare),
+        e(El::Toggle)
+            | e(El::Choice)
+            | e(El::Slider)
+            | e(El::Progress)
+            | e(El::TextInput)
+            | e(El::Keybind)
+            | e(El::Compare),
     ),
     pr("min", K::Num, None, -1e9, 1e9, &[], e(El::Slider)),
     pr("max", K::Num, None, -1e9, 1e9, &[], e(El::Slider) | e(El::Progress)),
@@ -530,7 +536,7 @@ pub enum WorldAt {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
     /// `1 << P`: the props given.
-    pub has: u64,
+    pub has: u128,
     /// The numbers the renderer reads.
     pub look: Look,
     /// The strings, by [`S`].
@@ -683,7 +689,7 @@ fn set_flag(flags: &mut u32, bit: u32, on: bool) {
 /// Prop `k` taken off.
 fn clear_prop(p: &mut Props, k: P) {
     let n = &mut p.look;
-    p.has &= !(1u64 << k as u32);
+    p.has &= !(1u128 << k as u32);
     let d = &PROPS[k as usize];
     if k == P::Src || k == P::Item {
         p.image = None;
@@ -1123,7 +1129,7 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
             }
         },
     }
-    p.has |= 1u64 << k as u32;
+    p.has |= 1u128 << k as u32;
     Ok(())
 }
 
@@ -1236,7 +1242,7 @@ mod tests {
         }
         assert_eq!(prop_by_name("onOpen"), Some(P::OnOpen));
         assert_eq!(prop_by_name("follow"), Some(P::Follow));
-        const { assert!(P_COUNT <= 64, "a node's has holds a bit a prop") }
+        const { assert!(P_COUNT <= 128, "a node's has holds a bit a prop") }
     }
 
     #[test]

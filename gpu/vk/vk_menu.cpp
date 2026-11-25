@@ -7675,7 +7675,7 @@ void menu_tick() {
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load() && page == 5) {   // (longshot) the restart question: Later (the default) or Restart now
         if (menu_hosted()) {   // (the menu mod draws it: its keys are the tree's, its answer comes as decl_answer; Back is Later)
-            if (menu_host_tick(press, tab_left, tab_right, ptr.wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
+            if (menu_host_tick(press, tab_left, tab_right, 0, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
                 changed = true;
             for (int k : {1, 2, 3, 4, 7}) press[k] = false;
             tab_left = tab_right = false;

@@ -6,20 +6,21 @@ check needs the game: every one is game-free.
 **Run CI's checks yourself:** `mise run ci` runs what CI checks on every change: the pinned test tools (`test-deps`),
 every game-free check (`tests/run_all.py --strict`, the same line CI runs in parts) and the website's build and checks
 (`scripts/website_check.sh`). `mise run test` runs the checks alone, and takes `run_all.py`'s arguments; `mise run lint`
-runs pre-commit and actionlint as the `lint` and `actionlint` jobs do.
+runs pre-commit and actionlint as the `lint` job does. `tests/run_all.py --container` runs the checks in the CI
+image itself ([below](#the-ci-image)).
 
 ## Forgejo Actions
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | Pull request, push to `main` | The pull request's title; `lint`: pre-commit on the changed files and ShellCheck on `scripts/`; `tests`: `tests/run_all.py --strict` in 4 parts (900 s a check; the part whose checks run the release `longshot-builder` builds it first); `spirv-fixtures`: the shader recompiler's SPIR-V fixtures, checked by `spirv-val`; `rust`: rustfmt, clippy and `cargo test` (with clang, lld and llvm-mc); `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). On a pull request, `changes` skips `rust`, `e2e`, `host-windows` and `spirv-fixtures` when [only docs change](#what-a-pull-request-runs) |
-| `pr-description.yml` | Pull request | The description against the template (`scripts/check_pr_description.py`) |
-| `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
-| `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
+| `ci.yml` | Pull request, push to `main` | `changes`: what the rest needs (the [CI image](#the-ci-image), and whether the compiling jobs run); `lint`: pre-commit on the changed files, ShellCheck on `scripts/` and actionlint; `third-party`: `scripts/check_third_party.py` and the guide screenshots' source review; `rust`: rustfmt, clippy, `cargo test` (with clang, lld and llvm-mc), then the synthetic game end to end from the same build; `host-windows`: the host's C for Windows with llvm-mingw; `tests`: `tests/run_all.py --strict` in 2 parts (900 s a check; the part whose checks run the release `longshot-builder` builds it first; the shader recompiler's SPIR-V fixtures are three of its checks); `website`: the website's checks (`scripts/website_check.sh`), its `dist/` kept for the preview. On a pull request, `changes` skips `rust` and `host-windows` when [only docs change](#what-a-pull-request-runs) |
+| `pr-description.yml` | Pull request (opened, edited, pushed) | The title (a Conventional Commit) and the description against the template (`scripts/check_pr_description.py`), with main's script: no code of the pull request's runs. The title is here, not in `ci.yml`, because a title edit runs this file, and an edit's run of `ci.yml` would cancel the code's checks |
+| `third-party.yml` | Nightly, by hand | The third-party parts compared with their upstream archives (`check_third_party.py --upstream`); the per-change check is `ci.yml`'s `third-party` |
 | `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: names the version, calls `build-linux.yml` and `build-windows.yml` (each checks every tools.lock line's archive is in the store before it uploads anything; a release uploads no tool), signs and publishes ([releases](releases.md)) |
 | `tools.yml` | By hand (any branch; uploads on `main` only) | Make tools: the build tools named made twice from their pins (`builder/tools/make.sh --check`), uploaded to the store and given as `tools.lock` lines ([bumping a tool](releases.md#bumping-a-tool)) |
 | `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py build`; then the runner's longshot-builder's `dev tools check`, `dev release`: `sources`, `dry-run`, `files`), then the back end's build checks in the same job |
-| `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev (hourly too, for the progress data the build collects); a pull request that changes the site's sources gets a preview. Its build and checks are `ci.yml`'s `website` job |
+| `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev (hourly too, for the progress data the build collects); a pull request that changes the site's sources gets a preview: `ci.yml`'s `website` job builds it once and keeps `dist/` as `website-dist-<head commit>`, and main's code uploads those files ([scripts/ci_website_dist.py](../../../scripts/ci_website_dist.py)) |
+| `ci-image.yml` | Push to `main` that changes the CI image's inputs, by hand on `main` | Builds [the CI image](#the-ci-image) and pushes it to the forge's registry |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |
 
@@ -31,9 +32,9 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 | Label | For |
 |---|---|
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
-| `quick` | jobs of a few minutes (title, `changes`, description, lint, third-party, actionlint, guide screenshots), on a runner kept for them so they never wait behind a build |
-| `release` | the release's `longshot-builder` builds, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only the server's release runner, `unraid-linux-1`**, which carries no other label, so CI never takes it; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing. A pull request's own code never runs on it. It needs about 50 GB of disk |
-| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
+| `quick` | jobs of a few minutes (`changes`, `lint`, `third-party`, the title and description, the website preview's wait), on a runner kept for them so they never wait behind a build |
+| `release` | the release's `longshot-builder` builds, the CI image's build, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only the server's release runner, `unraid-linux-1`**, which carries no other label, so CI never takes it; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing. A pull request's own code never runs on it. It needs about 50 GB of disk |
+| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload, the CI image's push. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
 The server's runners share 2 cores (MagicBeanDev/Infra, `runner-dind`): a release's jobs run there one at a time.
 
@@ -52,15 +53,42 @@ website's deploy, read no cache at all; the jobs that build a release read only 
 
 | Cache (key) | What it holds | Who reads it |
 |---|---|---|
-| `git-base` | main's tree, a bare repository at depth 1 ([scripts/ci_git_base.sh](../../../scripts/ci_git_base.sh)) | `rust`, `e2e`, `host-windows`, `tests`, `website`: before `actions/checkout`, the workspace borrows its objects, so the fetch takes only what the commit adds (a lent runner fetched the whole tree, 26 MB, through Cloudflare in 2 to 4.5 minutes: now seconds). After the checkout every object is copied in and checked against its name (`git fsck`) |
-| `rust-deps-<Rust>-<Cargo.lock>`, `rust-e2e-deps-...` | the registry crates, downloaded and built (dev, release), without the workspace's own: a checkout's new file times make cargo build those again whatever a cache holds ([scripts/ci_cargo_prune.py](../../../scripts/ci_cargo_prune.py)). One entry per lock, written when missing. When the lock has changed, the newest entry for the same Rust is restored instead, and cargo builds only the crates that changed | `rust`, `e2e`; `host-windows` reads `rust-deps` |
-| `rustup-<Rust>-<job>` | `~/.rustup` and `~/.cargo/bin`: mise.toml's toolchain with the job's components, as [scripts/ci_rust.sh](../../../scripts/ci_rust.sh) installs it (its rustup checked by SHA-256, the toolchain by rustup against the release's manifest). With it, `ci_rust.sh` finds the toolchain installed and downloads nothing | `rust`, `e2e`, `host-windows` |
-| `apt-<job>-<month>` | apt's package lists and the packages it downloaded ([scripts/ci_apt.sh](../../../scripts/ci_apt.sh)): the job installs its packages from them without `apt-get update`, and updates only when that fails. apt checks each package against the lists' hashes as it installs it; a new month starts from the last month's entry | `rust`, `e2e`, `tests`, `spirv-fixtures` |
+| `git-base` | main's tree, a bare repository at depth 1 ([scripts/ci_git_base.sh](../../../scripts/ci_git_base.sh)) | `rust`, `host-windows`, `tests`, `website`: before `actions/checkout`, the workspace borrows its objects, so the fetch takes only what the commit adds (a lent runner fetched the whole tree, 26 MB, through Cloudflare in 2 to 4.5 minutes: now seconds). After the checkout every object is copied in and checked against its name (`git fsck`) |
+| `rust-deps-<Rust>-<Cargo.lock>` | the registry crates (`/opt/cargo/registry`, the image's `CARGO_HOME`), downloaded and built, without the workspace's own: a checkout's new file times make cargo build those again whatever a cache holds ([scripts/ci_cargo_prune.py](../../../scripts/ci_cargo_prune.py)). One entry per lock, written when missing. When the lock has changed, the newest entry for the same Rust is restored instead, and cargo builds only the crates that changed | `rust`; `host-windows` reads it |
 | `<llvm-mingw>-archive`, `windows-tools-downloads-<tools.lock>` | the downloads, each checked by its size and SHA-256 when taken, written when missing | `host-windows` |
-| `ccache-tests-part<K>-...`, `ccache-spirv-fixtures-...` | ccache's objects, keyed by the compilers' versions and the shader recompiler's sources; the nearest older key is restored | `tests` (one per part), `spirv-fixtures` |
+| `ccache-tests-part<K>of<N>-...` | ccache's objects, keyed by the compilers' versions and the shader recompiler's sources; the nearest older key is restored | `tests` (one per part) |
 
-`ci.yml`'s jobs run with `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: incremental state is only ever
+The tools themselves are no cache: they are [the CI image](#the-ci-image). `ci.yml`'s jobs run with `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: incremental state is only ever
 written in CI, and the dev builds link faster without debug info (a failing test still names its file and line).
+
+### The CI image
+
+Every `ci.yml` job that needs more than Python runs in one image, `git.magicbean.dev/magicbeandev/longshot-ci:<tag>`
+(`container: image:`), so no job installs anything: the distribution's compilers and packages (clang, lld, llvm-mc,
+g++, spirv-tools, ccache, cmake, libdav1d, the sanitizer runtimes), mise.toml's Rust with rustfmt and clippy (through
+[scripts/ci_rust.sh](../../../scripts/ci_rust.sh)'s pinned rustup), Node, pre-commit with its hooks fetched,
+actionlint and ShellCheck (mise.lock's files and SHA-256), the tests' Python packages, glslang 16.6.0 and the pinned
+SPIR-V and Vulkan headers. [scripts/linux/ci_setup.sh](../../../scripts/linux/ci_setup.sh) installs all of it, the one
+list; [scripts/linux/checks.Dockerfile](../../../scripts/linux/checks.Dockerfile) runs it on its pinned Ubuntu 24.04,
+and `tests/run_all.py --container` builds that locally (`scripts/linux/checks.sh`).
+
+- **The tag is its inputs' hash** ([scripts/linux/ci_image.sh](../../../scripts/linux/ci_image.sh) `tag`: the
+  Dockerfile, `ci_setup.sh`, `ci_image.sh`, `ci_rust.sh`, `fetch_commit.sh`, `mise.toml`, `mise.lock`,
+  `.pre-commit-config.yaml`). `ci.yml`'s `changes` job hashes the commit's inputs and asks the registry for that tag,
+  anonymously (the organization is public: no credentials are needed to pull). Every other job takes that image.
+- **A change to the inputs checks itself without pushing.** Its tag is not in the registry yet, so its jobs run on the
+  runners' own image (`ghcr.io/catthehacker/ubuntu:act-24.04`, Ubuntu 24.04 with Node) and run `ci_setup.sh
+  --github-env` first: the pull request's own tools, a few minutes more a job. A push to `main` of such a change does
+  the same until the image is pushed.
+- **Only main pushes** (`ci-image.yml`, on a push to `main` that changes the inputs, or by hand on `main`). The
+  runners give a job no Docker, so it is not `docker build`: `build` runs `ci_setup.sh` in a job container of the
+  Dockerfile's base (the same digest) on the server's release runner and keeps `/usr`, `/etc`, `/opt` and `/var/lib`
+  as one layer; `push`, on `deploy`, stacks it on that base with crane (go-containerregistry, pinned by SHA-256), sets
+  the image's environment (`ci_setup.sh env`), and pushes it with `PACKAGES_TOKEN_SEALED` (`write:package`), which
+  only main's runs can open ([below](#secrets-only-our-runners-can-open)), through `RELEASE_UPLOAD_API`'s host
+  (Cloudflare cuts uploads at 100 MB). A pull request never runs `ci-image.yml` and gets no such token, and a tag in
+  the registry is never pushed again: a pull request can't replace the image main's runs use.
+- Each runner pulls a tag once (about 3 GB) and keeps it.
 
 ### The release's cache
 
@@ -87,16 +115,15 @@ Why it keeps the guarantee that what a release ships comes from nothing a cache 
 ### What a pull request runs
 
 `ci.yml`'s `changes` job reads the pull request's changed files from the API ([scripts/ci_changes.py](../../../scripts/ci_changes.py))
-and skips `rust`, `e2e`, `host-windows` and `spirv-fixtures` when every one of them is in a place those jobs never read: `website/`,
+and skips `rust` and `host-windows` when every one of them is in a place those jobs never read: `website/`,
 `docs/` (but `docs/dev/reference/build-events.md`, which the builder's tests compare with its codes), the
 other workflows' files and the top-level documents. The Rust workspace's tests and build scripts read `host/`, `gpu/`,
 `game/`, `assets/`, `third_party/`, `scripts/`, `tests/` and `tools.lock`, so any other change runs them all. Anything
-unsure runs them too: a push to `main`, a run by hand, an API that doesn't answer. The title, actionlint and the
-website's checks run on every pull request (the site reads files from all over the repository).
+unsure runs them too: a push to `main`, a run by hand, an API that doesn't answer. `lint`, `third-party`, `tests` and
+the website's checks run on every pull request (the checks and the site read files from all over the repository).
 
 A skipped job is not a failed one: `main` requires no status checks, and Tooling's `forge.py pr status` counts
-`skipped` as passed. A pull request's newer push cancels its older runs of `ci.yml`, `third-party.yml`,
-`guide-screenshots.yml` and `pr-description.yml` (one run per pull request at a time, the newest); `release.yml` is never
+`skipped` as passed. A pull request's newer push cancels its older runs of `ci.yml` and `pr-description.yml` (one run per pull request at a time, the newest); `release.yml` is never
 cancelled, and runs of `main` aren't either.
 
 ### Secrets only our runners can open
@@ -113,8 +140,8 @@ request's copy of one, sets its own env, steps and container, and a label only r
   `SEAL_BROKER_PIN: ${{ vars.SEAL_BROKER_PIN }}` (the broker's pinned key, an organization variable);
 - runs `scripts/ci_secret.sh unseal`, which fetches the key from the broker the first time (to `$RUNNER_TEMP`);
 - runs only code of main or the tag: a job that checks out a pull request must not turn on `enable-openid-connect`.
-  The website's preview is two jobs for that reason: the PR is built on `ubuntu-latest`, and main's code uploads its
-  `dist/` from `deploy` (`website.yml`).
+  The website's preview is for that reason built by `ci.yml` (`pull_request`, no secrets), and main's code takes its
+  `dist/` as files and uploads it from `deploy` (`website.yml`).
 
 The broker gives the key to `push` on main or a `v*` tag, `schedule` and `workflow_dispatch` on main, and
 `pull_request_target` (main's own workflow file) for Longshot only; anything else gets a refusal that says why. This
@@ -127,7 +154,7 @@ rests on main and the `v*` tags being protected: whoever may push to main or pus
 | Secret (organization) | Sealed | Used by |
 |---|---|---|
 | `RELEASE_SIGNING_KEY_SEALED` | the release key's private PEM, `release.pem` | `release.yml` publish ([signing](releases.md#signing)) |
-| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `tools.yml` publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)) |
+| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `tools.yml` publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)); `ci-image.yml` push: [the CI image](#the-ci-image) |
 | `CLOUDFLARE_API_TOKEN_SEALED` | the Cloudflare token | `website.yml`, deploy and preview |
 | `PREVIEW_COMMENT_TOKEN_SEALED` | optional, a Forgejo token with `write:issue` | `website.yml`, the preview's comment on a fork's PR |
 

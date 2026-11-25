@@ -19,7 +19,8 @@ fn fixture(name: &str) -> (Scratch, FakeBuilder) {
               {"id": "speed", "type": "slider", "label": "Speed", "min": 1, "max": 9, "default": 3,
                "defaultText": "3 (normal)", "place": {"tab": "gameplay", "order": 5}, "presetExempt": true},
               {"id": "zoom", "type": "toggle", "label": "Zoom", "store": "options"},
-              {"id": "lap", "type": "toggle", "label": "Lap", "scope": "save"}]}"#,
+              {"id": "lap", "type": "toggle", "label": "Lap", "scope": "save"},
+              {"id": "mode", "type": "choice", "label": "Mode", "options": ["Calm", "Wild"]}]}"#,
     );
     s.write("profile/mods/lib/mod.json", r#"{"id": "me/lib", "name": "Lib", "version": "1.0.0"}"#);
     s.write("profile/mods/bad/mod.json", r#"{"id": "me/bad", "name": "Bad", "version": "one"}"#);
@@ -30,6 +31,11 @@ fn fixture(name: &str) -> (Scratch, FakeBuilder) {
     s.write("profile/mods/code/sites.toml", "[site]\n");
     s.write("profile/mods/old/exefs/a.ips", b"PATCHaEOF");
     s.write("profile/mods/old/exefs/b.ips", b"PATCHbEOF");
+    s.write("profile/mods/old/romfs/a.bin", "a");
+    s.write("profile/mods/old/romfs/d/b.bin", "b");
+    s.write("profile/mods/old/cheats/0123456789abcdef.txt", "[One]\n04000000 0 0\n\n[Two]\n04000000 0 1\n");
+    s.write("profile/mods/-skip/romfs/a.bin", "a");
+    s.write("version/builds/default/longshot_mods.txt", "off old\n");
     s.write(
         "profile/profile.json",
         r#"{"v": 1, "mods": [
@@ -103,6 +109,14 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
     assert_eq!(old["build"]["exefs"]["built"], 1);
     assert_eq!(old["build"]["exefs"]["waiting"], 1);
     assert_eq!(old["build"]["needs_build"], true);
+    assert_eq!(
+        old["content"],
+        json!({"romfs_files": 2, "romfs_more": false, "cheats": 2, "exefs_patches": 2, "modules": 0})
+    );
+    assert_eq!(old["in_profile"], true);
+    assert_eq!(r["skipped"], json!([{"path": "mods/-skip", "why": "its name starts with -: left out"}]));
+    assert_eq!(r["list"]["state"], "profile");
+    assert_eq!(r["list"]["old_lists"], json!(["longshot_mods.txt"]));
 
     // (the built-in mods are there too, Longshot's own, with the full manifest of their mod.json)
     let natives: Vec<&Value> = r["mods"].as_array().unwrap().iter().filter(|m| m["native"] == true).collect();
@@ -111,6 +125,7 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
         assert_eq!(n["kind"], "system");
         assert_eq!(n["manifest"]["switch"]["system"], true, "{n}");
         assert_eq!(n["trust"]["accepted"], true);
+        assert_eq!(n["in_profile"], false, "the fixture's profile.json names no system mod");
     }
 }
 
@@ -192,6 +207,13 @@ fn settings_are_shown_and_changed_as_the_mods_tab_does() {
     assert_eq!(r["settings"][0]["value"], 3);
     assert_eq!(r["settings"][0]["is_default"], true);
     assert_eq!(r["settings"][1]["value"], true, "only the key named");
+
+    // (a choice: its value is the option's index, its text the option's label; --set takes the index)
+    assert_eq!((r["settings"][3]["value"].as_u64(), r["settings"][3]["text"].as_str()), (Some(0), Some("Calm")));
+    let r = result(&b, &["settings", "me/good", "--user", &user, "--set", "mode=1"]);
+    assert_eq!((r["settings"][3]["value"].as_u64(), r["settings"][3]["text"].as_str()), (Some(1), Some("Wild")));
+    let (e, _) = b.run(&["settings", "me/good", "--user", &user, "--set", "mode=Wild"]);
+    assert!(e.is_err(), "an option's label is not its value");
 }
 
 #[test]

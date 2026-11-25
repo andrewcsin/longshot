@@ -507,11 +507,18 @@ build (`game.builds`), and its release when the version folder has no `longshot_
 Each result is a document with `"format": 1`; within a format, keys are only ever added. `game` is `{"profile",
 "version_dir", "folder", "stamp", "built"}`.
 
-- `installed`: `{"format", "game", "mods": [...]}` (the mod operations' `installed` too: the game's Mods tab, `serve`
-  and the command line read the same document), in the list's order (the system mods first). Each mod: `{"id",
-  "name", "version", "kind", "system", "native", "required", "on", "live", "folder", "state", "why", "load_order",
-  "manifest", "manifest_problem", "code_hash", "trust", "warning", "build", "sha256", "source", "pinned", "update",
-  "path"}`.
+- `installed`: `{"format", "game", "list", "skipped", "mods": [...]}` (the mod operations' `installed` too: the
+  game's Mods tab, `serve` and the command line read the same document), `mods` in the list's order (the system mods
+  first). `list` is the list file's own state, `{"state", "path", "old_lists"}`: `state` `profile` (the profile's
+  `profile.json`, the one list the game reads), `none` (no profile, or no `profile.json` yet) or `not-a-list` (one the
+  game cannot read as a list: every mod is on); `old_lists` the lists from before profiles the game folder still holds
+  (`mods.json`, `longshot_mods.txt`), which neither the game nor the build reads. `skipped`: the entries of `mods/` left
+  out by name (a `-` or `_` first), `[{"path", "why"}]`. Each mod: `{"id", "name", "version", "kind", "system",
+  "native", "required", "on", "live", "folder", "state", "why", "load_order", "manifest", "manifest_problem",
+  "code_hash", "trust", "warning", "build", "content", "in_profile", "sha256", "source", "pinned", "update", "path"}`.
+  - `in_profile`: `profile.json` has an entry for it. `content`: what it brings, `{"romfs_files", "romfs_more",
+    "cheats", "exefs_patches", "modules"}` (`romfs_more`: past 100000 files, not all counted; `cheats` the headers of
+    its `cheats/` files, a mod of the emulators' layout).
   - `kind`: `system`, `dev`, `files` (the emulators' layout), `source` (from the store) or `manual` (the profile's
     `mods/`). `state`: `off`, `broken`, `not-loaded`, `held`, `loads` (its files alone), `starts` (its script), or
     `missing` (an entry whose files are not there). `why`: the Mods tab's reason. `load_order`: its place among the
@@ -550,11 +557,13 @@ Each result is a document with `"format": 1`; within a format, keys are only eve
   `needs_build` a build would change what it has in the game.
 - `settings`: `{"format", "id", "version", "settings", "changed"}`, `changed` the keys `--set` and `--reset` gave. Each
   setting: `{"id", "type", "label", "help", "default", "store", "scope", "restart", "place", "presetExempt",
-  "shownIf", "hints", "defaultText", "secret", "value", "is_default", "editable"}` and its type's own (`options`;
+  "shownIf", "hints", "defaultText", "secret", "value", "text", "is_default", "editable"}` and its type's own (`options`;
   `min`, `max`, `step`, `unit`; `maxLength`). `store` is `options` (a line of the options file: the profile's
   `settings.ini`), `run`, or its scope's (`global`, `profile`, `save`: the mod's settings store in the game's user
-  folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A `--set` value is JSON (`true`, `3`,
-  `"#ff0000"`, `{"key": "F1", "pad": null}`), else text. Refused: `bad_args` (not one of its values), `not_found`,
+  folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A choice setting's `value` is
+  the index of its option (0 for the first), and `text` is that option's label, read-only; every setting's `text` is
+  its value as the menu shows it. A `--set` value is JSON (`true`, `3`, `"#ff0000"`, `{"key": "F1", "pad": null}`),
+  else text; a choice takes the same form as its `value`, the option's index (`--set mode=1`), never its label. Refused: `bad_args` (not one of its values), `not_found`,
   `refused` (a setting of scope `save` follows the save slot; one of `store` `run` lives for a run alone), and
   `game_running` while the game plays the profile: the game's own Mods tab and Insert menu edit its settings live,
   holding them in memory and writing them over a change made beside it, so a running game's settings are changed

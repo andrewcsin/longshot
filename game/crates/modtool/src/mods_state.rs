@@ -96,6 +96,8 @@ pub(crate) struct ModsState {
     pub(crate) places: Places,
     /// The loader, scanned.
     pub(crate) loader: Loader,
+    /// The files as the loader read them (read-only).
+    pub(crate) disk: Arc<dyn Disk>,
 }
 
 impl std::fmt::Debug for ModsState {
@@ -135,6 +137,7 @@ pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: 
         }
     }
     let disk: Arc<dyn Disk> = Arc::new(ReadOnly(base));
+    let kept = Arc::clone(&disk);
     let release = places.version_dir.as_deref().and_then(crate::handle::resolve::longshot_release);
     let cfg = LoaderConfig {
         disk,
@@ -164,7 +167,7 @@ pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: 
     let mut loader = Loader::offline(cfg);
     loader.scan();
     SWITCHES.with(|s| s.borrow_mut().clear());
-    ModsState { places, loader }
+    ModsState { places, loader, disk: kept }
 }
 
 /// A `profile.json`'s text with each of `switched`'s mods switched as it says (an entry `{"id", "on"}` added for one it

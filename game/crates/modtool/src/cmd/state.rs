@@ -128,6 +128,70 @@ fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value 
     })
 }
 
+/// Files at most a count walks (a mod's `romfs/`): past them the count says so (`"more"`).
+const COUNT_MAX: usize = 100_000;
+
+/// The plain files under `dir` (links and what is not a file or a folder left out), at most [`COUNT_MAX`], and
+/// whether there were more.
+fn count_files(disk: &dyn Disk, dir: &Path) -> (usize, bool) {
+    let mut n = 0usize;
+    let mut todo = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = todo.pop() {
+        for e in disk.list(&d).unwrap_or_default() {
+            let Some(name) = e.name else { continue };
+            match e.kind {
+                api::disk::EntryKind::File => {
+                    n += 1;
+                    if n >= COUNT_MAX {
+                        return (n, true);
+                    }
+                }
+                api::disk::EntryKind::Dir if depth < 32 => todo.push((d.join(name), depth + 1)),
+                _ => {}
+            }
+        }
+    }
+    (n, false)
+}
+
+/// The cheats a mod's `cheats/` brings: each `[name]` or `{name}` header of its `.txt` files (the emulators' format,
+/// as the cheats system mod reads them).
+fn count_cheats(disk: &dyn Disk, dir: &Path) -> usize {
+    disk.list(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.kind == api::disk::EntryKind::File)
+        .filter_map(|e| e.name)
+        .filter(|n| n.to_ascii_lowercase().ends_with(".txt"))
+        .filter_map(|n| disk.read(&dir.join(n), 1 << 20).ok())
+        .map(|b| {
+            String::from_utf8_lossy(&b)
+                .lines()
+                .map(str::trim_start)
+                .filter(|l| (l.starts_with('[') && l.contains(']')) || (l.starts_with('{') && l.contains('}')))
+                .count()
+        })
+        .sum()
+}
+
+/// What a mod brings, for its kind's chips: `{romfs_files, romfs_more, cheats, exefs_patches, modules}`
+/// (`romfs_more`: past [`COUNT_MAX`] files, not all counted).
+fn content_json(st: &ModsState, r: &Row) -> Value {
+    if r.path.as_os_str().is_empty() {
+        return json!({"romfs_files": 0, "romfs_more": false, "cheats": 0, "exefs_patches": 0, "modules": 0});
+    }
+    let (romfs, more) = count_files(&*st.disk, &r.path.join("romfs"));
+    let cheats = if matches!(r.kind, RowKind::Files { cheats: true, .. }) {
+        count_cheats(&*st.disk, &r.path.join("cheats"))
+    } else {
+        0
+    };
+    json!({
+        "romfs_files": romfs, "romfs_more": more, "cheats": cheats,
+        "exefs_patches": r.exefs.as_ref().map_or(0, |e| e.files), "modules": r.modules.len(),
+    })
+}
+
 /// One mod's entry of `installed`.
 fn row_json(st: &ModsState, r: &Row, tab: Option<&TabRow>, trust: Option<&Trust>, order: &[String]) -> Value {
     let m = manifest_of(st, r);
@@ -159,6 +223,7 @@ fn row_json(st: &ModsState, r: &Row, tab: Option<&TabRow>, trust: Option<&Trust>
         "trust": trust_json(r, m.as_ref(), trust),
         "warning": warning,
         "build": build_json(r),
+        "content": content_json(st, r),
     })
 }
 
@@ -187,6 +252,7 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         let tab = snapshot.rows.iter().find(|t| t.id == r.id);
         let mut v = row_json(&st, r, tab, trust.as_ref(), &order);
         let entry = entries.iter().find(|e| e["id"] == r.id.as_str());
+        v["in_profile"] = entry.is_some().into();
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
@@ -199,14 +265,34 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
             "system": false, "native": false, "required": false, "on": e["on"], "live": false, "folder": null,
             "state": "missing", "why": "its files are not there: the builder fetches a source mod again at Play",
             "load_order": null, "manifest": null, "manifest_problem": null, "code_hash": null, "trust": null,
-            "warning": null, "build": null,
+            "warning": null, "build": null, "content": null, "in_profile": true,
         });
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = e[k].clone();
         }
         mods.push(v);
     }
-    json!({"format": FORMAT, "game": st.places.json(), "mods": mods})
+    let skipped: Vec<Value> =
+        st.loader.skipped().iter().map(|(path, why)| json!({"path": format!("mods/{path}"), "why": why})).collect();
+    json!({"format": FORMAT, "game": st.places.json(), "list": list_json(&st, snapshot.list_bad), "skipped": skipped,
+           "mods": mods})
+}
+
+/// The list's own state: `{state, path, old_lists}`. `state`: `profile` (the profile's `profile.json`, the one list the
+/// game reads), `none` (no profile, or no `profile.json` yet: every mod as the game takes it with none), or
+/// `not-a-list` (a `profile.json` the game cannot read as a list: every mod is on, as the game's Mods tab says).
+/// `old_lists`: the lists from before profiles the game folder still holds (`mods.json`, `longshot_mods.txt`), which
+/// neither the game nor the build reads.
+fn list_json(st: &ModsState, bad: bool) -> Value {
+    let path = st.places.profile.as_deref().map(|p| p.join(profile_mods::FILE));
+    let state = match &path {
+        _ if bad => "not-a-list",
+        Some(p) if p.is_file() => "profile",
+        _ => "none",
+    };
+    let old: Vec<&str> =
+        ["mods.json", "longshot_mods.txt"].into_iter().filter(|n| st.places.game_dir.join(n).is_file()).collect();
+    json!({"state": state, "path": path.map(|p| p.to_string_lossy().into_owned()), "old_lists": old})
 }
 
 /// `mod installed`: the `installed` operation's document ([`installed_document`]), a line a mod for a person.
@@ -469,7 +555,10 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
         .filter(|r| m.setting(&r.spec.id).is_some())
         .map(|r| {
             let mut v = normal::setting(&r.spec);
-            v["value"] = serde_json::from_str(&r.value).unwrap_or(Value::Null);
+            let value: Value = serde_json::from_str(&r.value).unwrap_or(Value::Null);
+            // (a choice's value is its option's index; its text, the option's label, is read-only)
+            v["text"] = api::settings::value_text(&r.spec, &value).into();
+            v["value"] = value;
             v["is_default"] = r.is_default.into();
             v["editable"] = (r.editable && !matches!(r.spec.store, api::settings::Store::Run)).into();
             v

@@ -57,11 +57,22 @@ impl Json {
         Ok(Self(text.into()))
     }
 
-    /// A value made by the game side itself, written as JSON (and checked as [`Json::parse`] does).
+    /// A value made by the game side itself, written as JSON and checked as [`Json::parse`] checks text, on the value
+    /// itself: never written and read back (a large answer, the menu's declarations or the Mods tab, would be
+    /// parsed twice on the script's thread for nothing; a `serde_json::Value`'s numbers are finite already).
     pub fn from_value(v: &serde_json::Value) -> ApiResult<Self> {
+        if depth(v) > VALUE_DEPTH {
+            return Err(ApiError::argument(format!("a value nests more than {VALUE_DEPTH} deep")));
+        }
         let text =
             serde_json::to_string(v).map_err(|e| ApiError::host(format!("a value could not be written: {e}")))?;
-        Self::parse(&text)
+        if text.len() > VALUE_BYTES {
+            return Err(ApiError::argument(format!(
+                "a value of {} bytes is past the {VALUE_BYTES} a value holds",
+                text.len()
+            )));
+        }
+        Ok(Self(text.into()))
     }
 
     /// The null value.
@@ -349,5 +360,20 @@ mod tests {
         let deep = "[".repeat(VALUE_DEPTH + 1) + &"]".repeat(VALUE_DEPTH + 1);
         assert!(Json::parse(&deep).is_err());
         assert!(Json::parse("not json").is_err());
+    }
+
+    #[test]
+    fn a_value_is_checked_as_its_text_would_be() {
+        let v = serde_json::json!({ "a": [1, 2.5, "x", null, { "b": true }] });
+        let j = Json::from_value(&v).unwrap();
+        assert_eq!(j, Json::parse(j.as_str()).unwrap());
+        assert_eq!(j.to_value().unwrap(), v);
+        let mut deep = serde_json::Value::Null;
+        for _ in 0..=VALUE_DEPTH {
+            deep = serde_json::Value::Array(vec![deep]);
+        }
+        assert!(Json::from_value(&deep).is_err());
+        let big = serde_json::Value::String("x".repeat(VALUE_BYTES));
+        assert!(Json::from_value(&big).is_err());
     }
 }

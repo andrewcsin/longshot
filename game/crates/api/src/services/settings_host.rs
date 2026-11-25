@@ -30,17 +30,21 @@ pub const TEXT_MAX: usize = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
     told: Option<(u64, bool, u64)>,
-    /// The declarations' answer as the mod reads it, by its generation.
-    ready: Option<(u64, J)>,
+    /// The declarations' answer as the mod reads it, by its generation: written as JSON where it was read (off the
+    /// script's thread), so `decls` hands the script the text alone.
+    ready: Option<(u64, Answer)>,
     /// A read under way: its answer comes through here (the fake game's: read at the next step, `fake::settings::hold`).
-    building: Option<std::sync::mpsc::Receiver<(u64, J)>>,
+    building: Option<std::sync::mpsc::Receiver<(u64, Answer)>>,
 }
 
+/// `decls`'s answer, written; or why it could not be.
+type Answer = Result<Json, ApiError>;
+
 /// The declarations read now, as `decls` answers them.
-fn read_decls() -> (u64, J) {
+fn read_decls() -> (u64, Answer) {
     let (generation, decls) = rs::list();
     let list: Vec<J> = decls.iter().map(decl_json).collect();
-    (generation, json!({ "generation": generation, "decls": list, "ready": true }))
+    (generation, Json::from_value(&json!({ "generation": generation, "decls": list, "ready": true })))
 }
 
 impl SettingsHostService {
@@ -261,14 +265,14 @@ impl SettingsHostApi for Services {
         if let Some((g, answer)) = &sv.ready
             && *g == generation
         {
-            return Json::from_value(answer);
+            return answer.clone();
         }
         sv.start();
         if sv.take()   // (the fake renderer's: read here at once unless held)
             && let Some((g, answer)) = &sv.ready
             && *g == generation
         {
-            return Json::from_value(answer);
+            return answer.clone();
         }
         Json::from_value(&json!({ "generation": generation, "decls": [], "ready": false }))
     }

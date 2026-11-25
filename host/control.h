@@ -122,6 +122,11 @@ typedef struct HosControlGame {
     int (*play_start)(const char *path, int sync, float sync_max);
     void (*play_stop)(void);
     void (*recorder)(HosControlRecorder *out);
+    /* the mods' commands (game.h's game_control_mods: mods, mod_logs, mod_reload, mod_restart, mod_test, mod_eval, mod_job,
+       mod_drop): the request's line in, one JSON object out (freed with mods_free), NULL for a command it does not know.
+       Called on the bridge's thread. NULL: no mod commands here */
+    char *(*mods)(const char *request_json);
+    void (*mods_free)(void *answer);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

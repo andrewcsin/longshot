@@ -16,8 +16,7 @@
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
    Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
-   subscribe,
-   unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
+   subscribe, unsubscribe, quit, relaunch, the mods' (mods, mod_*: the game's game_control_mods), and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
    play) is a guess from the draws a frame, as test scripts made it from the log: ~2 draws at the intro, 15-70 in menus,
    ~5 while loading, hundreds in play.
@@ -1943,6 +1942,52 @@ static void cmd_saves(int ci, const char *id) {
     reply_end(c, &b);
 }
 
+/* ---- the mods' commands ---- */
+/* mods and mod_*: asked of the game (G.game->mods, game.h's game_control_mods) on this thread. Its answer is one JSON
+   object: a refusal ({"code", "why"} alone) is replied as the bridge's error of that code, anything else as the reply's
+   fields */
+static void cmd_mods(int ci, const char *line, size_t len, const char *id, const char *cmd) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->mods) return reply_error(c, id, "unknown_cmd", "no command %.60s (this game has no mod commands)", cmd);
+    char *req = (char *)malloc(len + 1);
+    if (!req) return reply_error(c, id, "busy", "out of memory");
+    memcpy(req, line, len);
+    req[len] = 0;
+    char *ans = G.game->mods(req);
+    free(req);
+    if (!ans) return reply_error(c, id, "unknown_cmd", "no command %.60s", cmd);
+    const size_t n = strlen(ans);
+    enum { SHORT = 4096 };   /* (a refusal is short: a longer answer is never one) */
+    static JDoc ad;
+    static char strings[SHORT + 2];
+    if (n < SHORT) {
+        const int root = j_parse(&ad, ans, n, strings);
+        int keys = 0;
+        if (root >= 0 && ad.n[root].type == J_OBJ)
+            for (int i = ad.n[root].first; i >= 0; i = ad.n[i].next) keys++;
+        const char *code = keys == 2 ? str_arg(&ad, root, "code") : NULL, *why = keys == 2 ? str_arg(&ad, root, "why") : NULL;
+        if (code && why) {
+            char codebuf[64];
+            snprintf(codebuf, sizeof codebuf, "%s", code);
+            reply_error(c, id, codebuf, "%s", why);
+            G.game->mods_free(ans);
+            return;
+        }
+    }
+    if (n < 2 || ans[0] != '{' || ans[n - 1] != '}') {
+        G.game->mods_free(ans);
+        return reply_error(c, id, "failed", "the game's answer to %.60s is not a JSON object", cmd);
+    }
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    if (n > 2) {
+        buf_puts(&b, ",");
+        buf_put(&b, ans + 1, n - 2);
+    }
+    G.game->mods_free(ans);
+    reply_end(c, &b);
+}
+
 /* ---- one request line ---- */
 static void request(int ci, const char *line, size_t len) {
     Conn *c = &G.conns[ci];
@@ -1990,6 +2035,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "record")) cmd_record(ci, &d, req, id);
     else if (!strcmp(cmd, "play")) cmd_play(ci, &d, req, id);
     else if (!strncmp(cmd, "mem_", 4) || !strcmp(cmd, "symbols")) cmd_mem(ci, &d, req, id, cmd);
+    else if (!strcmp(cmd, "mods") || !strncmp(cmd, "mod_", 4)) cmd_mods(ci, line + skip, len - skip, id, cmd);
     else reply_error(c, id, "unknown_cmd", "no command %.60s", cmd);
 }
 
@@ -2628,7 +2674,7 @@ static HosControlGame game = {
     .game_sample = game_sample, .game_watch = game_watch, .game_poll = game_poll,
     .relaunch = game_relaunch, .picture = rx_control_picture,
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
-    .play_stop = hos_input_play_stop, .recorder = game_recorder};
+    .play_stop = hos_input_play_stop, .recorder = game_recorder, .mods = game_control_mods, .mods_free = game_free};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");

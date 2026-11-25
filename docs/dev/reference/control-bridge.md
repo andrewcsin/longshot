@@ -161,6 +161,7 @@ listed.
 | `relaunch` | none | `relaunching` |
 | `record` | `action` (`start` default, or `stop`); `path` (default: the player's `recordings/` folder), `route` (`false`: a [route](input.md#routes) holds no guest words) | `path`; with `stop`, `written` (`false`: it had not started yet, or the file could not be written) |
 | `play` | `action` (`start` default, or `stop`); `path` (default: the last recording made), `sync` (1: updates between corrections, 0 none), `sync_max` (1 m) | none; errors `busy`, `not_found`, `wrong_map` (it starts on a map no teleport goes to). Link is taken to the recording's age and map first, so a start can take a load: wait on `status`'s `recorder` |
+| `mods`, `mod_*` | see [mods](#mods) | see [mods](#mods) |
 | `mem_read` | `addr`, `size`, `format` (`hex` or `base64`), `timeout` (10) | `format`, `addr`, `size`, `data` |
 | `mem_read_many` | `ranges` (list of `{addr, size}`), `format`, `timeout` (10) | `format`, `ranges` (each `addr`, `size`, `data`); a single range replies like `mem_read` |
 | `mem_write` | `addr`, `hex` or `base64`, `timeout` (10) | `wrote`, `addr` |
@@ -348,6 +349,26 @@ mounted in place. Other programs reading the save folder can observe intermediat
 - `relaunch` replies, releases the socket and restarts the game with its original command and environment, as the
   Insert menu's Restart now does. Linux: same process (`execve`). Windows: a new process that waits for the old one.
   The new game serves the same `HOS_CONTROL`. If restarting fails, the game stays exited.
+
+### mods
+
+The mods' commands are the game's (`game_control_mods`, `game/crates/longshot-game/src/control_mods.rs`); the bridge
+passes the request on from its own thread and replies with the game's answer's fields, or with a refusal
+(`{"code", "why"}`) as its error of that code. `Longshot.exe mod status`, `log`, `reload`, `restart`, `eval` and
+`test --live` use them.
+
+| `cmd` | Arguments | Reply fields |
+|---|---|---|
+| `mods` | none | `dev`, `mods` (`[{id, name, version, state, why, system, canReload, canRestart, faults, lastFault}]`, made every 15 frames; `busy` before the first), `prompt` (a mod's question waiting for the player, or `null`) |
+| `mod_logs` | `mod`, `lines` (200) | `mod`, `lines` (`[{level, text}]`, the last ones) |
+| `mod_reload` | `mod` | none: queued, made at the next frame's end; `refused` for no such folder script mod |
+| `mod_restart`, `mod_test` (`filter`), `mod_eval` (`code`) | `mod` | `ticket`: a job, done over the frames |
+| `mod_job` | `ticket` | `state` (`waiting`, or `done` with the job's reply: `mod_test`'s `results`, `mod_eval`'s `value`, `error`, `lines`, `linesCut`, `ms`) |
+| `mod_drop` | `ticket` | none: the job let go |
+
+`mod_eval` runs only with dev mode (`--mod-dev`), `HOS_CONTROL_EVAL=1` in the game's environment, a folder mod of the
+mods folder, no system mod, and nothing of the unsafe tier granted; `mod_test` only in dev mode. Each refusal names the
+gate. Nothing here answers a mod's question, grants a permission or accepts code: those are the player's, in the game.
 
 ### Guest memory
 

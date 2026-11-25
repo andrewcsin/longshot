@@ -336,6 +336,8 @@ bool make_effect(State& s, Effect& ef, const uint32_t* words, size_t n) {
 
 /// An output effect's passes' pipelines, each in the format of the image it draws (the last: RGBA8 for the SDR picture,
 /// and RGBA16F too for one that takes nits): true, or false with ef.why
+bool full_floats_here(State& s);   // (below: full-float nits on this GPU)
+
 bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
     const auto t0 = std::chrono::steady_clock::now();
     size_t words = 0;
@@ -372,8 +374,13 @@ bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
         words += t.words.size();
     }
     const long long ms_taken = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    // (the nits format it gets in HDR, so a run's log tells the fallback: full floats (its nitsFormat "rgba32f") on a GPU
+    // that is not small, half floats on a small or integrated one (RX_VK_TEST_VRAM_MB=4096 makes one); half floats asked)
+    const char* nits = ef.hdr == 2 ? (full_floats_here(s) ? ", HDR nits in rgba32f"
+                                                          : ", HDR nits in rgba16f (rgba32f asked: a small or integrated GPU)")
+                     : ef.hdr ? ", HDR nits in rgba16f" : ", SDR only";
     logf("vk: screen effects: %s's output effect %016llx made (%zu passes, %zu words%s; %lld ms)", ef.e.mod,
-         (unsigned long long)ef.e.id, ef.steps.size(), words, ef.hdr ? ", nits in HDR" : "", ms_taken);
+         (unsigned long long)ef.e.id, ef.steps.size(), words, nits, ms_taken);
     return true;
 }
 

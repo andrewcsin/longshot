@@ -63,6 +63,14 @@ static inline int hos_wide_perspective(HosWideProjection *view, float want, floa
     return 1;
 }
 
+/* Window's middle 16:9 for movies and menus at a live aspect: the share of the width it takes (1 when the window is no
+   wider than 16:9). Readers derive it from one hos_wide_aspect() read, so a resize on the window thread never shows them
+   an aspect and a margin of two shapes (game/oot_wide_sites.c's HUD and movie sites use the same formula). */
+static inline float hos_wide_squeeze_for(float aspect) {
+    const float game = 16.0f / 9.0f;
+    return aspect > game ? game / aspect : 1.0f;
+}
+
 extern int hos_wide_window;
 float hos_wide_aspect(void);
 float hos_wide_thumb_ratio(void);

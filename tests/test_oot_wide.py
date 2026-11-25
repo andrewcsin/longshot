@@ -218,7 +218,7 @@ int main(void) {
     assert(hos_wide_out == initial);
     // Execute the movie and save picture sites after a resize; the target/jitter ratio stays fixed.
     hos_wide_start(1280,720);
-    const float jitter = hos_wide_ratio;
+    const float jitter = hos_wide_ratio, boot_margin = hos_wide_margin;
     const unsigned live[][2] = {{2520,1080},{2448,1848},{1280,720}};
     for (unsigned i=0;i<3;++i) {
         hos_wide_resize(live[i][0],live[i][1]);
@@ -230,7 +230,7 @@ int main(void) {
         movie(&c);
         float l,r,t,b;memcpy(&l,memory+96,4);memcpy(&r,memory+104,4);memcpy(&t,memory+100,4);memcpy(&b,memory+108,4);
         const float margin=ratio>16.0f/9.0f?(1-(16.0f/9.0f)/ratio)/2:0;
-        eq(l,margin);eq(r,1-margin);eq(hos_wide_margin,margin);
+        eq(l,margin);eq(r,1-margin);eq(hos_wide_margin,boot_margin);   /* (the site's margin from the live aspect; a resize leaves the boot's) */
         // (narrower than 16:9 by more than 1%: bars above and below, by the live window's shape, #2358)
         const float band=ratio<16.0f/9.0f*0.99f?(1-ratio/(16.0f/9.0f))/2:0;
         eq(t,band);eq(b,1-band);

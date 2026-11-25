@@ -10,7 +10,10 @@
 void hos_log(const char *fmt, ...);
 
 extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c) */
-extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
+extern volatile float hos_wide_ratio;
+/* The live window's aspect, written by the window thread at a resize and read by the game and present threads. It is
+   the only value a resize changes: readers derive the squeeze and margin from it (hos_wide_squeeze_for), and
+   hos_wide_squeeze and hos_wide_margin stay the boot's (host/hos_main.c, Monitor's shape and fixed shapes only). */
 static _Atomic float window_aspect;
 int hos_wide_window = 0;
 extern float hos_aspect_ratio;
@@ -27,9 +30,6 @@ void hos_wide_resize(unsigned width, unsigned height) {
     if (!hos_wide_window || !width || !height) return;
     const float aspect = (float)hos_wide_clamp((double)width / height);
     atomic_store_explicit(&window_aspect, aspect, memory_order_relaxed);
-    const float shape = aspect / (16.0f / 9.0f);
-    hos_wide_squeeze = shape < 1.0f ? 1.0f : 1.0f / shape;
-    hos_wide_margin = (1.0f - hos_wide_squeeze) * 0.5f;
 }
 
 void hos_wide_start(unsigned width, unsigned height) {

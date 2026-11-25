@@ -369,7 +369,7 @@ static float host_wide_menus(uint32_t keep_mask) {   /* (MkwVkHost.wide_menus) *
     const float r = hos_wide_window ? hos_wide_aspect() : hos_wide_ratio;   /* (Window: the live window's shape, host/hos_wide.c) */
     if (!forced && r > 0.0f && r < 16.0f / 9.0f * 0.999f) hos_wide_keep_mask &= ~2u;
     hos_wide_ui_tick();
-    return hos_wide_margin;
+    return hos_wide_window ? (1.0f - hos_wide_squeeze_for(r)) * 0.5f : hos_wide_margin;   /* (Window: from r, one aspect read) */
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */

@@ -28,7 +28,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 static unsigned char mem[64];
 enum { VP = 8 };
 volatile float hos_wide_ratio, hos_wide_margin;
-int hos_wide_window;   /* (Window off: Monitor's shape's and the fixed shapes' path) */
+int hos_wide_window;   /* (0: Monitor's shape's and the fixed shapes' path; 1: Window, the live aspect) */
 float hos_wide_aspect(void) { return hos_wide_ratio; }
 
 static uint32_t recomp_load32(Ctx *c, uint64_t addr) {
@@ -82,6 +82,12 @@ int main(void) {
     failed |= check("16:10", 1.6f, 0, (float[]){10, 29, 330, 191});
     failed |= check("4:3", 4.0f/3.0f, 0, (float[]){10, 42.5f, 330, 177.5f});
     failed |= check("5:4", 1.25f, 0, (float[]){10, 46.71875f, 330, 173.28125f});
+    /* Window: the margin comes from the live aspect alone; a stale boot margin is not read (review 2515 L1) */
+    hos_wide_window = 1;
+    failed |= check("Window 32:9, stale margin", 32.0f/9.0f, 0.4f, (float[]){90, 20, 250, 200});
+    failed |= check("Window 16:9, stale margin", 16.0f/9.0f, 0.25f, (float[]){10, 20, 330, 200});
+    failed |= check("Window 4:3, stale margin", 4.0f/3.0f, 0.25f, (float[]){10, 42.5f, 330, 177.5f});
+    hos_wide_window = 0;
     return failed;
 }
 '''

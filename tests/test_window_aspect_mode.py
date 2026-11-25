@@ -56,16 +56,19 @@ int main(int argc, char **argv) {
         assert((unsigned)hos_wide_out == 2560 && (hos_wide_out >> 32) == 1920);
         assert(fabsf(hos_wide_aspect() - 4.0f/3.0f) < 1e-5f);
         const uint64_t allocated = hos_wide_out;
+        const float boot_squeeze = hos_wide_squeeze, boot_margin = hos_wide_margin;
         const float jitter = hos_wide_ratio;
         hos_wide_resize(3440, 1440);
         assert(hos_wide_out == allocated && fabsf(hos_wide_aspect() - 3440.0f/1440) < 1e-5f);
-        assert(fabsf(hos_wide_squeeze - (16.0f/9.0f)/(3440.0f/1440)) < 1e-5f);
-        assert(fabsf(hos_wide_margin - (1-hos_wide_squeeze)/2) < 1e-5f);
+        /* (the readers' squeeze from the live aspect; a resize writes no shared float beside it, review 2515 L1) */
+        assert(fabsf(hos_wide_squeeze_for(hos_wide_aspect()) - (16.0f/9.0f)/(3440.0f/1440)) < 1e-5f);
+        assert(hos_wide_squeeze == boot_squeeze && hos_wide_margin == boot_margin);
         assert(hos_wide_ratio == jitter); /* render-target/DLSS shape never changes */
         hos_wide_resize(0, 0);
         assert(hos_wide_out == allocated && fabsf(hos_wide_aspect() - 3440.0f/1440) < 1e-5f);
         hos_wide_resize(1280, 720);
-        assert(hos_wide_margin == 0 && hos_wide_squeeze == 1);
+        assert(hos_wide_squeeze_for(hos_wide_aspect()) == 1);
+        assert(hos_wide_squeeze == boot_squeeze && hos_wide_margin == boot_margin);
         hos_wide_resize(1600, 40);
         assert(fabsf(hos_wide_aspect() - 48.0f/9.0f) < 1e-5f);
         hos_wide_resize(40, 1600);

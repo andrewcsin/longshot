@@ -227,7 +227,13 @@ int hos_site_wide_hud(Ctx *A64_NOESC c) {
                         : vt == WIDE_KEEP_LOADING_FADE ? 8u : vt == WIDE_KEEP_SYSTEM_OVERLAY ? 16u : 0u;
     if (keep & hos_wide_keep_mask) return 0;
     float qx = hos_ui_qx, qy = hos_ui_qy, row[4];
-    if (!(qx > 0.0f)) qx = hos_wide_squeeze > 0.0f ? hos_wide_squeeze : 1.0f, qy = 1.0f;
+    if (!(qx > 0.0f)) {
+        /* (Window: from one read of the live aspect, as host/hos_wide.h's hos_wide_squeeze_for; hos_wide_squeeze is the
+           boot's, for Monitor's shape and the fixed shapes, and a resize never writes it) */
+        const float live = hos_wide_window ? hos_wide_aspect() : 0.0f;
+        const float squeeze = hos_wide_window ? (live > SIXTEEN_NINE ? SIXTEEN_NINE / live : 1.0f) : hos_wide_squeeze;
+        qx = squeeze > 0.0f ? squeeze : 1.0f, qy = 1.0f;
+    }
     if (qx != 1.0f) {
         memcpy(row, c->vreg[1], 16);
         for (int k = 0; k < 4; k++) row[k] *= qx;
@@ -270,7 +276,9 @@ int hos_site_wide_bubble(Ctx *A64_NOESC c) {
    narrowed to the middle 16:9; a narrower one (by more than 1%): the top and bottom moved in by as much, bars above and
    below */
 int hos_site_wide_movie(Ctx *A64_NOESC c) {
-    const float m = hos_wide_margin;
+    const float r = hos_wide_window ? hos_wide_aspect() : hos_wide_ratio, game = 16.0f / 9.0f;   /* (Window: the live window's) */
+    /* (Window: the margin from the same read of the live aspect; hos_wide_margin is the boot's, never written at a resize) */
+    const float m = hos_wide_window ? (r > game ? (1.0f - game / r) * 0.5f : 0.0f) : hos_wide_margin;
     if (m > 0.0f) {
         const uint64_t vp = c->x[29] - 40;
         uint32_t ua = (uint32_t)recomp_load32(c, vp + 8), ub = (uint32_t)recomp_load32(c, vp + 16);
@@ -286,7 +294,6 @@ int hos_site_wide_movie(Ctx *A64_NOESC c) {
         recomp_store32(c, vp + 16, ub);
         return 0;
     }
-    const float r = hos_wide_window ? hos_wide_aspect() : hos_wide_ratio, game = 16.0f / 9.0f;   /* (Window: the live window's) */
     if (r > 0.0f && r < game * 0.99f) {
         const uint64_t vp = c->x[29] - 40;
         uint32_t ua = (uint32_t)recomp_load32(c, vp + 12), ub = (uint32_t)recomp_load32(c, vp + 20);

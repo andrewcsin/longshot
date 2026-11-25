@@ -263,6 +263,12 @@ Render resolution, output resolution) are stepped until they reach `value`; if n
 reply is `failed`. A `fixed` row also replies `failed`. For Render resolution, `value` is the saved scale choice and
 `text` the active upscaler's supported size.
 
+A mod's setting the menu has no row of (a script system mod's, such as the CRT filter's `crt_filter`, declared when
+the mod starts) is found among the game side's settings, every mod's as its settings service lists them: a toggle, a
+slider or a choice, listed once after the menu's rows. `option_set` sets it as the player does, made at the game's next
+frame (`value` cut to its range; `option` holds the value asked for) and kept where the setting keeps it (its line of
+`longshot_options.ini` for `"store": "options"`).
+
 For a Grass distance farm run, leave `RX_VK_GRASS_DISTANCE` unset so it does not override the row. With `CTL` and
 `HOS_CONTROL` set as in the client example below, use `$CTL option set grass_distance 1` for 2x or
 `$CTL option set grass_distance 0` for Game's, then `$CTL option get grass_distance` and check both `value` and `text`.

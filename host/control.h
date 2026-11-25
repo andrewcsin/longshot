@@ -62,6 +62,12 @@ typedef struct HosControlGame {
        row, -1 nothing to choose on this PC, -2 no step of a list row reaches value here, left as it was (out the row as it
        is) */
     int (*setting_set)(const char *key, int value, HosControlSetting *out);
+    /* the game side's settings (every mod's, as its settings service lists them: game.h's game_setting_*), for a key no
+       renderer row has: the index-th one with a value (a toggle, a slider, a choice), 0 past the last; and one set by key
+       as the player sets it (made at the game's next frame: out holds the value asked for, cut to its range), 1 set, 0 no
+       such setting. NULL: none */
+    int (*game_setting)(int index, HosControlSetting *out);
+    int (*game_setting_set)(const char *key, int value, HosControlSetting *out);
     /* guest memory, when a level is on (host/control.c reads HOS_CONTROL_MEM). region: 0 when [addr, addr + size) is not
        wholly in mapped guest memory (hos_mem_region's class otherwise). read/write copy between guest memory and a host
        buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game thread, at a

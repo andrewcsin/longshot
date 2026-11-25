@@ -132,6 +132,25 @@ static int fake_setting_set(const char *key, int v, HosControlSetting *out) {   
     }
     return 0;
 }
+/* the game side's settings (a script mod's, its settings service's): one the renderer's menu has a row of too, listed once */
+static HosControlSetting game_settings[2] = {
+    {"crt_filter", "CRT filter", "Off", "graphics", 0, 0, 4, 1, 0, 0},
+    {"fps_counter", "FPS counter", "Off", "gameplay", 0, 0, 1, 1, 0, 0}};
+static int fake_game_setting(int i, HosControlSetting *out) {
+    if (i < 0 || i >= 2) return 0;
+    *out = game_settings[i];
+    return 1;
+}
+static int fake_game_setting_set(const char *key, int v, HosControlSetting *out) {
+    for (int i = 0; i < 2; i++) {
+        if (strcmp(game_settings[i].key, key)) continue;
+        game_settings[i].value = v < game_settings[i].lo ? game_settings[i].lo : v > game_settings[i].hi ? game_settings[i].hi : v;
+        snprintf(game_settings[i].text, sizeof game_settings[i].text, "g%d", game_settings[i].value);
+        *out = game_settings[i];
+        return 1;
+    }
+    return 0;
+}
 static void fake_log(const char *line) {
     if (getenv("CONTROL_TEST_VERBOSE")) fprintf(stderr, "log: %s\n", line);
     log_lock();
@@ -250,7 +269,8 @@ static void fake_teleport_cancel(int ticket) {
 }
 static HosControlGame game = {
     .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot, .setting = fake_setting,
-    .setting_set = fake_setting_set, .mem_region = fake_mem_region, .mem_read = fake_mem_read,
+    .setting_set = fake_setting_set, .game_setting = fake_game_setting, .game_setting_set = fake_game_setting_set,
+    .mem_region = fake_mem_region, .mem_read = fake_mem_read,
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
@@ -989,6 +1009,23 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":28,\"cmd\":\"option_set\",\"name\":\"text_speed\",\"value\":1e300}\n", "28", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"bad_request\""));
     puts("PASS: option_get and option_set by key or name; a fixed row refused; a value out of range");
+
+    /* a mod's setting no renderer row has (a script mod's crt_filter): found through the game side's settings, set there;
+       one the renderer has a row of (fps_counter) is listed once and set through the renderer */
+    ask(c, "{\"id\":29,\"cmd\":\"option_get\"}\n", "29", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"key\":\"crt_filter\""));
+    {
+        const char *once = strstr(line, "\"key\":\"fps_counter\"");
+        CHECK(once && !strstr(once + 1, "\"key\":\"fps_counter\""));
+    }
+    ask(c, "{\"id\":30,\"cmd\":\"option_set\",\"name\":\"crt_filter\",\"value\":3}\n", "30", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"was\":0") && strstr(line, "\"value\":3") && strstr(line, "\"text\":\"g3\""));
+    CHECK(game_settings[0].value == 3);
+    ask(c, "{\"id\":31,\"cmd\":\"option_get\",\"name\":\"CRT filter\"}\n", "31", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"option\":{\"key\":\"crt_filter\"") && strstr(line, "\"value\":3"));
+    ask(c, "{\"id\":32,\"cmd\":\"option_set\",\"name\":\"fps_counter\",\"value\":1}\n", "32", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"text\":\"v1\"") && game_settings[1].value == 0);
+    puts("PASS: a mod's setting the menu has no row of: option_get and option_set through the game side's settings");
 
     {   /* saves: none before the game opens them; then the folder, newest slot first, caption.sav's fields when its
            layout is the game's */

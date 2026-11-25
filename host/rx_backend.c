@@ -995,6 +995,46 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
     if (r) control_setting_copy(out, &s);
     return r;
 }
+/* The game side's settings for the control bridge (control.h's game_setting): each with a value (a toggle, a slider, a
+   choice) its settings service lists, every mod's (a script mod's too, from its start on), the renderer's menu or not */
+static int control_game_value_row(const GameSettingRow *r) {
+    return r && r->key && (r->kind == GAME_SETTING_TOGGLE || r->kind == GAME_SETTING_SLIDER || r->kind == GAME_SETTING_CHOICE);
+}
+static void control_game_fill(HosControlSetting *out, const GameSettingRow *r, int value) {
+    memset(out, 0, sizeof *out);
+    snprintf(out->key, sizeof out->key, "%s", r->key);
+    snprintf(out->name, sizeof out->name, "%s", r->label ? r->label : r->key);
+    snprintf(out->tab, sizeof out->tab, "%s", r->tab ? r->tab : "");
+    out->lo = r->kind == GAME_SETTING_SLIDER ? r->lo : 0;
+    out->hi = r->kind == GAME_SETTING_TOGGLE ? 1 : r->kind == GAME_SETTING_CHOICE ? (r->nchoices > 0 ? r->nchoices - 1 : 0) : r->hi;
+    out->step = r->kind == GAME_SETTING_SLIDER && r->step > 0 ? r->step : 1;
+    out->value = value, out->restart = r->restart, out->fixed = 0;
+    game_setting_text(r->key, value, out->text, sizeof out->text);
+}
+int rx_control_game_setting(int index, HosControlSetting *out) {
+    const int n = game_setting_count();
+    for (int i = 0, k = 0; i < n; i++) {
+        const GameSettingRow *r = game_setting_row(i);
+        if (!control_game_value_row(r) || k++ != index) continue;
+        control_game_fill(out, r, game_setting_get(r->key));
+        return 1;
+    }
+    return 0;
+}
+int rx_control_game_setting_set(const char *key, int value, HosControlSetting *out) {
+    const int n = game_setting_count();
+    for (int i = 0; i < n && key; i++) {
+        const GameSettingRow *r = game_setting_row(i);
+        if (!control_game_value_row(r) || strcmp(r->key, key)) continue;
+        HosControlSetting range;
+        control_game_fill(&range, r, 0);
+        const int v = value < range.lo ? range.lo : value > range.hi ? range.hi : value;
+        game_setting_set(r->key, v);   /* (made at the game's next frame, as the menu's change) */
+        control_game_fill(out, r, v);
+        return 1;
+    }
+    return 0;
+}
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }

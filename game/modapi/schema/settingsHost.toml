@@ -26,7 +26,7 @@ export interface SettingsHostDecl {
   /** Its section, by its heading's key (`""`: the page's top). */
   readonly section: string;
   readonly kind: SettingsHostKind;
-  /** In the menu's language. */
+  /** In English: the menu mod shows it in the menu's language (longshot/i18n). */
   readonly label: string;
   /** The row's help line, its tooltip. */
   readonly help: string;
@@ -63,7 +63,7 @@ export interface SettingsHostRow {
   /** Why it is locked (`""`: it is not). */
   readonly locked: string;
 }
-/** A control's inputs, each the input's name in the menu's language (`""` none). */
+/** A control's inputs, each the input's name in English (`""` none). */
 export interface SettingsHostBinding {
   readonly pad: readonly [string, string] | null;
   readonly keys: readonly [string, string];

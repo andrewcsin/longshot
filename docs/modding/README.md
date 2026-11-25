@@ -40,6 +40,7 @@ How to do one thing, each starting with an example:
 
 - [Mods' UI](ui.md): components in TSX, the HUD, windows, the settings page, labels over the world, slots, style.
 - [Settings](settings.md): declared in `mod.json`, drawn by the game in the Mods tab, read with `longshot/settings`.
+- [Translations](i18n.md): a mod's texts in the player's language, `strings/<lang>.json` and `longshot/i18n`.
 - [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot).
 - [Input](input.md): actions the player binds, the controller, a filter on what the game reads, rumble, the mouse.
 - [Camera](camera.md): the view each frame, an override, and the pause and HUD a photo mode asks for.

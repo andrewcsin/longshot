@@ -754,6 +754,8 @@
       declare(decls) { call("menuDeclare", decls ?? []); return menu; },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
       setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
+      /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
+      setLang(code) { call("menuSetText", { key: "menu_language", value: 0x7FFF0010, text: String(code) }); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },
       get asked() { return call("menuAsked"); },
       /** How often the mod read the renderer's settings: { decls, rows, texts } */

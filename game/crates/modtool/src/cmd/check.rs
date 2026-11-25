@@ -98,8 +98,41 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
     assets(m, &shipped, report);
     sites(m, report);
     rules(m, report);
+    strings(m, report);
     declarations(m, report);
     Ok(())
+}
+
+/// The mod's translations, `strings/<lang>.json` (`longshot/i18n`): each named by a language code and a JSON object of
+/// texts, as the game reads them (a file that is not is left out there).
+fn strings(m: &ModDir, report: &mut Report) {
+    use api::services::i18n;
+    let Ok(entries) = std::fs::read_dir(m.dir.join(i18n::STRINGS_DIR)) else { return };
+    let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+    names.sort();
+    for name in names {
+        let rel = format!("{}/{name}", i18n::STRINGS_DIR);
+        let Some(code) = name.strip_suffix(".json") else {
+            report.error(
+                "strings.file",
+                Some(rel.as_str()),
+                "not a strings file: strings/ holds <lang>.json files alone",
+            );
+            continue;
+        };
+        if !i18n::lang_code_ok(code) {
+            report.error(
+                "strings.lang",
+                Some(rel.as_str()),
+                format!("\"{code}\" is not a language code (en, pt-BR, zh-Hans)"),
+            );
+            continue;
+        }
+        match std::fs::read(m.dir.join(&rel)).map_err(|e| e.to_string()).and_then(|b| i18n::parse(&b)) {
+            Ok(_) => {}
+            Err(why) => report.error("strings.json", Some(rel.as_str()), why),
+        }
+    }
 }
 
 /// A declarations file without its first comment lines (which name the tool that wrote it).
@@ -609,6 +642,25 @@ mod tests {
         assert!(has(&check_of(s.path()), &["manifest.module", "a package leaves out"]));
         let s = test_mod("check-entry-gone", json!({"entry": "src/none.ts"}), &[]);
         assert!(has(&check_of(s.path()), &["manifest.module", "no such file"]));
+    }
+
+    #[test]
+    fn strings_files_are_checked_as_the_game_reads_them() {
+        let s = test_mod(
+            "check-strings",
+            json!({}),
+            &[
+                ("strings/en.json", "{\"hello\": \"Hello\", \"menu\": {\"close\": \"Close\"}}"),
+                ("strings/pt-BR.json", "{\"hello\": 1}"),
+                ("strings/english.txt", "hi"),
+                ("strings/x_y.json", "{}"),
+            ],
+        );
+        let e = check_of(s.path());
+        assert!(!has(&e, &["strings/en.json"]), "a good file: {e:#?}");
+        assert!(has(&e, &["strings.json strings/pt-BR.json"]), "a number is no text: {e:#?}");
+        assert!(has(&e, &["strings.file strings/english.txt"]), "{e:#?}");
+        assert!(has(&e, &["strings.lang strings/x_y.json"]), "{e:#?}");
     }
 
     #[test]

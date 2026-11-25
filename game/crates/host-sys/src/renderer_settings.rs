@@ -53,6 +53,10 @@ pub mod dialog {
     pub const SWAP_YES: i32 = 0x7FFF_0004;
 }
 
+/// [`text`]`("menu_language", LANG_CODE)`: the menu's language now as its code (`"en"`, `"pt-BR"`), Auto worked out to the
+/// game's (`MKWVK_TEXT_LANG_CODE`): what the mods' translations are looked up in (`longshot/i18n`).
+pub const LANG_CODE: i32 = 0x7FFF_0010;
+
 impl Kind {
     /// From `MKWVK_SETTING_*`; `None` for a number this side does not know (a newer renderer's).
     #[must_use]

@@ -52,6 +52,7 @@ pub mod gfx;
 pub mod gfx_output;
 pub mod hooks;
 pub mod host;
+pub mod i18n;
 pub mod input;
 pub mod inspect;
 pub mod items;
@@ -136,6 +137,7 @@ pub struct Services {
     game_events: RefCell<game::GameEvents>,
     writes: RefCell<writes::Writes>,
     timers: RefCell<time::Timers>,
+    i18n: RefCell<i18n::I18n>,
     dev: RefCell<dev::Dev>,
     camera: RefCell<camera::CameraService>,
     input: RefCell<input::InputService>,
@@ -213,6 +215,7 @@ impl Services {
             game_events: RefCell::default(),
             writes: RefCell::default(),
             timers: RefCell::default(),
+            i18n: RefCell::default(),
             dev: RefCell::default(),
             camera: RefCell::default(),
             input: RefCell::default(),
@@ -360,6 +363,7 @@ impl Services {
         self.log.get_mut().gone(id);
         self.writes.get_mut().gone(id);
         self.timers.get_mut().gone(id);
+        self.i18n.get_mut().gone(id);
         self.input_gone(id);
         self.items_gone(id);
         self.actors_gone(id);

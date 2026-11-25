@@ -15,7 +15,7 @@ version = "0.1"
 # in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
-              "storage.save", "storage.save.flags", "storage.saves", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
+              "storage.save", "storage.save.flags", "storage.saves", "items", "settings", "permissions", "dev", "i18n", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
@@ -83,6 +83,10 @@ doc = "The permissions the player granted the mod, and asking for an optional on
 [[module]]
 name = "longshot/dev"
 doc = "Helpers for making a mod: values that survive a hot reload, and `reloading` (spec 7.6)."
+
+[[module]]
+name = "longshot/i18n"
+doc = "A mod's translations: `t`, its `strings/<lang>.json` texts in the menu's language, with an English fallback."
 
 [[module]]
 name = "longshot/time"

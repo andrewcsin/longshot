@@ -152,6 +152,9 @@ impl ApiServices for Services {
     fn time(&self) -> &dyn bindings::TimeApi {
         self
     }
+    fn i18n(&self) -> &dyn bindings::I18nApi {
+        self
+    }
     fn input(&self) -> &dyn bindings::InputApi {
         self
     }

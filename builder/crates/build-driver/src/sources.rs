@@ -239,8 +239,8 @@ fn at_u64(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Where a program's image ends in its file: past every byte its headers name (a 64-bit ELF's segments, sections and
-/// section headers; a PE's headers, sections and COFF symbols). What lies after is carried data (a PE's overlay). None
-/// for a file that is neither, or whose headers can't be read.
+/// section headers; a PE's headers, sections and COFF symbols, and the zeros after them up to its FileAlignment). What
+/// lies after is carried data (a PE's overlay). None for a file that is neither, or whose headers can't be read.
 pub fn image_end(file: &[u8]) -> Option<usize> {
     if file.starts_with(b"\x7fELF") {
         // (64-bit little-endian only: what the builder is)
@@ -289,6 +289,16 @@ pub fn image_end(file: &[u8]) -> Option<usize> {
         if symbols > 0 {
             let strings = symbols.checked_add(count.checked_mul(18)?)?;
             end = end.max(strings.checked_add(at_u32(file, strings)?)?);
+        }
+        // (the zeros a linker pads the file with after them, up to FileAlignment: llvm-mingw's lld does in a program
+        // that keeps its COFF symbols, as a developer's build and the dist profile's do. Zeros only, and only bytes the
+        // file has: anything else is past the image)
+        let align = at_u32(file, coff + 20 + 36)?;
+        if align.is_power_of_two() {
+            let padded = end.checked_add(align - 1)? & !(align - 1);
+            if file.get(end..padded).is_some_and(|pad| pad.iter().all(|&b| b == 0)) {
+                end = padded;
+            }
         }
         return Some(end);
     }

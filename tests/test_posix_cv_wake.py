@@ -31,7 +31,7 @@ static unsigned wakes;
 static uint32_t wake_limit;
 static long futex(volatile uint32_t *addr, int op, uint32_t value, const struct timespec *ts) {
     if (op == FUTEX_WAKE_PRIVATE) {
-        wake_limit = value;
+        __atomic_store_n(&wake_limit, value, __ATOMIC_RELAXED);
         __atomic_add_fetch(&wakes, 1, __ATOMIC_RELAXED);
     }
     return syscall(SYS_futex, addr, op, value, ts, NULL, 0);
@@ -83,9 +83,9 @@ int main(void) {
     assert(hos_posix_wait_atomic32(&word, 8, 0));  /* different value: EAGAIN */
     assert(!hos_posix_wait_atomic32(&word, 7, 0)); /* unchanged value: ETIMEDOUT */
     hos_posix_wake_atomic32(&word, 0);
-    assert(wake_limit == 1);
+    assert(__atomic_load_n(&wake_limit, __ATOMIC_RELAXED) == 1);
     hos_posix_wake_atomic32(&word, 1);
-    assert(wake_limit == INT_MAX);
+    assert(__atomic_load_n(&wake_limit, __ATOMIC_RELAXED) == INT_MAX);
 }
 """
     with tempfile.TemporaryDirectory() as temp:

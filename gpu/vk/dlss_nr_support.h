@@ -98,7 +98,7 @@ inline const char* message(Issue issue) {
     case Issue::render_failed:
         return "DLSS 5 stopped: the model failed (the log says how). Turn DLSS 5 Off and On to try again, or restart the game.";
     case Issue::configuration_rejected:
-        return "NVIDIA's model refused these settings: the last ones it took still run. Change a setting to try again.";
+        return "NVIDIA's model refused these settings: restoring the last ones it took. Change a setting to try again.";
     default: return "";
     }
 }

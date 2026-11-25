@@ -92,7 +92,7 @@ void nr_files_begin();   // (DLSS 5's files looked for on a thread of their own:
 } // namespace
 void dlss_nr_publish(const DlssNrControls& controls) {
     nr_model_choice.store(controls.model_file, std::memory_order_relaxed);
-    nr_files_begin();   // (the menu's first publish is at the start, menu_init: the FP16 file's hash is done before it is asked for)
+    nr_files_begin();   // (start the file check at the menu's first publish)
     std::lock_guard lock(nr_controls_mutex);
     nr_controls = controls;
     nr_controls.scale = std::clamp(controls.scale, 25, 100);
@@ -174,6 +174,8 @@ struct State {
     int nr_last_debug = 0;
     NVSDK_NGX_Parameter* nr_params = nullptr;
     NVSDK_NGX_Handle* nr_feature = nullptr;
+    std::shared_ptr<std::atomic<bool>> nr_retiring;
+    bool nr_replacing = false, nr_restore = false;
     uint32_t nr_width = 0, nr_height = 0, nr_render_w = 0, nr_render_h = 0;
     bool nr_failed = false;
     uint64_t nr_frames = 0;
@@ -377,12 +379,15 @@ void nr_release_feature(NVSDK_NGX_Handle* feature){
 void drop_nr() {
     nr_resources.store(false,std::memory_order_relaxed);
     State& s = st();
+    s.nr_replacing = s.nr_restore = false;
     if (s.nr_feature || s.nr_params) {
         NVSDK_NGX_Handle* feature = s.nr_feature;
         NVSDK_NGX_Parameter* params = s.nr_params;
-        temporal_later([feature, params] {
+        auto retired = s.nr_retiring = std::make_shared<std::atomic<bool>>(false);
+        temporal_later([feature, params, retired] {
             if (feature) nr_release_feature(feature);
             if (params) NVSDK_NGX_VULKAN_DestroyParameters(params);
+            retired->store(true, std::memory_order_release);
         });
         s.nr_feature = nullptr, s.nr_params = nullptr;
     }
@@ -501,12 +506,32 @@ bool neural_render(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool& r
         return false;
     };
     const bool dimensions = s.color.width != s.nr_width || s.color.height != s.nr_height;
+    if (s.nr_retiring) {
+        if (!s.nr_retiring->load(std::memory_order_acquire)) return false;
+        s.nr_retiring.reset();
+    }
+    if (s.nr_feature && (dimensions || rebuild)) {
+        // Wait for the last GPU use to retire before allocating the replacement.
+        const auto old = s.nr_feature;
+        const auto old_params = s.nr_params;
+        auto retired = s.nr_retiring = std::make_shared<std::atomic<bool>>(false);
+        s.nr_feature = nullptr, s.nr_params = nullptr;
+        s.nr_replacing = true;
+        s.nr_running = false;
+        reset = true;
+        temporal_later([old, old_params, retired] {
+            if (old) nr_release_feature(old);
+            if (old_params) NVSDK_NGX_VULKAN_DestroyParameters(old_params);
+            retired->store(true, std::memory_order_release);
+        });
+        g_nr_status = NR_PENDING;
+        return false;
+    }
     if (!s.nr_feature || dimensions || rebuild) {
-        // Build a candidate without releasing the last working feature. Failure cannot strand a live scene.
         NVSDK_NGX_Parameter* candidate_params = nullptr;
         NVSDK_NGX_Handle* candidate = nullptr;
         NVSDK_NGX_Result r = nr_new_params(&candidate_params);
-        const dlss_nr::Settings controls = s.nr_edits.pending;
+        const dlss_nr::Settings controls = s.nr_restore ? s.nr_edits.applied : s.nr_edits.pending;
         const auto t0 = std::chrono::steady_clock::now();
         if (NVSDK_NGX_SUCCEED(r) && candidate_params) {
             const auto ui = [&](const char* key, unsigned value) { nr_set_int(candidate_params, key, value); };
@@ -535,31 +560,30 @@ bool neural_render(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool& r
             full_barrier(cmd);
         }
         if (NVSDK_NGX_FAILED(r) || !candidate) {
-            temporal_later([candidate, candidate_params] {
+            auto retired = s.nr_retiring = std::make_shared<std::atomic<bool>>(false);
+            temporal_later([candidate, candidate_params, retired] {
                 if (candidate) nr_release_feature(candidate);
                 if (candidate_params) NVSDK_NGX_VULKAN_DestroyParameters(candidate_params);
+                retired->store(true, std::memory_order_release);
             });
-            if (!s.nr_feature || dimensions) return refused("candidate feature creation", r);
+            if (!s.nr_replacing || s.nr_restore) return refused("candidate feature creation", r);
             s.nr_rejected = true, s.nr_rejected_value = controls;
             s.nr_edits.applied_ms = ms_now; // Rate-limit another distinct request too.
+            s.nr_restore = true;
             nr_issue_set(dlss_nr::Issue::configuration_rejected);
             reset = true;
-            logf("vk: NR candidate rejected (%#x), intensity %d style %d preset %d; retained last working feature",
+            logf("vk: NR candidate rejected (%#x), intensity %d style %d preset %d; restoring last working settings",
                  (unsigned)r, controls.intensity, controls.style, controls.preset);
+            return false;
         } else {
-            const auto old = s.nr_feature;
-            const auto old_params = s.nr_params;
-            if (old || old_params) temporal_later([old, old_params] {
-                if (old) nr_release_feature(old);
-                if (old_params) NVSDK_NGX_VULKAN_DestroyParameters(old_params);
-            });
             s.nr_feature = candidate, s.nr_params = candidate_params;
             nr_resources.store(true,std::memory_order_relaxed);
             s.nr_width = s.color.width, s.nr_height = s.color.height;
-            s.nr_edits.commit(ms_now);
+            if (!s.nr_restore) s.nr_edits.commit(ms_now);
             s.nr_created_frame = s.nr_frames;
-            s.nr_rejected = false;
-            nr_issue_set(dlss_nr::Issue::none);
+            if (!s.nr_restore) s.nr_rejected = false;
+            nr_issue_set(s.nr_rejected ? dlss_nr::Issue::configuration_rejected : dlss_nr::Issue::none);
+            s.nr_replacing = s.nr_restore = false;
             reset = true;
             const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
             if (controls.strengths)
@@ -874,7 +898,7 @@ struct NrFiles {
 };
 /// DLSS 5's files, looked for once a run on a thread of their own, started at the menu's first publish (dlss_nr_publish): the
 /// FP16 file's hash reads all of its 276 MB (about 0.6 s on a Ryzen 7 9800X3D). The recording thread does not wait for it
-/// (nr_check_locked: Issue::checking_files until it is done); the menu's first look at the rows does. A file put in while
+/// (nr_check_locked: Issue::checking_files until it is done); the menu shows the rows once it finishes. A file put in while
 /// the game runs counts at the next start. (Never destroyed: at the process's end its thread may be gone, and a future's
 /// last owner would wait for it)
 std::shared_future<NrFiles>& nr_files_future() {
@@ -1456,6 +1480,7 @@ dlss_nr::Issue dlss_nr_check(bool refresh) {
 }
 bool dlss_nr_offered() {
 #ifdef _WIN32
+    if (!nr_files_ready()) return false;
     static const bool found = [] {   // (once a run: the menu asks at each drawing)
         const NrFiles& f = nr_files();
         if (!f.nvidia.empty())

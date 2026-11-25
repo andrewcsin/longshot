@@ -46,6 +46,9 @@ entry with its **id** (the thing to give `set` or `clear`), what it is and where
 | Rupees | what Link carries against what his biggest wallet holds |
 | Chests opened | every chest the game places: the game keeps a flag for each. The entry says what the chest holds and where |
 | Gold Skulltulas | every one the game places (the child's and the adult's map share them, so each counts once) |
+| Magic bean soils planted | every soil the game keeps a "bean planted" flag for (named by the soil's placement) |
+| Big Poes defeated | every Big Poe the game places, by the flag its placement names |
+| Gossip stones played to | every gossip stone whose "played the ocarina to it" flag the game lists: the flag names the stone's zone and number, the map does not, so a zone's stones are numbered as the game numbers them, not in the order they stand |
 | Dungeon maps, compasses and boss keys; Small keys | the dungeons the game keeps a record for, and what each really has: a map, a compass or a boss key only where a chest drops one; the small keys found against the keys the dungeon places |
 | Bosses beaten | the kill counter of each dungeon boss and of Ganondorf and Ganon (Koume and Kotake count as Twinrova) |
 | Hall of Fallen Foes | the kill counter of every enemy the Hall has a statue and a counter for |
@@ -94,8 +97,16 @@ the old one; its place, hearts and rupees follow the edit.
 **What an edit does not do.** It writes the flags the game's own lists name and nothing more, and the game does not check them
 against each other. `set` on a boss writes the boss's kill counter, its heart container and its dungeon's boss key: it does not set what the boss
 fight itself sets (its events, its door, its warp, the sage), so the boss may still be in its room. A quest set to its last step does not hand out what the quest
-gives. A heart piece set in the report does not raise the hearts: give them with `hearts=N`. Items are not equipped for you. A bigger bag, quiver or wallet keeps the smaller ones (as a real save has them), and the Load
+gives. Items are not equipped for you. A bigger bag, quiver or wallet keeps the smaller ones (as a real save has them), and the Load
 card's songs, stones and medallions follow the edit.
+
+**What follows an edit.** What the game itself writes when Link takes one of these is written with it, and said on a line of its
+own (`and ...`, also in `--dry-run`): the **Gold Skulltula tokens** are the Gold Skulltulas killed; the **hearts** are the ones
+Link starts with, one for each heart container and one for every four heart pieces, and the pouch keeps the pieces toward the
+next (a heart won fills the hearts, as the game does); a **chest opened** gives the item it holds when it is an item Link keeps
+and he has not got it (a chest closed again takes nothing away: he may have it from elsewhere). Only what the command changed is
+followed: a count set by hand (`flag:...=N`, `give hearts=N`) stays as it is until a Gold Skulltula, a heart container or a
+heart piece changes.
 The edits write `progress.sav` and `caption.sav` of the slot only: `account.sav` (its "cleared once" mark and the rest) and `option.sav` are never changed. Songs and every other item are written to the file itself.
 Edit what you mean to change and play on from a copy first.
 

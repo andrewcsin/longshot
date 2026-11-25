@@ -181,7 +181,11 @@ IS_GET = {r for r, _ in ROWS if r not in ("Obj_Heart_Piece", "Item_Dungeon_Map")
 # placed objects: the 64-bit key of each is the placement's Hash
 SKULL = {"a1": 0x1111000000000001, "a2": 0x2222000000000002, "b1": 0x3333000000000003}
 CONTAINER, PIECE, CHEST_PIECE, CHEST = 0x4444000000000004, 0x5555000000000005, 0x6666000000000006, 0x7777000000000007
-CHESTS = [CHEST_PIECE, CHEST, 0x71, 0x72, 0x73, 0x74]
+CHEST_ITEM, BEAN = 0x78, 0x81
+CHESTS = [CHEST_PIECE, CHEST, 0x71, 0x72, 0x73, 0x74, CHEST_ITEM]
+POE = "OtherArea_Defeat_BigPoe_01"
+GOSSIP = ["BlewOcarinaByGossipStone.GOSSIP_OTHER_AREA_01", "BlewOcarinaByGossipStone.GOSSIP_LAKE_HYLIA_02"]
+TOKENS = "PouchData.Item_Token_Gold.StockNum"
 REVISION = 4242
 CLOCK = 0xEF10B80F
 
@@ -201,8 +205,10 @@ def flag_list():
     for r in STOCK:
         add("PouchData.%s.StockNum" % r, "Int", 0)
     for n in ("IsGameClear", "HeartPiece_Fishing", "HeartPiece_Dive", "Sequence_IsChildhood", "DungeonInfo.TestTemple.IsGetMap",
-              "DungeonInfo.TestTemple.IsGetCompass", "DungeonInfo.TestTemple.IsGetBossKey"):
+              "DungeonInfo.TestTemple.IsGetCompass", "DungeonInfo.TestTemple.IsGetBossKey", "IsGet.Item_Token_Gold",
+              "IsPlantedMagicBean_SmallFarm.%d" % BEAN, POE, *GOSSIP):
         add(n, "Bool", n == "Sequence_IsChildhood")
+    add(TOKENS, "Int", 0)      # (the tokens: no row of the made-up pouch, so no item entry of their own)
     for n, d in (("PlayerStatus.MaxLife", 12), ("PlayerStatus.Life", 12), ("PlayerStatus.CurrentRupee", 0),
                  ("PlayerStatus.MPMax", 0), ("System_CurrentBancIndex", 0), ("DungeonInfo.TestTemple.SmallKeyNum", 0),
                  ("DungeonInfo.TestTemple.SmallKeyTotalNum", 0), ("DefeatedEnemyNum.Enemy_DungeonBoss_Testa", 0),
@@ -267,7 +273,9 @@ def make_game(root):
         put("Banc/TestArea/%s_Static.bcett.byml.zs" % name, byml_dumps({"Actors": area}))
         put("Banc/TestArea/%s_Dynamic.bcett.byml.zs" % name, byml_dumps({"Actors": []}))
     put("Banc/OtherArea/OtherArea_Static.bcett.byml.zs", byml_dumps({"Actors": [
-        actor("Enemy_Skulltula_Gold", SKULL["b1"], (7.0, 0.0, 7.0))]}))
+        actor("Enemy_Skulltula_Gold", SKULL["b1"], (7.0, 0.0, 7.0)), chest(CHEST_ITEM, "Item_Hookshot"),
+        actor("Obj_SmallFarm_A_01", BEAN), actor("Obj_SmallFarm_A_03", 0x82),      # (a soil the game keeps no flag for: no entry)
+        actor("Enemy_Poe_Big", 0x83, PoeBig_IsCleared=POE)]}))
     put("Banc/TestTemple/TestTemple_Static.bcett.byml.zs", byml_dumps({"Actors": [
         chest(CHEST, "Item_Dungeon_Map"), chest(0x71, "Item_Dungeon_Compass"), chest(0x72, "Item_Dungeon_BossKey"),
         chest(0x73, "Item_Dungeon_SmallKey"), chest(0x74, "Item_Dungeon_SmallKey"), actor("Obj_Dungeon_SmallKey", 0x75),
@@ -654,6 +662,64 @@ class CatalogueTest(Case):
             c.select("skulltulas/Nowhere")
 
 
+class Collections(Case):
+    def test_bean_soils_big_poes_and_gossip_stones_are_read_from_the_game(self):
+        cat = self.game.catalogue
+        self.assertEqual([(e.area, e.flag) for e in cat.cats["beans"].entries], [("OtherArea", h("IsPlantedMagicBean_SmallFarm.%d" % BEAN))])
+        self.assertEqual([(e.area, e.flag) for e in cat.cats["big-poes"].entries], [("OtherArea", h(POE))])
+        # (a stone's zone is its map's name in capitals, or the lake's, which stands in another map)
+        self.assertEqual(sorted((e.area, e.ident, e.flag) for e in cat.cats["gossip-stones"].entries),
+                         [("LakeHylia", "2", h(GOSSIP[1])), ("OtherArea", "1", h(GOSSIP[0]))])
+        make_save_folder(self.save, self.game, values={POE: True})
+        r = self.report()
+        self.assertEqual([(c["have"], c["of"]) for c in r["categories"] if c["id"] in ("beans", "big-poes", "gossip-stones")],
+                         [(0, 1), (1, 1), (0, 2)])
+
+
+class Follows(Case):
+    """What the game writes with a Gold Skulltula, a heart piece or a chest is written with it."""
+
+    def setUp(self):
+        super().setUp()
+        make_save_folder(self.save, self.game, values={"PlayerStatus.Life": 8})
+
+    def test_the_tokens_follow_the_gold_skulltulas(self):
+        code, out, err = self.run_main("set", "0", "skulltulas/TestArea", "--dry-run", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  and Gold Skulltula tokens: 0 -> 2", json.loads(out)["said"])
+        self.assertEqual(self.slot().get(h(TOKENS)), 0)                       # (a dry run writes nothing)
+        self.run_main("set", "0", "skulltulas/TestArea")
+        self.assertEqual((self.slot().get(h(TOKENS)), self.slot().get(h("IsGet.Item_Token_Gold"))), (2, True))
+        self.run_main("clear", "0", "skulltulas/TestArea/1")
+        self.assertEqual(self.slot().get(h(TOKENS)), 1)
+        self.run_main("clear", "0", "skulltulas")
+        self.assertEqual((self.slot().get(h(TOKENS)), self.slot().get(h("IsGet.Item_Token_Gold"))), (0, False))
+
+    def test_four_heart_pieces_make_a_heart_and_a_container_is_one(self):
+        life = lambda: (self.slot().get(h("PlayerStatus.MaxLife")), self.slot().get(h("PlayerStatus.Life")),
+                        self.slot().get(h("PouchData.Obj_Heart_Piece.StockNum")))
+        self.run_main("set", "0", "heart-pieces/TestArea/1", "heart-pieces/TestArea/2", "heart-pieces/TestArea/3")
+        self.assertEqual(life(), (12, 8, 3))
+        self.run_main("set", "0", "heart-pieces/TestArea/4")
+        self.assertEqual(life(), (16, 16, 0))                 # (a heart won fills the hearts)
+        self.run_main("set", "0", "heart-containers")
+        self.assertEqual(life(), (20, 20, 0))
+        self.run_main("clear", "0", "heart-pieces/TestArea/2")
+        self.assertEqual(life(), (16, 16, 3))
+        self.assertEqual(self.caption().get(h("CaptionData.MaxLife")), 16)    # (the slot card follows)
+
+    def test_a_chest_opened_gives_what_it_holds_and_one_closed_takes_nothing_away(self):
+        self.run_main("set", "0", "chests/OtherArea/1")
+        self.assertTrue(self.slot().get(h("IsGet.Item_Hookshot")))
+        self.run_main("clear", "0", "chests/OtherArea/1")
+        self.assertTrue(self.slot().get(h("IsGet.Item_Hookshot")))      # (Link may have it from elsewhere)
+
+    def test_a_count_made_by_hand_stays_when_nothing_it_follows_changed(self):
+        self.run_main("set", "0", "flag:%s=5" % TOKENS, "flag:PlayerStatus.MaxLife=40")
+        self.run_main("set", "0", "beans", "big-poes", "gossip-stones")
+        self.assertEqual((self.slot().get(h(TOKENS)), self.slot().get(h("PlayerStatus.MaxLife"))), (5, 40))
+
+
 class ReportTest(Case):
     def test_a_new_save_has_nothing_and_says_what_is_missing(self):
         make_save_folder(self.save, self.game)
@@ -701,8 +767,9 @@ class ReportTest(Case):
         self.assertEqual((pieces["have"], pieces["of"]), (3, 4))
         self.assertEqual(len(pieces["missing"]), 1)
         self.assertIn("Heart Piece Dive", pieces["missing"][0]["label"])      # (the one marker whose own flag is not set)
-        self.assertEqual((chests["have"], chests["of"]), (2, 6))
-        self.assertEqual(sorted((a["area"], a["have"], a["of"]) for a in chests["areas"]), [("TestArea", 1, 1), ("TestTemple", 1, 5)])
+        self.assertEqual((chests["have"], chests["of"]), (2, 7))
+        self.assertEqual(sorted((a["area"], a["have"], a["of"]) for a in chests["areas"]),
+                         [("OtherArea", 0, 1), ("TestArea", 1, 1), ("TestTemple", 1, 5)])
         self.assertIn("Dungeon Map", " ".join(m["label"] for m in chests["missing"]))      # (what the chest holds, from its placement)
         self.assertIn("room", chests["missing"][0]["note"])
 
@@ -1477,8 +1544,9 @@ class JsonOutput(Case):
         code, out, err = self.run_main("set", "0", "skulltulas")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines()[0], "set skulltulas: 2 of 3 changed")
-        self.assertTrue(out.splitlines()[1].startswith("Backup of the save: "))
-        self.assertTrue(out.splitlines()[2].startswith("Read back: "))
+        self.assertTrue(out.splitlines()[1].startswith("  and Gold Skulltula tokens: "))     # (what follows the edit)
+        self.assertTrue(out.splitlines()[2].startswith("Backup of the save: "))
+        self.assertTrue(out.splitlines()[3].startswith("Read back: "))
 
     def test_a_reason_code_is_given_where_a_command_refuses_and_never_read_from_the_words(self):
         import ast

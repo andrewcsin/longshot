@@ -382,6 +382,7 @@ CATEGORY_TITLES = collections.OrderedDict([
     ("equipment", "Equipment"), ("items", "Items"), ("masks", "Masks"), ("upgrades", "Upgrades"), ("songs", "Songs"),
     ("quest", "Quest items"), ("hearts", "Hearts"), ("heart-containers", "Heart containers"),
     ("heart-pieces", "Heart pieces"), ("rupees", "Rupees"), ("chests", "Chests opened"), ("skulltulas", "Gold Skulltulas"),
+    ("beans", "Magic bean soils planted"), ("big-poes", "Big Poes defeated"), ("gossip-stones", "Gossip stones played to"),
     ("dungeons", "Dungeon maps, compasses and boss keys"), ("small-keys", "Small keys"), ("bosses", "Bosses beaten"),
     ("enemies", "Hall of Fallen Foes (enemies defeated)"),
     ("story", "Story"), ("side-quests", "Side quests"), ("mini-games", "Mini-games"),
@@ -393,6 +394,10 @@ BOSS_PARTS = ("Koume", "Kotake")
 ITEM_FAMILIES = (("Item_Melody_", "songs"), ("Item_Stone_", "quest"), ("Item_Medal_", "quest"), ("Item_Token_", "quest"),
                  ("Item_AgonyStone", "quest"))
 ITEM_ROWS = ("Item_", "Weapon_", "Armor_")   # (the other rows of the game's pouch table are things that lie about: Obj_, Shop_ ...)
+# a gossip stone keeps BlewOcarinaByGossipStone.GOSSIP_<ZONE>_<NN>: the zone is the map's name in capitals, except these two (the
+# market's stones, and the lake's, which stand in Hyrule Field's map); the maps' stones carry no number, so the tool tries them
+GOSSIP_ZONES = {"HYRULE_MARKET": "Market", "LAKE_HYLIA": "LakeHylia"}
+GOSSIP_MOST = 20
 
 
 class Category:
@@ -495,6 +500,7 @@ class Catalogue:
         for cat in self.cats.values():
             for e in cat.entries:
                 self.by_id[e.id.lower()] = e
+        self.item_of = {e.ident: e for c in self.cats.values() for e in c.entries if isinstance(e, Item)}
         self.cats = collections.OrderedDict((k, c) for k, c in self.cats.items() if c.entries)
 
     # -- the pouch: equipment, items, masks, upgrades, songs, quest items
@@ -537,10 +543,14 @@ class Catalogue:
         data = game.data
         keyflag = {e["Hash"] for h, (tn, e) in data.flags.items() if tn == KEY_BOOL}
         skull, containers, anchors, dungeon = {}, {}, {}, collections.defaultdict(lambda: collections.Counter())
-        keys_by, chests = collections.defaultdict(set), {}
+        keys_by, chests, beans, poes = collections.defaultdict(set), {}, {}, {}
         for banc, a in game.placements.all():
             gy, dyn, hs = a.get("Gyaml", ""), a.get("Dynamic") or {}, a.get("Hash")
             where = ", ".join("%.0f" % v for v in (a.get("Translate") or ())[:3])
+            if gy.startswith("Obj_SmallFarm") and data.find("IsPlantedMagicBean_SmallFarm.%d" % hs) is not None:
+                beans.setdefault(hs, (banc, where))      # (a soil a bean is planted in: a flag named by the placement's hash)
+            if gy == "Enemy_Poe_Big" and dyn.get("PoeBig_IsCleared") and data.find(dyn["PoeBig_IsCleared"]) is not None:
+                poes.setdefault(dyn["PoeBig_IsCleared"], (banc, where))
             if gy.startswith("Obj_TBox") and hs not in chests and data.find("IsTreasureBoxOpen.%d" % hs) is not None:
                 chests[hs] = (banc, where, dyn.get("Drop__DropActor", ""), dyn.get("DefaultDungeonRoomIndex"))
             if gy == "Enemy_Skulltula_Gold" and hs in keyflag:
@@ -606,9 +616,28 @@ class Catalogue:
         for area in sorted(by_area):
             for i, (room, where, hs, drop) in enumerate(sorted(by_area[area]), 1):
                 content = (game.names.text.get(drop + "_Name") or humanize(re.sub(r"^(TBox|Item)_", "", drop))) if drop else "empty"
-                self.cats["chests"].entries.append(FlagEntry(
-                    "chests", area, str(i), "Chest %d in %s (%s)" % (i, humanize(area), content),
-                    data.find("IsTreasureBoxOpen.%d" % hs), "room %s at %s" % (room, where)))
+                e = FlagEntry("chests", area, str(i), "Chest %d in %s (%s)" % (i, humanize(area), content),
+                              data.find("IsTreasureBoxOpen.%d" % hs), "room %s at %s" % (room, where))
+                e.holds = drop
+                self.cats["chests"].entries.append(e)
+        # magic bean soils, Big Poes and gossip stones: one flag each
+        for kind, found, label, flag in (("beans", beans, "Magic bean soil", "IsPlantedMagicBean_SmallFarm.%d"),
+                                         ("big-poes", poes, "Big Poe", "%s")):
+            by_area = collections.defaultdict(list)
+            for ident, (banc, where) in found.items():
+                by_area[area_of(banc)].append((where, ident))
+            for area in sorted(by_area):
+                for i, (where, ident) in enumerate(sorted(by_area[area]), 1):
+                    self.cats[kind].entries.append(FlagEntry(kind, area, str(i), "%s %d in %s" % (label, i, humanize(area)),
+                                                             data.find(flag % ident), where))
+        snake = lambda t: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", t).upper()
+        zones = dict(GOSSIP_ZONES, **{snake(area_of(b)): area_of(b) for b in game.placements.folder})
+        for zone in sorted(zones, key=lambda z: zones[z]):
+            for n in range(1, GOSSIP_MOST + 1):
+                f = data.find("BlewOcarinaByGossipStone.GOSSIP_%s_%02d" % (zone, n))
+                if f is not None:
+                    self.cats["gossip-stones"].entries.append(FlagEntry(
+                        "gossip-stones", zones[zone], str(n), "Gossip stone %d in %s" % (n, humanize(zones[zone])), f))
 
         # dungeons: the struct of each dungeon names the flags of its map, compass, boss key and keys
         member = {n: murmur3(n) for n in ("IsGetMap", "IsGetCompass", "IsGetBossKey", "SmallKeyNum", "SmallKeyTotalNum")}
@@ -673,7 +702,8 @@ class Catalogue:
         self.flags = {n: find(n) for n in (
             "PlayerStatus.MaxLife", "PlayerStatus.Life", "PlayerStatus.CurrentRupee", "Sequence_CurrentBanc",
             "Sequence_IsChildhood", "PlayerStatus.SavePos", "PlayerStatus.SavePosRadY", "System_CurrentBancIndex",
-            "Player_Pos_For_Map", "Player_Rot_For_Map", "IsGameClear")}
+            "Player_Pos_For_Map", "Player_Rot_For_Map", "IsGameClear", "PouchData.Item_Token_Gold.StockNum",
+            "IsGet.Item_Token_Gold", "PouchData.Obj_Heart_Piece.StockNum")}
 
     def category(self, ident):
         if ident not in self.cats:
@@ -883,10 +913,49 @@ def sync_caption(cat, slot):
             cap.set(e.mirror, bool(sav.get(e.get)))
 
 
+def counts(cat, sav):
+    """How many Gold Skulltulas, heart containers and heart pieces the slot has (what follow() keeps the pouch and hearts to)."""
+    return {k: sum(e.have(sav) or 0 for e in cat.cats[k].entries) if k in cat.cats else 0
+            for k in ("skulltulas", "heart-containers", "heart-pieces")}
+
+
+def follow(cat, sav, edit, before, opened):
+    """What the game itself writes when Link takes one of these, after an edit changed them: a token for each Gold Skulltula
+    killed; the hearts and the pouch's pieces for the heart containers and pieces (4 pieces make a heart); the item a chest
+    holds, for a chest opened. Only what this command changed is followed (a hand-made count is otherwise left as it is)."""
+    now, f = counts(cat, sav), cat.flags
+    token, got = f["PouchData.Item_Token_Gold.StockNum"], f["IsGet.Item_Token_Gold"]
+    if now["skulltulas"] != before["skulltulas"] and token is not None and sav.has(token):
+        was = sav.get(token)
+        sav.set(token, now["skulltulas"])
+        if got is not None and sav.has(got):
+            sav.set(got, now["skulltulas"] > 0)
+        edit.say("  and Gold Skulltula tokens: %s -> %d" % (was, now["skulltulas"]))
+        edit.record(follows="skulltulas", flag="PouchData.Item_Token_Gold.StockNum", before=was, after=now["skulltulas"])
+    life, pieces = f["PlayerStatus.MaxLife"], f["PouchData.Obj_Heart_Piece.StockNum"]
+    if (now["heart-containers"], now["heart-pieces"]) != (before["heart-containers"], before["heart-pieces"]) \
+            and life is not None and sav.has(life):
+        was = sav.get(life)
+        sav.set(life, 4 * (cat.hearts["start"] + now["heart-containers"] + now["heart-pieces"] // 4))
+        now_life = f["PlayerStatus.Life"]
+        if now_life is not None and sav.has(now_life):     # (a heart won fills the hearts, as the game does; one taken away caps them)
+            sav.set(now_life, sav.get(life) if sav.get(life) > was else min(sav.get(now_life), sav.get(life)))
+        if pieces is not None and sav.has(pieces):
+            sav.set(pieces, now["heart-pieces"] % 4)
+        edit.say("  and hearts: %g -> %g, %d piece(s) toward the next" % (was / 4, sav.get(life) / 4, now["heart-pieces"] % 4))
+        edit.record(follows="hearts", flag="PlayerStatus.MaxLife", before=was, after=sav.get(life))
+    for e in opened:
+        item = cat.item_of.get(getattr(e, "holds", ""))
+        if item is not None and not item.have(sav):
+            item.put(sav, True)
+            edit.say("  and %s, which %s holds" % (item.label, e.id))
+            edit.record(follows=e.id, item=item.ident)
+
+
 def do_targets(game, slot, edit, targets, on):
     cat = game.catalogue
     sav = slot.progress
-    changed = 0
+    changed, start, opened = 0, counts(cat, sav), []
     for target in targets:
         if target.lower().startswith("flag:"):
             name, _, text = target[5:].partition("=")
@@ -909,9 +978,12 @@ def do_targets(game, slot, edit, targets, on):
             was = e.have(sav)
             e.put(sav, on)
             n += was != e.have(sav)
+            if on and not was and e.have(sav) and getattr(e, "holds", None):
+                opened.append(e)
         changed += n
         edit.say("%s %s: %d of %d changed" % ("set" if on else "clear", target, n, len(entries)))
         edit.record(target=target, entries=len(entries), changed=n)
+    follow(cat, sav, edit, start, opened)
     return changed
 
 

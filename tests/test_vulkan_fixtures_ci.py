@@ -117,7 +117,7 @@ class Output(unittest.TestCase):
             with patch.dict(os.environ, env), patch.object(sys, "argv", ["runner", "--headers", tmp, "--device", "llvmpipe"]), \
                     patch.object(runner, "run", side_effect=responses) as run, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(runner.main(), 1)
-            self.assertEqual(run.call_count, 5)
+            self.assertEqual(run.call_count, 1 + len(runner.FIXTURES))
             for call, fixture in zip(run.call_args_list[1:], runner.FIXTURES):
                 command, used_env = call.args
                 self.assertEqual(command[-len(fixture[1]) - 1:], [*fixture[1], "llvmpipe"])

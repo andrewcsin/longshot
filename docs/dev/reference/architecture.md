@@ -868,14 +868,15 @@ MENU_MODULE(hdr) {
 ### The game's rows
 
 A row is the game's when it changes the game, not the picture: Field of view, Text speed and size, Skip title screen,
-Skip opening, Discord status, Sprint, Walk mode and speed, Ultrawide menus, the HUD's layout and placement, the CRT
+Skip opening, Sprint, Walk mode and speed, Ultrawide menus, the HUD's layout and placement, the CRT
 filter, Colour vision, Shadow resolution, Damage taken and the Debug tools' cheat rows. Each is a setting of the system
 mod that owns the feature (`game/mods/<name>`, a `SettingDecl` with the row's key: [game/DESIGN.md](../../../game/DESIGN.md),
 "Settings"), whose `section` says where it goes: its tab, section, `after` or `before` a key, and its `order`
 (`game/crates/longshot-game/tests/menu_places.tsv` holds each row's place, checked against the declarations by `cargo
 test -p longshot-game`). The game side keeps the value and writes the line of `longshot_options.ini`. A slider's
 value reads in the setting's `Format`: its unit (`"%"`), and the default's own text where it has one (Field of view's
-`"100% (original)"`), which `game_setting_text` gives the menu.
+`"100% (original)"`), which `game_setting_text` gives the menu. Discord's `discord_status` is no row: it has no place, only its
+`mod.json`'s `legacySwitch` (the mod's switch, read once from an old options line).
 
 The renderer's module reaches the game side only through `MkwVkHost` (version 49: `game_setting_count`, `_row`, `_get`,
 `_set`, `_text`, `_hint` over [`game/game.h`](../../../game/game.h)'s `GameSettingRow`). One generic module,

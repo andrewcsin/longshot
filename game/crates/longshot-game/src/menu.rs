@@ -386,7 +386,8 @@ mod tests {
 
     /// Every system mod's row keeps the place it had on screen (the Game settings mod's table, gone now that each
     /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A row of a
-    /// script system mod (Discord's switch) is its `mod.json`'s `legacySwitch`.
+    /// script system mod is its `mod.json`'s `legacySwitch` (none has one now: Discord's `discord_status` is a
+    /// `legacySwitch` with no row and no place, so it is not in the table).
     #[test]
     fn every_system_mods_row_keeps_its_place() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

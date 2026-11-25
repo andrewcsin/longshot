@@ -11,7 +11,8 @@ key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives its key its
 row that moved into a system mod is a setting the mod declares with the same key (game/DESIGN.md "Settings"), in the place
 its declaration gives (game/crates/longshot-game/tests/menu_places.tsv, which cargo test -p longshot-game checks against the
 declarations): those count too, their value the owning
-mod's ("game:<owner>"), and a key moved there keeps its old value's place in FROZEN (MOVED). No game, no compiler.
+mod's ("game:<owner>"), and a key moved there keeps its old value's place in FROZEN (MOVED). A system mod's legacySwitch
+(game/mods/*/mod.json: Discord's discord_status, no row and no place) counts as its mod's key. No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
 """
@@ -239,6 +240,19 @@ def game_places():
     return [(r[0], r[1].removeprefix("system/").replace("-", "_").upper()) for r in rows]
 
 
+def legacy_switches():
+    """[(key, "game:<OWNER>")] of the system mods' legacySwitch lines (game/mods/*/mod.json "system"."legacySwitch"): a
+    key players' files hold that no row of the menu draws and that has no place (Discord's discord_status, read once as
+    the mod's switch)"""
+    import json
+    out = []
+    for manifest in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
+        key = json.loads(manifest.read_text(encoding="utf-8")).get("system", {}).get("legacySwitch")
+        if key:
+            out.append((key, "game:" + manifest.parent.name.replace("-", "_").upper()))
+    return out
+
+
 def module_keys():
     """The keys of the saved rows modules describe"""
     return [key for key, _ in module_saved()]
@@ -266,6 +280,8 @@ def main():
     if stale:
         fail("ini_key's table names labels no row has: %s" % stale)
     game = game_saved(set(module_keys()))
+    placed = {key for key, _ in game}
+    game += [(key, value) for key, value in legacy_switches() if key not in placed]
     keys = [key for _, key in entries] + module_keys() + [key for key, _ in game]
     doubled = sorted({key for key in keys if keys.count(key) > 1})
     if doubled:

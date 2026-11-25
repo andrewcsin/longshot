@@ -1,6 +1,7 @@
 # key	owner	tab	section	order	after	before: where each system mod's row of the Insert menu goes (the places the
 # Game settings mod's LAYOUT gave them, kept so the menu looks the same; game/crates/longshot-game/src/menu.rs checks
-# every native system mod declares these)
+# every native system mod declares these). Discord's discord_status has no row and no place: it is its mod.json's
+# legacySwitch alone (tests/test_menu_ini_keys.py keeps its key)
 crt_filter	system/crt	graphics	screen	30	fullscreen_monitor	
 crt_lines	system/crt	graphics	screen	40	fullscreen_monitor	
 ultrawide_menus	system/widescreen	graphics	screen	50	fullscreen_monitor	
@@ -22,7 +23,6 @@ field_of_view	system/fov	gameplay		310		bug_report
 text_speed	system/text	gameplay		320		bug_report
 text_size	system/text	gameplay		330		bug_report
 skip_title_screen	system/skip-title	gameplay		340		bug_report
-discord_status	system/discord	gameplay		500		bug_report
 area_name_banner	system/area-names	gameplay		510		bug_report
 skip_opening	system/skip-title	gameplay		600		bug_report
 walk_mode	system/sprint-walk	controls		220		@Controls

@@ -255,7 +255,9 @@ thing. The setting is gone.)
 
 Each that was a line names it as its [`legacyOption`](#settings-that-were-the-engines), so a player's texts are carried
 over once. The Insert menu's row is gone: its key `discord_status` is retired, never reused
-(`tests/test_menu_ini_keys.py`). `HOS_DISCORD=0` still keeps the mod off for the run
+(`tests/test_menu_ini_keys.py`, which reads it from the manifest's `legacySwitch`). It has no menu row and no place:
+the Mods tab switches the mod, and `game/crates/longshot-game/tests/menu_places.tsv` leaves it out
+(`game/mods/discord/README.md`). `HOS_DISCORD=0` still keeps the mod off for the run
 (its `"offSwitch"`), and `HOS_DISCORD_APP_ID` is still the application id for the run, over the `appId` setting (its
 `"settingSwitches"`).
 

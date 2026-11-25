@@ -495,9 +495,10 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
     return true;
 }
 
-/// One pass: pipe over w x h in 8x8 groups, the bindings in order (a sampler when one is given: a sampled image)
+/// One pass: pipe over w x h in 8x8 groups, the bindings in order (a sampler when one is given: a sampled image); a full
+/// barrier after it unless `barrier` is false (the caller's barrier covers it)
 void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<VkImageView, VkSampler>> bindings,
-          uint32_t w, uint32_t h, const void* push = nullptr, uint32_t push_bytes = 0) {
+          uint32_t w, uint32_t h, const void* push = nullptr, uint32_t push_bytes = 0, bool barrier = true) {
     VkDescriptorImageInfo ii[8];
     VkWriteDescriptorSet ws[8];
     uint32_t n = 0;
@@ -514,7 +515,7 @@ void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<Vk
     vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, ws);
     if (push_bytes) vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
     vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
-    full_barrier(cmd);
+    if (barrier) full_barrier(cmd);
 }
 
 // The fixed CRT profiles need no history or LUTs. Only the selected pipeline is made, and no CRT
@@ -1686,9 +1687,11 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                                     {fg.flows[0].view, VK_NULL_HANDLE}}, cw, ch);
                 pass(cmd, fg.median, {{fg.flows[0].view, fg.nearest}, {fg.flows[1].view, VK_NULL_HANDLE}}, cw, ch);
             }
+            // (no barrier between the made frames: each reads the same two frames and flow and writes its own slot; the
+            // barrier after the loop orders them all for the copies and the display)
             pass(cmd, fg.synth, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
                                  {fg.flows[1].view, fg.nearest}, {set->frame[k].view, VK_NULL_HANDLE}},
-                 uw, uh, &t[k], 4);
+                 uw, uh, &t[k], 4, false);
         }
         set->shown = n;
         set->made = n > 0 && !set->game[n - 1] ? n : std::max(0, n - 1);   // (for framegen_made_image: any made)
@@ -1733,7 +1736,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             const float t = (float)k / (float)m;
             pass(cmd, fg.synth, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
                                  {fg.flows[1].view, fg.nearest}, {set->frame[k - 1].view, VK_NULL_HANDLE}},
-                 uw, uh, &t, 4);
+                 uw, uh, &t, 4, false);   // (as above: the barrier after the copy below orders them)
         }
         set->made = m - 1;
         maker = FgMaker::BuiltIn;

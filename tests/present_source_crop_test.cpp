@@ -85,7 +85,7 @@ int auto_slots(int64_t, int64_t, int64_t, int64_t&, float*, int64_t*, int) { ret
 void display_main() { std::abort(); } // Never started: isolated recorder sets thread_started.
 void full_barrier(VkCommandBuffer) {}
 void pass(VkCommandBuffer, const Pipe& p, std::initializer_list<std::pair<VkImageView, VkSampler>>,
-          uint32_t, uint32_t, const void* pc = nullptr, uint32_t bytes = 0) {
+          uint32_t, uint32_t, const void* pc = nullptr, uint32_t bytes = 0, bool = true) {
     ++dispatches;
     if (&p == &fg.copy) { CHECK(bytes == sizeof copy_pc); std::memcpy(copy_pc, pc, bytes); }
     if (&p == &hdr.pipe) { CHECK(bytes == 48); std::memcpy(hdr_uv, pc, sizeof hdr_uv); }

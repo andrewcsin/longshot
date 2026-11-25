@@ -135,7 +135,9 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
   end again. The default, `"none"`, stays where it is. The mod inspector's Log tab is one:
   `<List items={lines} render={line} follow="end" />`.
 - **Tabs**: `Tab` children with a `title`; `selected` and `onChange(index)`, or leave `selected` out and Tabs keeps the
-  tab itself.
+  tab itself. On a settings page the menu shows, Tabs is drawn as the menu's own tab bar: its titles centred, the tab
+  keys' caps (Q and E, a controller's L and R) at its ends; the tab keys or a click choose a tab, and the arrow keys
+  never stop on a title, so the focus is on the shown tab's controls.
 - **ButtonPrompt**: `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`) shows the player's own
   controller's glyph; with `"key"`, `keyName` is the key (JSX keeps `key` for itself).
 

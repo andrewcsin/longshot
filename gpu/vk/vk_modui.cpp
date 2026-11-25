@@ -156,6 +156,7 @@ struct Focusable {
     bool auto_focus;
     std::string fkey;
     Rect hit;         // (what of r shows: its clip; the mouse finds it there only, never where a Scroll hides it)
+    bool keys = true; // (the arrow keys reach it: not a settings page's tab title, which the tab keys and the mouse choose)
 };
 std::vector<Focusable> focusables;   // (the focused window's, in reading order)
 struct Scrollable {
@@ -444,6 +445,7 @@ struct Draw {
     const modui::Layout* lay;
     bool focused_window;  // (this window has the input: its focused control drawn selected)
     bool collect;         // (its controls recorded for the input)
+    bool page = false;    // (a settings page the menu hosts: its Tabs are the menu's tab bar, chosen by the tab keys)
 };
 
 ImVec2 px(const Draw& d, float x, float y) { return ImVec2(d.scr.ox + x * d.scr.scale, d.scr.oy + y * d.scr.scale); }
@@ -683,6 +685,53 @@ void draw_canvas(const Draw& d, const MkwVkUiDrawList& L, Rect r, ImU32 ink) {
     dl->PopClipRect();
 }
 
+/// A settings page's Tabs as the menu's own tab bar (the menu hosts the page: gpu/vk/vk_menu.cpp draw_options): the titles
+/// centred in the strip, the shown one light on a dark inset with a gold line under it, the tab keys' caps at its ends (Q
+/// and E, a controller's L and R). The tab keys and the mouse choose a tab (modui_settings_tab, a click on a title); the
+/// arrow keys never stop on a title, so the focus is always on the shown tab's controls. Any mod's settings page with
+/// Tabs is drawn so
+void draw_tab_bar(Draw& d, uint64_t key, const MkwVkUiNode& n, Rect r) {
+    ImDrawList* dl = d.k.d;
+    const float s = d.k.s, th = modui::kTabStrip * d.scr.scale, px = 20 * s, pad = 22 * s, ty = r.y + th * 0.5f;
+    std::vector<float> tw;
+    float total = 0;
+    for (int c = n.first; c >= 0; c = snap->nodes[c].next) {
+        const char* t = snap->nodes[c].title ? snap->nodes[c].title : "";
+        tw.push_back(d.k.f.heading->CalcTextSizeA(px, FLT_MAX, 0, t).x + 2 * pad);
+        total += tw.back();
+    }
+    const float cw = 23 * s, room = 18 * s;
+    total = std::min(total, std::max(0.0f, r.w - 2 * (cw + room)));   // (cut to the strip less its caps: a title clipped)
+    float x = r.x + (r.w - total) * 0.5f;
+    const char* const caps[2] = {d.k.pad ? "L" : "Q", d.k.pad ? "R" : "E"};
+    for (int i = 0; i < 2; i++) {
+        const float cx = i ? x + total + room : x - room - cw;
+        dl->AddRectFilled(ImVec2(cx, ty - 11.5f * s), ImVec2(cx + cw, ty + 11.5f * s), ui::kKeyCap, 4 * s);
+        ui::text_mid_centre(d.k, d.k.f.strong, 13 * s, cx + cw * 0.5f, ty, ui::kInk, caps[i]);
+    }
+    dl->PushClipRect(ImVec2(x, r.y), ImVec2(x + total, r.y + th), true);
+    int i = 0;
+    for (int c = n.first; c >= 0; c = snap->nodes[c].next, i++) {
+        const char* t = snap->nodes[c].title ? snap->nodes[c].title : "";
+        const float w = tw[(size_t)i];
+        const bool shown = i == d.lay->out[(size_t)(&n - snap->nodes)].tab, hover = is_focused(d, key, i);
+        const ImVec2 a(x + 2 * s, r.y + 4 * s), b(x + w - 2 * s, r.y + th - 3 * s);
+        if (shown || hover) {
+            dl->AddRectFilled(a, b, shown ? ui::kTabInset : ui::alpha(ui::kTabInset, 0.35f), 5 * s, ImDrawFlags_RoundCornersTop);
+            if (shown) {
+                dl->AddRect(a, b + ImVec2(0, 1), ui::kTabEdge, 5 * s, ImDrawFlags_RoundCornersTop, std::max(1.0f, s));
+                dl->AddRectFilled(ImVec2(a.x + 6 * s, b.y - 3 * s), ImVec2(b.x - 6 * s, b.y), ui::kGoldHi, 1.5f * s);
+            }
+        }
+        ui::text_mid(d.k, d.k.f.heading, px, x + pad, ty, shown ? ui::kInkBright : ui::kSoft, t);
+        focusable(d, key, i, n, Rect{x, r.y, w, th});
+        if (d.collect && !focusables.empty() && focusables.back().key == key && focusables.back().item == i)
+            focusables.back().keys = false;
+        x += w;
+    }
+    dl->PopClipRect();
+}
+
 void draw_node(Draw& d, int node, ImU32 ink, bool bare);
 
 void draw_children(Draw& d, int node, ImU32 ink, bool bare) {
@@ -890,6 +939,11 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         break;
     }
     case MKWVK_UI_TABS: {
+        if (d.page) {   // (a settings page's: the menu's tab bar)
+            draw_tab_bar(d, key, n, r);
+            draw_children(d, node, ink, bare);
+            break;
+        }
         int i = 0;
         float x = r.x;
         const float th = modui::kTabStrip * d.scr.scale;
@@ -2124,7 +2178,7 @@ bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok) {
     }
     if (up || down || left || right) {   // (among what shows: the page's Lists do not scroll in it, its rows past them never)
         std::vector<modui::NavItem> items;
-        for (const Focusable& f : focusables) items.push_back(modui::NavItem{f.r, shows(f), 0, f.item});
+        for (const Focusable& f : focusables) items.push_back(modui::NavItem{f.r, shows(f) && f.keys, 0, f.item});
         const int to = modui::nav_focus(items, cur, up ? 0 : down ? 1 : left ? 2 : 3);
         if (to >= 0) focus_to(focusables[(size_t)to]);
         return true;
@@ -2159,6 +2213,9 @@ bool modui_settings_tab(int dir) {
             const int to = ((now + (dir < 0 ? -1 : 1)) % count + count) % count;
             if (!(n.flags & MKWVK_UI_FLAG_HAS_SELECTED)) tab_sel[key] = to;
             if (wants(key, MKWVK_UI_WANT_CHANGE)) change_number(key, to);
+            // (the focus on the bar (the mouse left it on a title) let go: the next drawing gives it to the new tab's first
+            // control, as a row of the tab before, gone, does; never a ring left on a title not shown)
+            if (focus_node == key) set_focus(0, -1, "");
             return true;
         }
         for (int c = n.first; c >= 0; c = snap->nodes[c].next) todo.push_back(c);
@@ -2338,6 +2395,7 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     if (take) focusables.clear(), scrollables.clear(), canvases.clear();
     Draw d{c, scr, &lay, take, take};
     d.k.s = c.s;
+    d.page = true;
     draw_node(d, sf->root, ui::kInk, false);
     if (!take) return;
     settings_focused = true;
@@ -2348,6 +2406,8 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
             if (focusables[i].fkey == focus_fkey) pick = (int)i;
         for (size_t i = 0; i < focusables.size() && pick < 0; i++)
             if (focusables[i].auto_focus) pick = (int)i;
+        for (size_t i = 0; i < focusables.size() && pick < 0; i++)   // (the first the arrow keys reach: never a tab title)
+            if (focusables[i].keys) pick = (int)i;
         set_focus(focusables[(size_t)(pick < 0 ? 0 : pick)].key, focusables[(size_t)(pick < 0 ? 0 : pick)].item,
                   focusables[(size_t)(pick < 0 ? 0 : pick)].fkey);
     }

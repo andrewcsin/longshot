@@ -171,7 +171,8 @@ start), or while `system/mods-tab` does not run, it hosts the fallback's: engine
 Output resolution, Turn mods off (then Restart now) and Quit (asked first). Never the normal path. The menu keeps its
 frame and gives the tree its keys: Up, Down, Left, Right and Enter as on a mod's settings page, a `TextInput` typed in
 the menu's field, Enter on a `Keybind` waits for its key (the first pressed; Esc or ten seconds give up: any mod's
-Keybind on a hosted page), the tab keys to its `Tabs`, Back to its `@no` or `@back` control (else the menu closes), and
+Keybind on a hosted page), the tab keys to its `Tabs` (drawn as the menu's tab bar, centred with the keys' caps at its
+ends; the focus goes to the new tab's first control, never left on a title), Back to its `@no` or `@back` control (else the menu closes), and
 Enter on an `@close` control closes the menu. The row is drawn in the hosted tree's Debug tab too, to turn it off.
 
 ## Where it stands

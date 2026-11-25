@@ -8,13 +8,15 @@
 //! extra pass nor image (the row's own promise). The pass is the mod's own (`ModApi::post_pass_add`, a system mod's
 //! only), so turning the mod off takes it away through the journal.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 
 use api::error::ApiResult;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::services::ModApi;
 use api::services::host::{PostKind, PostPoint};
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::SettingValue;
 
 /// The mod's id.
 pub const ID: &str = "system/crt";
@@ -32,75 +34,8 @@ pub const ORDER: i32 = 10;
 
 /// The filters, as the row shows them (0 Off).
 pub const FILTERS: [&str; 5] = ["Off", "Lottes aperture grille", "Lottes consumer TV", "Hyllian Fast", "zfast CRT"];
-/// Each filter's hint under the row.
-pub const FILTER_HINTS: [&str; 5] = [
-    "Off: no extra CRT passes or image allocations.",
-    "Timothy Lottes' crt-lottes: flat aperture grille, a PVM-style look, not a calibrated Sony model.",
-    "Timothy Lottes' crt-lottes: curved consumer TV with a shadow mask and beam bloom.",
-    "Hyllian's crt-hyllian-fast: cubic reconstruction, scanlines and a magenta/green mask.",
-    "Greg Hogan's zfast CRT: softer scanlines and a monochrome aperture mask.",
-];
 /// The virtual raster's lines, as the row shows them.
 pub const LINE_CHOICES: [&str; 3] = ["240", "480", "720"];
-/// Each raster's hint under the row.
-pub const LINE_HINTS: [&str; 3] = [
-    "240 virtual lines: a coarser raster and wider scanline spacing.",
-    "480 virtual lines: a finer raster, reduced when the destination is too small.",
-    "720 virtual lines: the finest raster, reduced when the destination is too small.",
-];
-
-const fn screen(after: &'static str, order: i32) -> Section {
-    Section {
-        tab: Cow::Borrowed("graphics"),
-        heading: Cow::Borrowed("screen"),
-        order,
-        after: Some(Cow::Borrowed(after)),
-        before: None,
-    }
-}
-
-/// The mod's settings: the Graphics tab's Screen rows, after Fullscreen monitor, as the menu had them. Neither had an
-/// `HOS_OPT_*` number (they were the renderer's own), so neither has a `legacy_id`.
-#[must_use]
-pub fn settings() -> Vec<SettingDecl> {
-    vec![
-        SettingDecl {
-            key: Cow::Borrowed(FILTER),
-            kind: SettingKind::Choice { choices: Cow::Borrowed(&FILTERS), hints: Cow::Borrowed(&FILTER_HINTS) },
-            default: SettingValue::Int(0),
-            label: Cow::Borrowed("CRT filter"),
-            help: Cow::Borrowed(
-                "Filters the finished picture, including the game's HUD, after window effects. Longshot's menu and \
-                 overlays stay clean. Changes at once; quality presets leave it alone.",
-            ),
-            section: screen("fullscreen_monitor", 30),
-            restart: false,
-            preset_exempt: true,
-            store: Store::Options,
-            legacy_id: None,
-            shown_if: None,
-            format: Format::PLAIN,
-        },
-        SettingDecl {
-            key: Cow::Borrowed(LINES),
-            kind: SettingKind::Choice { choices: Cow::Borrowed(&LINE_CHOICES), hints: Cow::Borrowed(&LINE_HINTS) },
-            default: SettingValue::Int(0),
-            label: Cow::Borrowed("CRT lines"),
-            help: Cow::Borrowed(
-                "Virtual CRT raster, not Render resolution. Capped at half the destination height (at least one \
-                 line); width follows its aspect. Non-integer scaling can cause moire.",
-            ),
-            section: screen("fullscreen_monitor", 40),
-            restart: false,
-            preset_exempt: true,
-            store: Store::Options,
-            legacy_id: None,
-            shown_if: Some(Cow::Borrowed(FILTER)),
-            format: Format::PLAIN,
-        },
-    ]
-}
-
 /// The pass's parameters for the rows' values, `None` with the filter Off. A value outside the row's range reads as
 /// the row's first, as the C++ row's text did.
 #[must_use]
@@ -212,21 +147,15 @@ fn int(cx: &mut ModCx<'_>, key: &str) -> ApiResult<i64> {
     })
 }
 
-/// The mod's manifest: no permission (its pass is a system mod's own), its two settings, on unless the player turns it
-/// off.
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json")).expect("game/mods/crt/mod.json is a built-in mod's manifest").manifest
+});
+
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("CRT filter"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&[]),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Owned(settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 impl Mod for Crt {
@@ -262,6 +191,7 @@ pub fn ctor() -> Box<dyn Mod> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::settings::{SettingKind, Store};
 
     #[derive(Default)]
     struct Fake {
@@ -320,13 +250,30 @@ mod tests {
 
     #[test]
     fn the_rows_keep_their_keys() {
-        let s = settings();
+        let s = manifest().settings.into_owned();
         let keys: Vec<&str> = s.iter().map(|d| d.key.as_ref()).collect();
         assert_eq!(keys, [FILTER, LINES]);
         assert!(s.iter().all(|d| d.store == Store::Options && d.preset_exempt && d.legacy_id.is_none()));
         assert_eq!(s[1].shown_if.as_deref(), Some(FILTER), "lines only with a filter on");
         let SettingKind::Choice { choices, hints } = &s[0].kind else { panic!("a choice") };
         assert_eq!(choices.len(), hints.len());
+        assert_eq!(choices.as_ref(), FILTERS, "the filters are the code's");
+        let SettingKind::Choice { choices, .. } = &s[1].kind else { panic!("a choice") };
+        assert_eq!(choices.as_ref(), LINE_CHOICES, "the rasters are the code's");
         assert_eq!(manifest().settings.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 2] = [FILTER, LINES];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

@@ -1,7 +1,8 @@
 """The Insert menu's DLSS 5 rows (gpu/vk/menu/dlss5.cpp), built with every module as the game builds them (no game, no GPU):
 
-- where they are: on the Graphics tab right after the Upscaler rows (Sharpness), before Frame generation's section, in
-  the Bloodborne port's order, with no heading of their own (the menu draws a heading over rows all hidden);
+- where they are: on the Graphics tab right after the Upscaler rows (Sharpness), before Frame generation's section, with
+  no heading of their own (the menu draws a heading over rows all hidden): DLSS 5, its preset and the row that opens the
+  DLSS 5 settings page; the page holds the tuning rows in the Bloodborne port's order;
 - no DLL, no rows: every row is hidden while the renderer says DLSS 5 cannot run here (no nvngx_dlssnr.dll found, not
   NVIDIA, no DLSS in the build) or the Upscaler is not DLSS, DLAA or FSR; with it, the On row shows, and the rest while On;
 - the Longshot preset: the options' defaults are its values, the preset row says Longshot with them and Custom once any
@@ -28,8 +29,10 @@ from menu_model_fixture import core_module, module_header, renderer_stand_ins  #
 from srccut import block  # noqa: E402
 
 VK = ROOT / "gpu" / "vk"
-ROWS = ["dlss5", "dlss5_preset", "dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_style", "dlss5_strengths",
-        "dlss5_intensity", "dlss5_local_structure", "dlss5_local_tone", "dlss5_skin", "dlss5_auto_mask", "dlss5_highlight"]
+GRAPHICS = ["dlss5", "dlss5_preset", "@DLSS 5 settings"]
+PAGE = ["dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_style", "dlss5_strengths", "dlss5_intensity",
+        "dlss5_local_structure", "dlss5_local_tone", "dlss5_skin", "dlss5_auto_mask", "dlss5_highlight"]
+ROWS = GRAPHICS + PAGE
 
 MENU_MAIN = r'''#include "menu_module.h"
 #include "menu/dlss5.h"
@@ -62,8 +65,12 @@ int main() {
     for (const auto& d : menu::diagnostics()) { std::printf("FAIL: diagnostic %s\n", d.c_str()); return 1; }
     // (the Graphics tab's order: the section after the Upscaler rows, before Frame generation's)
     std::string order;
-    for (const auto& it : menu::layout("graphics")) order += std::string(it.heading ? "#" : "") + (it.key ? it.key : "?") + " ";
+    for (const auto& it : menu::layout("graphics")) order += std::string(it.heading ? "#" : "") + (it.key ? it.key : "?") + "|";
     std::printf("ORDER %s\n", order.c_str());
+    std::string page;
+    for (const auto& it : menu::layout("dlss5_settings")) page += std::string(it.heading ? "#" : "") + (it.key ? it.key : "?") + "|";
+    std::printf("PAGE %s\n", page.c_str());
+    CHECK(row("@DLSS 5 settings").kind == menu::Kind::Page && !std::strcmp(row("@DLSS 5 settings").opens, "dlss5_settings"));
     // no DLL, no rows: each row has a shown hook, and none shows while DLSS 5 cannot run here, On or not
     for (const char* k : keys) CHECK(row(k).shown);
     for (int on : {0, 1})
@@ -99,7 +106,7 @@ int main() {
     // a row moved by hand, any of them, one step: Custom; choosing the preset (either way) puts every row back
     for (const char* k : keys) {
         const menu::Setting& s = row(k);
-        if (!std::strcmp(k, "dlss5") || s.unsaved) continue;
+        if (!std::strcmp(k, "dlss5") || s.unsaved || !s.value) continue;
         opts = Options{};
         int& v = *s.value;
         const int was = v;
@@ -114,7 +121,7 @@ int main() {
     }
     opts.dlss5 = 1; CHECK(preset.sync() == 0);   // (On and Off are not the preset's)
     // the Quality preset leaves every DLSS 5 row alone; the sliders that make the model again commit on release
-    for (const char* k : keys) CHECK(row(k).preset_exempt);
+    for (const char* k : keys) CHECK(row(k).preset_exempt || row(k).kind == menu::Kind::Page);
     for (const char* k : {"dlss5_resolution", "dlss5_intensity", "dlss5_local_structure", "dlss5_local_tone", "dlss5_skin"})
         CHECK(row(k).commit_on_release && row(k).kind == menu::Kind::Slider);
     for (const char* k : {"dlss5_detail", "dlss5_colour", "dlss5_highlight"})
@@ -214,12 +221,17 @@ def main():
         out = subprocess.run([str(exe)], capture_output=True, encoding="utf-8")
         if out.returncode or "RESULT PASS" not in out.stdout:
             failed.append("menu: " + out.stdout + out.stderr)
-        order = next((line[6:].split() for line in out.stdout.splitlines() if line.startswith("ORDER ")), [])
+        order = next((line[6:].split("|") for line in out.stdout.splitlines() if line.startswith("ORDER ")), [])
+        page = next((line[5:].split("|")[:-1] for line in out.stdout.splitlines() if line.startswith("PAGE ")), [])
         if order:
             at = order.index("dlss5")
-            if order[at - 1] != "sharpness" or order[at:at + len(ROWS)] != ROWS or order[at + len(ROWS)] != "#framegen" or                     any(k.startswith("#dlss5") for k in order):
-                failed.append("order: the DLSS 5 rows are not right after Sharpness, in the Bloodborne port's order, before "
-                              "Frame generation, with no heading: " + " ".join(order[max(0, at - 2):at + len(ROWS) + 2]))
+            if order[at - 1] != "sharpness" or order[at:at + len(GRAPHICS)] != GRAPHICS or \
+                    order[at + len(GRAPHICS)] != "#framegen" or any(k in order for k in PAGE):
+                failed.append("order: DLSS 5, its preset and the page's row are not right after Sharpness, before Frame "
+                              "generation, or a tuning row is on the Graphics tab: " +
+                              " ".join(order[max(0, at - 2):at + len(GRAPHICS) + 2]))
+        if page != PAGE:
+            failed.append("the DLSS 5 settings page holds %s, not the tuning rows in the Bloodborne port's order" % page)
         # (dlss5_publish, cut from the module: what reaches the renderer)
         publish = block((VK / "menu" / "dlss5.cpp").read_text(encoding="utf-8"), "void dlss5_publish() {")
         options = block((VK / "vk_menu.h").read_text(encoding="utf-8"), "struct Options {")

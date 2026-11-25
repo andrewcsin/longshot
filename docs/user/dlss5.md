@@ -23,26 +23,27 @@ The **DLSS 5** rows of the Graphics tab, under the Upscaler's rows (after Sharpn
 - the build has NVIDIA DLSS;
 - the Upscaler is NVIDIA DLSS, NVIDIA DLAA or AMD FSR.
 
-Without them there is no DLSS 5 row and no message. Turn **DLSS 5** On: the other rows show. The DLSS 5 row's line says what
+Without them there is no DLSS 5 row and no message. Turn **DLSS 5** On: **DLSS 5 preset** and **DLSS 5 settings** show.
+**DLSS 5 settings** opens a page with the tuning rows below (Back returns to Graphics). The DLSS 5 row's line says what
 the model does now, or why it does not run.
 
 The rows are the DLSS 5 rows of the Bloodborne PC port. **DLSS 5 preset** is **Longshot**: the values below, tuned in
 the game (Kokiri Forest, an RTX 5090 at 5120x2160 with DLAA). Change a row and the preset says **Custom**; choose
 **Longshot** to put all of them back.
 
-| Row | What it does | Longshot |
+| Row (DLSS 5 settings page) | What it does | Longshot |
 |---|---|---|
-| DLSS 5 model resolution | The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy and only its edit is scaled back up | 65% |
-| DLSS 5 detail strength | How far the picture moves toward the model's: 0 the upscaler's alone, 1 the model's, above 1 further still | 1.64 |
-| DLSS 5 colour strength | 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated | 1.26 |
-| DLSS 5 style | Standard (the strongest), Natural (gentler skin tones), Cinematic (less shine, a film-like look) | Cinematic |
-| DLSS 5 model strengths | Whether the next four rows reach the model. As in OptiScaler and Model defaults: the model's own values. Applied: the rows' values | Applied |
-| DLSS 5 intensity | The model's own strength (NVIDIA's default 1) | 1.62 |
-| DLSS 5 local structure | The fine structure the model adds | 1.22 |
-| DLSS 5 local tone | The local contrast and shading the model adds | 1.14 |
-| DLSS 5 skin structure | The structure on skin: Follows local structure, or a value of its own | 0.74 |
-| DLSS 5 automatic skin mask | The model finds skin by itself to treat it apart | On |
-| DLSS 5 highlight guard | The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up | 1.7x |
+| Model resolution | The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy and only its edit is scaled back up | 65% |
+| Detail strength | How far the picture moves toward the model's: 0 the upscaler's alone, 1 the model's, above 1 further still | 1.64 |
+| Colour strength | 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated | 1.26 |
+| Style | Standard (the strongest), Natural (gentler skin tones), Cinematic (less shine, a film-like look) | Cinematic |
+| Model strengths | Whether the next four rows reach the model. As in OptiScaler and Model defaults: the model's own values. Applied: the rows' values | Applied |
+| Intensity | The model's own strength (NVIDIA's default 1) | 1.62 |
+| Local structure | The fine structure the model adds | 1.22 |
+| Local tone | The local contrast and shading the model adds | 1.14 |
+| Skin structure | The structure on skin: Follows local structure, or a value of its own | 0.74 |
+| Automatic skin mask | The model finds skin by itself to treat it apart | On |
+| Highlight guard | The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up | 1.7x |
 
 Detail strength, colour strength and the highlight guard change at once. The other rows make the model again, which
 takes a moment; the sliders among them change when you let go.

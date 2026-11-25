@@ -1,11 +1,13 @@
 // The Insert menu's DLSS 5 rows: NVIDIA's neural rendering model over the upscaler's picture, before the HUD (vk_dlss.cpp
-// dlss_nr_chain). On the Graphics tab right under the Upscaler's rows (after Sharpness), shown only where it can run: NVIDIA's
+// dlss_nr_chain). On the Graphics tab right under the Upscaler's rows (after Sharpness): DLSS 5, its preset and a row that
+// opens the DLSS 5 settings page, which holds the tuning rows (vk_menu.cpp TAB_DLSS5). Shown only where it can run: NVIDIA's
 // nvngx_dlssnr.dll found in one of the folders NGX searches (the game's ngx folder, LOCALAPPDATA's Longshot/ngx or
 // RX_VK_DLSS_DIR; the player puts it there, Longshot neither ships nor downloads it), an NVIDIA GPU, a build with DLSS, and
 // a temporal Upscaler (DLSS, DLAA or FSR). With none of that there is no row and no line (no heading of their own either: the
 // menu draws a section's title over rows all hidden). The rows are the Bloodborne PC port's DLSS 5 rows; the Longshot preset
 // holds them as tuned in the game (menu/dlss5.h), and a row moved by hand makes the preset row say Custom. The rows past the first show while DLSS 5
-// is On. The parts that ask the renderer are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
+// is On (the preset, the page's row and the page's rows). The parts that ask the renderer are fenced from a layout-only
+// build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
 #include "menu/dlss5.h"
@@ -95,7 +97,7 @@ std::string guard_text(int v) {
 }
 /// The four strengths reach the model only with Model strengths Applied (vk_dlss.cpp neural_render)
 const char* strengths_locked() {
-    return opts.dlss5_strengths == 2 ? nullptr : "Sent to the model only with DLSS 5 model strengths at Applied.";
+    return opts.dlss5_strengths == 2 ? nullptr : "Sent to the model only with Model strengths at Applied.";
 }
 
 #ifndef MENU_LAYOUT_ONLY
@@ -151,8 +153,8 @@ MENU_MODULE(dlss5) {
               }}, menu::after("sharpness"))
         .row({.key = "dlss5_preset",
               .label = "DLSS 5 preset",
-              .help = "Longshot: our settings for every DLSS 5 row below, tuned in the game. Custom shows once you change one of "
-                      "them; choose Longshot to put them all back.",
+              .help = "Longshot: our settings for every row of the DLSS 5 settings page, tuned in the game. Custom shows once you "
+                      "change one of them; choose Longshot to put them all back.",
               .value = &preset_ui,
               .lo = 0, .hi = 1,
               .choices = {"Longshot", "Custom"},
@@ -165,8 +167,17 @@ MENU_MODULE(dlss5) {
               },
               .unsaved = true,
               .sync = [] { return is_longshot() ? 0 : 1; }}, menu::after("dlss5"))
+        .row({.key = "@DLSS 5 settings",
+              .label = "DLSS 5 settings",
+              .help = "Opens the DLSS 5 page: model resolution, detail and colour strength, style, the model's strengths, the "
+                      "skin mask and the highlight guard.",
+              .kind = menu::Kind::Page,
+              .opens = "dlss5_settings",
+              .shown = tuning}, menu::after("dlss5_preset"));
+    // (the DLSS 5 settings page: the Bloodborne port's tuning rows; vk_menu.cpp TAB_DLSS5, Back to Graphics)
+    menu::page("dlss5_settings")   // (the core makes the page and names it: vk_menu.cpp kTabIds, kTabLabels)
         .row({.key = "dlss5_resolution",
-              .label = "DLSS 5 model resolution",
+              .label = "Model resolution",
               .help = "The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged "
                       "copy of the picture and only its edit is scaled back up, so the picture keeps its own sharpness while the "
                       "model's fine detail softens. 100% is the whole picture. Makes the model again (a moment).",
@@ -177,9 +188,9 @@ MENU_MODULE(dlss5) {
               .shown = tuning,
               .text = MENU_HOOK(tx_resolution),
               .on_change = changed,
-              .commit_on_release = true}, menu::after("dlss5_preset"))
+              .commit_on_release = true}, menu::order(10))
         .row({.key = "dlss5_detail",
-              .label = "DLSS 5 detail strength",
+              .label = "Detail strength",
               .help = "How far the picture moves toward the model's: 0 is the upscaler's alone, 1 the model's picture, above 1 "
                       "further still. Applies at once.",
               .kind = menu::Kind::Slider,
@@ -188,9 +199,9 @@ MENU_MODULE(dlss5) {
               .preset_exempt = true,
               .shown = tuning,
               .text = hundredths,
-              .on_change = changed}, menu::after("dlss5_resolution"))
+              .on_change = changed}, menu::order(20))
         .row({.key = "dlss5_colour",
-              .label = "DLSS 5 colour strength",
+              .label = "Colour strength",
               .help = "0 keeps the game's own colour and takes only the model's light; 1 takes its colour too; above 1 more "
                       "saturated (it can flicker). Applies at once.",
               .kind = menu::Kind::Slider,
@@ -199,9 +210,9 @@ MENU_MODULE(dlss5) {
               .preset_exempt = true,
               .shown = tuning,
               .text = hundredths,
-              .on_change = changed}, menu::after("dlss5_detail"))
+              .on_change = changed}, menu::order(30))
         .row({.key = "dlss5_style",
-              .label = "DLSS 5 style",
+              .label = "Style",
               .help = "Standard: the strongest, it can look stylised. Natural: gentler, closer to the game's skin tones. "
                       "Cinematic: less shine, a film-like look. Makes the model again (a moment).",
               .value = &opts.dlss5_style,
@@ -209,9 +220,9 @@ MENU_MODULE(dlss5) {
               .choices = {"Standard", "Natural", "Cinematic"},
               .preset_exempt = true,
               .shown = tuning,
-              .on_change = changed}, menu::after("dlss5_colour"))
+              .on_change = changed}, menu::order(40))
         .row({.key = "dlss5_strengths",
-              .label = "DLSS 5 model strengths",
+              .label = "Model strengths",
               .help = "Whether the intensity, local structure, local tone and skin structure below reach the model. As in "
                       "OptiScaler: as the OptiScaler DLSS-NR fork gave them on Vulkan, which was not at all, so the model's own. "
                       "Model defaults: NVIDIA's own values. Applied: the values below. Makes the model again.",
@@ -220,9 +231,9 @@ MENU_MODULE(dlss5) {
               .choices = {"As in OptiScaler", "Model defaults", "Applied"},
               .preset_exempt = true,
               .shown = tuning,
-              .on_change = changed}, menu::after("dlss5_style"))
+              .on_change = changed}, menu::order(50))
         .row({.key = "dlss5_intensity",
-              .label = "DLSS 5 intensity",
+              .label = "Intensity",
               .help = "The model's own strength (NVIDIA's default 1). Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_intensity,
@@ -232,9 +243,9 @@ MENU_MODULE(dlss5) {
               .locked = strengths_locked,
               .text = hundredths,
               .on_change = changed,
-              .commit_on_release = true}, menu::after("dlss5_strengths"))
+              .commit_on_release = true}, menu::order(60))
         .row({.key = "dlss5_local_structure",
-              .label = "DLSS 5 local structure",
+              .label = "Local structure",
               .help = "Fine structure the model adds (NVIDIA's default 1). Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_local_structure,
@@ -244,9 +255,9 @@ MENU_MODULE(dlss5) {
               .locked = strengths_locked,
               .text = hundredths,
               .on_change = changed,
-              .commit_on_release = true}, menu::after("dlss5_intensity"))
+              .commit_on_release = true}, menu::order(70))
         .row({.key = "dlss5_local_tone",
-              .label = "DLSS 5 local tone",
+              .label = "Local tone",
               .help = "Local contrast and shading the model adds (NVIDIA's default 1). Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_local_tone,
@@ -256,9 +267,9 @@ MENU_MODULE(dlss5) {
               .locked = strengths_locked,
               .text = hundredths,
               .on_change = changed,
-              .commit_on_release = true}, menu::after("dlss5_local_structure"))
+              .commit_on_release = true}, menu::order(80))
         .row({.key = "dlss5_skin",
-              .label = "DLSS 5 skin structure",
+              .label = "Skin structure",
               .help = "Structure on skin: Follows local structure, or 0 and above to set skin on its own. Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_skin,
@@ -270,18 +281,18 @@ MENU_MODULE(dlss5) {
               .step_fn = skin_step,
               .on_change = changed,
               .commit_on_release = true,
-              .slider_value = skin_slider_value}, menu::after("dlss5_local_tone"))
+              .slider_value = skin_slider_value}, menu::order(90))
         .row({.key = "dlss5_auto_mask",
-              .label = "DLSS 5 automatic skin mask",
+              .label = "Automatic skin mask",
               .help = "The model finds skin by itself to treat it apart. Makes the model again.",
               .kind = menu::Kind::Toggle,
               .value = &opts.dlss5_auto_mask,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
               .shown = tuning,
-              .on_change = changed}, menu::after("dlss5_skin"))
+              .on_change = changed}, menu::order(100))
         .row({.key = "dlss5_highlight",
-              .label = "DLSS 5 highlight guard",
+              .label = "Highlight guard",
               .help = "The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up. "
                       "Applies at once.",
               .kind = menu::Kind::Slider,
@@ -290,7 +301,7 @@ MENU_MODULE(dlss5) {
               .preset_exempt = true,
               .shown = tuning,
               .text = guard_text,
-              .on_change = changed}, menu::after("dlss5_auto_mask"));
+              .on_change = changed}, menu::order(110));
 }
 
 } // namespace mkwvk

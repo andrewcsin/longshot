@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "imgui.h"
 #include "ui2_draw.h"
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)

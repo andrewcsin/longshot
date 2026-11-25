@@ -8,8 +8,9 @@
 
 #include <cstdint>
 
-#include "imgui.h"
 #include "vk_internal.h"
+
+struct ImDrawList;   // (imgui.h not included here: vk_ui.h defines IMGUI_DEFINE_MATH_OPERATORS before it)
 
 namespace mkwvk {
 

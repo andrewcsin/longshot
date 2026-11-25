@@ -603,7 +603,8 @@ ImTextureData* user_texture(int w, int h, const unsigned char* rgba) {
     return t;
 }
 
-ImTextureData* user_texture_kept(int w, int h, ImTextureFormat format) {
+ImTextureData* user_texture_kept(int w, int h, int format_) {
+    const ImTextureFormat format = (ImTextureFormat)format_;
     if (!ready || w <= 0 || h <= 0 || users.size() + releasing.size() >= (size_t)kUserTextures) return nullptr;
     ImTextureData* t = IM_NEW(ImTextureData)();
     t->Create(format, w, h);

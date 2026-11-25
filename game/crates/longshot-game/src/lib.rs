@@ -31,6 +31,7 @@ pub mod builder_link;
 pub mod cheats;
 pub mod control;
 pub mod control_mods;
+pub mod engine_text;
 pub mod host;
 pub mod hosts;
 pub mod input;

@@ -40,6 +40,10 @@ std::vector<std::pair<std::string, std::string>> names_shown_since();
 
 /// A text as the renderer draws it: s itself (the translations are the menu system mod's)
 const char* tr(const char* s);
+/// What the renderer draws itself in the menu's language (the start-up screen, the FPS counter, the frame's prompts): the
+/// engine's own strings, game/strings/<lang>.json, through MkwVkHost.engine_text (defined in vk_menu.cpp); the English
+/// itself with no host or no such text. The string stays valid for the run
+const char* engine(const char* english);
 std::string tr_text(const std::string& s);
 
 }  // namespace mkwvk::i18n

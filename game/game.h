@@ -148,6 +148,9 @@ size_t game_mod_keys(char *out, size_t cap);
    menu opens for it), and a number for the mods' order and switches, 0 while they are the start's (the restart question
    names them). Either pointer may be NULL. Any thread */
 void game_mods_state(uint32_t *prompt, uint64_t *changed);
+/* (longshot) The engine's own texts (game/strings/<lang>.json): english in lang, else english itself; valid for the run
+   (longshot-game engine_text.rs; MkwVkHost.engine_text) */
+const char *game_engine_text(const char *lang, const char *english);
 /* Whether a restart the menu asked goes through the builder: 1 when a mod on waits for a build and the builder that
    started the game took restart_to_apply over its channel (it builds the game and starts it again: the host exits with
    0), else 0 (the host starts the game again as before). game/crates/longshot-game rebuild.rs; host/hos_relaunch.c, at

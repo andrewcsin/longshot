@@ -104,6 +104,13 @@ const char* mkwvk_version();   // (vk_version.cpp: the one renderer file builder
 #endif
 
 namespace mkwvk {
+namespace i18n {
+const char* engine(const char* english) {
+    if (!english || !host || !host->engine_text) return english;
+    const char* t = host->engine_text(lang_code(), english);
+    return t ? t : english;
+}
+}  // namespace i18n
 int64_t slot_wait_ns();   // (vk_replay.cpp: the replay's waits for a recording slot so far, the FPS counter's Dev line)
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, asked once a second at most: the FPS counter's V-Sync target)
 HWND app_window();
@@ -1876,9 +1883,25 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
         help_box(c, hx0, hx1, kHelpCentre, t, h, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
     const float view = (bottom - top) / (c.s / 1.5f);
     host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
-    const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
-                                      {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
-    ui::prompt_bar(c, prompt_list, 5);
+    // (the prompts, in the menu's language: a text field's while it has the keyboard (typing), the menu's otherwise)
+    const auto e = [](const char* t) { return i18n::engine(t); };
+    ui::Prompt prompt_list[8];
+    int prompts_n = 0;
+    if (typing) {
+        prompt_list[prompts_n++] = {ui::kLeftRight, e("Caret")};
+        if (c.pad) {
+            prompt_list[prompts_n++] = {ui::kUpDown, e("Character")};
+            prompt_list[prompts_n++] = {ui::kAddChar, e("Add")};
+            prompt_list[prompts_n++] = {ui::kRemoveChar, e("Remove")};
+        }
+        prompt_list[prompts_n++] = {ui::kPaste, e("Paste")};
+        prompt_list[prompts_n++] = {ui::kConfirm, e("Done")}, prompt_list[prompts_n++] = {ui::kBack, e("Cancel")};
+    } else {
+        prompt_list[prompts_n++] = {ui::kUpDown, e("Choose")}, prompt_list[prompts_n++] = {ui::kLeftRight, e("Change")};
+        prompt_list[prompts_n++] = {ui::kConfirm, e("Select")}, prompt_list[prompts_n++] = {ui::kTabs, e("Tabs")};
+        prompt_list[prompts_n++] = {ui::kBack, e("Back")};
+    }
+    ui::prompt_bar(c, prompt_list, prompts_n);
 }
 /// The hosted body's keys (menu_tick, the menu open): true when one was used. Back that the tree does not take is left in
 /// press[5], for the menu to close
@@ -1985,8 +2008,8 @@ void draw_options(ui::Ctx& c) {
         return;
     }
     // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
-    ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, "The menu is starting.");
-    const ui::Prompt prompt_list[] = {{ui::kBack, "Close"}};
+    ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
+    const ui::Prompt prompt_list[] = {{ui::kBack, i18n::engine("Close")}};
     ui::prompt_bar(c, prompt_list, 1);
 }
 
@@ -2493,17 +2516,17 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         const float cx0 = column < 0 ? x0 : x0 + column * half_w, cx1 = column < 0 ? x1 : cx0 + half_w - (column ? 0 : 8 * s);   // (-1: the whole width)
         float nx = cx0 + (indent ? 10 * s : 0);   // (indent: a part under "Waiting on")
         if (dot) swatch(nx, dot), nx += 10 * s;
-        lab.draw(c.d, nx, by + 1 * s, soft, name, s);
+        lab.draw(c.d, nx, by + 1 * s, soft, i18n::engine(name), s);
         tab.draw(c.d, cx1 - tab.width(value), by, value_col, value, s);
     };
     const auto header = [&](const char* t, const char* value, ImU32 value_col) {
-        lab.draw(c.d, x0, by + 1 * s, ui::rgba(255, 255, 255, 200), t, s);
-        if (value) tab.draw(c.d, x1 - tab.width(value), by, value_col, value, s);
+        lab.draw(c.d, x0, by + 1 * s, ui::rgba(255, 255, 255, 200), i18n::engine(t), s);
+        if (value) tab.draw(c.d, x1 - tab.width(value), by, value_col, i18n::engine(value), s);
         by += lh;
     };
     // (a sub-heading over the waits, without a value of its own: the values in the column are the parts, and they add up)
     const auto waiting_on = [&] {
-        lab.draw(c.d, x0, by + 1 * s, soft, "Waiting on", s);
+        lab.draw(c.d, x0, by + 1 * s, soft, i18n::engine("Waiting on"), s);
         by += lh;
     };
     for (int o = 0; o < fs::kParts; o++) {   // (the work first, then the waits under their sub-heading, then the pacing)
@@ -2530,8 +2553,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
     by += 6 * s;
     const ImU32 red = ui::rgba(240, 100, 85);
-    cell(0, 0, false, i18n::tr("Shaders built"), fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
-    cell(1, 0, false, i18n::tr("Draws left out"), fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
+    cell(0, 0, false, "Shaders built", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
+    cell(1, 0, false, "Draws left out", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
     by += lh;
     if (level < fs::kDev || !dev_shown) return;
     // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)
@@ -2551,12 +2574,36 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
 
 /// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on the Menu theme's dark. A little below the middle; what
 /// is under the logo at 0.86 of the logo's scale. startup_fade, 0 to 1, darkens it all to black as it ends
+/// A start-up screen's text in the menu's language (i18n::engine): as it is, or made from one of vk_progress.h's formats
+/// (its count, "1,234 / 5,678 pipelines"; the time left, "about 15 s left")
+std::string startup_text(const std::string& t) {
+    if (t.empty()) return t;
+    const char* own = i18n::engine(t.c_str());
+    if (own != t.c_str() && strcmp(own, t.c_str())) return own;
+    char buf[256];
+    for (const char* unit : {" pipelines", " shaders"}) {   // ("<done> / <total> pipelines")
+        const size_t at = t.rfind(unit), slash = t.find(" / ");
+        if (at == std::string::npos || at + strlen(unit) != t.size() || slash == std::string::npos || slash > at) continue;
+        const std::string done = t.substr(0, slash), total = t.substr(slash + 3, at - slash - 3);
+        snprintf(buf, sizeof buf, i18n::engine(unit[1] == 'p' ? "%s / %s pipelines" : "%s / %s shaders"), done.c_str(), total.c_str());
+        return buf;
+    }
+    int n = 0;
+    char unit[8] = {};
+    if (sscanf(t.c_str(), "about %d %3[smin] left", &n, unit) == 2) {   // ("about 15 s left", "about 2 min left")
+        snprintf(buf, sizeof buf, i18n::engine(!strcmp(unit, "s") ? "about %d s left" : "about %d min left"), n);
+        return buf;
+    }
+    return t;
+}
 void draw_startup(ui::Ctx& c) {
     StartupView v;
     {
         std::lock_guard lk(startup_mu);
         v = startup;
     }
+    // (in the menu's language: the engine's strings, game/strings)
+    v.title = startup_text(v.title), v.hint = startup_text(v.hint), v.left = startup_text(v.left), v.right = startup_text(v.right);
     const float s = c.s, w = c.w, h = c.h, cx = w * 0.5f, k = s * 0.86f;   // (k: the scale of what is under the logo)
     c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::kStartBg);
     const float lh = 112 * s, top = h * 0.5f - 176 * s;
@@ -2578,6 +2625,7 @@ void draw_startup(ui::Ctx& c) {
         if (!v.step.empty()) {   // ("STEP 2 OF 2" as "Step 2 of 2")
             std::string step = v.step;
             for (size_t i = 1; i < step.size(); i++) step[i] = (char)tolower((unsigned char)step[i]);
+            step = i18n::engine(step.c_str());
             ui::text_centre(c, c.f.body, 15 * k, ImVec2(cx, y), ui::kAccent, step.c_str());
         }
         ui::text_centre(c, c.f.heading, 24 * k, ImVec2(cx, y + 20 * k), ui::kInk, v.title.c_str());

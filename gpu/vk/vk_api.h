@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 64   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 65   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -28,7 +28,7 @@ extern "C" {
                                   effect's before/after line, GamePass.split; 62: GAME_OUT_RGBA32F and GamePass.hdr 2,
                                   nits in full floats; 63: the Insert menu's own drawing gone: mod_keys and mods_state
                                   in the Mods tab's seven members' place, no game_cheat_action; 64: UI2, ui2_present,
-                                  ui2_theme and ui2_font, last) */
+                                  ui2_theme and ui2_font, last; 65: engine_text) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -565,6 +565,11 @@ typedef struct MkwVkHost {
                                              struct MkwUi2Output *out);
     void (*ui2_theme)(int theme);
     void (*ui2_font)(const unsigned char *data, size_t len);
+    /* (version 65, longshot) the engine's own texts in a language (game/strings/<lang>.json, longshot-game engine_text.rs):
+       english in lang (a menu language code, "fr", "pt-BR"), down its first part, else english itself; the string stays
+       valid for the run. What the renderer draws itself: the start-up screen, the FPS counter, the menu frame's prompts.
+       Any thread */
+    const char *(*engine_text)(const char *lang, const char *english);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

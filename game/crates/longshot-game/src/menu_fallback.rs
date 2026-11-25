@@ -102,22 +102,29 @@ impl Tree {
 /// The page for `facts`: `asking` Quit's question in its stead, `turned_off` the note after Turn mods off.
 #[must_use]
 pub fn build(facts: &Facts, asking: bool, turned_off: bool) -> Built {
+    build_in(&api::services::i18n::menu_lang(), facts, asking, turned_off)
+}
+
+/// [`build`] in language `lang` (its texts the engine's, `game/strings`).
+#[must_use]
+pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Built {
+    let tr = |en: &str| crate::engine_text::text_in(lang, en);
     let mut t = Tree { ops: vec!["[\"reset\"]".to_owned()], ..Tree::default() };
     let root = t.node(0, "SettingsPage", "");
     if asking {
-        let sec = t.node(root, "Section", &format!("\"title\":{}", js("Quit")));
-        t.text(sec, "Quit the game? Progress since your last save is lost.", "");
+        let sec = t.node(root, "Section", &format!("\"title\":{}", js(&tr("Quit"))));
+        t.text(sec, &tr("Quit the game? Progress since your last save is lost."), "");
         let line = t.node(sec, "Row", "");
-        t.button(line, "@yes", "Quit", "", Some(Action::Quit));
-        t.button(line, "@no", "Cancel", ",\"autoFocus\":true", Some(Action::No));
+        t.button(line, "@yes", &tr("Quit"), "", Some(Action::Quit));
+        t.button(line, "@no", &tr("Cancel"), ",\"autoFocus\":true", Some(Action::No));
     } else {
-        let sec = t.node(root, "Section", &format!("\"title\":{}", js("Longshot's menu could not start")));
+        let sec = t.node(root, "Section", &format!("\"title\":{}", js(&tr("Longshot's menu could not start"))));
         t.text(
             sec,
-            "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.",
+            &tr("The menu's system mod (system/menu) did not start, so this is the fallback. The log says why."),
             "\"color\":\"muted\"",
         );
-        t.button(sec, "@close", "Resume", ",\"autoFocus\":true", None);
+        t.button(sec, "@close", &tr("Resume"), ",\"autoFocus\":true", None);
         if let Some((texts, values, now)) = &facts.resolution {
             let options = texts.iter().map(|o| js(o)).collect::<Vec<_>>().join(",");
             let index = values.iter().position(|v| v == now).unwrap_or(0);
@@ -125,7 +132,8 @@ pub fn build(facts: &Facts, asking: bool, turned_off: bool) -> Built {
                 sec,
                 "Choice",
                 &format!(
-                    "\"label\":\"Output resolution\",\"focusKey\":{},\"options\":[{options}],\"value\":{index},\"onChange\":true",
+                    "\"label\":{},\"focusKey\":{},\"options\":[{options}],\"value\":{index},\"onChange\":true",
+                    js(&tr("Output resolution")),
                     js(RESOLUTION)
                 ),
             );
@@ -134,15 +142,15 @@ pub fn build(facts: &Facts, asking: bool, turned_off: bool) -> Built {
         if !facts.mods_on.is_empty() {
             let help = format!(
                 ",\"help\":{}",
-                js(&format!("Switches off {}: from the next start.", facts.mods_on.join(", ")))
+                js(&tr("Switches off %s: from the next start.").replacen("%s", &facts.mods_on.join(", "), 1))
             );
-            t.button(sec, "@mods-off", "Turn mods off", &help, Some(Action::ModsOff));
+            t.button(sec, "@mods-off", &tr("Turn mods off"), &help, Some(Action::ModsOff));
         }
         if turned_off {
-            t.text(sec, "Your mods are off from the next start.", "\"color\":\"muted\"");
-            t.button(sec, "@restart", "Restart now", "", Some(Action::Restart));
+            t.text(sec, &tr("Your mods are off from the next start."), "\"color\":\"muted\"");
+            t.button(sec, "@restart", &tr("Restart now"), "", Some(Action::Restart));
         }
-        t.button(sec, "@quit", "Quit", "", Some(Action::AskQuit));
+        t.button(sec, "@quit", &tr("Quit"), "", Some(Action::AskQuit));
     }
     t.ops.push(format!("[\"mount\",{root},\"settings\"]"));
     Built { ops: format!("[{}]", t.ops.join(",")), actions: t.actions }
@@ -308,5 +316,12 @@ mod tests {
         let b = build(&Facts::default(), true, false);
         assert!(b.ops.contains("\"@yes\"") && b.ops.contains("\"@no\""), "{}", b.ops);
         assert_eq!(kinds(&b), [Action::Quit, Action::No]);
+    }
+
+    #[test]
+    fn the_fallback_speaks_the_menus_language() {
+        let b = build_in("fr", &Facts::default(), false, false);
+        assert!(b.ops.contains("Reprendre") && b.ops.contains("Quitter"), "{}", b.ops);
+        assert!(!b.ops.contains("\"Resume\""), "{}", b.ops);
     }
 }

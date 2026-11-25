@@ -93,7 +93,11 @@ every module's `after`, `before` and `order` once, the game's rows among them ea
 moves the generation on when the language changes. The menu mod shows each text in that language through
 [`longshot/i18n`](../../modding/i18n.md): `game/mods/menu/strings/<lang>.json`, keyed by the English text; a text made
 from a printf format (`"3 of 9"` from `"%d of %d"`, the formats listed in `src/formats.ts`) through the format's
-translation (`src/tr.ts`). What the renderer draws itself (the FPS counter, the start-up screen) is English.
+translation (`src/tr.ts`). What the engine draws itself (the start-up screen, the FPS counter, the menu frame's prompts
+and the fallback menu) comes from one strings set of its own in the same format, `game/strings/<lang>.json`, built into
+longshot-game (`engine_text.rs`): the renderer asks for each text through `MkwVkHost.engine_text(lang, english)`
+(`i18n::engine`), the fallback menu reads it in Rust. A new text the engine draws gets a line in each of its files
+(`cargo test -p longshot-game` checks every language has every text).
 
 ## The system modules: `longshot/settings-host` and `longshot/mods-host`
 

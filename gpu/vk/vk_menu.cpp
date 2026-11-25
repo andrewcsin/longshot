@@ -6960,7 +6960,33 @@ const MkwVkSettingDecl* menu_decl(int i) {
     const DeclList& l = decl_now();
     return i >= 0 && i < (int)l.decls.size() ? &l.decls[(size_t)i] : nullptr;
 }
+/// (longshot) "@fx:<mod id>": a mod's screen effects as the renderer runs them (vk_effects.h), read-only but for the player's
+/// switch: no declaration (they come and go as the mod runs). state.value their count; state.text one line each, tab
+/// separated: its point (MKWVK_FX_*), the mod's switch, the player's, its state (MKWVK_FX_WAITING ...), its GPU time a
+/// frame in microseconds; state.hint each one's why ("" none), a line each. renderer_setting_set(key, i * 2 + on): effect
+/// i's player switch. docs/dev/reference/settings-declarations.md, A mod's screen effects
+static bool fx_key(const char* key, std::string* mod) {
+    if (!key || strncmp(key, "@fx:", 4) != 0 || !key[4]) return false;
+    *mod = key + 4;
+    return true;
+}
 int menu_decl_state(const char* key, MkwVkSettingState* out) {
+    if (std::string mod; out && fx_key(key, &mod)) {
+        *out = MkwVkSettingState{};
+        const std::vector<FxSummary> all = fx_effects_of(mod.c_str());
+        std::string lines, whys;
+        for (const FxSummary& f : all) {
+            char line[96];
+            snprintf(line, sizeof line, "%d\t%d\t%d\t%d\t%lld\n", f.point, f.on ? 1 : 0, f.player_on ? 1 : 0, f.state,
+                     (long long)std::llround(f.gpu_ms * 1000.0));
+            lines += line;
+            whys += f.why + "\n";
+        }
+        out->value = (int)all.size(), out->shown = !all.empty();
+        copy_text(out->text, sizeof out->text, lines.c_str());
+        copy_text(out->hint, sizeof out->hint, whys.c_str());
+        return 1;
+    }
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
     const DeclTarget to = decl_target(key);
@@ -7071,6 +7097,12 @@ void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     else if (r.value) copy_text(out, cap, r.text ? i18n::tr(r.text(value)) : std::to_string(value).c_str());
 }
 int menu_decl_set(const char* key, int value) {
+    if (std::string mod; fx_key(key, &mod)) {   // (a mod's effect's player switch: effect value / 2, on value % 2)
+        const std::vector<FxSummary> all = fx_effects_of(mod.c_str());
+        if (value < 0 || value / 2 >= (int)all.size()) return -2;
+        fx_player_set(all[(size_t)(value / 2)].id, value % 2 != 0);
+        return 1;
+    }
     {
         std::lock_guard lk(menu_mu);
         const DeclTarget to = decl_target(key);

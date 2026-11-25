@@ -215,6 +215,39 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatL
     })
 }
 
+/// A mod's screen effects as the renderer runs them (its `@fx:<id>` row: read-only but for the player's switch), each
+/// `{ index, point, on, playerOn, state, gpuMs, why }`; none with no renderer.
+#[must_use]
+pub fn effects_of(mod_id: &str) -> Vec<J> {
+    let Some(s) = host_sys::renderer_settings::state(&format!("@fx:{mod_id}")) else { return Vec::new() };
+    let whys: Vec<&str> = s.hint.split('\n').collect();
+    s.text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let f: Vec<i64> = l.split('\t').map(|x| x.parse().unwrap_or(0)).collect();
+            let at = |k: usize| f.get(k).copied().unwrap_or(0);
+            let point = match at(0) {
+                0 => "beforeUpscale",
+                1 => "afterUpscale",
+                _ => "beforeHud",
+            };
+            let state = match at(3) {
+                1 => "running",
+                2 => "stopped",
+                3 => "unsupported",
+                _ => "waiting",
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let ms = at(4) as f64 / 1000.0;
+            (f.len() >= 4).then(|| {
+                json!({ "index": i, "point": point, "on": at(1) != 0, "playerOn": at(2) != 0, "state": state,
+                    "gpuMs": ms, "why": whys.get(i).copied().unwrap_or("") })
+            })
+        })
+        .collect()
+}
+
 /// The ops an open channel takes.
 pub const OPS: [&str; 4] = ["tab", "setMods", "edit", "restartToApply"];
 
@@ -289,7 +322,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
                 .ok_or_else(|| ApiError::mods_host("bad_edit", "The prompt's serial is a whole number."))?;
             Edit::Answer { serial, allow: bool_field(a, "allow", op)? }
         }
-        "cheat" | "reloadMap" => return Ok(None),
+        "cheat" | "reloadMap" | "effect" => return Ok(None),
         other => {
             let shown: String = other.chars().take(40).collect();
             return Err(ApiError::mods_host("bad_edit", format!("\"{shown}\" is no edit of the Mods tab.")));
@@ -361,7 +394,17 @@ impl ModsHostApi for Services {
             return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, &[]));
         };
         let snap = h.snapshot(host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0);
-        Json::from_value(&tab_json(&snap, h.builder(), h.safe_start(), &h.cheats()))
+        let mut t = tab_json(&snap, h.builder(), h.safe_start(), &h.cheats());
+        // (each page's screen effects: the renderer's, by the mod's manifest id)
+        if let Some(mods) = t.get_mut("mods").and_then(J::as_array_mut) {
+            for m in mods {
+                if let Some(page) = m.get_mut("page").and_then(J::as_object_mut) {
+                    let id = page.get("id").and_then(J::as_str).unwrap_or_default().to_owned();
+                    page.insert("effects".into(), J::Array(effects_of(&id)));
+                }
+            }
+        }
+        Json::from_value(&t)
     }
 
     fn set_mods(&self, _cx: &mut CallCx<'_>, mods: &Json, promise: Promise) -> ApiResult<()> {
@@ -414,6 +457,22 @@ impl ModsHostApi for Services {
         let snap = host.snapshot(false);
         match edit_of(&snap, op, &a) {
             Ok(Some(e)) => host.edit(e),
+            Ok(None) if op == "effect" => {
+                // (a mod's screen effect's player switch: the renderer's, by its index among the mod's)
+                let id = text_field(&a, "id", op);
+                let index = field(&a, "index", op).ok().and_then(J::as_u64).and_then(|i| i32::try_from(i).ok());
+                let on = bool_field(&a, "on", op);
+                let set = match (id, index, on) {
+                    (Ok(id), Some(i), Ok(on)) => i
+                        .checked_mul(2)
+                        .map(|v| host_sys::renderer_settings::set(&format!("@fx:{id}"), v + i32::from(on)) == 1),
+                    _ => None,
+                };
+                if set != Some(true) {
+                    promise.reject(ApiError::mods_host("bad_edit", "The edit effect names a mod's effect and on."));
+                    return Ok(());
+                }
+            }
             Ok(None) if op == "reloadMap" => {
                 if !host.reload_map() {
                     promise.reject(ApiError::mods_host("refused", "No reload of the map is offered now."));

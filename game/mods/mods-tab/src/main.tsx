@@ -12,8 +12,8 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Button, Choice, Column, Keybind, Row, Section, Slider, Text, TextInput, Toggle, mount, useEvent, useState }
-  from "longshot/ui";
+import { Button, Choice, Column, Keybind, ModPage, Row, Section, Slider, Text, TextInput, Toggle, mount, useEvent,
+  useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
@@ -28,6 +28,8 @@ const SLOT = { mod: "system/menu", name: "mods" } as const;
 const OFF_ASKED_MS = 5000;
 /** The most options a Choice takes (the UI channel's cap). */
 const CHOICES = 64;
+/** Where a screen effect runs, as its line says it. */
+const EFFECT_POINT = { beforeUpscale: "before upscaling", afterUpscale: "after upscaling", beforeHud: "before the HUD" };
 
 const told = new Set<string>();
 function settle(what: string, p: Promise<boolean>) {
@@ -275,6 +277,21 @@ function ModPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
       {settings.length ? (
         <Section title="Settings">
           {settings.map((s) => <SettingInput key={s.id} cx={cx} modId={r.id} s={s} />)}
+        </Section>
+      ) : null}
+      {p && p.permissions.some((q) => q.name === "ui.settings" && q.granted) ? (
+        // (the page the mod draws itself, if it mounted one: its own nodes and events)
+        <Section title="Its page"><ModPage of={p.id} /></Section>
+      ) : null}
+      {p && p.effects.length ? (
+        <Section title="Screen effects">
+          {p.effects.map((f) => (
+            <Toggle key={`fx${f.index}`} label={`Effect ${f.index + 1} (${EFFECT_POINT[f.point]})`}
+              {...focusOf(cx, `@effect:${f.index}`, join(f.why, f.gpuMs > 0 ? `${f.gpuMs.toFixed(2)} ms of the GPU a frame.` : "",
+                f.on ? "" : "The mod has it off."))}
+              value={f.playerOn} disabled={!cx.writable}
+              onChange={(on) => edit("effect", { id: p.id, index: f.index, on })} />
+          ))}
         </Section>
       ) : null}
       {r.cheatsFolder && cx.tab.cheats.some((c) => c.folder === r.cheatsFolder)

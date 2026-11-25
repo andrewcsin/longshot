@@ -66,6 +66,10 @@ export interface ModsHostPage {
   readonly permissions: readonly ModsHostPermission[];
   /** What its last stop undid (`""` none). */
   readonly changes: string;
+  /** Its screen effects as the renderer runs them, each with the player's switch (`edit("effect", ...)`). */
+  readonly effects: readonly { readonly index: number; readonly point: "beforeUpscale" | "afterUpscale" | "beforeHud";
+    readonly on: boolean; readonly playerOn: boolean; readonly state: "waiting" | "running" | "stopped" | "unsupported";
+    readonly gpuMs: number; readonly why: string }[];
 }
 /** One mod of the list. */
 export interface ModsHostMod {
@@ -186,7 +190,8 @@ doc = """One of the tab's other edits, by `op`: `move` (`{ id, up }`), `accept` 
 `restart` (`{ id }`: Start again), `setting` (`{ id, key, value }`: null its default; the debug page's key is \
 `$debugKey`), `permission` (`{ id, name, on }`), `command` (`{ id, command, args }`: args an object, null each its \
 default), `hud` (`{ id, key, place }`: `own`, a region's name or `hidden`), `answer` (`{ serial, allow }`: the \
-permission prompt), `cheat` (`{ index, on }`), `reloadMap` (`{}`). An op it does not know, or an argument that is not \
+permission prompt), `cheat` (`{ index, on }`), `effect` (`{ id, index, on }`: a screen effect's player switch, the \
+renderer's), `reloadMap` (`{}`). An op it does not know, or an argument that is not \
 one of its, is ModsHostError `bad_edit`."""
 params = [
   { name = "op", type = "string", doc = "The edit." },

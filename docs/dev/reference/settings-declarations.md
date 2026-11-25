@@ -151,8 +151,13 @@ old drawing's (`vk_menu.cpp` `draw_mods`) and the loader's. Its pages:
 
 Each page but the list has a Back button (`@back`, focused first); Back up a page focuses the line that opened it.
 
-Not on it yet, the old drawing's still: a mod's screen effects (the renderer's `vk_effects`, which the game side does
-not see), a mod's own settings page and its debug page opened from the tab, and the mouse's routing in the slot.
+- **A mod's page** also shows, when the mod draws its own settings page, that page in place (`ModPage`), and its
+  **screen effects**, each a `Toggle` of the player's switch: the renderer's `@fx:<mod id>` row, read-only but for that
+  switch (no declaration: they come and go as the mod runs; its state's text a line an effect: its point, the mod's switch,
+  the player's, its state, its GPU microseconds a frame; its hint each one's why; `renderer_setting_set(key, i * 2 + on)`
+  the player's switch), which `longshot/mods-host` gives as the page's `effects` and `edit("effect", ...)` sets.
+
+Not on it yet: a mod's debug page opened from the tab (its key in play opens it).
 
 ## Hosting: the Menu drawn by mods row
 
@@ -170,7 +175,8 @@ Enter on an `@close` control closes the menu. The row is drawn in the hosted tre
 ## Where it stands
 
 The declarations are complete, and the TS menu and Mods tab draw every row behind the Menu drawn by mods row, beside
-the C++ menu that still draws them. Still to do: the in-game check of the TS menu; the generic primitives some rows
-still want (a `Keybind` that takes a gamepad's input, a multi-line text area, an image preview, a slider with its own
-value texts); the Mods tab's lines above; then the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that
-hosts the mod UI layer.
+the C++ menu that still draws them, with the menu's own question, the old dialogs' words, the screen effects and the
+generic primitives the rows wanted (onReset, a Slider's own texts, commitOnRelease, multiline, a pad Keybind, Compare,
+ModPage, a docked passInput Window), and the mouse on the hosted page. Still to do: the in-game check; the tune bar as a
+TS window (from the primitives above); ReShade's comparison through Compare; a debug page opened from the tab; then
+the C++ drawing of `gpu/vk/vk_menu.cpp` goes, apart from the frame that hosts the mod UI layer.

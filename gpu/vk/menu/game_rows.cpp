@@ -26,7 +26,6 @@
 namespace mkwvk {
 
 #ifndef MENU_LAYOUT_ONLY
-extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR)
 namespace {
 /// The game side's table, or nullptr while there is none
 const MkwVkHost* game_side() { return host && host->game_setting_count && host->game_setting_row ? host : nullptr; }
@@ -123,12 +122,7 @@ GamePasses menu_game_passes() {
     for (uint32_t i = 0; list && list->passes && i < list->count; i++) {
         const GamePass& pass = list->passes[i];
         if (!pass.enabled) continue;
-        if (pass.kind == GAME_PASS_CRT) {
-            p.crt_filter = std::clamp((int)pass.params[0], 0, 4);
-            p.crt_lines = std::clamp((int)pass.params[1], 0, 2);
-        } else if (pass.kind == GAME_PASS_COLOUR_VISION) {
-            p.colour_vision = std::clamp((int)pass.params[0], 0, 3);
-        }
+        if (pass.kind == GAME_PASS_COLOUR_VISION) p.colour_vision = std::clamp((int)pass.params[0], 0, 3);
     }
     return p;
 }
@@ -201,11 +195,6 @@ MENU_MODULE(game) {
         }
         s.hint = [key](int v, int variant) -> const char* {
             if (variant > 0) return nullptr;   // (one line a value: its own)
-            // (the renderer's own state the game side cannot see: a CRT filter is bypassed while the game presents
-            // Native HDR, as gpu/vk/menu/crt.cpp's hint said)
-            if (!strcmp(key, "crt_filter") && v > 0 && present_native_pq.load(std::memory_order_relaxed))
-                return "Bypassed: the game is presenting Native HDR (PQ). The saved CRT choice is kept; SDR and Expanded HDR "
-                       "can use it.";
             const MkwVkHost* side = game_side();
             if (!side || !side->game_setting_hint) return nullptr;
             // (a few at once, each thread its own: the menu's drawing and the control bridge's thread both ask)

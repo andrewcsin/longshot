@@ -8,8 +8,9 @@ assets/modding/docs/gfx.md), game-free:
   - the game side's list as the renderer takes it (gpu/vk/fx_list.h, built as C++ against game/game.h): only the
     GAME_PASS_SHADER passes, in the list's order, each point the effects' own (OUTPUT is before the HUD), the mod's
     switch, its params block and SPIR-V copied (the game side's list goes two generations later), one with no SPIR-V or
-    an unknown point or too large a block kept with the reason it is stopped, the cap, and the CRT filter's pass alone
-    no effect;
+    an unknown point or too large a block kept with the reason it is stopped, the cap, and a pass of another kind alone
+    no effect; an output effect's passes (GAME_PASS_OUTPUT_FX) taken together with their images, inputs and fills, one
+    listed apart, sampling itself or filling past its block refused, and its images' sizes;
   - the wiring, in the source: fx_poll once a present (one generation compared with no mod's effect ever listed), its
     reports through MkwVkHost version 55's game_post_report, the effects before the upscale ahead of every stand-in and
     after it before frame generation's copy, the player's switch in the Mods tab's page, the shaders' headers made from
@@ -223,7 +224,7 @@ int main() {
     static const uint8_t block[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     static uint8_t big[200];
     GamePass p[7] = {};
-    p[0].id = 1, p[0].kind = GAME_PASS_CRT, p[0].point = GAME_PASS_OUTPUT, p[0].owner = "system/crt";
+    p[0].id = 1, p[0].kind = 1, p[0].point = GAME_PASS_OUTPUT, p[0].owner = "system/old";   // (a kind that is no effect)
     p[1].id = 10, p[1].kind = GAME_PASS_SHADER, p[1].point = GAME_PASS_BEFORE_UPSCALE, p[1].spirv = spirv, p[1].spirv_words = 3;
     p[1].block = block, p[1].block_len = 8, p[1].enabled = 1, p[1].revision = 4, p[1].owner = "local/sepia";
     p[2].id = 11, p[2].kind = GAME_PASS_SHADER, p[2].point = GAME_PASS_OUTPUT, p[2].spirv = spirv, p[2].spirv_words = 3;
@@ -237,7 +238,7 @@ int main() {
     GamePassList l{3, 7, p};
     // (one larger than a shader may be: the renderer's cap given as 2 words here)
     std::vector<fx_list::Taken> t = fx_list::take(&l, 3);
-    CHECK(t.size() == 6);   // (the CRT filter's pass is not an effect)
+    CHECK(t.size() == 6);   // (a pass of another kind is not an effect)
     CHECK(t[0].e.id == 10 && t[0].e.point == MKWVK_FX_BEFORE_UPSCALE && t[0].e.on == 1 && t[0].e.revision == 4);
     CHECK(t[0].e.push_bytes == 8 && !std::memcmp(t[0].e.params, block, 8) && !std::strcmp(t[0].e.mod, "local/sepia"));
     CHECK(!t[0].why && t[0].words.size() == 3 && t[0].words[0] == 0x07230203u && t[0].words.data() != spirv);
@@ -249,8 +250,42 @@ int main() {
     CHECK(small[0].why && std::strstr(small[0].why, "larger than a shader may be"));
     CHECK(fx_list::point_of(GAME_PASS_AFTER_UPSCALE) == MKWVK_FX_AFTER_UPSCALE && fx_list::point_of(7) == -1);
     CHECK(fx_list::any_shader(&l) && !fx_list::any_shader(nullptr));
-    GamePassList crt{1, 1, p};
-    CHECK(!fx_list::any_shader(&crt) && fx_list::take(&crt, 3).empty());
+    GamePassList other{1, 1, p};
+    CHECK(!fx_list::any_shader(&other) && fx_list::take(&other, 3).empty());
+    // (an output effect: its passes listed together under its id, each with its images; one listed apart refused)
+    GameOutStep raster{}, tube{};
+    raster.size = GAME_OUT_SIZE_LINES, raster.lines = 240, raster.max_scale = 0.5f, raster.format = GAME_OUT_RGBA8;
+    raster.ninputs = 1, raster.inputs[0].from = GAME_OUT_FROM_PICTURE;
+    raster.nfills = 1, raster.fills[0] = {GAME_FILL_OUTPUT_SIZE, 0};
+    tube.ninputs = 2, tube.inputs[0] = {GAME_OUT_FROM_PREVIOUS, 0, 1, 1}, tube.inputs[1] = {GAME_OUT_FROM_STEP, 0, 0, 0};
+    static const uint8_t fx_block[16] = {};
+    GamePass q[3] = {};
+    for (int k = 0; k < 2; k++) {
+        q[k].id = 40, q[k].kind = GAME_PASS_OUTPUT_FX, q[k].point = GAME_PASS_PRESENT, q[k].spirv = spirv, q[k].spirv_words = 3;
+        q[k].enabled = 1, q[k].owner = "system/crt", q[k].step = (uint32_t)k, q[k].steps = 2, q[k].hdr = 1;
+        q[k].when = GAME_OUT_NO_WORLD, q[k].block = fx_block, q[k].block_len = 16, q[k].out = k ? &tube : &raster;
+    }
+    q[2] = p[1];
+    GamePassList fx{5, 3, q};
+    CHECK(fx_list::any_shader(&fx));
+    std::vector<fx_list::Taken> o = fx_list::take(&fx, 3);
+    CHECK(o.size() == 2 && o[0].e.id == 40 && o[0].e.point == MKWVK_FX_OUTPUT && !o[0].why && o[0].steps.size() == 2);
+    CHECK(o[0].hdr == 1 && o[0].when == GAME_OUT_NO_WORLD && o[0].words.empty() && o[1].e.id == 10);
+    CHECK(o[0].steps[0].out.lines == 240 && o[0].steps[1].out.ninputs == 2 && o[0].steps[1].words.size() == 3);
+    CHECK(o[0].steps[0].push_bytes == 16 && o[0].steps[0].words.data() != spirv);
+    q[1].step = 0;   // (its second pass not where it belongs)
+    o = fx_list::take(&fx, 3);
+    CHECK(o.size() == 3 && o[0].why && std::strstr(o[0].why, "listed together") && o[0].steps.empty());
+    q[1].step = 1, tube.inputs[1].step = 1;   // (a pass that samples itself)
+    o = fx_list::take(&fx, 3);
+    CHECK(o[0].why && std::strstr(o[0].why, "not before it"));
+    tube.inputs[1].step = 0, raster.fills[0].offset = 14;   // (a fill past its block)
+    o = fx_list::take(&fx, 3);
+    CHECK(o[0].why && std::strstr(o[0].why, "outside its block"));
+    // (the sizes: lines capped at half the output, as wide as its aspect; the last pass the output's)
+    raster.fills[0].offset = 0;
+    CHECK(fx_list::step_size(raster, false, 1920, 1080).w == 427 && fx_list::step_size(raster, false, 1920, 1080).h == 240);
+    CHECK(fx_list::step_size(raster, true, 1920, 1080).h == 1080);
     // (the cap: MKWVK_FX_MAX effects of every mod together)
     std::vector<GamePass> many(MKWVK_FX_MAX + 5, p[1]);
     for (size_t i = 0; i < many.size(); i++) many[i].id = 100 + i;

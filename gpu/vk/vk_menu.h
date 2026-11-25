@@ -156,11 +156,10 @@ void menu_game_options_load(const char* key, const char* value);
 bool menu_game_options_has(const char* key);
 const char* menu_game_options_key(int i);   // (index 0 takes a new list; nullptr past the last)
 std::string menu_game_options_value(const char* key);
-/// The post-process passes the game asks for this frame (game_post_passes): the CRT filter (0 off, 1 to 4 the filters, as the
-/// CRT system mod's CRT filter row) and its raster's lines (0 240, 1 480, 2 720); colour vision's correction (0 off, 1 Protan,
+/// The post-process passes the game asks for this frame (game_post_passes): colour vision's correction (0 off, 1 Protan,
 /// 2 Deutan, 3 Tritan). Any thread
 struct GamePasses {
-    int crt_filter = 0, crt_lines = 0, colour_vision = 0;
+    int colour_vision = 0;
 };
 GamePasses menu_game_passes();
 const int* menu_damage_taken_row();   // (gpu/vk/menu/debug_tools.cpp's Damage taken row's value: the Debug tools' panel finds it so)

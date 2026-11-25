@@ -1,4 +1,4 @@
-//! The post-process passes the renderer draws (`game.h`'s `game_post_passes`): the CRT filter, the colour-vision
+//! The post-process passes the renderer draws (`game.h`'s `game_post_passes`): the colour-vision
 //! correction, and mods' GLSL effects, as the API's gfx service publishes them (game/DESIGN.md, "The post-process
 //! interface"), and what the renderer reports back of each shader pass (`game_post_report`).
 //!
@@ -139,7 +139,6 @@ struct Lists {
 /// `GamePassKind` of a kind.
 fn kind_code(k: PostKind) -> u32 {
     match k {
-        PostKind::Crt => 1,
         PostKind::ColourVision => 2,
         PostKind::Shader => 3,
         PostKind::Output => 4,
@@ -351,7 +350,7 @@ mod tests {
             block: Vec::new(),
             enabled: true,
             revision: 0,
-            owner: "system/crt".into(),
+            owner: "system/colour-vision".into(),
             steps: Vec::new(),
             hdr: false,
             when: OutputWhen::Always,
@@ -361,7 +360,7 @@ mod tests {
     #[test]
     fn lists_are_sorted_by_point_then_order_and_the_one_before_is_kept() {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        publish(&[pass(1, PostKind::Crt, 10), pass(2, PostKind::ColourVision, 0)]);
+        publish(&[pass(1, PostKind::Shader, 10), pass(2, PostKind::ColourVision, 0)]);
         let first = game_post_passes();
         publish(&[]);
         // SAFETY: test: the list before the current one is still kept, so the old pointer is valid.

@@ -1,4 +1,4 @@
-//! What a native system mod reaches past the script API (the cheats mod, the CRT filter, the colour vision): each
+//! What a native system mod reaches past the script API (the cheats mod, the colour vision): each
 //! call refuses any mod that is not a system mod.
 //!
 //! - memory written and read at once, in order (a cheat's writes land in the frame they run, never queued), every
@@ -244,7 +244,7 @@ impl ModApi<'_> {
         Ok(self.services.cheat_files(self.id.as_str()))
     }
 
-    /// A post-process pass of its own (the CRT filter, the colour vision): its id (a system mod's only). Taken off
+    /// A post-process pass of its own (the colour vision): its id (a system mod's only). Taken off
     /// at its stop, or by [`ModApi::post_pass_remove`].
     pub fn post_pass_add(&mut self, kind: PostKind, point: PostPoint, order: i32, params: [i32; 4]) -> ApiResult<u64> {
         self.system_only("a post-process pass")?;

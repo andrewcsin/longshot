@@ -5512,7 +5512,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     bool shot = false, interpolated = false;
     VkImage made_src = VK_NULL_HANDLE;
     int made_index = 0;
-    VkImage headless_fx = VK_NULL_HANDLE;   // CRT output at the capture pixel grid, reused by both screenshot routes
+    VkImage headless_fx = VK_NULL_HANDLE;   // the output effects' picture at the capture pixel grid, reused by both screenshot routes
     {
         std::lock_guard lk(replay_mu);
         bench_frame(presents);
@@ -5567,8 +5567,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || opts.sharpness || menu_game_passes().crt_filter || dev.hdr || wide_sides_possible() ||
-                        fx_output_on());
+                       (opts.upscale || opts.sharpness || dev.hdr || wide_sides_possible() || fx_output_on());
         if (tex && !dev.offscreen && (direct_scale || colour_vision::enabled(menu_colour_vision_mode()))) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;
@@ -5620,7 +5619,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 // No swapchain exists here. Exercise the same output effects on every frame, at the
                 // requested capture size, not only when a screenshot is due. Off keeps the original blit.
-                if ((menu_game_passes().crt_filter || fx_output_on()) && tex)
+                if (fx_output_on() && tex)
                     headless_fx = framegen_scale(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                                  src, sw, sh, crop, kShotW, kShotH,
                                                  present_native_pq.load(std::memory_order_relaxed));
@@ -5682,7 +5681,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         shot_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
-                        headless_fx ? nullptr : crop, value);   // the bridge captures the same CRT output, without Longshot overlays
+                        headless_fx ? nullptr : crop, value);   // the bridge captures the same output effects' picture, without Longshot overlays
         thumb_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
                          headless_fx ? nullptr : crop, value);   // (the mods' thumbnails: the same picture)
         memory_end_submission(r.cmd, r.part);

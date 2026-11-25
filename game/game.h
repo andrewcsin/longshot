@@ -324,7 +324,8 @@ void game_options_value(const char *key, char *out, size_t cap);
 int game_options_has(const char *key);
 
 /* ---- post-process passes: the renderer draws them, the game decides which (game/DESIGN.md) */
-typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
+/* (1 was the CRT filter's: an output effect of game/mods/crt now) */
+typedef enum { GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
 typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2, GAME_PASS_PRESENT = 3 } GamePassPoint;
 /* An output effect's pass (GAME_PASS_OUTPUT_FX, at GAME_PASS_PRESENT: gfx.outputEffect, MkwVkHost version 58): the image it
    draws, what it samples at each binding, and the params the renderer writes into its block each frame */
@@ -364,7 +365,7 @@ typedef struct {
     uint64_t id;                 /* stable while the pass lives */
     uint32_t kind, point;        /* GamePassKind, GamePassPoint */
     int32_t order;               /* lower first at one point */
-    int32_t params[4];           /* CRT: filter (1..4), lines (0..2); colour vision: mode (1..3) */
+    int32_t params[4];           /* colour vision: mode (1..3) */
     const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
     uint32_t code_len;
     const uint32_t *spirv;       /* GAME_PASS_SHADER: its SPIR-V, checked against the effects' template, else NULL */

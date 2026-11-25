@@ -532,6 +532,13 @@ impl ModSettings<'_> {
         s.settings.get_mut().native_set(self.main, s.storage.get_mut(), self.id.as_str(), key, value)
     }
 
+    /// A choice row's hints set in place of its declaration's (`None`: the declaration's again), for its next
+    /// drawing: a line that says what the renderer does with the choice now (the CRT filter's while the game presents
+    /// its own HDR).
+    pub fn set_hints(&mut self, key: &str, hints: Option<&'static [&'static str]>) -> ApiResult<()> {
+        self.services.settings.get_mut().native_set_hints(self.id.as_str(), key, hints)
+    }
+
     /// A setting published for its site handlers on game threads.
     pub fn published<T: Publish + Send + Sync + 'static>(&mut self, key: &str) -> ApiResult<Arc<Published<T>>> {
         let s = &mut *self.services;

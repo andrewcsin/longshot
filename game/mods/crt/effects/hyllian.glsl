@@ -26,13 +26,15 @@
    THE SOFTWARE.
 */
 
-// Longshot compute adapter of the pinned libretro source; see third_party/crt_shaders/PROVENANCE.md.
+// Longshot's fragment adapter of the pinned libretro source, a pass of the CRT filter mod's output effect (game/mods/crt,
+// docs/modding/gfx.md#output-effects); see third_party/crt_shaders/PROVENANCE.md. Ported from the renderer's compute
+// adapter (gpu/vk/shaders/crt_*.comp until the mod's): SourceSize and OutputSize are the renderer's own params, the
+// pixel centre is gl_FragCoord, and style is a float param of the mod's.
 // Source is the SDR virtual raster, sampled nearest with an opaque-black border.
 // The original vertex offset is applied below; the mask remains measured in output pixels.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(binding = 0) uniform sampler2D Source;
-layout(binding = 1, rgba8) uniform writeonly image2D dst;
-layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; uint style; } pc;
+layout(set = 0, binding = 0) uniform sampler2D Source;
+layout(location = 0) out vec4 FragColor;
+layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; float style; } pc;
 
 const float MASK_INTENSITY = 0.5;
 const float InputGamma = 2.4;
@@ -49,11 +51,9 @@ const float SHARPER = 0.0;
 
 void main()
 {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, imageSize(dst)))) return;
     vec2 tex_size = vec2(TextureSize.x, TextureSize.y);
     vec2 ps = 1.0/tex_size;
-    vec2 vTexCoord = (vec2(pixel) + vec2(0.5)) * pc.OutputSize.zw;
+    vec2 vTexCoord = gl_FragCoord.xy * pc.OutputSize.zw;
     vTexCoord.xy += ps * vec2(-0.49999, 0.0);
    vec2 dx = vec2(ps.x, 0.0);
    
@@ -115,5 +115,5 @@ void main()
     color *=vec3(dotMaskWeights.x,dotMaskWeights.y,dotMaskWeights.z);
 
     color  = GAMMA_OUT(color);
-    imageStore(dst, pixel, vec4(color.r, color.g, color.b, 1.0));
+    FragColor = vec4(color.r, color.g, color.b, 1.0);
 } 

@@ -287,13 +287,13 @@ from npm is vendored into the mod (`mod vendor`). A new tool goes into `modtool`
 The renderer draws post-process passes; the game decides which. `game/game.h`:
 
 ```c
-typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3 } GamePassKind;
+typedef enum { GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
 typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2 } GamePassPoint;
 typedef struct {
     uint64_t id;                 /* stable while the pass lives */
     uint32_t kind, point;        /* GamePassKind, GamePassPoint */
     int32_t order;               /* lower first at one point */
-    int32_t params[4];           /* CRT: filter (1..4), lines (0..2); colour vision: mode (1..3) */
+    int32_t params[4];           /* colour vision: mode (1..3) */
     const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
     uint32_t code_len;
 } GamePass;
@@ -302,9 +302,10 @@ typedef struct { uint64_t generation; uint32_t count; const GamePass *passes; } 
 const GamePassList *game_post_passes(void);
 ```
 
-The CRT and colour-vision system mods publish a `Crt` or `ColourVision` pass through `api::gfx::PostPass`; a mod's GLSL
-effect is a `Shader` pass. Today's C++ stays where it is: the renderer's CRT and colour-vision code reads its
-parameters from the list instead of from `opts`. No renderer code is rewritten here.
+The colour-vision system mod publishes a `ColourVision` pass through `api::gfx::PostPass`; a mod's GLSL effect is a
+`Shader` pass, and an output effect (`gfx.outputEffect`) an `Output` one with its passes. The CRT filter is an output
+effect of its own mod's (`game/mods/crt`: its shaders in its folder, through the public `longshot/gfx`); the renderer
+keeps no CRT code.
 
 ## Still to port (now built)
 

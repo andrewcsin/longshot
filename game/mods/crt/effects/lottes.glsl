@@ -12,22 +12,24 @@
 // It is an example what I personally would want as a display option for pixel art games.
 // Please take and use, change, or whatever.
 
-// Longshot compute adapter of the pinned libretro source; see third_party/crt_shaders/PROVENANCE.md.
+// Longshot's fragment adapter of the pinned libretro source, a pass of the CRT filter mod's output effect (game/mods/crt,
+// docs/modding/gfx.md#output-effects); see third_party/crt_shaders/PROVENANCE.md. Ported from the renderer's compute
+// adapter (gpu/vk/shaders/crt_*.comp until the mod's): SourceSize and OutputSize are the renderer's own params, the
+// pixel centre is gl_FragCoord, and style is a float param of the mod's.
 // Source is the SDR virtual raster, sampled nearest with an opaque-black border.
 // style 1: flat aperture grille (not a calibrated Sony model); style 2: curved TV shadow mask.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(binding = 0) uniform sampler2D Source;
-layout(binding = 1, rgba8) uniform writeonly image2D dst;
-layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; uint style; } pc;
+layout(set = 0, binding = 0) uniform sampler2D Source;
+layout(location = 0) out vec4 FragColor;
+layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; float style; } pc;
 
 const float hardScan = -8.0;
 const float hardPix = -3.0;
-#define warpX (pc.style == 1u ? 0.0 : 0.031)
-#define warpY (pc.style == 1u ? 0.0 : 0.041)
+#define warpX (pc.style == 1.0 ? 0.0 : 0.031)
+#define warpY (pc.style == 1.0 ? 0.0 : 0.041)
 const float maskDark = 0.5;
 const float maskLight = 1.5;
 const float scaleInLinearGamma = 1.0;
-#define shadowMask (pc.style == 1u ? 2.0 : 1.0)
+#define shadowMask (pc.style == 1.0 ? 2.0 : 1.0)
 const float brightBoost = 1.0;
 const float hardBloomPix = -1.5;
 const float hardBloomScan = -2.0;
@@ -301,9 +303,7 @@ vec3 Mask(vec2 pos)
 
 void main()
 {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, imageSize(dst)))) return;
-    vec2 vTexCoord = (vec2(pixel) + vec2(0.5)) * pc.OutputSize.zw;
+    vec2 vTexCoord = gl_FragCoord.xy * pc.OutputSize.zw;
     vec2 pos = Warp(vTexCoord);
     vec3 outColor = Tri(pos);
 
@@ -315,5 +315,5 @@ void main()
     if (shadowMask > 0.0)
         outColor.rgb *= Mask(vTexCoord.xy / pc.OutputSize.zw * 1.000001);
     
-    imageStore(dst, pixel, vec4(ToSrgb(outColor.rgb), 1.0));
+    FragColor = vec4(ToSrgb(outColor.rgb), 1.0);
 }

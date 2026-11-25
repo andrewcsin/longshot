@@ -20,13 +20,15 @@ Notes:  This shader does scaling with a weighted linear filter for adjustable
 	resolutions (1920x1080 or 1600x1200).
 */
 
-// Longshot compute adapter of the pinned libretro source; see third_party/crt_shaders/PROVENANCE.md.
+// Longshot's fragment adapter of the pinned libretro source, a pass of the CRT filter mod's output effect (game/mods/crt,
+// docs/modding/gfx.md#output-effects); see third_party/crt_shaders/PROVENANCE.md. Ported from the renderer's compute
+// adapter (gpu/vk/shaders/crt_*.comp until the mod's): SourceSize and OutputSize are the renderer's own params, the
+// pixel centre is gl_FragCoord, and style is a float param of the mod's.
 // Source is the SDR virtual raster, sampled linearly with an opaque-black border.
 // FINEMASK is the imported entry point; vertex maskFade/invDims are carried into main.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(binding = 0) uniform sampler2D Source;
-layout(binding = 1, rgba8) uniform writeonly image2D dst;
-layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; uint style; } pc;
+layout(set = 0, binding = 0) uniform sampler2D Source;
+layout(location = 0) out vec4 FragColor;
+layout(push_constant) uniform P { vec4 SourceSize; vec4 OutputSize; float style; } pc;
 
 const float BLURSCALEX = 0.30;
 const float LOWLUMSCAN = 6.0;
@@ -42,9 +44,7 @@ const float MASK_FADE = 0.8;
 
 void main()
 {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, imageSize(dst)))) return;
-    vec2 vTexCoord = (vec2(pixel) + vec2(0.5)) * pc.OutputSize.zw;
+    vec2 vTexCoord = gl_FragCoord.xy * pc.OutputSize.zw;
 	float maskFade = 0.3333*MASK_FADE;
 	vec2 invDims = 1.0/pc.SourceSize.xy;
 	//This is just like "Quilez Scaling" but sharper
@@ -69,5 +69,5 @@ void main()
 	float scanLineWeightB = 1.0 - HILUMSCAN*(YY-2.8*YY*Y);	
 	
 	vec3 outColor = colour.rgb*mix(scanLineWeight*mask, scanLineWeightB, dot(colour.rgb,vec3(maskFade)));
-	imageStore(dst, pixel, vec4(outColor, 1.0));
+	FragColor = vec4(outColor, 1.0);
 }

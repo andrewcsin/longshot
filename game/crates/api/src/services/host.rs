@@ -276,8 +276,6 @@ pub struct ShaderInfo {
 /// A pass's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostKind {
-    /// The CRT filter (a system mod's).
-    Crt,
     /// The colour-vision correction (a system mod's).
     ColourVision,
     /// A mod's GLSL effect.

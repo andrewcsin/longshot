@@ -1,7 +1,7 @@
 //! `longshot/gfx` (gfx.c, gfx_world.c): a mod's screen effects and the world layer, and the post-process passes of
-//! Longshot's own system mods (the CRT filter, the colour-vision correction).
+//! Longshot's own system mods (the colour-vision correction; the CRT filter is an output effect of its mod's).
 //!
-//! **Passes.** Every pass, a mod's GLSL effect or a system mod's CRT or colour-vision pass, is kept here and published
+//! **Passes.** Every pass, a mod's GLSL effect or output effect or a system mod's colour-vision pass, is kept here and published
 //! whole to the renderer through [`PostSink`] (`longshot-game::post`) when anything changed, at the frame's end: by
 //! point, then load order, then the order made. An effect's shader is a `.glsl` of the mod's folder and the
 //! `.glsl.spv` compiled beside it by `Longshot.exe mod shaders` (docs/modding/gfx.md), checked by the renderer's template
@@ -106,7 +106,7 @@ pub enum ShaderFiles<'f> {
     Given(&'f [(&'f str, &'f [u8])]),
 }
 
-/// A system mod's own pass (the CRT filter, the colour-vision correction).
+/// A system mod's own pass (the colour-vision correction).
 struct SystemPass {
     owner: ModId,
     kind: PostKind,
@@ -562,7 +562,7 @@ impl Services {
         self.disk.read_inside(&root, rel, limit).map_err(|e| e.to_string())
     }
 
-    /// A system mod's post-process pass (the CRT filter, the colour vision): its id. Drawn from the next frame on
+    /// A system mod's post-process pass (the colour vision): its id. Drawn from the next frame on
     /// until [`Services::post_pass_remove`] or the mod's stop.
     pub fn post_pass_add(
         &self,

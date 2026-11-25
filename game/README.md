@@ -187,8 +187,8 @@ What stands in for something not in this tree yet, or binds what will move:
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
   nothing behind it on Windows instead of faulting it in.
 - The game's sub mixes are not known as groups (`has("audio.setGroupVolume")` and `has("audio.duck")` are false).
-- A mod's screen effects and world layer are drawn by the renderer (`gpu/vk/vk_effects.cpp` over `game_post_passes`'
-  shader passes, reported back through `game_post_report`; `gpu/vk/vk_world_layer.cpp` over `game_world_draws`, with
+- A mod's screen effects, output effects (the CRT filter's among them) and world layer are drawn by the renderer
+  (`gpu/vk/vk_effects.cpp` over `game_post_passes`' shader and output passes, reported back through `game_post_report`; `gpu/vk/vk_world_layer.cpp` over `game_world_draws`, with
   the World roots' depth test and `occlude="depth"` labels, and the mods' glTF models over `game_world_models`), but
   have not been seen in a game run yet. A model is drawn in its rest pose in its base colours: skins, animations, the
   other PBR inputs and JPEG textures are not read. It is lit by one fixed light from above (`shaders/model.frag`

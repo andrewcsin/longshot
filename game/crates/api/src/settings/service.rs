@@ -457,6 +457,8 @@ pub struct Settings {
     menu_dirty: bool,
     /// The values of the settings kept for the run alone ([`Store::Run`]), by mod and key.
     run: BTreeMap<(String, String), J>,
+    /// A native choice row's hints as its mod set them now, in place of its declaration's, by mod and key.
+    hints_now: BTreeMap<(String, String), &'static [&'static str]>,
 }
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
@@ -483,6 +485,7 @@ impl Settings {
             menu: MenuHandle::default(),
             menu_dirty: true,
             run: BTreeMap::new(),
+            hints_now: BTreeMap::new(),
         }
     }
 
@@ -858,6 +861,33 @@ impl Settings {
         Ok(())
     }
 
+    /// A native mod's choice row's hints (a line a choice, as its declaration's `hints`) set in place of its
+    /// declaration's until set again; `None` puts the declaration's back. A row that is not a choice, or a list not
+    /// one a choice, is an ArgumentError.
+    pub fn native_set_hints(&mut self, id: &str, key: &str, hints: Option<&'static [&'static str]>) -> ApiResult<()> {
+        let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
+        let SettingKind::Choice { choices, .. } = &n.decls[i].kind else {
+            return Err(ApiError::argument(format!("{key}: not a choice, which alone has a hint a choice")));
+        };
+        let k = (id.to_owned(), key.to_owned());
+        match hints {
+            Some(h) if h.len() != choices.len() => {
+                return Err(ApiError::argument(format!("{key}: {} hints for {} choices", h.len(), choices.len())));
+            }
+            Some(h) => {
+                if self.hints_now.insert(k, h) != Some(h) {
+                    self.menu_dirty = true;
+                }
+            }
+            None => {
+                if self.hints_now.remove(&k).is_some() {
+                    self.menu_dirty = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A setting published: an atomic copy kept current from now on (`T` of its value).
     pub fn published<T: Publish + Send + Sync + 'static>(
         &mut self,
@@ -987,12 +1017,19 @@ impl Settings {
                     let (owner, key) = other.split_once(':').unwrap_or((id.as_str(), other));
                     self.native_get_any(storage, owner, key).map(|v| bool::of_value(&v)).unwrap_or(true)
                 });
+                // (hints its mod set now, in place of the declaration's)
+                let kind = match (&d.kind, self.hints_now.get(&(id.clone(), d.key.to_string()))) {
+                    (SettingKind::Choice { choices, .. }, Some(h)) => {
+                        SettingKind::Choice { choices: choices.clone(), hints: std::borrow::Cow::Borrowed(*h) }
+                    }
+                    (k, _) => k.clone(),
+                };
                 rows.push(MenuRow {
                     mod_id: id.clone(),
                     key: d.key.to_string(),
                     label: d.label.to_string(),
                     help: d.help.to_string(),
-                    kind: d.kind.clone(),
+                    kind,
                     section: d.section.clone(),
                     restart: d.restart,
                     preset_exempt: d.preset_exempt,

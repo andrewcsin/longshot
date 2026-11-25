@@ -58,12 +58,13 @@ struct PendingPresent {
 };
 extern thread_local PendingPresent* present_defer_into;
 bool present_commit(const PendingPresent& p);   // (false: not shown, nothing deferred or a swapchain made again since)
-/// The Insert menu's output effects at dw x dh: window scaling/sharpness/sides, then the optional SDR CRT.
-/// Returns null when Off or unavailable, leaving the existing direct-copy path. CRT runs after frame generation.
-/// pq: src is Native HDR10, scaled in RGB10A2; the SDR CRT is bypassed, never applied to PQ codes.
+/// The Insert menu's output effects at dw x dh: window scaling/sharpness/sides, then the mods' output effects of the SDR
+/// picture (the CRT filter's among them: vk_effects.h fx_output_run). Returns null when Off or unavailable, leaving the
+/// existing direct-copy path. They run after frame generation. pq: src is Native HDR10, scaled in RGB10A2; the output
+/// effects of the SDR picture are bypassed, never applied to PQ codes.
 VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                        bool pq = false);
-VkImageView framegen_scaled_view();   // final scale/CRT view for the existing HDR expansion
+VkImageView framegen_scaled_view();   // final scaled or output effects' view for the existing HDR expansion
 /// (longshot) The HDR10 picture of src's crop at dw x dh (the Insert menu's HDR), GENERAL; null: none (the SDR picture then;
 /// Native's scaled picture, else black: present_image).
 /// pq: src is the game's own HDR10 picture (Native), its PQ codes as they are at 100% contrast, else graded and written again;

@@ -9,9 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block, between
 ROOT=Path(__file__).resolve().parents[1]
 def run(source):
-    p=argparse.ArgumentParser(); p.add_argument('--cxx',default='g++'); args=p.parse_args()
+    p=argparse.ArgumentParser()
+    p.add_argument('--cxx',default='g++')
+    args=p.parse_args()
     with tempfile.TemporaryDirectory(prefix='nr-review-') as tmp:
-        cpp=Path(tmp)/'test.cpp'; exe=Path(tmp)/'test.exe'
+        cpp=Path(tmp)/'test.cpp'
+        exe=Path(tmp)/'test.exe'
         cpp.write_text(source,encoding='utf-8')
         subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror','-pthread','-I'+str(ROOT),str(cpp),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True,timeout=15)

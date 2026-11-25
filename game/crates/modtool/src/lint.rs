@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn an_animation_of_the_authors_is_kept_with_its_gltf() {
-        let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/puffed-cucco/anims");
+        let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples/puffed-cucco/anims");
         let gltf = std::fs::read_to_string(ex.join("puff.gltf")).expect("the glTF");
         let anim = std::fs::read(ex.join("puff.anim.bfres")).expect("its file");
         let s = test_mod("lint-anim", json!({}), &[("anims/puff.gltf", &gltf)]);

@@ -9,8 +9,8 @@ reads them in two ways:
   has.
 
 Both read only the mod's own folder (a packaged mod's from its package), read-only, and need no permission: the files
-are the mod's. [`map-journal`](../examples/map-journal) imports its table of flags from
-[`data/watch.json`](../examples/map-journal/data/watch.json). [The reference](reference.md#longshotfiles) has
+are the mod's. [`map-journal`](examples/map-journal) imports its table of flags from
+[`data/watch.json`](examples/map-journal/data/watch.json). [The reference](reference.md#longshotfiles) has
 every member; files in a mod's `romfs` are another thing, the game's files a mod replaces
 ([Files in a mod](files.md)).
 

@@ -2,7 +2,7 @@
 //! and range, and a node's props read from a batch's JSON ([`props_from`]).
 //!
 //! A refusal is the text the batch's fault says after its op ("op 3 (create): Text has no prop ..."); its words are
-//! the C's, so the players' guide (`assets/modding/docs/ui-channel.md`) and the fake game read the same.
+//! the C's, so the players' guide (`docs/modding/ui-channel.md`) and the fake game read the same.
 
 use std::sync::Arc;
 

@@ -127,7 +127,7 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
-  [discord-status example](../examples/discord-status).
+  [discord-status example](examples/discord-status).
 
 ### Who is calling, and guarded exports
 
@@ -268,7 +268,7 @@ costs, and the switches of other mods. They need `mods.inspect` and `mods.contro
 
 ## Testing it
 
-The fake game runs several mods together: see the [lib-and-dependent example](../examples/lib-and-dependent)
+The fake game runs several mods together: see the [lib-and-dependent example](examples/lib-and-dependent)
 and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to stand in for a mod a test does not have).
 
 ## For contributors
@@ -285,7 +285,7 @@ is the game's, in Rust.
 | `game/crates/script/src/export.rs` | One mod's call of another's export, in the callee's runtime |
 | `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `release`, `holder`, `declarer`, `gone`, `note` |
 | `game/crates/script/src/worker.rs` (`script::worker`) | Workers ([workers.md](workers.md)) |
-| `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../../../docs/dev/reference/broker-net.md)) |
+| `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../dev/reference/broker-net.md)) |
 | `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
 
 The services' tests are beside them (`services/together/tests.rs`, `services/net/tests.rs`).

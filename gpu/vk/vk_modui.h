@@ -1,7 +1,7 @@
 // (longshot) Script mods' UI in the renderer (vk_modui.cpp): the snapshot the host publishes (MkwVkHost.ui_snapshot, version 45;
 // gpu/vk/modui_snapshot.h) laid out (modui_layout.h) and drawn with Dear ImGui in the Insert menu's style (vk_ui.h): the HUD
 // over the game, windows over it with the input while one has the focus, and each mod's settings page for the Mods tab.
-// What a player does comes back to the mod as events (MkwVkHost.ui_post). assets/modding/docs/ui-channel.md; the rules in docs/dev/reference/architecture.md
+// What a player does comes back to the mod as events (MkwVkHost.ui_post). docs/modding/ui-channel.md; the rules in docs/dev/reference/architecture.md
 // section 14. With no mod UI none of this does anything: one call to the host a present, which returns NULL.
 #pragma once
 

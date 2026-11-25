@@ -1,7 +1,7 @@
 # Custom Enemy
 
-An example of the actor kit ([assets/modding/docs/content.md](../../docs/content.md#components) and
-[assets/modding/docs/behaviour.md](../../docs/behaviour.md)): a new enemy made of the game's Octorok, with its own
+An example of the actor kit ([docs/modding/content.md](../../content.md#components) and
+[docs/modding/behaviour.md](../../behaviour.md)): a new enemy made of the game's Octorok, with its own
 life, drop, behaviour tree and a behaviour written in TypeScript.
 
 - [src/content.ts](src/content.ts) (mod.json's `content`) declares the **Brave Octorok**, `Enemy_M08263cb7_Brave`:
@@ -17,7 +17,7 @@ life, drop, behaviour tree and a behaviour written in TypeScript.
 - [src/flee.ts](src/flee.ts) is that component: below half its life, an enemy runs from Link for three seconds
   (`actors.write`'s `setVelocity`, every frame), with a state of its own each.
 - [src/main.ts](src/main.ts) imports it, which declares it, and since the game places no Brave Octorok of its own, asks
-  for one 3 s after Link enters a map, 8 m from him ([spawning](../../docs/actors.md#spawning): `spawn({ type:
+  for one 3 s after Link enters a map, 8 m from him ([spawning](../../actors.md#spawning): `spawn({ type:
   ":Brave", ... })`, the mod's own actor by its id, under `actors.spawn`); the game takes it with its map.
 
 The types of the game's components and its tree schema, made from your own game, are not in the builder's tools yet;

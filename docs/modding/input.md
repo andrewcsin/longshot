@@ -3,8 +3,8 @@
 `longshot/input` lets a mod take input of its own (actions the player binds), read the controller as the game reads it,
 change what the game reads (a filter), press buttons for the player, rumble the controller, and take the mouse for its own
 window or camera. The design is the spec's 9.9; [the reference](reference.md#longshotinput) has every member;
-[`turbo-remap`](../examples/turbo-remap) and [`photo-mode`](../examples/photo-mode) are worked
-examples. How it works inside the game is [docs/dev/reference/mods-input.md](../../../docs/dev/reference/mods-input.md).
+[`turbo-remap`](examples/turbo-remap) and [`photo-mode`](examples/photo-mode) are worked
+examples. How it works inside the game is [docs/dev/reference/mods-input.md](../dev/reference/mods-input.md).
 
 | Permission | Allows |
 |---|---|

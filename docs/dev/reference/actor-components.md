@@ -1,8 +1,8 @@
 # Actor components
 
 How a mod's new actor (`content.actor`) gets its components, and how scripted components (`longshot/behaviour`) run.
-What a mod sees is [Content](../../../assets/modding/docs/content.md#components) and
-[Behaviour](../../../assets/modding/docs/behaviour.md) in the modding docs; a new actor's behaviour trees are
+What a mod sees is [Content](../../modding/content.md#components) and
+[Behaviour](../../modding/behaviour.md) in the modding docs; a new actor's behaviour trees are
 [behaviour-trees.md](behaviour-trees.md).
 
 | What | Where |
@@ -57,7 +57,7 @@ for the next, and each actor's `dt` says how long it waited), 16 components on o
 
 ## What a game run has to confirm
 
-- A new actor made from a copy spawns with its changed component (a [custom-enemy](../../../assets/modding/examples/custom-enemy)
+- A new actor made from a copy spawns with its changed component (a [custom-enemy](../../modding/examples/custom-enemy)
   Octorok with its new MaxLife) and the game's own components otherwise.
 - An added component (`add-from`) works on its new actor; a removed one (`""`) leaves the actor running: whether a
   removal is safe for an actor is for a test in the game.

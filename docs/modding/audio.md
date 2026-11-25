@@ -2,8 +2,8 @@
 
 `longshot/audio` lets a mod play sound files of its own folder: a chime when something happens, a ping on a key, a sound
 placed in the world and heard from the camera. [The reference](reference.md#longshotaudio) has every member;
-[`sound-cues`](../examples/sound-cues) is a worked example. How it works inside the game is
-[docs/dev/reference/mods-audio.md](../../../docs/dev/reference/mods-audio.md).
+[`sound-cues`](examples/sound-cues) is a worked example. How it works inside the game is
+[docs/dev/reference/mods-audio.md](../dev/reference/mods-audio.md).
 
 | Permission | Allows |
 |---|---|
@@ -216,5 +216,5 @@ A voice lasts its sound's length at its pitch, in the fake game's time (`game.fr
 ## Not yet
 
 - Replacing the game's own sounds by name (spec section 4's "Music and sound replacement"): an opaque file replacement
-  is a file mod's today ([the file contract](../../../docs/dev/reference/mods.md)); a converter by name is a later tool.
+  is a file mod's today ([the file contract](../dev/reference/mods.md)); a converter by name is a later tool.
 - Effects on the game's own sounds (a mod's filter on the game's music): the effects are the mods' bus's alone.

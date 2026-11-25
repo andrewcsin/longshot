@@ -6,7 +6,7 @@ It does not knock the Keese out by itself (an Octorok answered the same way figh
 
 What it shows:
 
-- **answering a behaviour query** ([Actors](../../docs/actors.md#answers)): `answer("isDead", { type },
+- **answering a behaviour query** ([Actors](../../actors.md#answers)): `answer("isDead", { type },
   fn)` answers the game's own question `QueryDeathIsDead` for the actors the filter names, under `actors.write`.
   `fn` is called once a frame for each Keese in the list, with its snapshot, and returns `true` or `null` (the game's
   own answer); it must return at once (1 ms a call);
@@ -21,7 +21,7 @@ Its tests ([test/ko.test.ts](test/ko.test.ts)) read the query's answers from the
 them from the root of a Longshot checkout:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/keese-ko
+Longshot.exe mod test docs/modding/examples/keese-ko
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

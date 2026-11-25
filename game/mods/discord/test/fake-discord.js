@@ -1,5 +1,5 @@
 // A fake Discord client for tests in the fake game: the system mod's own (discord.test.js), and a mod's that depends on
-// system/discord (assets/modding/examples/discord-status). game.ipc puts a program at one of Discord's
+// system/discord (docs/modding/examples/discord-status). game.ipc puts a program at one of Discord's
 // endpoints that speaks its IPC as the Discord app on the PC does: the handshake answered by Ready (unless ready: false),
 // each SET_ACTIVITY answered, a Pong kept. What the mod sent is kept with the game's time (s) it came at.
 import { Frames, frame } from "../src/discord.ts";

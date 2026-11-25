@@ -5,7 +5,7 @@ full health. No damage rule and no hit changed: the mod writes the survivors' he
 
 What it shows:
 
-- **writes to actors** of `longshot/actors` ([Actors](../../docs/actors.md#writes)): `actor.setLife(n)`,
+- **writes to actors** of `longshot/actors` ([Actors](../../actors.md#writes)): `actor.setLife(n)`,
   which needs `actors.write` (a high-risk permission the player is asked about in words) and answers at the call whether
   the write is taken;
 - that a write is **not made at the call**: the game updates each actor on its own threads, so the write is made at the
@@ -17,10 +17,10 @@ Its tests ([test/heal.test.ts](test/heal.test.ts)) place enemies with the fake g
 the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/pack-heal
+Longshot.exe mod test docs/modding/examples/pack-heal
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

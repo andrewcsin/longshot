@@ -1,4 +1,4 @@
-//! The manifest mods that bring code of their own (the unsafe tier: assets/modding/docs/unsafe.md), as the build
+//! The manifest mods that bring code of their own (the unsafe tier: docs/modding/unsafe.md), as the build
 //! finds them in a launcher profile: a folder with `mod.json` under the profile's `mods/`, its id and permissions, its
 //! code files (its `sites.toml`, and its `exefs/` patch files when it holds the permission `exefs`), the hash of them
 //! the player accepts, and the profile's `trust.json` that keeps each acceptance (`profile_mods`).

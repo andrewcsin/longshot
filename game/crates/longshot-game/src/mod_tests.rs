@@ -1,4 +1,4 @@
-//! The game's test mode (testing.c's batch run; assets/modding/docs/testing.md): `longshot --mod-tests <folder>` (or
+//! The game's test mode (testing.c's batch run; docs/modding/testing.md): `longshot --mod-tests <folder>` (or
 //! `HOS_MOD_TESTS=<folder>`) starts the game with the mod in that folder, or every mod of a folder of them, in dev
 //! mode, runs each mod's own tests in the game in turn, writes the results and quits with an exit code.
 //!

@@ -1,7 +1,7 @@
 # Rupee Alarm
 
 Tells the player when Link's wallet passes an amount they choose. The example of the [settings
-guide](../../docs/settings.md) and the [dev mode guide](../../docs/dev.md):
+guide](../../settings.md) and the [dev mode guide](../../dev.md):
 
 - its `settings` in `mod.json`: a toggle, a slider, a choice, a color, a text and a keybind, which the game draws in the
   mod's page of the Mods tab, read with `longshot/settings`' `get` and heard with `changed`;
@@ -13,5 +13,5 @@ guide](../../docs/settings.md) and the [dev mode guide](../../docs/dev.md):
 - `dev.keep`, so a hot reload in dev mode does not tell the player again.
 
 ```sh
-Longshot.exe mod test assets/modding/examples/rupee-alarm
+Longshot.exe mod test docs/modding/examples/rupee-alarm
 ```

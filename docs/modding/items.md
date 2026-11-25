@@ -3,9 +3,9 @@
 The module `longshot/items` tells a mod when Link checks a place and when an item reaches his inventory, and lets a
 mod give him items. It is what a tracker, a randomizer's client or a multiworld (Archipelago) client is built on. The
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
-[docs/dev/reference/items.md](../../../docs/dev/reference/items.md).
+[docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; the feature tests ([a mod's own tests in the game](../../../docs/dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/items.md](../../../docs/dev/reference/items.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's code; the feature tests ([a mod's own tests in the game](../dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## Two events: a check, and an item
@@ -119,4 +119,4 @@ follows a mod's own save folder.
 
 Each is reported at the next frame, as in the game; a queued grant is given after a frame's events, in play only, one
 a frame, its `granted` comes the frame after, and its Promise settles `given` the frame after that. See the examples
-[item-tracker](../examples/item-tracker) and [check-gift](../examples/check-gift).
+[item-tracker](examples/item-tracker) and [check-gift](examples/check-gift).

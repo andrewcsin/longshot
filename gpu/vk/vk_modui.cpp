@@ -1,4 +1,4 @@
-// (longshot) Script mods' UI in the renderer: what it does is vk_modui.h; the channel assets/modding/docs/ui-channel.md; the rules it keeps
+// (longshot) Script mods' UI in the renderer: what it does is vk_modui.h; the channel docs/modding/ui-channel.md; the rules it keeps
 // docs/dev/reference/architecture.md, Mod UI in the renderer.
 //
 // Each present, modui_tick takes the host's newest snapshot (MkwVkHost.ui_snapshot: a pointer, the host's until the next call)
@@ -620,7 +620,7 @@ ImU32 draw_color(uint8_t kind, uint32_t rgba, ImU32 ink) {
     }
 }
 
-// doc: assets/modding/docs/ui-channel.md#canvas (a draw list in the canvas's own virtual px, cut to its box)
+// doc: docs/modding/ui-channel.md#canvas (a draw list in the canvas's own virtual px, cut to its box)
 /// A Canvas's draw list in its box r (pixels), at the screen's scale: its commands in order, each clip inside the last
 void draw_canvas(const Draw& d, const MkwVkUiDrawList& L, Rect r, ImU32 ink) {
     ImDrawList* dl = d.k.d;

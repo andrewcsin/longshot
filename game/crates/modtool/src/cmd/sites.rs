@@ -1,5 +1,5 @@
 //! `mod sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]`: an unsafe mod's own hook sites
-//! (`sites.toml`, the unsafe tier: assets/modding/docs/unsafe.md) found again in another game build. The port of the
+//! (`sites.toml`, the unsafe tier: docs/modding/unsafe.md) found again in another game build. The port of the
 //! old `nx2/mod_sites_port.py`, on the builder's own crates: the table is read by `sites::modsites::parse_mod_table`
 //! (the reader the build uses, so a table this reads is one the build takes), and each site is looked for in main's
 //! code as the lift looks for it ([`find`]), so a site this finds is one the build will find.

@@ -16,7 +16,7 @@
 //!
 //! The renderer knows a texture by its bytes (`gpu/vk/texture_pack.h`): for each texture a pack replaces, the game side
 //! gives the size of its data in the file the game is served, its [`signature`] and its [`full_hash`]. The author's
-//! guide is assets/modding/docs/textures.md; the renderer's rules docs/dev/reference/architecture.md#texture-packs-replace-at-upload.
+//! guide is docs/modding/textures.md; the renderer's rules docs/dev/reference/architecture.md#texture-packs-replace-at-upload.
 //! The start that uses these (the files read, the packs walked) is `api::textures`.
 
 pub mod recipe;

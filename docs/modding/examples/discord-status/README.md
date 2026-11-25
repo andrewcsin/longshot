@@ -6,10 +6,10 @@ hearts) shows again.
 
 What it shows:
 
-- another mod's API used as a library: Longshot's built-in [Discord status](../../docs/system-mods.md#the-discord-status)
+- another mod's API used as a library: Longshot's built-in [Discord status](../../system-mods.md#the-discord-status)
   (`system/discord`) exports `setActivity` and `clearActivity`, imported with `import { setActivity } from
   "mod:system/discord"`; its types are in `@longshot/api`, so nothing is installed or downloaded for it;
-- a system mod as a dependency ([mods together](../../docs/mods-together.md#system-mods-as-libraries)):
+- a system mod as a dependency ([mods together](../../mods-together.md#system-mods-as-libraries)):
   `"? system/discord >= 0.3.0"`, optional, so this mod runs with the Discord status switched off too, and an optional
   dependency on a system mod is imported like a required one; while it is off, each call is refused with
   `ModCallError` (`not-running`);
@@ -30,7 +30,7 @@ title, dropped when the mod is turned off, Discord not running, the Discord stat
 true)`).
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
-[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), for
+[recommended tsconfig.json](../../scripting.md#typescript-settings), for
 `Longshot.exe mod check --types`. There is nothing to build: the game compiles `src/` as it loads
 it, as the fake game does in the tests.
 

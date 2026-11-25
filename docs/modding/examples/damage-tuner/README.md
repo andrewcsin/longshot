@@ -5,7 +5,7 @@ one for the hits he deals (double), and a cap that holds any hit of more than tw
 
 What it shows:
 
-- **data rules** of `longshot/rules` ([Rules](../../docs/rules.md)): `damageTaken.add(...)` and
+- **data rules** of `longshot/rules` ([Rules](../../rules.md)): `damageTaken.add(...)` and
   `damageDealt.add(...)` take a value (a scale, a cap, a `where`), never a function. The game applies them itself, on
   its own threads, at each hit, and no code of the mod runs then;
 - `where`: `sourceKind: "player"` keeps a rule to the hits Link deals, `damage: { min: 9 }` to the big ones;
@@ -19,10 +19,10 @@ them from the root of a Longshot checkout (no game needed: they run headless on 
 or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/damage-tuner
+Longshot.exe mod test docs/modding/examples/damage-tuner
 ```
 
-It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TSX, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

@@ -20,10 +20,10 @@ and take them away with `removeActor`. Run them from the root of a Longshot chec
 on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/enemy-hud
+Longshot.exe mod test docs/modding/examples/enemy-hud
 ```
 
-It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TSX, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

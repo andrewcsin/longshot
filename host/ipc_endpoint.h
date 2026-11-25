@@ -1,4 +1,4 @@
-/* (longshot) Local endpoints of longshot/ipc (assets/modding/docs/ipc.md): the grammar of the patterns a manifest's "ipc" declares
+/* (longshot) Local endpoints of longshot/ipc (docs/modding/ipc.md): the grammar of the patterns a manifest's "ipc" declares
    and of the endpoints a mod connects to, and whether one matches the other. Plain C, header only, no I/O: the engine
    (host/broker_net.c, which checks again whoever asks) uses these; the game side's manifest reader and net service have
    the same rules in Rust (game/crates/api/src/manifest/permission.rs ipc_pattern_check, ipc_endpoint_matches), which must

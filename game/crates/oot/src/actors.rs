@@ -590,7 +590,7 @@ pub fn verb_name_at(caller: &mut impl Caller, sp: u64, verb: u32) -> Option<&'st
 
 // ---- rotations ----
 
-/// Yaw, pitch and roll in degrees (assets/modding/docs/actors.md#rotation): yaw about +y from +z toward +x, pitch up
+/// Yaw, pitch and roll in degrees (docs/modding/actors.md#rotation): yaw about +y from +z toward +x, pitch up
 /// from level, roll about the forward axis.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Angles {

@@ -36,7 +36,7 @@ it.) Each is one self-contained folder, laid out
 as a player's mod: its `mod.json` in the player's format (a native one is the folder with a `Cargo.toml`; its
 `mod.json` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it alone handles in its own `sites.toml`, which the lifter
 gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its
-`src/hooks.rs` ([system mods](../assets/modding/docs/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
+`src/hooks.rs` ([system mods](../docs/modding/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
 helpers more than one user shares and the core's sites.
 
 ## The crates
@@ -355,7 +355,7 @@ and no fixed pass kind of a system mod's.
 The parts of the mod API the first port left out, designed here before they were built. All nine are built now; each
 part's design stays as it was written, with what was built (and what changed from it) in its *Built* lines and in the
 "Changed from the C" notes. What a part still lacks is a stand-in in `game/README.md`. The players' guides
-(`assets/modding/docs/`) are the contract: every limit, error and order below is theirs or the C's, unless a line says
+(`docs/modding/`) are the contract: every limit, error and order below is theirs or the C's, unless a line says
 "Changed from the C". Each part names its module, its state, its threads, its new `game_host.h` and `game.h`
 functions (exact C), and what it deletes. The C named is the mod API branch's (`host/modapi/`, `host/broker_net.c`,
 `host/mod_watch.c`, `host/game/pad.c`), read for the behaviour; only host C (the network engine, the folder watch, the
@@ -1269,7 +1269,7 @@ Native source mods are gone, with no replacement: no C mods and no wasm. A mod t
 data rules or its own hook sites, and Longshot's own native code is the system mods, in Rust, in the repository.
 Removed: `host/modapi/native/longshot_native.h`, `host/modapi/native.c`, `native_core.c/h`, `nx2/native_mods.py`, the
 `longshot/native` module and the `native` permission from the schema (`native.toml`, `api.toml`'s entries), the
-launcher-facing `native_mods.txt`, and their docs (`assets/modding/docs/native.md`). A mod.json that asks for `native`
+launcher-facing `native_mods.txt`, and their docs (`docs/modding/native.md`). A mod.json that asks for `native`
 is refused with a message that says so. `longshot.d.ts` otherwise only grows.
 
 ## Fixed on the way

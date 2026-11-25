@@ -1,4 +1,4 @@
-//! Declared settings (spec 11.5; `assets/modding/docs/settings.md` has every rule for authors, and the launcher keeps
+//! Declared settings (spec 11.5; `docs/modding/settings.md` has every rule for authors, and the launcher keeps
 //! the same: `tests/mod_vectors/manifest.json`): what a setting is, the values it takes, and its values' JSON forms.
 //!
 //! A script mod's settings come from its `mod.json` ([`read`]); a native mod's from its

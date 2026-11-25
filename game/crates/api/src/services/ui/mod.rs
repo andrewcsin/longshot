@@ -1,7 +1,7 @@
 //! `longshot/ui`'s channel, the game side's half (Modding API spec 11; `host/modapi/ui.c`, `ui_images.c`): each mod's
 //! retained tree, the batches of ops its reconciler commits, the surfaces they are mounted on, the slots other mods
 //! fill, the snapshot the renderer draws, and the events the renderer gives back. The contract is
-//! `assets/modding/docs/ui-channel.md`; the players' guide `ui.md`.
+//! `docs/modding/ui-channel.md`; the players' guide `ui.md`.
 //!
 //! - [`tree`]: a mod's arena; [`ops`]: a batch checked and applied whole; [`props`]: the elements and their props;
 //!   [`canvas`]: draw lists; [`images`]: a mod's PNGs, decoded on the `lsmod-images` thread; [`snapshot`]: the typed

@@ -3,7 +3,7 @@
 //! [`parse`] when the game is built (a bad one fails the build, naming the mod and the error), and parses it once at
 //! its first use; [`declares`] checks at compile time that the keys a mod's code reads are its manifest's.
 //!
-//! The file is in the player's format (`assets/modding/docs/manifest.md`): `id`, `name`, `version`, `description`,
+//! The file is in the player's format (`docs/modding/manifest.md`): `id`, `name`, `version`, `description`,
 //! `permissions`, `sites` (the hook sites its handlers use), `dependencies`, `settings` (with their `place`), and
 //! `system` (`enabled`, `required`, `legacySwitch`), as [`super::parse`] reads them for a system mod: that reader checks
 //! it first. A folder with a `Cargo.toml` is a Rust mod: its `mod.json` names no code. One thing is a built-in Rust

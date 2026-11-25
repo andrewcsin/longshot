@@ -2,7 +2,7 @@
 
 How `longshot/content` works inside the game: the content stage that runs a mod's content module once at the start,
 the files made of its declarations, the RomFS layers that serve them, and `content.read`, the game's data as the mods
-left it. What a mod sees is [Content](../../../assets/modding/docs/content.md) in the modding docs; models, skins and
+left it. What a mod sees is [Content](../../modding/content.md) in the modding docs; models, skins and
 animations are [Assets](assets.md).
 
 | What | Where |

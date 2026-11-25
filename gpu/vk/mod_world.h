@@ -6,7 +6,7 @@
    frame) and publishes it; the renderer draws the newest list it took in the scene after the gameplay upscale, tested
    against the scene's depth, before the game's HUD (gpu/vk/vk_world_layer.cpp). Plain C, no Vulkan: the host's C and the
    renderer's C++ both include it. The rules: docs/dev/reference/architecture.md#the-world-layer; for authors
-   assets/modding/docs/world.md. */
+   docs/modding/world.md. */
 #ifndef LONGSHOT_MOD_WORLD_H
 #define LONGSHOT_MOD_WORLD_H
 

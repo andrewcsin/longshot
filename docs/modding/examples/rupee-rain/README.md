@@ -2,7 +2,7 @@
 
 A debug mod that changes the game: while its switch is on, Link gets 5 rupees every half second, up to what his
 wallet holds (999 until the game's wallet is read), and then the mod turns its own switch off. The first example with
-the permission `state.write` ([Writes](../../docs/writes.md)).
+the permission `state.write` ([Writes](../../writes.md)).
 
 What it shows:
 
@@ -29,10 +29,10 @@ Run them from the root of a Longshot checkout (no game needed: they run headless
 game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/rupee-rain
+Longshot.exe mod test docs/modding/examples/rupee-rain
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

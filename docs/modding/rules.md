@@ -15,7 +15,7 @@ cap.remove();                                                                   
 ```
 
 Rules need the permission `state.write` (they change the game, so the manifest says `"multiplayer": "all"` or
-`"host"`), and `has("rules.damageTaken.add")` says whether this game build has them. The [damage-tuner](../examples/damage-tuner) example sets its rules from its declared
+`"host"`), and `has("rules.damageTaken.add")` says whether this game build has them. The [damage-tuner](examples/damage-tuner) example sets its rules from its declared
 settings.
 
 ## The two sides
@@ -36,7 +36,7 @@ false when it was already removed), and so does the end of a `using` block. A mo
 | `add` | -1000 to 1000 quarter hearts | added after the scales (negative takes off) |
 | `min`, `max` | 0 to 1000 quarter hearts | the hit is at least `min` and at most `max` |
 | `where.target` | an actor's type | only hits on that type (`Enemy_Octorok`; the types `longshot/actors` shows). Link is `Player`. Its type, not its `file`: a rule is applied where the game writes a life, which has the actor's life component and not the actor, so actors that share life parameters (`NpcCommon`) are told apart by none |
-| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)) |
+| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/dev/reference/actors.md](../dev/reference/actors.md)) |
 | `where.source` | `{ type?, owner? }` | only hits from that source, by type: `type` what hit (a projectile, or the attacker itself for a blow), `owner` who threw or shot it ([below](#who-dealt-a-hit-wheresource)) |
 | `where.damage` | `{ min?, max? }` | only hits of that size, the game's own, before any rule changed them |
 
@@ -60,8 +60,8 @@ shot it (an Octorok for its rock, Link for his arrow), and for a blow the attack
 source the game names (a fall, a trap that is not an actor, the scenery) never matches a rule with `source`. The same
 two are `actors.damaged`'s `sourceType` and `ownerType`, with their keys ([actors](actors.md#events)), so a mod can
 see what to name. Read from the game's own links at each hit, **not confirmed by a run yet**
-([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#who-dealt-a-hit)). The
-[rock-guard](../examples/rock-guard) example halves whatever an Octorok hits Link with.
+([docs/dev/reference/actors.md](../dev/reference/actors.md#who-dealt-a-hit)). The
+[rock-guard](examples/rock-guard) example halves whatever an Octorok hits Link with.
 
 ## How rules combine
 
@@ -124,7 +124,7 @@ confirmed by a run yet.
 
 In the fake game, `game.spawnMaxLife(type, maxLife, { map?, placement? })` is the maximum an actor of that type gets now
 (in that map, of that placement). Where the game sets
-it, and how sure that is: [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#an-actors-life-at-spawn).
+it, and how sure that is: [docs/dev/reference/actors.md](../dev/reference/actors.md#an-actors-life-at-spawn).
 
 ## Rewards
 
@@ -171,8 +171,8 @@ Each `add` returns a `Rule`, removed as the damage rules are. In the fake game, 
 a placement whose own drop is `item` gives now (the rewards of the last frame's table), `game.giftFor(item, { map,
 giver })` what an event's give of `item` gives, `game.giftCountFor(item, { map, giver }, count)` how many, and
 `game.rewards` the drops' table.
-The [chest-swap](../examples/chest-swap) example gives two chests other items. Where the game sets up a drop, and
-how sure each part is: [docs/dev/reference/items.md](../../../docs/dev/reference/items.md#what-a-placement-gives).
+The [chest-swap](examples/chest-swap) example gives two chests other items. Where the game sets up a drop, and
+how sure each part is: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-placement-gives).
 
 ## Prices
 
@@ -195,7 +195,7 @@ prices.add({ where: { item: "Item_Bomb", giver: "00a1b2c3d4e5f607" }, price: 25 
 
 **Preview**: read from the game's code, not confirmed by a run yet; that the price shown is the one paid is the first
 thing a run checks. In the fake game, `game.priceFor(item, { map, giver }, price)` is what an offer of `item` whose own
-price is `price` asks now. Where the game reads a price: [docs/dev/reference/items.md](../../../docs/dev/reference/items.md#what-a-shop-asks).
+price is `price` asks now. Where the game reads a price: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-shop-asks).
 
 ## Scales
 
@@ -221,8 +221,8 @@ The scales of every running mod's matching rules multiply together, and the amou
 once, and they need `state.write`. All three are **Preview**: read from the game's code, not confirmed by a run yet
 (whether a heart's heal and a jar's are the same place, whether the wallet's size still holds a scaled gain). In the
 fake game, `game.scaleFor(kind, value, { reason })` is what the rules make of an amount (`kind` `"heals"`, `"falls"` or
-`"rupees"`). Where the game works each out: [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#heals-and-falls)
-and [items.md](../../../docs/dev/reference/items.md#rupee-gains).
+`"rupees"`). Where the game works each out: [docs/dev/reference/actors.md](../dev/reference/actors.md#heals-and-falls)
+and [items.md](../dev/reference/items.md#rupee-gains).
 
 ## Bottles
 
@@ -239,7 +239,7 @@ Both are contents by their names. The game's own pouch turns each name into its 
 frame's serial point, once a save is loaded): a name it does not know leaves the rule out, and the log says so. A later
 rule for the same content wins, across mods too; at most 64 a mod; `state.write`. **Preview**: read from the game's code,
 not confirmed by a run yet. In the fake game, `game.bottleFor(content)` is what a bottle the game would fill with
-`content` is filled with now. Where the game fills one: [docs/dev/reference/items.md](../../../docs/dev/reference/items.md#what-a-bottle-is-filled-with).
+`content` is filled with now. Where the game fills one: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-bottle-is-filled-with).
 
 ## Skips
 
@@ -261,7 +261,7 @@ skips.add({ event: "Opening_Introduction" });
 
 In the fake game, `game.requestEvent(name)` answers `"skipped"` or `"played"` by the skips of the last frame's table,
 and `game.skips` lists them. Where the sites are and what a run has to confirm:
-[docs/dev/reference/hooks.md](../../../docs/dev/reference/hooks.md) (the opening sites).
+[docs/dev/reference/hooks.md](../dev/reference/hooks.md) (the opening sites).
 
 ## Not yet
 

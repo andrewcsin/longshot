@@ -1,6 +1,6 @@
 // (longshot) A texture of the game's BNTX files, level 0, made RGBA8 on the CPU: the input picture of an upscale recipe's job
 // (the game side's textures, game/crates/longshot-game textures.rs, through host/rx_backend.c's hos_texture_decode;
-// assets/modding/docs/textures.md#upscale-recipes). Looked up by name (mkwvk_texture_decode, gpu/vk/vk_api.h): it needs no
+// docs/modding/textures.md#upscale-recipes). Looked up by name (mkwvk_texture_decode, gpu/vk/vk_api.h): it needs no
 // Vulkan and no mkwvk_init, and runs on the caller's thread.
 //
 // The Switch 2's block-linear layout and ASTC are texdecode's (gpu/vk/texdecode: the renderer's own CPU paths). BC1 to BC5
@@ -27,7 +27,7 @@ struct Form {
 };
 
 // nn::gfx's image formats as the BRTI has them: channels << 8 | type (1 unorm, 6 unorm sRGB; signed, integer and float types
-// are not taken: a pack's image cannot stand for them either, assets/modding/docs/textures.md)
+// are not taken: a pack's image cannot stand for them either, docs/modding/textures.md)
 Form form_of(uint32_t format) {
     const uint32_t channels = format >> 8, type = format & 0xFF;
     if (type != 1 && type != 6) return {};

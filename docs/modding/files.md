@@ -1,7 +1,7 @@
 # Files in a mod: the RomFS layers
 
 This page is for mod authors. It says how Longshot serves the files of the mods that are on, and what happens when
-several mods have the same file. [The mods reference](../../../docs/dev/reference/mods.md) has the rest of the file contract: where mods live, the
+several mods have the same file. [The mods reference](../dev/reference/mods.md) has the rest of the file contract: where mods live, the
 list and its order, the size table and the code mods.
 
 ## Layers

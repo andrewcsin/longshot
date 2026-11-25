@@ -6,14 +6,14 @@ the game's, and any typed patch. The game reads its definition tables while it l
 frame, so what a mod adds is declared in a **content module** that runs once at the start (as Factorio's data stage
 does), and Longshot makes the game's own kinds of files of it on your PC. The reference is
 [longshot/content](reference.md#longshotcontent); how the game defines these things, and what is confirmed, is
-[docs/dev/reference/content.md](../../../docs/dev/reference/content.md). The example is
-[seven-rupee](../examples/seven-rupee).
+[docs/dev/reference/content.md](../dev/reference/content.md). The example is
+[seven-rupee](examples/seven-rupee).
 
 **The game's names** (the actor to copy, the map, the item, the label, the model) are your own game's: these pages show
 a few as examples and list none. Your game lists every one on your PC: [`Longshot.exe mod data`](tools.md#data), which the
 launcher shows as the docs' Game data page.
 
-> **Preview.** Built from reading the game's files; the feature tests ([a mod's own tests in the game](../../../docs/dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's files; the feature tests ([a mod's own tests in the game](../dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## In short
@@ -36,7 +36,7 @@ place({ id: "LuckyPot1", map: "KokiriForest", age: "child", actor: pot, position
 ```
 
 Then the mod's script gives it like any item: `items.grant(":Rupee7")`. The whole mod, with its colour and its tests,
-is [seven-rupee](../examples/seven-rupee).
+is [seven-rupee](examples/seven-rupee).
 
 ## The content module
 
@@ -200,7 +200,7 @@ actor({
   **refused** (and the actor not added: the log says why) when the actor's own behaviour trees have a node of that
   component's name (`LiftableRef` and a node `Query...Liftable...`). The game's code may also use one it expects:
   whether a removal is safe for an actor is for your own test in the game ([what a run must
-  confirm](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm)).
+  confirm](../dev/reference/actor-components.md#what-a-game-run-has-to-confirm)).
 - **`scripts`**: the mod's [scripted components](behaviour.md) every one of these actors runs (at most 16).
 
 Which components an actor has, and which paths each has, are the player's game's: read them with
@@ -529,7 +529,7 @@ does not have; your flag is dropped at its next save), and a save made before yo
 
 **Preview**: `has("content.flag.saved")` is false until a game run shows a saved flag kept through a save and a load,
 an older save loading with it unset, and a save made with it loading with the mod off
-([docs/dev/reference/content.md](../../../docs/dev/reference/content.md#new-flags-in-the-games-list)).
+([docs/dev/reference/content.md](../dev/reference/content.md#new-flags-in-the-games-list)).
 
 A name whose hash the game's list has already (any kind) is not added, and the log says so; two mods adding one name
 differently are a conflict.
@@ -647,7 +647,7 @@ Not in the game at all yet:
 - New kinds of behaviour tree nodes: a [tree](behaviour.md#trees) is made of the game's own nodes (its [new
   nodes](behaviour.md#new-nodes) too: each a class of the game's code). A tree reaches your script through your flags
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
-  each actor is not yet ([why](../../../docs/dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
+  each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.

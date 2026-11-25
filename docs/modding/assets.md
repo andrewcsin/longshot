@@ -9,9 +9,9 @@ game or one made from it.
 > **Preview, not yet run in the game.** The files are made after the game's own (read on a PC with the game: every
 > texture and model writer here re-makes the game's files byte for byte, or renames them leaving every other byte as it
 > was), and checked by game-free tests, but no game run has shown a skin, a model or a clip of a mod yet. What a first run
-> must confirm is in [docs/dev/reference/assets.md](../../../docs/dev/reference/assets.md#what-a-game-run-has-to-confirm).
+> must confirm is in [docs/dev/reference/assets.md](../dev/reference/assets.md#what-a-game-run-has-to-confirm).
 
-The examples: [red-cucco](../examples/red-cucco) (a skin) and [puffed-cucco](../examples/puffed-cucco)
+The examples: [red-cucco](examples/red-cucco) (a skin) and [puffed-cucco](examples/puffed-cucco)
 (a clip).
 
 ## Skins
@@ -90,7 +90,7 @@ the same parts. The bones the copied actor's components name that its own model 
 
 **No tool writes this game's models yet.** The game's models are BFRES 10.4 with data the community's tools do not write
 (the mesh programs' per-shape data is one of the open questions); a converter from glTF on the player's PC, built on the
-copied actor's own model, is designed in [docs/dev/reference/assets.md](../../../docs/dev/reference/assets.md#gltf-to-bfres-design)
+copied actor's own model, is designed in [docs/dev/reference/assets.md](../dev/reference/assets.md#gltf-to-bfres-design)
 and not built. Until then `content.model` is for files you can make yourself.
 
 ## Animations

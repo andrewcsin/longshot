@@ -5,7 +5,7 @@ is taken away again.
 
 What it shows:
 
-- **spawning** ([Actors](../../docs/actors.md#spawning)): `spawn({ type, position, rotation })` asks the game
+- **spawning** ([Actors](../../actors.md#spawning)): `spawn({ type, position, rotation })` asks the game
   for an actor and settles with its key once the game made it (null when it did not), under `actors.spawn`;
 - **removing what the mod spawned**: `remove(key)`, and `actors.removed` telling when it is gone (the game takes it with
   its map, or when it is defeated);
@@ -15,7 +15,7 @@ Its tests ([test/ambush.test.ts](test/ambush.test.ts)) read what was spawned fro
 the root of a Longshot checkout:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/octorok-ambush
+Longshot.exe mod test docs/modding/examples/octorok-ambush
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

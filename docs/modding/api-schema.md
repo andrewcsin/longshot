@@ -14,7 +14,7 @@ fake game with `Longshot.exe mod test`.
 > `player` (`api::services::game`) read the game through the `oot` crate (`oot::flags`, `oot::state`, `oot::player`);
 > a field no service reads has its feature absent (`api::services::features`; `timeOfDay`, `velocity` and `maxRupees`
 > are read since 2026-11-20, from the game's code:
-> [game-events.md](../../../docs/dev/reference/game-events.md#the-time-of-day-the-wallet-and-links-velocity)).
+> [game-events.md](../dev/reference/game-events.md#the-time-of-day-the-wallet-and-links-velocity)).
 > `longshot/storage` is `api::storage` (the files and their writer thread) with its service in
 > `api::services`' `store.rs`: three namespaces binding one interface, `Store`. Writes (M7 piece 1: `game.flags.set`
 > and `player.set`, behind `state.write`) are `api::services::writes`', checked at the call and made after `update`,
@@ -27,7 +27,7 @@ fake game with `Longshot.exe mod test`.
 > `longshot/settings`, `longshot/permissions`, `longshot/time` and `longshot/dev` (M4) are `api::settings`,
 > `api::perms`, `api::services::time` and `api::services::dev`. `longshot/audio` is `api::services::audio` over
 > `api::services::audio_mix` (decoding on a thread of its own, the mods' bus mixed by `host/nn_audio.c`'s mixer through
-> `game_audio_mix`: [docs/dev/reference/mods-audio.md](../../../docs/dev/reference/mods-audio.md)).
+> `game_audio_mix`: [docs/dev/reference/mods-audio.md](../dev/reference/mods-audio.md)).
 >
 > Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/ipc`, `longshot/worker`) are modules Longshot
 > ships as JavaScript, `game/modapi/together/runtime.js`, over `api::services::together` and `api::services::net` and
@@ -39,7 +39,7 @@ fake game with `Longshot.exe mod test`.
 > Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), trusts its system
 > mods by their files' hash (`api::system`), reloads mods as their files change (`api::watch`, `Loader::reload`) and
 > runs a mod's tests in its test mode (`script::testing`, `longshot-game::mod_tests`). The first three are in
-> [docs/dev/reference/mods.md](../../../docs/dev/reference/mods.md) and [system mods](system-mods.md), the test mode in
+> [docs/dev/reference/mods.md](../dev/reference/mods.md) and [system mods](system-mods.md), the test mode in
 > [testing](testing.md).
 
 ## Layout
@@ -99,13 +99,12 @@ game/crates/longshot-game/               the crates wired together behind game/g
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
                                          mod-inspector), each with its mod.json (and its own sites.toml)
                                          (system-mods.md)
-assets/modding/                          what the build ships to mod authors (in assets/, which every builder carries)
-  packages/api/                          the API's longshot.d.ts (generated; mod types copies it into a mod's
+assets/modding/packages/api/             the API's longshot.d.ts (generated; mod types copies it into a mod's
                                          types/) and the package.json whose version is the API's
+docs/modding/                            the guide, and the reference and permission table (generated)
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
-  templates/new-mod/                     what `Longshot.exe mod init` writes (its mod.json, src/main.ts, tsconfig.json)
-  docs/                                  the guide, and the reference and permission table (generated)
+    template/                            what `Longshot.exe mod init` writes (its mod.json, src/main.ts, tsconfig.json)
 ```
 
 Each crate's own tests are beside its code (`cargo test -p api`, `-p script`, `-p schema`: the schema's in
@@ -116,15 +115,16 @@ Why these names:
 - **`game/modapi/`**, apart from the crates: the schema belongs to no one language. It feeds the Rust bindings, the
   TypeScript types, the docs and the mod tools, and later perhaps Lua (the spec's 7.1). It is under `game/` because the
   mod API is the game side's, not the host's (`host/` is generic Switch emulation: game/DESIGN.md).
-- **`assets/modding/`** for what mod authors use: the API's declarations (which the builder's `mod types` carries),
-  the docs, the examples and the template (which `mod init` carries). The game folder carries none of it (no `sdk/`). The system mods are crates and folders of `game/mods/`, beside the code they use.
+- **`docs/modding/`** for what mod authors read: the docs, the examples and the template (which `mod init` carries),
+  beside the developers' docs: no build ships them (`assets/` holds what one does). The game folder carries none of
+  it (no `sdk/`). The system mods are crates and folders of `game/mods/`, beside the code they use.
 - **`assets/modding/packages/api/`**: the API's declarations, with a `package.json` that is `"private": true` (nothing
   is on npm): `schema-gen` checks its `version` is the API's.
 - **`api` and `script` apart**: `api` holds the services and the loader and knows no interpreter; it starts script
   mods through its own trait (`api::script::ScriptHost`), which `script` implements. A native system mod depends on
   `api` alone. The game's own reads and writes are `oot`'s, which `api` calls; no service touches guest memory itself.
-- **`assets/modding/docs/`** gathers every page for mod authors, read on the forge; the loader's contract, [mods.md](../../../docs/dev/reference/mods.md), and
-  the players' [using-mods.md](../../../docs/user/using-mods.md) stay with the developers' and the players' pages in
+- **`docs/modding/`** gathers every page for mod authors, read on the forge; the loader's contract, [mods.md](../dev/reference/mods.md), and
+  the players' [using-mods.md](../user/using-mods.md) stay with the developers' and the players' pages in
   `docs/`, which these pages link on the forge.
 - Not `gen/`: the repository ignores `gen/` (it is the lifter's output).
 
@@ -140,9 +140,9 @@ bindings are not committed: `api`'s `build.rs` makes them again at each build.
 | `$OUT_DIR/bindings.rs` of `api` (`api::bindings`) | The API's Rust side, made at each build by `api`'s `build.rs` through `schema::emit::rust`, with no interpreter in it. See [The Rust bindings](#the-rust-bindings) |
 | `$OUT_DIR/system_mods.rs` of `api` (included by `api::system`) | The system mods the build ships (`game/mods/<name>/`): each script one's name, the hash of its files and its manifest's `system` defaults, the local endpoints they declare (`SYSTEM_IPC`) and their switches. Made from `game/mods/` by `schema::emit::system_mods_rust`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
 | `assets/modding/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
-| `assets/modding/docs/reference.md` | The reference |
-| `assets/modding/docs/permissions.md` | The permission table, with what needs each permission |
-| `assets/modding/docs/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
+| `docs/modding/reference.md` | The reference |
+| `docs/modding/permissions.md` | The permission table, with what needs each permission |
+| `docs/modding/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
 
 The game takes the shipped JavaScript (`game/modapi/ui/runtime.js`, `together/runtime.js`, `behaviour/runtime.js` and
 `testing/runner.js`) as it is: the bindings embed each (`include_str!`) in `MODULES` (a module's `js`, with its path)
@@ -238,7 +238,7 @@ called with `native`, the together members of `script::natives` (over `api::serv
 `game/modapi/behaviour/runtime.js`, makes `longshot/behaviour` ([behaviour.md](behaviour.md)), called with `native`,
 `{ attached }`, and `api`, `{ longshot, actors, game, log }`. `script::modules` picks the source by its path's folder
 (`ui`, `behaviour`, else the together source's). Such a module's `[[module]]` also names its `guide` (the page of
-`assets/modding/docs/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `ipc`,
+`docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `ipc`,
 `ipc.connect`, `worker`, answered by `api::services::features`) and the `permissions` its members check (so the
 permission table lists them).
 
@@ -739,13 +739,13 @@ library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc'
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (checked at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
-| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)): a rule is an options record argument (records inside it), `api::services::rules` makes one table per kind and the game applies it at the site (an inline table rule, [hooks.md](../../../docs/dev/reference/hooks.md#inline-data-rules)); `rewards` **in** (a namespace with its own `add`, its `Rule` handles beside the damage rules', under the claim `items.rewards`: [rules.md](rules.md#rewards)); `actorLife` **in** (an actor's maximum life as the game sets it up, applied at two inline sites: [rules.md](rules.md#an-actors-health-at-spawn-actorlife)); `prices` **in**, Preview (a shop offer's price, under the claim `items.prices`: [rules.md](rules.md#prices)); `heals`, `falls`, `rupees` **in**, Preview (amounts scaled: [rules.md](rules.md#scales)); `bottles` **in**, Preview (what an empty bottle is filled with: [rules.md](rules.md#bottles)) |
-| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../../../docs/dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers with a Promise of a `GrantResult` (`given` when the item arrived, `known`, `dropped`); `items.rewards` is a data rule (below) |
-| 6.2 | `content` (`longshot/content`), context `content` | `content.add`, `content.patch` | M5 piece 6 | **In** ([content.md](content.md), [docs/dev/reference/content.md](../../../docs/dev/reference/content.md)): the first context besides `mod` and `worker`, whose functions are callable only there (the schema crate refuses another), each taking one structured `value` (its shape in the namespace's `ts_types`, TypeScript the module declares) and returning a game name; `content.read` **in** (`row`, `text`, `actorName`... under its own `content.read`: [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#reading-the-merged-data)); `content.patch` **in** (`patch`: a `patches/` file's JSON as a call, the stage writing it as that file, its first user) |
-| 9.3 | `actors` | `actors.read`, `actors.write`, `actors.spawn` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` **in** for life and position (`setLife`, `setPosition`: methods of `Actor` with `method = true`, answering a `bool` at the call, made at the actor's own update: [actors.md](actors.md#writes)); spawning **in** under its own `actors.spawn` (`spawn`, async, its Promise settled with the list's key, and `remove` of the mod's own: [actors.md](actors.md#spawning), over the create co-op's #68 makes its bodies with: [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#spawning)); attaching **in** under `actors.write` (`attach`, `detach`, `attached`, methods too: the game's model bind made at the child's own update, [actors.md](actors.md#attaching)); answers **in** for three behaviour-tree queries (`answer`, a callback and a subscription: [actors.md](actors.md#answers)) |
+| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../dev/reference/actors.md)): a rule is an options record argument (records inside it), `api::services::rules` makes one table per kind and the game applies it at the site (an inline table rule, [hooks.md](../dev/reference/hooks.md#inline-data-rules)); `rewards` **in** (a namespace with its own `add`, its `Rule` handles beside the damage rules', under the claim `items.rewards`: [rules.md](rules.md#rewards)); `actorLife` **in** (an actor's maximum life as the game sets it up, applied at two inline sites: [rules.md](rules.md#an-actors-health-at-spawn-actorlife)); `prices` **in**, Preview (a shop offer's price, under the claim `items.prices`: [rules.md](rules.md#prices)); `heals`, `falls`, `rupees` **in**, Preview (amounts scaled: [rules.md](rules.md#scales)); `bottles` **in**, Preview (what an empty bottle is filled with: [rules.md](rules.md#bottles)) |
+| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers with a Promise of a `GrantResult` (`given` when the item arrived, `known`, `dropped`); `items.rewards` is a data rule (below) |
+| 6.2 | `content` (`longshot/content`), context `content` | `content.add`, `content.patch` | M5 piece 6 | **In** ([content.md](content.md), [docs/dev/reference/content.md](../dev/reference/content.md)): the first context besides `mod` and `worker`, whose functions are callable only there (the schema crate refuses another), each taking one structured `value` (its shape in the namespace's `ts_types`, TypeScript the module declares) and returning a game name; `content.read` **in** (`row`, `text`, `actorName`... under its own `content.read`: [docs/dev/reference/content.md](../dev/reference/content.md#reading-the-merged-data)); `content.patch` **in** (`patch`: a `patches/` file's JSON as a call, the stage writing it as that file, its first user) |
+| 9.3 | `actors` | `actors.read`, `actors.write`, `actors.spawn` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` **in** for life and position (`setLife`, `setPosition`: methods of `Actor` with `method = true`, answering a `bool` at the call, made at the actor's own update: [actors.md](actors.md#writes)); spawning **in** under its own `actors.spawn` (`spawn`, async, its Promise settled with the list's key, and `remove` of the mod's own: [actors.md](actors.md#spawning), over the create co-op's #68 makes its bodies with: [docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)); attaching **in** under `actors.write` (`attach`, `detach`, `attached`, methods too: the game's model bind made at the child's own update, [actors.md](actors.md#attaching)); answers **in** for three behaviour-tree queries (`answer`, a callback and a subscription: [actors.md](actors.md#answers)) |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | **In** ([input.md](input.md)): handles that the mod releases, and the first [filter](#filters); the filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | **In** ([camera.md](camera.md)). Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
-| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's when the game is confined ([broker-net.md](../../../docs/dev/reference/broker-net.md)) |
+| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's when the game is confined ([broker-net.md](../dev/reference/broker-net.md)) |
 | 9.4.1 | `ipc` (`longshot/ipc`: JavaScript) | `ipc` | | **In** for system mods ([ipc.md](ipc.md)): a local endpoint the manifest's `ipc` declares, opened by the same engine; only an endpoint a system mod of this build declares (`SYSTEM_IPC`, the generated table of `api::system`) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log`, `longshot/worker` and `longshot/files` |

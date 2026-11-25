@@ -4,7 +4,7 @@
 //!
 //! No game state: the game's files it reads are given by the caller (through the RomFS layers) and what it makes is
 //! handed back, so the caller keeps it in modcache/: made from the player's game, it never leaves the PC. Author's
-//! guide: assets/modding/docs/assets.md; what is known of the formats: docs/dev/reference/assets.md.
+//! guide: docs/modding/assets.md; what is known of the formats: docs/dev/reference/assets.md.
 //!
 //! **A skin.** The copied actor's model is `Model/<ModelProjectName>.<FmdbName>.bfres.zs` (its ModelInfo component's
 //! names). The skinned actor's model is a copy of it, `Model/<project>.<FmdbName>.bfres` with `project` its own

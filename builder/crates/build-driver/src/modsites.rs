@@ -1,4 +1,4 @@
-//! The mods' own hook sites at the build (the unsafe tier: `sites::modsites`, assets/modding/docs/unsafe.md): which
+//! The mods' own hook sites at the build (the unsafe tier: `sites::modsites`, docs/modding/unsafe.md): which
 //! manifest mods' `sites.toml` the lift is given, and the game folder's `mod_sites.txt`.
 //!
 //! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for

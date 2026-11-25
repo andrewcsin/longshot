@@ -1,5 +1,5 @@
 //! The undo journal: every change a mod made outside itself, so turning it off undoes what it did (game/DESIGN.md,
-//! "The undo journal"; assets/modding/docs/lifecycle.md, "Undoing a mod's changes").
+//! "The undo journal"; docs/modding/lifecycle.md, "Undoing a mod's changes").
 //!
 //! Two kinds of entry, for every mod, system mods included:
 //!

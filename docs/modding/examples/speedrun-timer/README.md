@@ -19,7 +19,7 @@ second run starting from split 1, that 1/60 s frames add up, and the refusals wi
 `frame` event.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
-[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), for
+[recommended tsconfig.json](../../scripting.md#typescript-settings), for
 `Longshot.exe mod check --types`. There is nothing to build: the game loads `src/` from this folder
 and compiles it as it loads it.
 
@@ -34,5 +34,5 @@ Longshot.exe mod pack            # mod.json, src/ and assets into local.speedrun
 Or from the root of a Longshot checkout:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/speedrun-timer
+Longshot.exe mod test docs/modding/examples/speedrun-timer
 ```

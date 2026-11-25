@@ -1,6 +1,6 @@
 # Worker Sum
 
-Heavy work given to a worker ([workers](../../docs/workers.md)): the mod starts one with `start()` of
+Heavy work given to a worker ([workers](../../workers.md)): the mod starts one with `start()` of
 `longshot/worker`, posts it the numbers to add up, and logs each answer when it comes back. The game's frame never
 waits for a worker; an answer is heard at a serial phase, like every other event.
 
@@ -21,5 +21,5 @@ It is TypeScript, with nothing to build: the game compiles `src/` as it loads it
 engine over a fake game, no game needed):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/worker-sum
+Longshot.exe mod test docs/modding/examples/worker-sum
 ```

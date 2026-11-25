@@ -9,10 +9,10 @@
 > and `map` is the game's own name of the map until Longshot's name list exists; and few real mods have been played
 > with yet.
 > While the API is 0.x, a new minor version may change or remove anything here.
-> Mods that replace the game's files work today: see [Using mods](../../../docs/user/using-mods.md).
+> Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `5b06c60a795e42ec`).
+This guide describes API **0.1** (schema sha256 `019934284aeef3b7`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -61,7 +61,7 @@ heart-log/
     hearts.test.ts    tests, run over the fake game (mod test) and in the game's test mode
 ```
 
-The repository has this mod complete in [`assets/modding/examples/heart-log`](../examples/heart-log): copy it to
+The repository has this mod complete in [`docs/modding/examples/heart-log`](examples/heart-log): copy it to
 start. [The other examples](examples.md) show timers, flags, dependencies and what each fault looks like.
 
 ### The manifest
@@ -251,7 +251,7 @@ A mod can be plain JavaScript: `mod.json`, a `main.js` beside it (`"entry": "mai
 `test/*.test.js`. The game loads it as it is, `Longshot.exe mod test` runs it as it is, and `mod pack` packs the
 folder. Write the same code without the types. To have the editor check it anyway, use the `tsconfig.json` above with
 `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and give types in JSDoc (`/** @type {number |
-null} */`). Every example is TypeScript, even [`misbehaving`](../examples/misbehaving), which passes the API
+null} */`). Every example is TypeScript, even [`misbehaving`](examples/misbehaving), which passes the API
 wrong types on purpose: each such call carries a `// @ts-expect-error`, so `tsgo` checks that the types still refuse it,
 and the game runs it as written.
 
@@ -614,7 +614,7 @@ what the player was doing in the game as it appeared cannot answer it. It asks:
 
 The grants are kept in the profile's `profile.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
 `memory.write`, `hooks.unsafe`, `exefs`), which are kept in the profile's `trust.json` beside it, where the game cannot write while a script
-mod runs ([the trust file](../../../docs/dev/reference/sandbox.md#the-trust-file)). While a script mod runs, a yes to one of those
+mod runs ([the trust file](../dev/reference/sandbox.md#the-trust-file)). While a script mod runs, a yes to one of those
 lasts the run (it is asked again at the next start) and taking one back is kept; a start with no script mod on keeps
 the yes. The Mods tab lists them on the mod's page: its **Permissions** line opens a page of them, each with its risk.
 An optional one can be switched there (granting asks for Enter a second time), which the mod hears; a
@@ -815,7 +815,7 @@ Insert menu's Mods tab under its id. Then:
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
    for. Turn it on in the Mods tab (or in the profile's `profile.json`): a script mod with nothing else
    starts at once, any other at the next start. The game confines itself at every start ([the
-   sandbox](../../../docs/dev/reference/sandbox.md)), and a player's script mod runs only in a confined game: in one the
+   sandbox](../dev/reference/sandbox.md)), and a player's script mod runs only in a confined game: in one the
    system could not confine (the log's `sandbox:` lines say why), every script mod waits
    ([lifecycle](lifecycle.md#which-mods-switch-at-once)).
 2. **Its dependencies are resolved** as [the manifest guide](manifest.md#how-the-resolver-decides) says: a mod that

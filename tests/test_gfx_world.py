@@ -1,5 +1,5 @@
 """The mods' world layer in the renderer (longshot/gfx's gfx.world; the Modding API spec's 10.1 and 10.2;
-assets/modding/docs/world.md, and ui.md's World drawn in the scene), game-free:
+docs/modding/world.md, and ui.md's World drawn in the scene), game-free:
 
   - the game side's list as the renderer's primitives (gpu/vk/world_list.h, tests/world_list_test.cpp, against
     game/game.h's GameWorldDraw as the game side's Rust lays it out): a box its 12 edges, a circle its 48 segments on

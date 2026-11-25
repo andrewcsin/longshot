@@ -153,7 +153,7 @@ not, and nothing more:
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
   (`game/game.h` `game_manifest_net`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
-  declares ([ipc.md](../../../assets/modding/docs/ipc.md)). libcurl is loaded only when a mod first uses the network. A
+  declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A
   confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
 
 It talks over a socket pair the game keeps (and a second one, the side channel, which the game asks for at its first
@@ -185,7 +185,7 @@ same limits ([below](#windows)).
 ## The trust file
 
 The profile's `trust.json` (beside its `profile.json`; the only trust file, and none without a profile) keeps the unsafe tier's grants and the code a player accepted
-([unsafe mods](../../../assets/modding/docs/unsafe.md)). The confined game can read it and never write it, so a game taken
+([unsafe mods](../../modding/unsafe.md)). The confined game can read it and never write it, so a game taken
 over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the broker
 (`game_host.h` `hos_trust_set`, `host/broker.h` `hos_broker_trust_set`), and the broker keeps only what narrows the file: a
 grant taken back (`api::loader::trust::record`, through `game/game.h` `game_trust_record`). Code accepted and an unsafe

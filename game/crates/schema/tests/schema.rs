@@ -257,7 +257,7 @@ fn a_small_schema_loads() {
 }
 
 /// A player's fallback build reads the tree the builder copies (build-driver's `TREE`), which has no
-/// `assets/modding/docs`: the schema the game's `build.rs` loads must not need the guides.
+/// `docs/modding`: the schema the game's `build.rs` loads must not need the guides.
 #[test]
 fn a_schema_whose_guides_are_not_there_loads() {
     let repo = Repo::new("no-guides");
@@ -272,15 +272,15 @@ fn a_schema_whose_guides_are_not_there_loads() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "").unwrap();
     }
-    assert!(!repo.root.join("assets/modding/docs").exists());
+    assert!(!repo.root.join("docs/modding").exists());
     let s = repo.load().expect("the schema loads without the modding docs");
     assert!(s.modules.iter().any(|m| m.guide.as_deref() == Some("ui.md")));
     // (schema-gen checks them)
     assert_eq!(
         s.check_guides(&repo.root).unwrap_err().to_string(),
-        "api.toml [[module]] longshot/ui: guide assets/modding/docs/ui.md is missing"
+        "api.toml [[module]] longshot/ui: guide docs/modding/ui.md is missing"
     );
-    let docs = repo.root.join("assets/modding/docs");
+    let docs = repo.root.join("docs/modding");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(docs.join("ui.md"), "").unwrap();
     s.check_guides(&repo.root).unwrap();

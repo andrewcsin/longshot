@@ -1,6 +1,6 @@
 # First Mod
 
-The mod that [your first mod](../../docs/getting-started.md) builds, step by step: it writes Link's hearts to
+The mod that [your first mod](../../getting-started.md) builds, step by step: it writes Link's hearts to
 the log when they change, and shows them on the HUD, in red at the number of hearts the player chooses in the mod's
 settings ("Warn at", 1 heart at first).
 
@@ -23,5 +23,5 @@ Run them with `Longshot.exe mod test` in this folder, or from the root of a Long
 game's own engine over a fake game, no game needed):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/first-mod
+Longshot.exe mod test docs/modding/examples/first-mod
 ```

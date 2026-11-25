@@ -1,7 +1,7 @@
 # Link HUD
 
 Link's hearts and rupees on the HUD, and a window that lists each change of rupees with a button that clears it: the
-example of [Mods' UI](../../docs/ui.md), written in TSX.
+example of [Mods' UI](../../ui.md), written in TSX.
 
 **F7** shows the rupee log and hides it (the key is the mod's setting "Show the rupee log", in its page of the Mods tab).
 The window opens without taking the game's input: click it to use it, click outside it to play on with it open, and close
@@ -34,5 +34,5 @@ Run them from the root of a Longshot checkout (no game needed: they run headless
 game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/link-hud
+Longshot.exe mod test docs/modding/examples/link-hud
 ```

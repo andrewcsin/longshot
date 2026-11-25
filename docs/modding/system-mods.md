@@ -1,7 +1,7 @@
 # System mods
 
 A **system mod** is a script mod that ships with Longshot. It is in the repository under
-[`game/mods/<name>/`](../../../game/mods), and every build installs it into the game folder. A new Longshot release
+[`game/mods/<name>/`](../../game/mods), and every build installs it into the game folder. A new Longshot release
 brings its new version. Its id is `system/<name>`. It is written against the same API as every other mod and tested
 the same way, in the fake game.
 
@@ -49,7 +49,7 @@ The game never takes a mod's word that it is a system mod. A folder of `system_m
 The same table is in the game folder's `longshot_version.txt`, as a line
 `system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused: it was
 the Discord status's "with-presence" until 2026-11-20), so the launcher can check a system mod's
-folder the way the game does without starting it ([the line](../../../docs/dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
+folder the way the game does without starting it ([the line](../dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
 
 Only then is its `mod.json` read, by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must
 be `system/<name>`. The hash is checked again each time the mod starts (a restart, Start again), so a file changed while
@@ -100,7 +100,7 @@ Mods tab keeps the player's). Both are system-only, the build's table's (`api::s
 
 | `enabled` | Means |
 |---|---|
-| `"with-mods"` (the default) | on when the player has at least one mod of their own. In a game with no mods it is not even read, so a game without mods still starts nothing of the mod system ([gate 5](../../../docs/dev/reference/parity-gates.md#gate-5-nothing-started)) |
+| `"with-mods"` (the default) | on when the player has at least one mod of their own. In a game with no mods it is not even read, so a game without mods still starts nothing of the mod system ([gate 5](../dev/reference/parity-gates.md#gate-5-nothing-started)) |
 | `"always"` | on in every game, with mods or without: the script runtime runs that mod in a game with no mods too. For a system mod every player has, such as the [Discord status](#the-discord-status) (the first, which changed gate 5: [what it costs](#what-it-costs)) |
 | `"off"` | off until the player switches it on |
 
@@ -124,7 +124,7 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 (`game/crates/longshot-game/src/safe_start.rs`).
 
 `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` (or `*`, every one) keeps those system mods from being looked at in this run
-([switches](../../../docs/dev/reference/switches.md)). The parity gates set `*`. A switch a system mod was off by before it was a mod
+([switches](../dev/reference/switches.md)). The parity gates set `*`. A switch a system mod was off by before it was a mod
 is its `"system"."offSwitch"`, which does the same for that one mod (the Discord status's `HOS_DISCORD=0`, kept:
 `HOS_DISCORD=0` and `HOS_SYSTEM_MODS_OFF=discord` are one thing).
 
@@ -212,7 +212,7 @@ between those reads but the mouse over a graph. The graphs are draw lists made f
 a command a frame and a mod at most (some 140 for a mod's, under 860 for the Frame tab's seven series), sent only when
 they changed. Sizes are virtual px (1080 high, wider on an ultrawide screen), scaled to the picture, so it reads the same
 on a 4K screen. Its source is
-[`game/mods/mod-inspector/src/main.ts`](../../../game/mods/mod-inspector/src/main.ts), TypeScript that the
+[`game/mods/mod-inspector/src/main.ts`](../../game/mods/mod-inspector/src/main.ts), TypeScript that the
 game compiles as it loads it, as any mod's (the game build installs `src/` itself, with no Node), and its tests are in
 `test/`, against the fake game.
 
@@ -271,7 +271,7 @@ ran there before). It is kept to almost nothing while Discord is not running:
 
 - one timer: every 15 s a sweep of Discord's endpoints, an attempt after another (up to 30 on Linux, 10 on Windows), each
   made by the engine of mods' network on a thread of its own that ends with it, beside the engine's own thread (each
-  512 KiB, no name: [gate 5](../../../docs/dev/reference/parity-gates.md#gate-5-nothing-started) lists them); no look at the game,
+  512 KiB, no name: [gate 5](../dev/reference/parity-gates.md#gate-5-nothing-started) lists them); no look at the game,
   no event but its settings' `changed`;
 - measured in the C runtime's game-free harness (2026-11-20, before the game side moved to Rust): its heap 625 KB after the
   first sweep and 629 KB after the second; a frame with nothing due costs it 0 ns of script CPU, and the runtime's frame
@@ -286,7 +286,7 @@ theirs to translate (the `text` setting).
 
 `system/discord` (version 0.3.0) exports `setActivity` and `clearActivity`, so another mod can put its own lines in the
 player's status: a fishing tally, a speedrun's split. Its types are in the API's `longshot.d.ts`; the
-[discord-status example](../examples/discord-status) is one such mod.
+[discord-status example](examples/discord-status) is one such mod.
 
 ```ts
 import { setActivity, clearActivity } from "mod:system/discord";   // "? system/discord >= 0.3.0" in dependencies
@@ -378,7 +378,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 | File | What it is |
 |---|---|
 | `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. It names no code: the folder's `Cargo.toml` makes it a Rust mod. The game's build reads it with the game's own reader, and a bad one fails the build, naming the mod and the error |
-| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
+| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
 | `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`): the CRT filter's output effect ([Output effects](gfx.md#output-effects)) |

@@ -261,7 +261,7 @@ fn one_example() {
 
 /// The examples' folder.
 fn examples() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples")
 }
 
 /// Every example mod's own tests, on the fake game: each must pass.

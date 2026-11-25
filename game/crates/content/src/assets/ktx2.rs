@@ -1,5 +1,5 @@
 //! KTX2 images of texture packs, read into RGBA8 as a [`super::png`] image is: the renderer makes its own mip chain
-//! (assets/modding/docs/textures.md). Ported from `host/ktx2_decode.c`. The container is Khronos' KTX 2.0 (its
+//! (docs/modding/textures.md). Ported from `host/ktx2_decode.c`. The container is Khronos' KTX 2.0 (its
 //! identifier, a fixed header, the level index), read with every offset and size checked against the file.
 //!
 //! Taken: the 8-bit uncompressed formats (R8, R8G8, R8G8B8, B8G8R8, R8G8B8A8, B8G8R8A8; UNORM or sRGB, the renderer

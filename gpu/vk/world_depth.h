@@ -1,4 +1,4 @@
-// (longshot) Script mods' World roots tested against the game's own depth (assets/modding/docs/ui.md "World"): the pieces with no
+// (longshot) Script mods' World roots tested against the game's own depth (docs/modding/ui.md "World"): the pieces with no
 // Vulkan in them, so tests/world_depth_test.cpp runs them. vk_world_depth.cpp records the copies and reads them back.
 //
 // At the frame's gameplay upscale the scene's depth is whole (vk_temporal.cpp temporal_world_depth). For each World root the

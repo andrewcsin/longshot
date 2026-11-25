@@ -1,6 +1,6 @@
 # Photo Mode
 
-An example of `longshot/camera` with `longshot/input` ([the camera guide](../../docs/camera.md)): the keybind
+An example of `longshot/camera` with `longshot/input` ([the camera guide](../../camera.md)): the keybind
 setting `photo` (P, or Minus with the right stick pressed in) takes the camera where it is under the claim `camera`, keeps
 the controller from Link with an exclusive pad filter (the claim `input.pad`), and flies: the left stick moves, the right
 stick or the mouse (a pointer capture) turns, the D-pad's up and down change the field of view. Pressing it again gives
@@ -9,10 +9,10 @@ while the camera flies) and hides the game's HUD (`hideGameHud`); on a game buil
 that goes on, and its tests show both.
 
 ```sh
-Longshot.exe mod test assets/modding/examples/photo-mode
+Longshot.exe mod test docs/modding/examples/photo-mode
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

@@ -1,7 +1,7 @@
 # Making this mod with a coding agent
 
 This folder is a Longshot script mod, `{{id}}`, made with `Longshot.exe mod init`. You (the agent) change it with the
-person you work for. Read the guide first: `agents.md` in https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/assets/modding/docs, then
+person you work for. Read the guide first: `agents.md` in https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/modding, then
 `getting-started.md` and `scripting.md` beside it. The API's types are in `types/longshot.d.ts`, written by
 `Longshot.exe mod types` (and `Longshot.exe mod init`) from `mod.json`'s `requires` and settings.
 

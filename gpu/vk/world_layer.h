@@ -133,7 +133,7 @@ inline float distance_fade(float dist, float far_m, float fade) {
     return t >= 1.0f ? 1.0f : t;
 }
 
-/// sRGB to linear (the picture is linear colour: assets/modding/docs/gfx.md's template)
+/// sRGB to linear (the picture is linear colour: docs/modding/gfx.md's template)
 inline float srgb_linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 
 // ---- the fragment stage: the scene's depth ----

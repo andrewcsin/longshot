@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn every_example_passes_but_the_one_that_breaks_every_rule() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples");
         let mut mods = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(d) = stack.pop() {
@@ -577,7 +577,7 @@ mod tests {
         assert!(!has(&e, &["anims/clip.gltf"]), "an animation's source is not a model: {e:#?}");
         assert!(has(&e, &["sites sites.toml", "site x"]), "{e:#?}");
         let good = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/site-event/sites.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples/site-event/sites.toml"),
         )
         .expect("the example's sites");
         let s = test_mod("check-sites", json!({}), &[("sites.toml", &good)]);

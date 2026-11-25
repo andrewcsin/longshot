@@ -1,5 +1,5 @@
 """Script mods' screen effects in the renderer (longshot/gfx's gfx.effect; the Modding API spec's 10.3;
-assets/modding/docs/gfx.md), game-free:
+docs/modding/gfx.md), game-free:
 
   - the effect template's check the renderer runs before a driver sees a shader (gpu/vk/fx_spirv.h), built as C with a
     small driver: the sepia example's compiled shader taken with its params by name and offset and the source -g keeps,
@@ -34,7 +34,7 @@ from srccut import block   # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "assets/modding/examples/sepia-photo"
+EXAMPLE = ROOT / "docs/modding/examples/sepia-photo"
 
 
 class Checks:

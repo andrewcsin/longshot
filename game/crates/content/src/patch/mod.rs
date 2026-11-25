@@ -1,5 +1,5 @@
 //! Typed patches: what a mod's `patches/` folder (and the content stage) says to change in the game's BYML files, read
-//! strictly and applied. Ported from `host/mod_patch.c/h`; assets/modding/docs/files.md is the mod author's guide.
+//! strictly and applied. Ported from `host/mod_patch.c/h`; docs/modding/files.md is the mod author's guide.
 //!
 //! A patch file is one JSON object (UTF-8, under [`MAX`] bytes):
 //!
@@ -38,7 +38,7 @@
 //!   [`crate::text`], not here.
 //! - `"flags"`: new flags in the game's flag list (only `add`): `"name"`, `"kind"` (bool, int, float, uint, enum, string,
 //!   bool64), `"default"`, `"values"` (an enum's names), `"reset"`; a bool64 is a saved flag (`"saved": true`) named by
-//!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in assets/modding/docs/files.md.
+//!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in docs/modding/files.md.
 //!
 //! Each op of the keyed kinds has a path for conflicts and the log: the key (escaped as a JSON pointer's part), then the
 //! op's own path inside the row or placement. So two mods setting one row's field to different values conflict as two

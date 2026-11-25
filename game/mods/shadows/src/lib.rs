@@ -69,7 +69,7 @@ pub fn resolution(choice: i64, tier: Option<Tier>) -> ShadowRes {
 }
 
 /// [`resolution`], a render-target recipe's size for `sunShadow` standing in for Auto (`recipe`: its level, 0 the
-/// game's 1600, 1 2200, 2 3072; assets/modding/docs/textures.md#recipes). A size the player chose wins.
+/// game's 1600, 1 2200, 2 3072; docs/modding/textures.md#recipes). A size the player chose wins.
 #[must_use]
 pub fn resolution_with(choice: i64, tier: Option<Tier>, recipe: Option<usize>) -> ShadowRes {
     match (choice, recipe) {

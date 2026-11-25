@@ -22,15 +22,15 @@ use crate::moddir::{self, MANIFEST};
 use crate::out::Out;
 
 /// The new mod's manifest (the template's).
-const MOD_JSON: &str = include_str!("../../../../../assets/modding/templates/new-mod/mod.json");
+const MOD_JSON: &str = include_str!("../../../../../docs/modding/template/mod.json");
 /// Its entry module.
-const MAIN_TS: &str = include_str!("../../../../../assets/modding/templates/new-mod/src/main.ts");
+const MAIN_TS: &str = include_str!("../../../../../docs/modding/template/src/main.ts");
 
 /// Its `tsconfig.json`, for TypeScript 7's `tsgo` (the examples' too).
-const TSCONFIG: &str = include_str!("../../../../../assets/modding/templates/new-mod/tsconfig.json");
+const TSCONFIG: &str = include_str!("../../../../../docs/modding/template/tsconfig.json");
 
 /// Its `.gitignore`.
-const GITIGNORE: &str = include_str!("../../../../../assets/modding/templates/new-mod/gitignore.tmpl");
+const GITIGNORE: &str = include_str!("../../../../../docs/modding/template/gitignore.tmpl");
 
 const README: &str = "# {{title}}
 

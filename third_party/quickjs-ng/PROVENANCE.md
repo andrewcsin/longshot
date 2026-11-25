@@ -15,7 +15,7 @@ The modding API spec (sections 7.2 and 12.3) gives a mod's script the language a
 
 The script runtime of script mods (host/modapi/runtime.c, host/modapi/bindings.c; the Modding API Plan's M4 piece 3 and
 its spike S6). Built by nx2/build.py (QUICKJS_SOURCES, QUICKJS_FLAGS) into every game, and used only when a script mod is
-on: with none, no runtime is created. How it is held in (assets/modding/docs/scripting.md#what-a-script-cannot-do):
+on: with none, no runtime is created. How it is held in (docs/modding/scripting.md#what-a-script-cannot-do):
 
 - one JSRuntime per mod, made with JS_NewRuntime2 and an allocator of Longshot's that charges one counter per mod (the
   heap limit, workers included once there are workers); out of memory cannot be caught by the script from 0.18 on;

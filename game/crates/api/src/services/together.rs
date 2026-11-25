@@ -1,4 +1,4 @@
-//! `longshot/mods`' calls, events and registries between mods (Modding API spec 9.8; `assets/modding/docs/mods-together.md`),
+//! `longshot/mods`' calls, events and registries between mods (Modding API spec 9.8; `docs/modding/mods-together.md`),
 //! the host's half of `game/modapi/together/runtime.js` (`host/modapi/together.c` in the C): game/DESIGN.md "Still to
 //! port", 1.
 //!

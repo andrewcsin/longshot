@@ -163,7 +163,7 @@ save.flags.set("kills", Math.min(999, save.flags.get("kills") + 1));
 - **Only the mod reads them.** The game's own code never sees them. A flag the game itself reads for the session is a
   content module's [`flag`](content.md#flags); one it must also keep in its save (a new chest that remembers it was
   opened) changes the save's layout and is not built
-  ([docs/dev/reference/content.md](../../../docs/dev/reference/content.md#new-flags-in-the-games-list)).
+  ([docs/dev/reference/content.md](../dev/reference/content.md#new-flags-in-the-games-list)).
 
 In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthrough's, or a slot's committed ones).
 
@@ -233,7 +233,7 @@ save.loaded.on(migrateSave);    // and another one after every load
 ```
 
 `global` and `profile` can be migrated once, when the entry module runs. `save` is a different slot's data after every
-load: migrate it when the mod starts and at `save.loaded`, as the [save-tally example](../examples/save-tally)
+load: migrate it when the mod starts and at `save.loaded`, as the [save-tally example](examples/save-tally)
 does. A function that migrates one `Store` can take any of the three.
 
 Data written by a **newer version of your mod** than the one running (a player went back a version) is never handed to
@@ -262,7 +262,7 @@ The fake game keeps storage the way the game does, and a test drives the game's 
 | `game.seedStorage(scope, data, { dataVersion, modVersion, slot })` | Data as an earlier (or later) version of the mod left it |
 | `new FakeGame({ modDir: game.modDir, manifest: game.manifest, storage: game.storageSnapshot() })` | A restart: the same disk, a new run |
 
-[save-tally's tests](../examples/save-tally/test/tally.test.ts) use each of them.
+[save-tally's tests](examples/save-tally/test/tally.test.ts) use each of them.
 
 ## On the disk
 
@@ -279,7 +279,7 @@ profile's `saves/` when there is one, else the user folder):
 ```
 
 The user folder is the one the game keeps its saves in (`~/.local/share/longshot` on Linux, `%APPDATA%\Longshot`
-with the launcher on Windows: [where Longshot keeps saves](../../../docs/user/saves.md#where-longshot-keeps-them)). Each file is
+with the launcher on Windows: [where Longshot keeps saves](../user/saves.md#where-longshot-keeps-them)). Each file is
 one mod's scope, as JSON:
 
 ```json
@@ -298,7 +298,7 @@ The `<list>` of a profile is `list-` and the FNV-1a 64-bit hash, in hex, of the 
 
 ## For the launcher
 
-The launcher copies, imports, exports and backs up the game's slots ([moving your saves](../../../docs/user/saves.md)); the mods' data
+The launcher copies, imports, exports and backs up the game's slots ([moving your saves](../user/saves.md)); the mods' data
 of a slot is `modstore/save/<user id>/slot_NN/` beside them, and should go the same way:
 
 - **Copying slot A to slot B**: replace `slot_BB/` with a copy of `slot_AA/` (or remove `slot_BB/` when A has none).

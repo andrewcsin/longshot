@@ -2,7 +2,7 @@
    and the link the game talks to it over. host/broker_net.c is the engine (TLS through the system's own library: libcurl,
    loaded at run time, on Linux; WinHTTP on Windows) and its messages; game/crates/api's services::net is the game's side (longshot/net:
    the mods' grants, limits and promises), over host/net_link.c. docs/dev/reference/broker-net.md describes the messages and the rules for contributors;
-   assets/modding/docs/net.md is the authors' guide.
+   docs/modding/net.md is the authors' guide.
 
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
    and a URL, and the engine refuses an origin the mod was not granted, an address on the player's own network without
@@ -40,7 +40,7 @@ extern "C" {
 #define BNET_SEND_SLACK 2u                  /* the engine closes a WebSocket past BNET_RATE * this in its own second (the game
                                                refuses past BNET_RATE first; the two seconds are not aligned) */
 
-/* ---- longshot/ipc's limits (assets/modding/docs/ipc.md), per mod: a local endpoint (host/ipc_endpoint.h) ---- */
+/* ---- longshot/ipc's limits (docs/modding/ipc.md), per mod: a local endpoint (host/ipc_endpoint.h) ---- */
 #define BNET_IPC_CONNECTIONS 4              /* local connections open at once (beside the network's) */
 #define BNET_IPC_MESSAGE_MAX 65536u         /* bytes of one send, and of one DATA the engine reads */
 #define BNET_IPC_RATE 262144u               /* bytes a second, each way */

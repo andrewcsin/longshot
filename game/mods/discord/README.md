@@ -1,7 +1,7 @@
 # Discord status (`system/discord`)
 
 A script system mod: the player's Discord status. Its guide is
-[assets/modding/docs/system-mods.md](../../../assets/modding/docs/system-mods.md#the-discord-status).
+[docs/modding/system-mods.md](../../../docs/modding/system-mods.md#the-discord-status).
 
 **`discord_status` has no menu row and no place.** `mod.json`'s `"legacySwitch": "discord_status"` only reads a
 player's old `discord_status=0` line once, as the mod's switch in `mods.json`; the Insert menu draws no row for it

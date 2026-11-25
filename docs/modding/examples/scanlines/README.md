@@ -4,7 +4,7 @@ An output effect: the finished picture, the game's HUD included, shown as a low 
 HUD and frame generation, before Longshot's own menu). Its lines (240 or 480) and its strength are settings in its page
 of the Mods tab.
 
-- `effects/raster.glsl` and `effects/lines.glsl` are its two passes ([assets/modding/docs/gfx.md](../../docs/gfx.md#output-effects)):
+- `effects/raster.glsl` and `effects/lines.glsl` are its two passes ([docs/modding/gfx.md](../../gfx.md#output-effects)):
   the first draws an image of the mod's size, the second samples it (nearest, black outside) and the picture. Each
   `.glsl.spv` is what its `.glsl` compiles to: edit the `.glsl`, then compile it again with `Longshot.exe mod shaders`.
 - [src/main.ts](src/main.ts) makes it with `gfx.outputEffect()`, sets the strength with `set()` and makes it again when

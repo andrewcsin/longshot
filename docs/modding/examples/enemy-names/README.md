@@ -4,7 +4,7 @@ Each enemy's name over its head in the world, with its health as a bar, for the 
 
 What it shows:
 
-- `<World>` of `longshot/ui` ([World](../../docs/ui.md#world-labels-over-the-world)): a label placed over a
+- `<World>` of `longshot/ui` ([World](../../ui.md#world-labels-over-the-world)): a label placed over a
   point of the world. `at={enemy.actor}` follows the actor: the game reads its position and places the label each
   frame, with no script running, and hides it behind the camera, off the screen, past `maxDistance` (40 m here, faded
   over its last 8) or once the actor is gone;
@@ -21,7 +21,7 @@ What it shows:
   beside the game's own `mods: world:` line, which says how many labels are drawn and why the others are not. It is
   `log.info`, so it shows outside dev mode too, and said only when it changes, so it never fills the log: a mod of your
   own would say it with `log.debug` once it works;
-- a debug page, `<DebugPage>` ([A debug page](../../docs/ui.md#a-debug-page)): **Mods > Enemy Names > Debug**
+- a debug page, `<DebugPage>` ([A debug page](../../ui.md#a-debug-page)): **Mods > Enemy Names > Debug**
   (or its **Open debug page** key on that page, once you set one) shows a table of the enemies the mod sees, nearest
   first, with their distance, health and whether they have a label, and a toggle for those without one (too far from
   Link, or defeated). Its table is rendered only between `onOpen` and `onClose`, so it costs nothing while closed.
@@ -36,14 +36,14 @@ checkout (no game needed: they run headless on the game's own engine over a fake
 this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/enemy-names
+Longshot.exe mod test docs/modding/examples/enemy-names
 ```
 
-It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TSX, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 
-In the game each label is drawn in the scene (`occlude="depth"`; assets/modding/docs/ui.md, In the scene): a tree or a pillar
+In the game each label is drawn in the scene (`occlude="depth"`; docs/modding/ui.md, In the scene): a tree or a pillar
 in front of the enemy cuts the label at its edge, pixel by pixel, and a label over an enemy behind a low wall shows
 above the wall. That is what a name over an enemy should do, so the example uses it rather than the default "hide",
 which hides the whole label while the point above the enemy is behind something. An enemy's position is where it

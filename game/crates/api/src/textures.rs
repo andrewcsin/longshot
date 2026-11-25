@@ -1,7 +1,7 @@
 //! Texture packs and recipes at the mods' start (the Modding API spec's 6.3, `gfx.textures`): which of the game's
 //! textures the packs that are on replace and with which image, what the recipes size, and an upscale recipe's job
 //! for the launcher's runner. Ported from `host/texture_packs.c` and `host/modapi/recipes.c`; the rules and the file
-//! formats are [`content::textures`]'s, a pack's author reads assets/modding/docs/textures.md.
+//! formats are [`content::textures`]'s, a pack's author reads docs/modding/textures.md.
 //!
 //! [`start`] runs once, at the game side's start, after the loader's scan and before the renderer starts:
 //!

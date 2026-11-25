@@ -1,6 +1,6 @@
 # Map Journal
 
-Keeps a journal in the log of the game's moments ([The game's moments](../../docs/game-events.md)), each heard
+Keeps a journal in the log of the game's moments ([The game's moments](../../game-events.md)), each heard
 when it happens rather than found by reading the state every frame:
 
 - each map entered, with the map left and how long the load took (`mapLoading`, `mapLoaded`);
@@ -21,7 +21,7 @@ What it shows:
   said once and the others still watched;
 - an optional permission checked with `permissions.has` before a filter that changes the game;
 - a table of values in a JSON file of the mod's own, imported with `with { type: "json" }` and typed from the file by
-  TypeScript (`resolveJsonModule` in its `tsconfig.json`; [JSON modules](../../docs/scripting.md#the-script)).
+  TypeScript (`resolveJsonModule` in its `tsconfig.json`; [JSON modules](../../scripting.md#the-script)).
 
 Its tests ([test/journal.test.ts](test/journal.test.ts)) script a load with `setState({ mode: "loading" })` and
 `enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, the pause menu with `setGamePaused`, and texts with
@@ -31,9 +31,9 @@ Run them with `Longshot.exe mod test` in this folder, or from the root of a Long
 game's own engine over a fake game, no game needed):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/map-journal
+Longshot.exe mod test docs/modding/examples/map-journal
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.

@@ -17,7 +17,7 @@ spawned.on((e) => log.info(`an Octorok: ${e.key}`), { type: "Enemy_Octorok" }); 
 died.on((e) => log.info(`${e.type} defeated`));
 ```
 
-The [enemy-hud](../examples/enemy-hud) example lists the enemies around Link with their health on the HUD. A
+The [enemy-hud](examples/enemy-hud) example lists the enemies around Link with their health on the HUD. A
 label over an actor is `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)): it follows the actor each
 frame and hides behind walls.
 
@@ -65,7 +65,7 @@ filter on `life` in the script, over the few the host kept.
 
 Every field is read whole from the game's own memory and checked; one that cannot be read, or that this actor does not
 have, is **null, never 0**. "Sure" says how the field was found: from the game's own code (the event queries that read
-it), and whether a run in the game has confirmed it yet ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#the-actors-other-fields)).
+it), and whether a run in the game has confirmed it yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#the-actors-other-fields)).
 
 | Field | Unit | What it is | Null when | Sure |
 |---|---|---|---|---|
@@ -89,7 +89,7 @@ whether this build reads them), and both are **Preview**: read from the game's c
 **Not yet: alertness** (whether an actor has noticed Link, or is fighting): the game keeps no single field for it that
 all actors share. The nearest, an actor's "suspicious" flag, has not been seen to change in a run, so it is not offered
 until one shows it does. Who lifted something is the lift events' `lifter` ([Lifting and throwing](#lifting-and-throwing)).
-The [spin-lift](../examples/spin-lift) example turns
+The [spin-lift](examples/spin-lift) example turns
 Octoroks to face Link and logs what he lifts and throws.
 
 ### Rotation
@@ -162,7 +162,7 @@ calling `list()` sees it all. When a mod starts listening, the actors already th
 them. Another actor in a gone one's place (a respawned enemy, or one whose type or file could not be read at first) is a new
 actor: `removed` for the old one, `spawned` for it, with a new key.
 
-**How the game shows its actors** ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)): Longshot sees each actor the game updates in a
+**How the game shows its actors** ([docs/dev/reference/actors.md](../dev/reference/actors.md)): Longshot sees each actor the game updates in a
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
 a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run. A bomb
 put back in the bag is not deleted: the game hides it and keeps it to use again. While it is still updated it stays the
@@ -198,7 +198,7 @@ the game's code, not confirmed by a run yet (feature `actors.lifted.lifter`). **
 the way fire would: for a few frames the bomb's own behaviour is told it is lit, and it lights itself; the countdown and
 the blast are the game's. It answers false for an actor that cannot be lit this way. How long a fuse has left is
 **not yet** read: its likeliest place (the bomb's chemical burn count) is not confirmed to be the fuse
-([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#bombs)).
+([docs/dev/reference/actors.md](../dev/reference/actors.md#bombs)).
 
 ```js
 import { light, list } from "longshot/actors";
@@ -235,8 +235,8 @@ actor's next update and is made there, on the game's thread for that actor, befo
 frame lowers the new health). `info()` and `list()` show it from the frame after. A later write to the same field of an
 actor in a frame wins (writes of other fields are made together); a write its actor does not take within three frames
 (frozen out of range, or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The
-[pack-heal](../examples/pack-heal) example heals an enemy's kin when one is defeated; the
-[spin-lift](../examples/spin-lift) one turns Octoroks and makes throws fly higher.
+[pack-heal](examples/pack-heal) example heals an enemy's kin when one is defeated; the
+[spin-lift](examples/spin-lift) one turns Octoroks and makes throws fly higher.
 
 **Link** is an actor too (`list({ type: "Player" })`): `setPosition`, `setRotation` and `setVelocity` work on him as on
 any character, under `actors.write`; `player.set` stays the writes of his flags (life, rupees, under `state.write`).
@@ -290,10 +290,10 @@ refused. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
 `actors.spawn`): there an actor one player makes has to exist in every member's game, and spawning becomes a
 shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
 
-The [octorok-ambush](../examples/octorok-ambush) example spawns an Octorok a few seconds after Link enters a map
+The [octorok-ambush](examples/octorok-ambush) example spawns an Octorok a few seconds after Link enters a map
 and removes it a minute later. Spawning itself has run in the game (the feature tests spawn a pot and an Octorok), but this example has not; what a
 run of it must show is in
-[docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).
+[docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 ## Taking the game's actors away
 
@@ -381,7 +381,7 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
   Link's hand itself). The attachment ends then: `attached()` turns false, the `died` event fires for the child, and
   the host's log says `an attachment ended (the child died: ...)`. When the game carries a pot it does more than bind
   it (its lifting sets the pot's own state too); that is not done here
-  ([the reference](../../../docs/dev/reference/actors.md#attaching) says what is known of it).
+  ([the reference](../dev/reference/actors.md#attaching) says what is known of it).
 - **When**: in play only. Outside play, or for an actor that is gone or has no model bind, nothing is done and
   `attach` returns false.
 - **Limits**: a mod has at most **16** actors attached at once, all mods together **64** (LimitError past either). In a
@@ -393,12 +393,12 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
   game's joints are requests its physics step applies, and its actions only add or remove a joint an actor's own
   physics resource already names; a joint of a mod's own would live in memory Longshot does not own, and what the
   world does with it when one of the bodies is deleted was not found. Bind a bone (`attach`) instead:
-  [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#attaching) says what is known.
+  [docs/dev/reference/actors.md](../dev/reference/actors.md#attaching) says what is known.
 
-The [pot-hat](../examples/pot-hat) example puts the nearest pot half a metre from Link's head bone. One game run
+The [pot-hat](examples/pot-hat) example puts the nearest pot half a metre from Link's head bone. One game run
 has made a bind (the pot in his hand, above, which broke); which bones follow as expected, and a child that lasts, are
 still to confirm: what a run must show is in
-[docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).
+[docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 ## Answers
 
@@ -443,8 +443,8 @@ const hook = answer("isDead", { type: "Enemy_Keese" }, (keese) => {
 - **The risk**: an answer can change what an actor's tree decides, as a write changes what the actor is, so it is
   `actors.write`'s, as the writes are.
 
-The [keese-ko](../examples/keese-ko) example answers `isDead` true for the Keese near Link; what a Keese's
-tree does with it has not been seen in a game run yet ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm)).
+The [keese-ko](examples/keese-ko) example answers `isDead` true for the Keese near Link; what a Keese's
+tree does with it has not been seen in a game run yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm)).
 
 ## Behaviour of your own: scripted components
 
@@ -502,7 +502,7 @@ only one that never returns, after 2 s, as any callback); in the game each call 
   event ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
 - **A physics joint** between two actors' bodies, and the game's multi-bone bind: not offered, [Attaching](#attaching)
   says why.
-- **Other questions** of the trees (an actor's life, whether it is carried): [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#answers)
+- **Other questions** of the trees (an actor's life, whether it is carried): [docs/dev/reference/actors.md](../dev/reference/actors.md#answers)
   says which were read and why they are not offered.
 - **Bombs**: the fuse's time left (`fuse`). The likeliest place is the bomb's chemical burn count against its
   material's ignition frame, but which is the fuse and how it compares was not found, and no run has shown the count

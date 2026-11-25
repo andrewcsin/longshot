@@ -569,7 +569,7 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 
 Script mods describe their UI as trees the game side keeps (`game/crates/api` `services::ui`); the renderer lays them out
 and draws them (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`). The channel, its caps and its elements are
-[modding/ui-channel.md](../../../assets/modding/docs/ui-channel.md). These rules keep the two threads apart and the game
+[modding/ui-channel.md](../../modding/ui-channel.md). These rules keep the two threads apart and the game
 untouched when no mod has a UI.
 
 1. **The renderer reads one immutable snapshot, never a tree being edited.** The game side builds a snapshot of every
@@ -625,7 +625,7 @@ untouched when no mod has a UI.
 ## Texture packs replace at upload
 
 How a texture pack's image takes a game texture's place (the Modding API spec's 6.3, spike S5; a pack's author reads
-[assets/modding/docs/textures.md](../../../assets/modding/docs/textures.md)). The rules live in `gpu/vk/texture_pack.h` (no Vulkan, tested by
+[docs/modding/textures.md](../../modding/textures.md)). The rules live in `gpu/vk/texture_pack.h` (no Vulkan, tested by
 `tests/test_texture_pack.py`); `gpu/vk/vk_texture.cpp`'s `pack_*` functions and the game side's `game/crates/longshot-game`
 `textures.rs` (through `game/game.h`'s `game_texture_replacement*`) follow them.
 
@@ -684,7 +684,7 @@ upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own 
 ## Screen effects
 
 Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding API spec's 10.3; an author reads
-[assets/modding/docs/gfx.md](../../../assets/modding/docs/gfx.md)). The game side keeps the list (`api::services::gfx`)
+[docs/modding/gfx.md](../../modding/gfx.md)). The game side keeps the list (`api::services::gfx`)
 and publishes each effect as a `GAME_PASS_SHADER` pass of `game_post_passes` (`longshot-game::post`); the renderer takes
 them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`, plain C, no Vulkan) and draws them
 (`gpu/vk/vk_effects.cpp`); `tests/test_gfx_effects.py` checks them.
@@ -752,7 +752,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
 ## The world layer
 
 What script mods draw inside the 3D scene (`gfx.world` of `longshot/gfx`, the Modding API spec's 10.1; an author reads
-[assets/modding/docs/world.md](../../../assets/modding/docs/world.md)). The game side keeps the shapes
+[docs/modding/world.md](../../modding/world.md)). The game side keeps the shapes
 (`api::services::gfx`) and publishes them each frame they change as `game_world_draws` (`longshot-game::world`); the
 renderer makes them its primitives (`gpu/vk/world_list.h`, into `gpu/vk/mod_world.h`'s list) and draws them
 (`gpu/vk/vk_world_layer.cpp`, its math in `gpu/vk/world_layer.h`, its shaders `shaders/world.vert`, `world.frag`);
@@ -825,7 +825,7 @@ the shapes, the mods' glTF models (rule 8).
 ## Render-target recipes
 
 A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`, and ask for an upscale of its
-textures ([assets/modding/docs/textures.md](../../../assets/modding/docs/textures.md#recipes)); `api::textures::start`
+textures ([docs/modding/textures.md](../../modding/textures.md#recipes)); `api::textures::start`
 reads it at the game side's start (`content::textures::recipe` checks it), before the packs.
 
 1. **Only the game side's own list.** `content::textures::recipe::TARGETS` lists the scalable targets and their sizes;
@@ -837,7 +837,7 @@ reads it at the game side's start (`content::textures::recipe` checks it), befor
    the row is Auto (`resolution_with`).
 3. **No recipe, nothing read**: one file looked for in each `gfx.textures` mod's folder at the start.
 4. **An upscale recipe runs no model in the game.** Its `upscale` part
-   ([textures.md](../../../assets/modding/docs/textures.md#upscale-recipes)) is checked (a `https` address, a
+   ([textures.md](../../modding/textures.md#upscale-recipes)) is checked (a `https` address, a
    SHA-256, a weight-only format: ONNX or safetensors; a scale of 2 to 4; name patterns) and becomes a job number made
    from the whole recipe. The start writes the launcher's runner its job, `modcache/upscale/<owner>__<name>/<job>/`, the
    textures the patterns name in the player's index, and, once the runner's `done.json` says that job, walks the job's

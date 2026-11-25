@@ -1,7 +1,7 @@
 """`dev.py game-tests`: a mod's own tests (its test/ folder), or those of every mod of a folder of mods, run in the real
 game through the PC's job queue, with one command. It is the way to run a mod's tests in the game for a mod inside
 this checkout (or with LONGSHOT_CHECKOUT naming one): the developer's, from a repository save. Outside a checkout the
-game's test mode is started by hand (--mod-tests: assets/modding/docs/testing.md). Python's standard library alone: nothing
+game's test mode is started by hand (--mod-tests: docs/modding/testing.md). Python's standard library alone: nothing
 is built, the game compiles each mod's TypeScript itself.
 
     dev.py game-tests MOD_OR_FOLDER [--runtime DIR] [--save NAME] [--window] [--timeout S] [--json] [--dry-run]

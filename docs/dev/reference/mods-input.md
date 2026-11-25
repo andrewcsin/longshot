@@ -2,7 +2,7 @@
 
 How `longshot/input` works inside the game: a mod's actions, the controller as the game reads it, a filter's draft,
 presses, rumble and the pointer's capture. The player's own input (the controllers, the keyboard, the mouse camera) is
-[Input](input.md); what a mod sees is [Input](../../../assets/modding/docs/input.md) in the modding docs.
+[Input](input.md); what a mod sees is [Input](../../modding/input.md) in the modding docs.
 
 | What | Where |
 |---|---|

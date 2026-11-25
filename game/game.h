@@ -479,7 +479,7 @@ void game_ui_post(const struct MkwVkUiEvent *event);
 
 /* ---- texture packs (gfx.textures): the textures the packs that are on replace, given to the renderer by MkwVkHost
    (version 54; gpu/vk/texture_pack.h has the renderer's rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload
-   the why, assets/modding/docs/textures.md a pack's format). Worked out by game_init, before the renderer starts, and fixed
+   the why, docs/modding/textures.md a pack's format). Worked out by game_init, before the renderer starts, and fixed
    from then on: none when no pack is on (game/crates/longshot-game textures.rs over content::textures) */
 /* The largest side a pack's image is given at */
 #define GAME_TEXTURE_PACK_MAX_SIDE 8192u

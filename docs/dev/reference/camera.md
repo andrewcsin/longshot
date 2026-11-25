@@ -2,7 +2,7 @@
 
 How `longshot/camera`, `game.pause` and `longshot/ui`'s `hideGameHud()` work inside the game: where the view is read,
 how a mod's view replaces the game's, how a rig turns the player camera, and how the game is held still. What a mod
-sees is [Camera](../../../assets/modding/docs/camera.md) in the modding docs.
+sees is [Camera](../../modding/camera.md) in the modding docs.
 
 | What | Where |
 |---|---|

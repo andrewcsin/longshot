@@ -103,7 +103,7 @@ something went wrong, not later at an assertion about its consequences. `game.fa
 
 A test about a fault expects the rejection (`await assert.rejects(game.frames(1), /TypeError/)`), or asks for a
 lenient game: `game.fresh({ strict: false })` starts the game again for the mod (a new world, its disk kept), and from
-then on no fault rejects `frames()`: the game's own rules act on them, and you read them from `game.faults`. [misbehaving](../examples/misbehaving) shows both.
+then on no fault rejects `frames()`: the game's own rules act on them, and you read them from `game.faults`. [misbehaving](examples/misbehaving) shows both.
 
 A replay is `HOS_INPUT_SCRIPT`'s names timed in game frames: `"<at>:<input>[+<input>...][/<frames>],..."` (frames 6
 when left out). Inputs: `A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN`, the sticks at their edge `LUP LDOWN LLEFT
@@ -128,7 +128,7 @@ profile in it and prints the results the way `mod test` does; `Longshot.exe mod 
 compiles your `src/` and your tests as it loads them. `HOS_HEADLESS=1` runs it with no window. In a Longshot checkout,
 `python -I scripts/dev.py game-tests <mod folder> [--save NAME] [--window]` does it for you, from a copy of a repository
 save, as one job of the PC's queue, and prints the results the way `mod test` does ([run the game for a
-test](../../../docs/dev/developing.md#run-the-game-for-a-test)).
+test](../dev/developing.md#run-the-game-for-a-test)).
 
 In its test mode the game:
 

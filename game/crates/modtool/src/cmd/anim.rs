@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn the_examples_gltf_makes_its_file_again() {
-        let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/puffed-cucco/anims");
+        let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples/puffed-cucco/anims");
         let s = Scratch::new("anim-cmd");
         let gltf = s.path().join("puff.gltf");
         std::fs::copy(ex.join("puff.gltf"), &gltf).expect("copied");

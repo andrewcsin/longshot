@@ -90,7 +90,7 @@ type, and no host code runs from a mod.
 - **Limits.** At most 32 folder levels inside a `romfs`; a RomFS path is bounded by `HOS_ROMFS_PATH` (1024 bytes,
   `host/romfs.h`), and a mod's file whose host path does not fit `MAX_PATH` is left out, with a log line.
 - **Once.** Mods are indexed at start. A mod added or removed, on disk or in `profile.json`, applies at the next start;
-  a switch `profile.json` changed while the game runs is applied then ([hot reload](../../../assets/modding/docs/dev.md)).
+  a switch `profile.json` changed while the game runs is applied then ([hot reload](../../modding/dev.md)).
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them. Last, a texture an incomplete dump damages (zeros where its zstd frame
@@ -165,7 +165,7 @@ pointed at one mod loaded nothing. On Windows and macOS the file-system part is 
 A build writes the table of its system mods into the game folder's `longshot_version.txt`, as one line
 `system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused), so the
 launcher can check a system mod's folder the way the game does without starting it
-([system mods](../../../assets/modding/docs/system-mods.md)).
+([system mods](../../modding/system-mods.md)).
 
 ## Not part of the contract
 

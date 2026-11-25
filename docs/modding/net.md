@@ -2,7 +2,7 @@
 
 A script mod can open WebSockets and make HTTPS requests to the servers its manifest declares and the player grants: a
 multiworld client, a tracker, a leaderboard. The module is `longshot/net`. This page is for mod authors; the engine
-behind it is described for contributors in [broker-net.md](../../../docs/dev/reference/broker-net.md). The design is the
+behind it is described for contributors in [broker-net.md](../dev/reference/broker-net.md). The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), sections 9.4 and 12.7.
 
 ## Declaring the servers
@@ -122,4 +122,4 @@ about play (positions, flags, item names) may go to a granted server; raw game d
 ## Testing it
 
 The fake game has a fake server per origin, `game.net.server(origin)`: see the
-[echo-client example](../examples/echo-client) and its tests.
+[echo-client example](examples/echo-client) and its tests.

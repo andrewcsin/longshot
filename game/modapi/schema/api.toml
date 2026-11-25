@@ -732,8 +732,8 @@ risk = "unsafe"
 told = "Changes the game's own code. Full access to the running game: only for mods you trust"
 since = "0.1"
 host = "api::loader (a manifest mod's exefs/ is its code: hashed with its sites.toml, held until accepted and built) and the builder's game_files::code_mods (applied at the build only with this permission)"
-# (spec 12.4, 8.4.) A manifest mod's exefs/ patches, applied at the build when its code is accepted (assets/modding/
-# docs/unsafe.md); of the unsafe tier, so its grant is the trust file's (api::loader::trust).
+# (spec 12.4, 8.4.) A manifest mod's exefs/ patches, applied at the build when its code is accepted
+# (docs/modding/unsafe.md); of the unsafe tier, so its grant is the trust file's (api::loader::trust).
 
 [[permission]]
 name = "settings.host"

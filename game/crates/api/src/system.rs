@@ -1,4 +1,4 @@
-//! System mods (`assets/modding/docs/system-mods.md`): the mods that ship with Longshot, loaded before the player's,
+//! System mods (`docs/modding/system-mods.md`): the mods that ship with Longshot, loaded before the player's,
 //! under the ids `"system/<name>"`. They hold what no mod the player installs can: no permission prompt, and the
 //! system-only permissions (`mods.inspect`, `mods.control`, `ipc`).
 //!

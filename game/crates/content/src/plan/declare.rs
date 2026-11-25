@@ -198,7 +198,7 @@ impl Seen {
     }
 }
 
-/// An actor's components (and params), add, remove and scripts (`assets/modding/docs/content.md#components`).
+/// An actor's components (and params), add, remove and scripts (`docs/modding/content.md#components`).
 fn kit_ok(d: &Json, what: &str) -> R {
     let mut seen = Seen::default();
     for list in ["params", "components"] {
@@ -277,7 +277,7 @@ pub(super) fn skin_format(v: &Json) -> &str {
     if v.as_object().is_some() { str_field(v, "format").unwrap_or("auto") } else { "auto" }
 }
 
-/// An actor's "skin": an object of texture name: image, at most 32 (`assets/modding/docs/assets.md`); its model's
+/// An actor's "skin": an object of texture name: image, at most 32 (`docs/modding/assets.md`); its model's
 /// project is `<word>_<id>`, which no model of the mod's may be named.
 fn skin_ok(c: &Content, d: &Json, what: &str, id: &str) -> R {
     let Some(skin) = d.get("skin") else { return Ok(()) };

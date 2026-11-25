@@ -2,7 +2,7 @@
 
 How the mods' reads of the game and its moments work inside the game: `game.state`, `player.state`, `game.flags`, and
 the events `mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`, `paused` and the filter `textShown`. What a mod sees
-is [Game events](../../../assets/modding/docs/game-events.md) in the modding docs.
+is [Game events](../../modding/game-events.md) in the modding docs.
 
 | What | Where |
 |---|---|

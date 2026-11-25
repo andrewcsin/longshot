@@ -11,7 +11,7 @@
 //!                                                             slot_NN/.profiles/<save profile>/, api::profiles)
 //! ```
 //!
-//! A file, one a mod and a scope (format 1; `assets/modding/docs/storage.md#on-the-disk`):
+//! A file, one a mod and a scope (format 1; `docs/modding/storage.md#on-the-disk`):
 //!
 //! ```text
 //! {"format":1,"mod":"owner/name","modVersion":"1.2.0","scope":"save","slot":0,"dataVersion":3,"data":{

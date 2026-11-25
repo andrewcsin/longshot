@@ -7,9 +7,9 @@ Two ways to give actors a behaviour of your own:
 - a **behaviour tree** of your own (`content.tree`): a copy of one of the game's trees with its values and links changed
   and [new nodes](#new-nodes) added, for one of your [new actors](content.md#components).
 
-For contributors, how both are built and what is known of the game's side: [actor-components.md](../../../docs/dev/reference/actor-components.md)
-and [behaviour-trees.md](../../../docs/dev/reference/behaviour-trees.md). The examples: [custom-enemy](../examples/custom-enemy)
-and [magic-item](../examples/magic-item).
+For contributors, how both are built and what is known of the game's side: [actor-components.md](../dev/reference/actor-components.md)
+and [behaviour-trees.md](../dev/reference/behaviour-trees.md). The examples: [custom-enemy](examples/custom-enemy)
+and [magic-item](examples/magic-item).
 
 > **Preview.** Built from the game's files and checked in the fake game and Longshot's own runtime; not yet played with.
 
@@ -81,7 +81,7 @@ new actors (the content module's).
 
 **Testing**: the fake game runs the same module. `game.setActor`, `game.damage`, `game.removeActor` and a `lift`
 change drive the callbacks; `game.actorWrites` shows the writes. A new actor's scripts are attached by its game name
-from `game.content` ([custom-enemy's tests](../examples/custom-enemy/test/custom-enemy.test.ts)).
+from `game.content` ([custom-enemy's tests](examples/custom-enemy/test/custom-enemy.test.ts)).
 
 ## Trees
 
@@ -109,7 +109,7 @@ actor({ id: "Brave", from: "Enemy_Octorok", components: { BSA: { ActionSlotMainA
   (`M1a2b3c4d_BraveAction.action.root`); a component's value that is that name becomes the reference the game reads, and
   the copy goes into that actor's pack.
 - **A node** is its index, or its name when one node has it. A tree's nodes and parameters are the player's game's: the
-  repository holds none of them, so read your own tree's (its JSON: [behaviour-trees.md](../../../docs/dev/reference/behaviour-trees.md)).
+  repository holds none of them, so read your own tree's (its JSON: [behaviour-trees.md](../dev/reference/behaviour-trees.md)).
 - **What a change can do**: a value (int, bool, float, string, `[x, y, z]`) where the tree has a constant; a link to
   another node. **Refused** (and the actor not added; the log says why): a parameter bound to the blackboard or an
   expression, an input another node feeds, a link past the node's children, a value of another type.
@@ -117,7 +117,7 @@ actor({ id: "Brave", from: "Enemy_Octorok", components: { BSA: { ActionSlotMainA
 - **What it cannot**: rewire data (an input fed by another node, a blackboard binding), or make new kinds of nodes: a
   tree is the game's own nodes, each a class of the game's code; [new ones](#new-nodes) are of those classes. A tree
   node cannot call a mod's script either: the game has no node that calls
-  something by name ([what would be needed](../../../docs/dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)),
+  something by name ([what would be needed](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)),
   so the two ways meet in the actor (a component's writes, a tree's values), not in the tree.
 
 At most 256 changes a tree. The fake game makes the tree's files (`game.content.outputs["trees/<name>.json"]`) but has
@@ -198,14 +198,14 @@ query("M1a2b3c4d.Near", () => near);                     // true or false, once 
 
 At most 32 calls and 32 queries a mod; each returns `{ off() }`. Nothing of yours runs on the game's threads: the trees
 only set and read flags. **Preview**: a tree's set heard and a query answered so are not yet seen in a game run
-([what a run must show](../../../docs/dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
+([what a run must show](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 
 #### What new nodes cannot do
 
 - Take data from another node or the blackboard (an input `{ from }` or `{ blackboard }`), or be a query under a
-  selector: the game's data links follow rules not yet read from every tree ([where that stands](../../../docs/dev/reference/behaviour-trees.md#adding-nodes)).
+  selector: the game's data links follow rules not yet read from every tree ([where that stands](../dev/reference/behaviour-trees.md#adding-nodes)).
 - Be a float or string selector, have attachments, or call a module of the mod's own.
 
 > **Not yet played.** No game run has loaded a tree with new nodes: whether the game makes each class's node, runs a new
 > sequence in order and keeps it over a map change is what the first run confirms
-> ([the list](../../../docs/dev/reference/behaviour-trees.md#what-a-game-run-has-to-confirm)).
+> ([the list](../dev/reference/behaviour-trees.md#what-a-game-run-has-to-confirm)).

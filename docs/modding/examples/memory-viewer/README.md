@@ -1,7 +1,7 @@
 # Memory Viewer
 
 A window that shows the running game's memory as hex, 16 bytes a line, read again each frame; type an address (hex) to
-move, Back and On to page. The example of [the unsafe tier](../../docs/unsafe.md).
+move, Back and On to page. The example of [the unsafe tier](../../unsafe.md).
 
 What it shows:
 
@@ -16,9 +16,9 @@ Run them from the root of a Longshot checkout (no game needed: they run headless
 game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/memory-viewer
+Longshot.exe mod test docs/modding/examples/memory-viewer
 ```
 
-It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TSX, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.

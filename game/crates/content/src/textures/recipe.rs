@@ -17,7 +17,7 @@
 //! launcher's runner downloads it, checks the hash, and runs it confined on the player's own textures. The game runs
 //! no model and fetches nothing: it writes the runner's job and uses its results ([`super::upscale`]).
 //!
-//! For authors: assets/modding/docs/textures.md#recipes and #upscale-recipes; the rules:
+//! For authors: docs/modding/textures.md#recipes and #upscale-recipes; the rules:
 //! docs/dev/reference/architecture.md#render-target-recipes.
 
 use crate::json::{self, Json};

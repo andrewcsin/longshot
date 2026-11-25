@@ -37,7 +37,7 @@ What that means, plainly:
   also hold the network, a co-op room or your Discord status (`net:...`, `net.lan`, `session`, `discord.status`): the
   game refuses such a mod before it loads.
 - **The process sandbox is what bounds it.** The game confines itself at every start (Landlock and seccomp on Linux, an
-  AppContainer on Windows; [the sandbox](../../../docs/dev/reference/sandbox.md)): its own folders, and no network of its own.
+  AppContainer on Windows; [the sandbox](../dev/reference/sandbox.md)): its own folders, and no network of its own.
   A player's script mod runs only in a confined game, so an unsafe mod can do what the game can and no more. With the
   sandbox turned off (`HOS_SANDBOX=0`, for debugging) it can do what you can.
 - **A yes to the unsafe tier lasts the run.** The grants are kept in the profile's `trust.json`, which the confined game may read
@@ -55,7 +55,7 @@ A mod with **its own hook sites** (a `sites.toml` in its folder) changes the gam
    version" with the reason, and the mod stays off. A hook is never placed by guess.
 
 A mod with **ExeFS patches** (`exefs/*.ips`, `*.pchtxt`) or a **code module** (`exefs/subsdk*`) is the same trust
-level and follows the same steps: [Using mods](../../../docs/user/using-mods.md) has them.
+level and follows the same steps: [Using mods](../user/using-mods.md) has them.
 
 ## For authors
 
@@ -116,7 +116,7 @@ mod that exports or emits for its reviewer.
 
 A mod that needs a function the team has not named declares its own sites, in a `sites.toml` beside its `mod.json`, and
 holds `hooks.unsafe`. It is one file with each site whole in one row: the keys of the game's site definitions and of
-where a site is ([hooks.md](../../../docs/dev/reference/hooks.md#a-mods-own-sites-the-unsafe-tier); the game keeps those
+where a site is ([hooks.md](../dev/reference/hooks.md#a-mods-own-sites-the-unsafe-tier); the game keeps those
 in two files, a mod in one):
 
 ```toml
@@ -254,7 +254,7 @@ The other unsafe code route is the one emulator mods already use, and it needs n
   for a build" or "left out" (`exefs_modules.txt` in the game folder).
 
 The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
-"Waits for a build" and Restart to apply ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that
+"Waits for a build" and Restart to apply ([the loader's contract](../dev/reference/mods.md)). A mod that
 needs both a script and code may hold `hooks.unsafe` and `exefs` together: its sites and its patches are one code,
 accepted once.
 
@@ -272,8 +272,8 @@ game.sites.define("items.pouchAdd", { thread: "worker", shape: "event", args: ["
                                                           // name, where the fake game has no Longshot checkout to read
 ```
 
-The examples: [memory-viewer](../examples/memory-viewer) (a window that shows memory as hex) and
-[site-event](../examples/site-event) (a mod's own worker event site).
+The examples: [memory-viewer](examples/memory-viewer) (a window that shows memory as hex) and
+[site-event](examples/site-event) (a mod's own worker event site).
 
 ## For contributors
 

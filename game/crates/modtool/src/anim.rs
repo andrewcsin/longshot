@@ -714,7 +714,7 @@ mod tests {
     use super::*;
 
     fn example() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/puffed-cucco/anims")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples/puffed-cucco/anims")
     }
 
     #[test]

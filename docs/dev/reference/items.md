@@ -2,7 +2,7 @@
 
 How `longshot/items` and the item rules of `longshot/rules` work inside the game: where checks and items are seen, how
 a mod's grant reaches Link, and where the game reads what a placement, an event, a shop and a bottle give. What a mod
-sees is [Items](../../../assets/modding/docs/items.md) and [Rules](../../../assets/modding/docs/rules.md) in the
+sees is [Items](../../modding/items.md) and [Rules](../../modding/rules.md) in the
 modding docs. Items and places are named by the game's own names: an item by its actor name (`Item_Bomb`), a place by
 its map and its placement's 64-bit id.
 

@@ -217,8 +217,8 @@ The game never runs a model and never fetches anything for a recipe. A recipe is
 
 ## How it works
 
-For Longshot's developers: [the architecture's Texture packs replace at upload](../../../docs/dev/reference/architecture.md#texture-packs-replace-at-upload)
-has the renderer's rules and [architecture: render-target recipes](../../../docs/dev/reference/architecture.md#render-target-recipes)
+For Longshot's developers: [the architecture's Texture packs replace at upload](../dev/reference/architecture.md#texture-packs-replace-at-upload)
+has the renderer's rules and [architecture: render-target recipes](../dev/reference/architecture.md#render-target-recipes)
 the recipes'. The game side's code is `game/crates/content`'s `textures` (the index, the numbers, `recipe.json`, an upscale
 job) and `assets::ktx2`, `game/crates/api`'s `textures` (the start) and `game/crates/longshot-game`'s `textures` (what the
 renderer is given, and the upscale job's thread).

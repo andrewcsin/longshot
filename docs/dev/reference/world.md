@@ -2,7 +2,7 @@
 
 How the mods' world layer works inside the game: `longshot/world`'s rays, travel and story state, `player.setAge`, the
 shapes and models `gfx.world` draws in the scene, and the actors' places those use. What a mod sees is in the modding
-docs: [World drawing](../../../assets/modding/docs/world.md) and [Writes](../../../assets/modding/docs/writes.md).
+docs: [World drawing](../../modding/world.md) and [Writes](../../modding/writes.md).
 
 | What | Where |
 |---|---|
@@ -72,7 +72,7 @@ value each has when the part is on (`STATES` in `world.rs`; the fake game's copy
 A state reads null with no save loaded, or when the game has one of its flags missing. `setState` writes only in play
 and not during a load; it checks every flag exists first (a missing one is logged and nothing is written), then writes
 each through the game's setter (`set_bool_queued`) and records each write in the mod's journal.
-Not there yet: Zora's Fountain, the rainbow bridge and the carpenters ([Writes](../../../assets/modding/docs/writes.md#the-worlds-state)
+Not there yet: Zora's Fountain, the rainbow bridge and the carpenters ([Writes](../../modding/writes.md#the-worlds-state)
 says why).
 
 ### What a game run must confirm
@@ -89,7 +89,7 @@ shapes and 16,384 primitives a mod), and publishes the whole list at the frame's
 actor. `longshot-game::world` lays it out as `game.h`'s `GameWorldList` and `GameWorldModelList` (a generation, a count
 and the items, valid until the generation has changed twice); the renderer copies it at once into its own primitives and
 draws them after the upscaler, before the game's HUD, tested against the scene's depth. The renderer's side, its checks
-and what a run must confirm are in [World drawing](../../../assets/modding/docs/world.md#for-contributors) and
+and what a run must confirm are in [World drawing](../../modding/world.md#for-contributors) and
 [architecture: the world layer](architecture.md#the-world-layer).
 
 ## Actors' places

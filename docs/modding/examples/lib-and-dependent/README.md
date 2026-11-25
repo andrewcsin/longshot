@@ -10,7 +10,7 @@ Two mods, and the manifests around them that the resolver has to refuse or reord
 
 What it shows:
 
-- **A library and its caller** ([Mods together](../../docs/mods-together.md)). The library's `mod.json` lists
+- **A library and its caller** ([Mods together](../../mods-together.md)). The library's `mod.json` lists
   its `exports`; the dependent imports one with `import { count } from "mod:local/example-lib"`. The call goes through
   the host, copies its arguments and its answer, and is asynchronous for the caller: `count(...)` returns a Promise,
   answered at the frame's serial phase, so the dependent logs its line when the answer comes. A call the library does
@@ -45,7 +45,7 @@ What it shows:
   (`../src/format.js`).
 - **Packing.** `tests/test_mod_examples.py` packs `lib/` and `dependent/` into `.lsmod` archives with Python's zipfile,
   holding what `Longshot.exe mod pack` puts in (`mod.json`, `src/`, the library's `mod.d.ts`, the README; not tests or
-  the TypeScript settings), as [packages.md](../../docs/packages.md#making-a-package) shows, and checks that Longshot's archive reader
+  the TypeScript settings), as [packages.md](../../packages.md#making-a-package) shows, and checks that Longshot's archive reader
   takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
@@ -69,8 +69,8 @@ from the root of a Longshot checkout, one mod at a time; they run headless on th
 game needed:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/lib-and-dependent/lib
-Longshot.exe mod test assets/modding/examples/lib-and-dependent/dependent
+Longshot.exe mod test docs/modding/examples/lib-and-dependent/lib
+Longshot.exe mod test docs/modding/examples/lib-and-dependent/dependent
 ```
 
 and the manifest and package checks (they need a C compiler):

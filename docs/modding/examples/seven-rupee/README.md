@@ -1,6 +1,6 @@
 # Seven Rupee
 
-An example of the content stage ([assets/modding/docs/content.md](../../docs/content.md)): a mod that adds to the
+An example of the content stage ([docs/modding/content.md](../../content.md)): a mod that adds to the
 game rather than changing it.
 
 - [src/content.ts](src/content.ts) (mod.json's `content`, compiled by the game as it loads it) runs once while the game starts, before it reads its first file. It declares a new
@@ -20,6 +20,6 @@ files the game would make, then the grant.
 
 What a game run has to confirm is in [docs/dev/reference/content.md](../../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm).
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.

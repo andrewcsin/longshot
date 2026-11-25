@@ -2,7 +2,7 @@
 
 How a mod's behaviour tree (`content.tree`) is made: the game's AINB format as Longshot reads it, how a copy of one of
 the game's trees is changed and given new nodes, and how a tree reaches a mod's script. What a mod sees is
-[Behaviour](../../../assets/modding/docs/behaviour.md#trees) in the modding docs. A tree is made at the content stage,
+[Behaviour](../../modding/behaviour.md#trees) in the modding docs. A tree is made at the content stage,
 on the player's PC, from the player's own game files: the repository holds no tree of the game's.
 
 | What | Where |
@@ -92,6 +92,6 @@ At most 32 calls and 32 queries a mod.
 ## What a game run has to confirm
 
 - A changed tree loads: its new name is read through the component that names it, and the changed values act (a
-  changed speed or range on a [custom-enemy](../../../assets/modding/examples/custom-enemy) Octorok).
+  changed speed or range on a [custom-enemy](../../modding/examples/custom-enemy) Octorok).
 - A tree with new nodes: the game makes each class's node, runs a new sequence in order, and keeps it over a map change.
 - A tree's set of a mod's flag is heard by `call`, once per set; a tree's query of a flag reads what `query` wrote.

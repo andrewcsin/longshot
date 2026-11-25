@@ -1,7 +1,7 @@
 # Assets
 
 How a content mod's skins, models and animations are made into the game's files on the player's PC, and what is known
-of those formats. What a mod sees is [Assets](../../../assets/modding/docs/assets.md) in the modding docs. Everything is
+of those formats. What a mod sees is [Assets](../../modding/assets.md) in the modding docs. Everything is
 made from the mod's own files and the player's own game the first time the game starts with the mod, and kept in
 `modcache/`: never a file of the game or one made from it in a mod or the repository.
 
@@ -67,9 +67,9 @@ A converter on the player's PC, built on the copied actor's own model, is not ye
 
 No game run has shown a skin, a model or a clip of a mod yet. A first run should confirm:
 
-- A skinned actor ([red-cucco](../../../assets/modding/examples/red-cucco)) draws with the mod's images, the right way
+- A skinned actor ([red-cucco](../../modding/examples/red-cucco)) draws with the mod's images, the right way
   up and in the right colour space, with BC7 and RGBA8 both.
 - A model given with `content.model` draws, and the bones the log names as missing are the ones that do not move.
-- A clip of the mod's ([puffed-cucco](../../../assets/modding/examples/puffed-cucco)) plays in place of the game's of the
+- A clip of the mod's ([puffed-cucco](../../modding/examples/puffed-cucco)) plays in place of the game's of the
   same name, with `order: "first"` or `"last"` (which of two clips of one name the game plays).
 - A replaced music stream plays and loops (also in [Content](content.md#what-a-game-run-has-to-confirm)).

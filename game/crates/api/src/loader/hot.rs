@@ -1,5 +1,5 @@
 //! Hot reload's rebuild of the RomFS layers while the game runs (the C's `hos_mods_hot` and `hot_layers` in
-//! `host/mods.c`; assets/modding/docs/dev.md, "Files, content and patches"). The watch ([`crate::watch`]) hands the
+//! `host/mods.c`; docs/modding/dev.md, "Files, content and patches"). The watch ([`crate::watch`]) hands the
 //! folders whose served files changed (a mod's `romfs/`, `patches/`, or anything of one with a content module) to
 //! [`Loader::hot_layers`] at the frame's end:
 //!

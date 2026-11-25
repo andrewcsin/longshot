@@ -1,4 +1,4 @@
-/* (longshot) Script mods' UI as the renderer sees it (Modding API spec 11; assets/modding/docs/ui-channel.md): one immutable snapshot of every
+/* (longshot) Script mods' UI as the renderer sees it (Modding API spec 11; docs/modding/ui-channel.md): one immutable snapshot of every
    mod's mounted trees, composed, built by the host at the acquire phase (host/modapi/ui.c) and handed over through
    MkwVkHost.ui_snapshot (gpu/vk/vk_api.h, version 45); and the events the renderer gives back (MkwVkHost.ui_post).
 
@@ -6,7 +6,7 @@
    it is published. The renderer reads the one ui_snapshot returned until its next call to ui_snapshot, on the thread that
    presents, and never keeps a pointer into it past that call (the host frees it once a newer one has been taken).
 
-   Sizes are in the 1920x1080 virtual space (assets/modding/docs/ui-channel.md "Sizes"); the renderer scales them to the picture. Plain C:
+   Sizes are in the 1920x1080 virtual space (docs/modding/ui-channel.md "Sizes"); the renderer scales them to the picture. Plain C:
    the host's C and the renderer's C++ both include it. */
 #pragma once
 
@@ -106,7 +106,7 @@ enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OU
                                           renderer's modui::follow_offset); a renderer without it ignores it */ };
 
 /* An image of a mod's own (an Image's src, a Canvas's image command): a PNG of its folder, decoded by the host on a thread
-   of its own and capped (assets/modding/docs/ui-channel.md, Images). Its pixels belong to the snapshot that lists it, as long as
+   of its own and capped (docs/modding/ui-channel.md, Images). Its pixels belong to the snapshot that lists it, as long as
    the renderer holds that snapshot: the renderer copies them into a texture once (by id) and never keeps the pointer */
 enum { MKWVK_UI_IMAGE_LOADING, MKWVK_UI_IMAGE_READY, MKWVK_UI_IMAGE_FAILED };
 typedef struct MkwVkUiImage {

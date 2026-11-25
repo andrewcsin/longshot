@@ -1,7 +1,7 @@
 # Save Tally
 
 Remembers, for each save, the frame at which each of a few goals (made-up flag names) was first done, and across every
-save on this PC how many times each goal has been first done. It is the example of [storage](../../docs/storage.md):
+save on this PC how many times each goal has been first done. It is the example of [storage](../../storage.md):
 
 - `save` (of `longshot/storage`) keeps `firstDone` with the save slot: committed when the game saves, back to the last
   save when the game loads it again, copied and deleted with the slot;
@@ -19,10 +19,10 @@ Its tests ([test/tally.test.ts](test/tally.test.ts)) drive the fake game's save 
 (`new FakeGame({ storage: game.storageSnapshot() })`).
 
 ```sh
-Longshot.exe mod test assets/modding/examples/save-tally
+Longshot.exe mod test docs/modding/examples/save-tally
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

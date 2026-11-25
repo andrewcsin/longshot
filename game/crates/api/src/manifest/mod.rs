@@ -1,5 +1,5 @@
 //! A mod's manifest, `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
-//! Every field, default and rule is written for mod authors in `assets/modding/docs/manifest.md`; the launcher keeps the
+//! Every field, default and rule is written for mod authors in `docs/modding/manifest.md`; the launcher keeps the
 //! same rules and passes the same vectors (`tests/mod_vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
 //!
@@ -713,7 +713,7 @@ fn whole32(v: &J) -> Option<i64> {
     v.as_f64().filter(|n| n.fract() == 0.0 && *n >= -2_147_483_648.0 && *n <= 2_147_483_647.0).map(|n| n as i64)
 }
 
-/// `"saveFlags"`: the mod's own flags kept with the save slot (spec 9.6; `assets/modding/docs/storage.md#save-flags`).
+/// `"saveFlags"`: the mod's own flags kept with the save slot (spec 9.6; `docs/modding/storage.md#save-flags`).
 fn read_save_flags(v: &J, storage: bool) -> Result<Vec<SaveFlag>, ManifestError> {
     let f = "saveFlags";
     let Some(a) = v.as_array() else { return bad(f, "not an array") };

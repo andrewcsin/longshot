@@ -3,7 +3,7 @@
 How `longshot/actors` and the actor parts of `longshot/rules` work inside the game: how Longshot sees the game's
 actors, what it reads of them, how a mod's writes, lit bombs, answers, attachments and spawns reach the game, and
 where the damage, life and scale rules apply. What a mod sees is in the modding docs:
-[Actors](../../../assets/modding/docs/actors.md) and [Rules](../../../assets/modding/docs/rules.md). Everything here was
+[Actors](../../modding/actors.md) and [Rules](../../modding/rules.md). Everything here was
 read from the lifted code of one game build (e0f3ccfa); each feature is offered only where its locations resolve.
 
 | What | Where |
@@ -227,6 +227,6 @@ least 0; 0 and a negative amount are the game's):
 - A lit bomb lights, counts down and blows up; an answered `isDead` changes what its tree does, and nothing else.
 - Attaching: which bones follow as expected, each mode, and a child that lasts (an unbreakable one, such as
   `Weapon_DekuStick`).
-- The [octorok-ambush](../../../assets/modding/examples/octorok-ambush) example: an Octorok appears a few seconds after a
+- The [octorok-ambush](../../modding/examples/octorok-ambush) example: an Octorok appears a few seconds after a
   map change and is removed a minute later, and nothing is left at a load or a map change.
 - Life at spawn: a ruled maximum on a new enemy, and Link left as he is.

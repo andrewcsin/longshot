@@ -1,6 +1,6 @@
 # Echo Client
 
-A WebSocket client in its smallest useful form ([the network](../../docs/net.md)): it connects to an echo
+A WebSocket client in its smallest useful form ([the network](../../net.md)): it connects to an echo
 server, tells it each map Link enters, and logs what comes back.
 
 What it shows:
@@ -18,11 +18,11 @@ Its tests ([test/echo.test.ts](test/echo.test.ts)) script the server with the fa
 an echo, a server that closes, no server at all, a server on the player's own network (which needs `net.lan`), the
 permission revoked, an oversize line, and the server hearing the mod stop (1001). No real network is reached.
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says, with
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says, with
 nothing to build: the game compiles `src/` as it loads it. In this folder: `Longshot.exe mod test`, `Longshot.exe mod
 check --types`. From the root of a Longshot checkout (the tests run headless on the game's own engine over a fake game,
 no game needed):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/echo-client
+Longshot.exe mod test docs/modding/examples/echo-client
 ```

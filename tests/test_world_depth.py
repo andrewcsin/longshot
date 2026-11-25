@@ -1,4 +1,4 @@
-"""Mods' World roots tested against the game's scene depth (gpu/vk/world_depth.h, vk_world_depth.cpp; assets/modding/docs/ui.md).
+"""Mods' World roots tested against the game's scene depth (gpu/vk/world_depth.h, vk_world_depth.cpp; docs/modding/ui.md).
 
 Labels over enemies showed through walls: the World roots were drawn over the picture with nothing to say what is in front.
 The renderer now copies a few depth texels around each root's point out of the frame's scene depth at its gameplay upscale

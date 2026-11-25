@@ -1,7 +1,7 @@
 //! The JSON Schema (draft 2020-12) of `mod.json`, for an author's editor: made here, beside the reader it describes, of
 //! the same limits, the same permission table and the same key names, so the two cannot part. `Longshot.exe mod
 //! schema` prints it, `mod init` and `mod types` write it to a mod's `types/mod.schema.json` and point its `mod.json`
-//! at [`URL`]. Its descriptions are `assets/modding/docs/manifest.md`'s and `settings.md`'s wording.
+//! at [`URL`]. Its descriptions are `docs/modding/manifest.md`'s and `settings.md`'s wording.
 //!
 //! The schema takes every manifest [`super::parse`] takes, for every reader: Longshot's own built-in mods' fields
 //! (a setting's `native` and `place`, `legacyOption`, `ipc`, `system`) are in it, each said to be built-in
@@ -314,7 +314,7 @@ pub fn schema() -> J {
         "$id": URL,
         "title": "Longshot mod.json",
         "description": "A Longshot mod's manifest: who the mod is, which version it is, what it needs and what it asks \
-                        for (assets/modding/docs/manifest.md). Fields Longshot does not know are ignored",
+                        for (docs/modding/manifest.md). Fields Longshot does not know are ignored",
         "type": "object",
         "required": ["id", "name", "version"],
         "dependentRequired": {"entry": ["runtime"], "content": ["runtime"], "ipc": ["runtime"]},

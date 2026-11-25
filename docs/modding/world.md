@@ -22,7 +22,7 @@ tag.setText("Opened");
 ring.moveTo(link.position);
 ```
 
-The example mod [debug-hitboxes](../examples/debug-hitboxes) is all of this, with its tests.
+The example mod [debug-hitboxes](examples/debug-hitboxes) is all of this, with its tests.
 
 ## Shapes
 
@@ -189,7 +189,7 @@ its id; the primitives' layout `gpu/vk/mod_world.h`), and draws in `gpu/vk/vk_wo
 `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
 World roots of `occlude="depth"` from the atlas the overlays draw them into (`world_labels_*` in
 `gpu/vk/vk_world_layer.h`; `gpu/vk/vk_modui.cpp`, `gpu/vk/vk_imgui.h` `offscreen`). The rules are
-[architecture: the world layer](../../../docs/dev/reference/architecture.md#the-world-layer). Checked by
+[architecture: the world layer](../dev/reference/architecture.md#the-world-layer). Checked by
 `api::services::gfx`'s tests and `tests/test_gfx_world.py`.
 `RX_VK_WORLD=0` draws no mod's shapes, for an A/B.
 
@@ -204,7 +204,7 @@ and draws them in `gpu/vk/vk_world_layer.cpp` (`draw_models`, shaders `model.ver
 
 ### What a game run must confirm
 
-None of this has been seen in a game run yet. One run with [debug-hitboxes](../examples/debug-hitboxes) in Kokiri Forest,
+None of this has been seen in a game run yet. One run with [debug-hitboxes](examples/debug-hitboxes) in Kokiri Forest,
 on the game's own upscale and on DLSS or FSR:
 
 1. **The camera**: the ring lies on the ground around Link and stays there as the camera turns (the scene's view-projection

@@ -2,7 +2,7 @@
    10.3). The game side lists each one as a GAME_PASS_SHADER pass of game_post_passes (game/game.h, MkwVkHost version 55);
    gpu/vk/fx_list.h takes them from that list into these, and gpu/vk/vk_effects.cpp draws them and reports each back
    (game_post_report). Plain C, no Vulkan. The rules: docs/dev/reference/architecture.md#screen-effects; for authors
-   assets/modding/docs/gfx.md. */
+   docs/modding/gfx.md. */
 #ifndef LONGSHOT_MOD_GFX_H
 #define LONGSHOT_MOD_GFX_H
 

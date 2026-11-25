@@ -5,7 +5,7 @@ ground around Link at about his sword's reach; and a marker floating over his he
 
 What it shows:
 
-- the world layer, `gfx.world` of `longshot/gfx` ([World drawing](../../docs/world.md)): shapes the renderer
+- the world layer, `gfx.world` of `longshot/gfx` ([World drawing](../../world.md)): shapes the renderer
   draws in the scene after the upscaler and under the game's HUD, tested against the scene's own depth;
 - `gfx.world.box(min, max, style)` with `box.follow(enemy.actor)`: the box's points are offsets from the actor, and the
   game moves the box every frame with no script running; `occlude: "fade"` draws it dimmed where a wall is in front;
@@ -23,9 +23,9 @@ host hands the renderer: a box as its 12 edges at its enemy's place). Run them f
 game needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/debug-hitboxes
+Longshot.exe mod test docs/modding/examples/debug-hitboxes
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.

@@ -1,4 +1,4 @@
-//! The mods' own hook sites, the unsafe tier (the Modding API spec's 8.3; assets/modding/docs/unsafe.md): a manifest
+//! The mods' own hook sites, the unsafe tier (the Modding API spec's 8.3; docs/modding/unsafe.md): a manifest
 //! mod's `sites.toml`, rows in the format of the game's own tables, found by their signatures when the game is built
 //! and hooked by the same placement and the same mid IR as the game's own sites. The port of nx2/mod_sites.py's
 //! check, resolve and place.

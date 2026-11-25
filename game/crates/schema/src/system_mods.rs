@@ -342,7 +342,7 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
                     }
                 }
             }
-            Some(_) => return fail(at, "\"ipc\" is a list of endpoint patterns (assets/modding/docs/ipc.md)"),
+            Some(_) => return fail(at, "\"ipc\" is a list of endpoint patterns (docs/modding/ipc.md)"),
         }
     }
     Ok(out)

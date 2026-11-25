@@ -1,7 +1,7 @@
 // (longshot) Script mods' UI: the layout of a snapshot's trees (gpu/vk/modui_snapshot.h), apart from drawing (vk_modui.cpp) so
 // that the game-free tests lay out synthetic trees with a stand-in for the fonts (tests/test_modui_scroll.py). A flexbox
 // subset (spec 11.4): gap, padding, grow, width, height, align, justify, wrap, in the 1920x1080 virtual space; what each
-// element is by default is the Insert menu's look (assets/modding/docs/ui-channel.md, "Layout").
+// element is by default is the Insert menu's look (docs/modding/ui-channel.md, "Layout").
 #pragma once
 
 #include <cstddef>

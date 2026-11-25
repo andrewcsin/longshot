@@ -3,13 +3,13 @@
 > **Script mods are a preview (API 0.x): the game loads and runs them, but few have been played with yet.** File mods
 > work today. While the API is 0.x, a new minor version may change anything in these pages.
 
-Players install mods as [using mods](../../../docs/user/using-mods.md) says. These pages are for making them.
+Players install mods as [using mods](../user/using-mods.md) says. These pages are for making them.
 
 ## What kind of mod
 
 | Kind | What it is | Start here |
 |---|---|---|
-| **File mod** | A folder whose `romfs` replaces or adds the game's files (textures, models, texts, sounds), as mods for emulators are made; no code, no build | [The file mod contract](../../../docs/dev/reference/mods.md), [typed patches](files.md) (changing one row or text of a game file instead of replacing it) |
+| **File mod** | A folder whose `romfs` replaces or adds the game's files (textures, models, texts, sounds), as mods for emulators are made; no code, no build | [The file mod contract](../dev/reference/mods.md), [typed patches](files.md) (changing one row or text of a game file instead of replacing it) |
 | **Texture pack** | PNG images named for the game's textures, swapped in by the renderer at any resolution | [Texture packs](textures.md) |
 | **Script mod** | TypeScript (or plain JavaScript) that reads the game and reacts to it, through the `longshot` API and with the player's permission: HUDs, trackers, timers, new rules, a photo mode | [Your first mod](getting-started.md), then [using the API](api-guide.md) |
 | **Content mod** | A script that adds to the game while it starts: items, actors, models, placements, texts | [Content](content.md) |
@@ -27,7 +27,7 @@ Most mods are script mods, often with some files of their own.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
    filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
 3. **[The example mods](examples.md)**: forty-one small mods with their tests, from
-   [`first-mod`](../examples/first-mod) (the tutorial's) and [`heart-log`](../examples/heart-log) to a
+   [`first-mod`](examples/first-mod) (the tutorial's) and [`heart-log`](examples/heart-log) to a
    library and a mod that calls it, a WebSocket client, a worker, a chest randomizer, a photo mode, a new enemy, a skin,
    and test mods that break every rule.
 
@@ -85,7 +85,7 @@ How to do one thing, each starting with an example:
 - [The reference](reference.md): every module, function, event and type, generated from the API's schema.
 - [Permissions](permissions.md): what each permission tells the player, and what needs it. Generated too.
 - The API as TypeScript declarations, for your editor: `Longshot.exe mod types` writes them into a mod's `types/` (in
-  the repository, [`assets/modding/packages/api/longshot.d.ts`](../packages/api/longshot.d.ts)).
+  the repository, [`assets/modding/packages/api/longshot.d.ts`](../../assets/modding/packages/api/longshot.d.ts)).
 
 ## Not built yet
 
@@ -101,6 +101,6 @@ How to do one thing, each starting with an example:
 
 [The API schema](api-schema.md) explains how the API is defined, what is generated from it, and where the next
 namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the renderer.
-[The hook sites](../../../docs/dev/reference/hooks.md) are how the engine (and an unsafe mod) hooks a place in the game's code. The
+[The hook sites](../dev/reference/hooks.md) are how the engine (and an unsafe mod) hooks a place in the game's code. The
 design is the wiki's [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), and the
 order of work its [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan).

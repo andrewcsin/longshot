@@ -2,8 +2,8 @@
 
 `longshot/camera` lets a mod read the camera the game draws with each frame, and set a view in its place: a photo mode, a
 replay camera, a first-person view. The design is the spec's 9.10; [the reference](reference.md#longshotcamera) has every
-member; [`photo-mode`](../examples/photo-mode) is a worked example. How it works inside the game is
-[docs/dev/reference/camera.md](../../../docs/dev/reference/camera.md).
+member; [`photo-mode`](examples/photo-mode) is a worked example. How it works inside the game is
+[docs/dev/reference/camera.md](../dev/reference/camera.md).
 
 | Permission | Allows |
 |---|---|
@@ -165,7 +165,7 @@ Both are handles (released by `release()`, a `using` block's end, or the mod's s
 
 A game build without them says so: `has("game.pause")` is false and `game.pause()` throws `NotAvailableError`, and so
 does `hideGameHud()` (Longshot gives both only on the game build whose pause and layers it knows,
-[docs/dev/reference/camera.md](../../../docs/dev/reference/camera.md)). Guard them as above, as the example does, and the photo mode
+[docs/dev/reference/camera.md](../dev/reference/camera.md)). Guard them as above, as the example does, and the photo mode
 works there too, flying over a world that goes on.
 
 ## Testing a camera mod in the fake game

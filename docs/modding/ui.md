@@ -64,8 +64,8 @@ mount(<LinkHud />);
 
 The game compiles `src/main.tsx` as it loads it, its JSX to calls of `longshot/ui/jsx-runtime` (React's automatic
 runtime: nothing to import for it), and `Longshot.exe mod test` runs it the same way, with nothing built. [Your first mod](getting-started.md)
-builds such a HUD step by step ([first-mod](../examples/first-mod)); a larger example, with a window, a list
-and its tests, is [link-hud](../examples/link-hud); every example with a UI is TSX.
+builds such a HUD step by step ([first-mod](examples/first-mod)); a larger example, with a window, a list
+and its tests, is [link-hud](examples/link-hud); every example with a UI is TSX.
 
 **Without a compiler**, `h(type, props, ...children)` makes the same elements (TSX compiles to exactly this shape):
 
@@ -249,7 +249,7 @@ with the ink (a path: stroked); `lineWidth` is 2 unless given; `d.width` and `d.
 canvas inside a component that renders again draws again), and the list it makes is sent only when it differs from the
 last. A still scene costs nothing a frame. To animate, render it each frame (`useFrame` in the component around it); to
 draw only on real change, make what it draws with `useGame` and an equality of its own, as the
-[minimap example](../examples/minimap) does with its dots rounded to the pixel.
+[minimap example](examples/minimap) does with its dots rounded to the pixel.
 
 **The pointer.** `onPointer(e)` hears the mouse over the canvas, in its own virtual px (`e.x`, `e.y`), while its window
 has the input: `e.kind` is `"move"` (at most 30 a second; a frame gets the last one), `"down"` and `"up"` of the left
@@ -360,7 +360,7 @@ function Debug() {
 mount(<Debug />);
 ```
 
-[enemy-names](../examples/enemy-names) has one: the enemies it sees in a table, and a toggle for those it gives
+[enemy-names](examples/enemy-names) has one: the enemies it sees in a table, and a toggle for those it gives
 no label.
 
 ### The HUD with the game's
@@ -456,7 +456,7 @@ shows Close on Back for each.
 - **No confirming.** A mod cannot refuse or delay a close. A window with something not yet saved keeps it in the mod's
   state (or saves it in `onClose`) and shows it again the next time it opens.
 
-[`link-hud`](../examples/link-hud) opens its window by a key the player binds (a keybind setting and
+[`link-hud`](examples/link-hud) opens its window by a key the player binds (a keybind setting and
 `longshot/input`'s `action`, [Input](input.md#actions-keys-and-buttons-the-player-binds)), closed at the start and
 without the focus:
 
@@ -495,7 +495,7 @@ middle on the point), the same size at any distance, and under the HUD. **The ga
 running**: `at` is a point (`{ x, y, z }` or `[x, y, z]`, metres, the game's axes with y up) or an actor (its handle, a
 snapshot or event of it from `longshot/actors`, or its `key`), whose position the game reads each frame; `offset` is
 added to it (an enemy's position is at its feet). A mod that keeps one label per enemy only says which enemies have one:
-[enemy-names](../examples/enemy-names) mounts a label as an enemy comes near and unmounts it as the enemy goes,
+[enemy-names](examples/enemy-names) mounts a label as an enemy comes near and unmounts it as the enemy goes,
 and sends nothing while the enemies only move.
 
 It is hidden while its point is behind the camera or off the picture, while it is farther from the camera than
@@ -599,7 +599,7 @@ draw it in the scene (an HDR window, or the world layer turned off with `RX_VK_W
 
 `occlude="depth"` and the depth test of `"hide"` and `"fade"` are drawn by the renderer and tested without the game
 (the game side's prop and snapshot, the renderer's placement math and its atlas, the depth test's math, the fake game),
-not yet seen in a game run. One run with [enemy-names](../examples/enemy-names) in
+not yet seen in a game run. One run with [enemy-names](examples/enemy-names) in
 Kokiri Forest and at the Deku Tree, on the game's own upscale and on DLSS or FSR:
 
 1. **The cut**: a label behind a tree trunk or a pillar is cut at its edge, in the frame the camera moves, and is whole
@@ -774,8 +774,8 @@ The fake game reads the images at once (the game a frame or two later) and check
 
 `game.setSetting(id, value)` changes a declared setting as the player does (before `start()` too: a test picks a
 setting the mod reads at its first render), and `game.setting(id)` reads one. The examples
-[link-hud](../examples/link-hud), [minimap](../examples/minimap) (a Canvas, an Image and an Icon) and
-[ui-cases](../examples/ui-cases) (the reconciler's own cases: keys, effects, faults, slots, settings, canvases)
+[link-hud](examples/link-hud), [minimap](examples/minimap) (a Canvas, an Image and an Icon) and
+[ui-cases](examples/ui-cases) (the reconciler's own cases: keys, effects, faults, slots, settings, canvases)
 show each helper.
 
 ## How it works

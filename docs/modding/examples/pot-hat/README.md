@@ -5,7 +5,7 @@ it falls off.
 
 What it shows:
 
-- **attaching** ([Actors](../../docs/actors.md#attaching)): `attach(child, parent, { bone, offset, mode })`
+- **attaching** ([Actors](../../actors.md#attaching)): `attach(child, parent, { bone, offset, mode })`
   puts a pot on a bone of Link's model, the game's own model bind, made at the pot's next update, under
   `actors.write`; Link can be the parent, never the child;
 - **`attached()`** telling whether the attachment still stands (the game may take the pot: Link lifts it, or it
@@ -30,7 +30,7 @@ Its tests ([test/hat.test.ts](test/hat.test.ts)) read what is attached from the 
 the root of a Longshot checkout:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/pot-hat
+Longshot.exe mod test docs/modding/examples/pot-hat
 ```
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

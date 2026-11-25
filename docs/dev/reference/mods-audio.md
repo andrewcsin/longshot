@@ -1,7 +1,7 @@
 # Mods' audio
 
 How `longshot/audio` works inside the game: a mod's own sounds decoded, mixed and placed in the world, and the game's
-sound groups. What a mod sees is [Audio](../../../assets/modding/docs/audio.md) in the modding docs.
+sound groups. What a mod sees is [Audio](../../modding/audio.md) in the modding docs.
 
 | What | Where |
 |---|---|

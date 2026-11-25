@@ -4,7 +4,7 @@
 //! effect, so the mod gets the reason as an `ArgumentError`.
 //!
 //! The template, as SPIR-V (what `glslangValidator -V -g -S frag --target-env vulkan1.0` makes of the GLSL in
-//! `assets/modding/docs/gfx.md`):
+//! `docs/modding/gfx.md`):
 //!
 //! - SPIR-V 1.0 to 1.5, one entry point: a fragment shader named main, OriginUpperLeft, Logical GLSL450 memory;
 //! - capabilities Shader (and Matrix, ImageQuery, DerivativeControl), no extension, GLSL.std.450 alone;

@@ -5,7 +5,7 @@ and the game applies it itself where it sets up each placement's drop; no code o
 
 What it shows:
 
-- **rewards** of `longshot/rules` ([Rules](../../docs/rules.md#rewards)): `rewards.add({ where: { location },
+- **rewards** of `longshot/rules` ([Rules](../../rules.md#rewards)): `rewards.add({ where: { location },
   give: { item } })`, a place by its `location` as `items.checked` names it;
 - the **claim** `items.rewards`: the first reward takes it, the manifest's `claims` names it so two randomizers are kept
   from loading together, and another mod's call is refused with `ClaimError`;
@@ -18,10 +18,10 @@ game's `dropFor()` what a place gives. Run them from the root of a Longshot chec
 on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/chest-swap
+Longshot.exe mod test docs/modding/examples/chest-swap
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

@@ -2,7 +2,7 @@
 // lists each frame (host/modapi/gfx_world.c, gpu/vk/mod_world.h; MkwVkHost version 45's world_take) drawn inside the scene on the
 // gameplay upscale's picture, before the screen effects after it and the game's HUD, each fragment tested against the
 // scene's own depth. The math is world_layer.h (tests/world_layer_test.cpp); the rules are
-// docs/dev/reference/architecture.md#the-world-layer, the guide for authors assets/modding/docs/world.md.
+// docs/dev/reference/architecture.md#the-world-layer, the guide for authors docs/modding/world.md.
 #pragma once
 
 #include <cstdint>

@@ -154,9 +154,9 @@ makes a flag of a kind (`"bool"` for a switch, `"int"` for a counter, the defaul
 
 ## An example
 
-[rupee-rain](../examples/rupee-rain) is a debug mod: while its switch is on, Link gets 5 rupees every half
+[rupee-rain](examples/rupee-rain) is a debug mod: while its switch is on, Link gets 5 rupees every half
 second up to 999, then it turns its switch off. It waits outside play, clamps before it writes, and its tests check
-each of those and when a write lands. [misbehaving](../examples/misbehaving) breaks each rule on purpose, and its tests show the
+each of those and when a write lands. [misbehaving](examples/misbehaving) breaks each rule on purpose, and its tests show the
 error each one gets.
 
 `world.travel` and `player.setAge` are asked, not written: each returns a Promise that settles `{ done, map, why }` once
@@ -189,7 +189,7 @@ the fake game by those hashes (`WORLD_STATES` of the mod tools' `lib/services.js
 Not there yet: Zora's Fountain (King Zora's moved state was not found), the rainbow bridge (the game shows it at a step
 of the `Step_Defeat_Ganon` story enum, and no mod writes an enum yet) and the carpenters (counters and four switches not
 named with certainty). The game's level logic may write a flag back: set the state at a new playthrough's start. What a
-run must confirm is in [the reference](../../../docs/dev/reference/world.md#the-worlds-state).
+run must confirm is in [the reference](../dev/reference/world.md#the-worlds-state).
 
 ## Not written, and why
 
@@ -227,7 +227,7 @@ These need a run in the game before the writes leave preview:
 ## For people working on Longshot
 
 The rules are `[[writable]]`, `[[deny]]` and `[[range]]` in
-[`game/modapi/schema/game.flags.toml`](../../../game/modapi/schema/game.flags.toml), each entry with its reason. The
+[`game/modapi/schema/game.flags.toml`](../../game/modapi/schema/game.flags.toml), each entry with its reason. The
 schema crate puts them into the API's generated bindings (`api::bindings`: `FLAG_KINDS`, `FLAG_DENY`, `FLAG_RANGES`),
 into the fake game's `schema.json` and into the reference. The game applies them in `api::services::writes`
 (`game/crates/api/src/services/writes.rs`), from its own copy of the tables (`DENY`, `RANGES`), which a change of the

@@ -1,5 +1,5 @@
 //! The dependency resolver: which enabled mods load, and in which order. Its algorithm, step by step, is
-//! `assets/modding/docs/manifest.md#how-the-resolver-decides`; the launcher's resolver follows the same steps, and both
+//! `docs/modding/manifest.md#how-the-resolver-decides`; the launcher's resolver follows the same steps, and both
 //! pass `tests/mod_vectors/resolve.json`. Each step decides for every mod at once against the set as it was when the
 //! step began, so the answer never depends on the order mods are looked at in.
 

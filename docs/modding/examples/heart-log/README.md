@@ -1,6 +1,6 @@
 # Heart Log
 
-The smallest useful script mod, and the one [the author's guide](../../docs/scripting.md) walks through:
+The smallest useful script mod, and the one [the author's guide](../../scripting.md) walks through:
 it writes Link's hearts to the log whenever they change.
 
 What it shows:
@@ -17,7 +17,7 @@ Its tests ([test/hearts.test.ts](test/hearts.test.ts)) check that it loads quiet
 line per change, starting again after the title screen, and that the mod cannot subscribe without `state.read`.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
-[recommended tsconfig.json](../../docs/scripting.md#typescript-settings), for
+[recommended tsconfig.json](../../scripting.md#typescript-settings), for
 `Longshot.exe mod check --types`. There is nothing to build: the game compiles `src/` as it loads
 it, and the tests run on the game's own engine, so they run what the game runs.
 
@@ -32,5 +32,5 @@ Longshot.exe mod pack            # mod.json, src/ and assets into local.heart-lo
 Or from the root of a Longshot checkout:
 
 ```sh
-Longshot.exe mod test assets/modding/examples/heart-log
+Longshot.exe mod test docs/modding/examples/heart-log
 ```

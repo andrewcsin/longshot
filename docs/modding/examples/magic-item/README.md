@@ -1,7 +1,7 @@
 # Magic Item
 
-An example of a new item with a behaviour of its own ([assets/modding/docs/content.md](../../docs/content.md) and
-[assets/modding/docs/behaviour.md](../../docs/behaviour.md)).
+An example of a new item with a behaviour of its own ([docs/modding/content.md](../../content.md) and
+[docs/modding/behaviour.md](../../behaviour.md)).
 
 - [src/content.ts](src/content.ts) declares the **Shock Stone**, `Weapon_Mf4405914_ShockStone`: a copy of the game's
   bomb, with its name and description, placed in Kokiri Forest (as a child), and the scripted component

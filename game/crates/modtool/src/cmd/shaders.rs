@@ -137,7 +137,7 @@ mod tests {
     use crate::testing::{FakeBuilder, Scratch};
 
     fn examples() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/modding/examples")
     }
 
     fn words(bytes: &[u8]) -> Vec<u32> {

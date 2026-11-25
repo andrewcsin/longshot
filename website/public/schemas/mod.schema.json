@@ -337,7 +337,7 @@
       ]
     }
   },
-  "description": "A Longshot mod's manifest: who the mod is, which version it is, what it needs and what it asks for (assets/modding/docs/manifest.md). Fields Longshot does not know are ignored",
+  "description": "A Longshot mod's manifest: who the mod is, which version it is, what it needs and what it asks for (docs/modding/manifest.md). Fields Longshot does not know are ignored",
   "properties": {
     "$schema": {
       "description": "This schema, for editors; Longshot ignores it",

@@ -39,7 +39,7 @@ These still take effect at the **next start**, and the Mods tab says "Takes effe
 
 Nothing in `mod.json` asks for one or the other: it follows from what the mod has.
 
-Every game confines itself at its start ([the sandbox](../../../docs/dev/reference/sandbox.md)), and a player's script mod
+Every game confines itself at its start ([the sandbox](../dev/reference/sandbox.md)), and a player's script mod
 starts only in a confined game. One that the system could not confine (a kernel without Landlock, a Windows drive with no
 permissions to grant: the log's `sandbox:` lines say which) holds a script mod turned on instead: its row says "the game is
 not confined: a script mod waits", and so does a content module's (its script runs too); a mod of files alone loads.

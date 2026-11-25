@@ -6,7 +6,7 @@ icon.
 
 What it shows:
 
-- `<Canvas onDraw>` ([Mods' UI](../../docs/ui.md#free-drawing-canvas)): a circle, a line, a text and a path
+- `<Canvas onDraw>` ([Mods' UI](../../ui.md#free-drawing-canvas)): a circle, a line, a text and a path
   drawn in the canvas's own virtual px, one dot a circle;
 - drawing again only when something moved: `useGame` returns the dots already placed (rounded to the pixel) with an
   equality of its own, so the Canvas renders, and its draw list is sent, only when a dot moved by a pixel or more;
@@ -20,10 +20,10 @@ game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from th
 needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/minimap
+Longshot.exe mod test docs/modding/examples/minimap
 ```
 
-It is TSX, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TSX, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 

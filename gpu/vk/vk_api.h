@@ -681,7 +681,7 @@ typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
 
 /* (longshot) mkwvk_texture_decode, looked up by name as mkwvk_close_asked is (gpu/vk/texture_decode.cpp): level 0 of a texture
    of the game's BNTX files, as stored there, made RGBA8 on the CPU for an upscale recipe's job (the game side's
-   game/crates/longshot-game textures.rs, through host/rx_backend.c's hos_texture_decode; assets/modding/docs/textures.md#upscale-recipes).
+   game/crates/longshot-game textures.rs, through host/rx_backend.c's hos_texture_decode; docs/modding/textures.md#upscale-recipes).
    format: the BRTI's (nn::gfx's, channels << 8 | type); width x height pixels; the Switch 2's block-linear layout with
    2^block_height_log2 GOBs a block; size bytes at data. rgba: width * height * 4 bytes, the values as stored (no colour space
    conversion: an sRGB texture's bytes), one channel as grey with alpha 255, two as red and green. 1 done, 0 a format it does

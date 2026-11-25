@@ -5,7 +5,7 @@ and compare: a map begins and finishes loading, the game asks for a save, a flag
 paused or runs again. Another,
 `textShown`, is a [filter](reference.md#textshown) over the texts the game shows; it is in the API and the fake game,
 and Preview in the game (built, not yet run there). Every one needs `state.read` (`textShown`: `state.write`). The [reference](reference.md) has each
-signature; [map-journal](../examples/map-journal) uses every one of them.
+signature; [map-journal](examples/map-journal) uses every one of them.
 
 ```ts
 import { flagChanged, mapLoaded, mapLoading, saveWriting } from "longshot/game";
@@ -65,7 +65,7 @@ paused.on((e) => { if (e.game) log.info("the pause menu is open"); else if (!e.p
 ```
 
 - It is read from the game's **pause manager**, the one its pause menu, its loads and its events ask
-  ([camera.md for contributors](../../../docs/dev/reference/camera.md#the-games-pause-manager)): the menu asks for its own pause
+  ([camera.md for contributors](../dev/reference/camera.md#the-games-pause-manager)): the menu asks for its own pause
   types, which are what `game` means. Loads, warps and cutscenes pause the game too, for their own reasons, and do not
   make it `paused`: `mapLoading` and `state().mode` (`loading`, `movie`) tell those.
 - When a mod starts listening while the game is paused, that pause is not told: `state().mode` reads `paused`.
@@ -117,7 +117,7 @@ if (has("game.textShown"))
 ```
 
 **Preview**: the game side is built and tested without the game but not yet run in it, so `has("game.textShown")` is
-false and subscribing is `NotAvailableError` in this build ([what a run must show](../../../docs/dev/reference/game-events.md#textshown)).
+false and subscribing is `NotAvailableError` in this build ([what a run must show](../dev/reference/game-events.md#textshown)).
 Ask `has()` first, as above.
 
 ## In the fake game

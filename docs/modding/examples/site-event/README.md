@@ -2,7 +2,7 @@
 
 A mod's own hook site: [sites.toml](sites.toml) names one place in the game's code (the entry of the function a text pane's
 letter animation steps in) by a signature, and the mod's script hears it. The example of
-[the unsafe tier](../../docs/unsafe.md).
+[the unsafe tier](../../unsafe.md).
 
 What it shows:
 
@@ -17,12 +17,12 @@ the root of a Longshot checkout (no game needed: they run headless on the game's
 `Longshot.exe mod test` in this folder):
 
 ```sh
-Longshot.exe mod test assets/modding/examples/site-event
+Longshot.exe mod test docs/modding/examples/site-event
 ```
 
-It is TypeScript, laid out as [the guide](../../docs/scripting.md#getting-started) says:
+It is TypeScript, laid out as [the guide](../../scripting.md#getting-started) says:
 [src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 
-Checked against a game on your PC without a build: `python -I nx2/mod_sites.py assets/modding/examples/site-event` (it reads the
+Checked against a game on your PC without a build: `python -I nx2/mod_sites.py docs/modding/examples/site-event` (it reads the
 image an earlier build wrote, `work/sa/image`, and sends nothing anywhere).

@@ -148,7 +148,7 @@ fn more_refusals_the_schema_says() {
 fn every_built_in_and_example_manifest_passes() {
     let check = validator();
     let mut files = Vec::new();
-    for dir in ["game/mods", "assets/modding/examples", "assets/modding/templates"] {
+    for dir in ["game/mods", "docs/modding/examples"] {
         for e in std::fs::read_dir(root().join(dir)).expect("a folder") {
             let path = e.expect("an entry").path().join("mod.json");
             if path.is_file() {

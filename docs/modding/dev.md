@@ -4,7 +4,7 @@ A script mod that is a **folder** in the profile's `mods` folder (or a developme
 and with no setting: edit, save, and the game compiles and runs the new code a moment later (no build step), without a
 restart and without leaving the place you were testing. The same watch picks up what the launcher does while the game
 runs (a mod added, updated or removed, a switch changed in the profile's `profile.json`). The example is
-[rupee-alarm](../examples/rupee-alarm).
+[rupee-alarm](examples/rupee-alarm).
 
 The [mod inspector](system-mods.md#the-mod-inspector) (F8) reloads a folder mod by hand: its **Reload** button.
 <kbd>Shift</kbd>+<kbd>F8</kbd> reloads every folder mod at once (running, failed or stopped); an action on F8 is not

@@ -73,7 +73,7 @@ parent.message.on((m) => {
 ## Testing it
 
 The fake game runs a worker in a realm of its own and its turns between frames, in order: see the
-[worker-sum example](../examples/worker-sum) and its tests.
+[worker-sum example](examples/worker-sum) and its tests.
 
 ## For contributors
 

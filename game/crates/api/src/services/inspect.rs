@@ -1,4 +1,4 @@
-//! `longshot/mods`' members for system mods (`host/modapi/inspect.c`; assets/modding/docs/system-mods.md): `inspect()`
+//! `longshot/mods`' members for system mods (`host/modapi/inspect.c`; docs/modding/system-mods.md): `inspect()`
 //! and `logs(id)` (`mods.inspect`), `restart(id)`, `setEnabled(id, on)` and `reload(id)` (`mods.control`). Both
 //! permissions are a system mod's alone (and a test runner's, which reads its mod's log).
 //!

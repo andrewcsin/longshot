@@ -26,7 +26,7 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 | An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.json` | `local/<folder name>` |
 
 A `.zip` with no `mod.json` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of
-`mods/` ([using mods](../../../docs/user/using-mods.md#install-a-mod)).
+`mods/` ([using mods](../user/using-mods.md#install-a-mod)).
 
 While you develop, use a folder mod: nothing to pack, and the files are read where they are. Pack when you publish or
 share.

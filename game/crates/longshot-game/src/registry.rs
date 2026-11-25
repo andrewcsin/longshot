@@ -7,7 +7,7 @@
 //! This is the one place that makes the native mods (`tests/registry.rs` holds the crate to it). Adding a built-in
 //! Rust mod is its folder (`mod.json`, `Cargo.toml` as `sysmod-<name>`, its `lib.rs` with one `api::native_mod!`
 //! line) and its crate in the workspace's members and `[workspace.dependencies]` and this crate's `[dependencies]`
-//! (`assets/modding/docs/system-mods.md`).
+//! (`docs/modding/system-mods.md`).
 
 include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 

@@ -24,7 +24,7 @@ tone.setEnabled(false);                 // off: it costs nothing then
 tone.info();                            // { at, enabled, state, reason, gpuMs }
 ```
 
-The example mod [sepia-photo](../examples/sepia-photo) is all of this in thirty lines, with its tests.
+The example mod [sepia-photo](examples/sepia-photo) is all of this in thirty lines, with its tests.
 
 ## The template
 
@@ -160,7 +160,7 @@ crt.info();                // { at: "output", ... }
 - An output effect counts as one of the mod's 8 effects; its passes (1 to 8) are measured and capped together, and its
   page in the Mods tab lists it with its switch, as `effect`'s.
 
-The example mod [scanlines](../examples/scanlines) is two passes, an image of the mod's size, both kinds of input and
+The example mod [scanlines](examples/scanlines) is two passes, an image of the mod's size, both kinds of input and
 `hdr`, with its tests. Longshot's own CRT filter and Colour vision are output effects of their system mods, through this same
 API: `game/mods/crt` (a raster of the mod's size, then one of four libretro filters, the SDR picture only) and
 `game/mods/colour-vision` (one pass, in nits in HDR).
@@ -219,13 +219,13 @@ The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.
 to the renderer by `longshot-game::post` (`game_post_passes`, `game_post_report`) and checked against the template by
 `longshot-game::spirv`; the renderer takes the shader passes with `gpu/vk/fx_list.h`, checks them again with the template
 `gpu/vk/fx_spirv.h` and draws them in `gpu/vk/vk_effects.cpp`; the renderer's rules are
-[architecture: screen effects](../../../docs/dev/reference/architecture.md#screen-effects). Checked by
+[architecture: screen effects](../dev/reference/architecture.md#screen-effects). Checked by
 `api::services::gfx`'s tests and `tests/test_gfx_effects.py`. `RX_VK_FX=0` draws no mod's effect, for an A/B.
 
 ### What a game run must confirm
 
 None of this has been seen in a game run yet. One run on each upscaler path (the game's own network, Off, DLSS, FSR 3.1, FSR 4, XeSS;
-a 75% and a 50% Render resolution), with [sepia-photo](../examples/sepia-photo) and a second effect at
+a 75% and a 50% Render resolution), with [sepia-photo](examples/sepia-photo) and a second effect at
 `beforeUpscale`:
 
 1. **The pass order**: `beforeUpscale`'s grade is upscaled (sharp, no shimmer), `afterUpscale`'s sits on the upscaled

@@ -4,7 +4,7 @@ How a script mod's UI gets from its script to the screen and back (the Modding A
 This page is for people working on Longshot: the game side's (`api::services::ui`, `game/crates/api/src/services/ui/`), the renderer's
 (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`) and the contract between them and the JavaScript side (the module
 `longshot/ui`, its reconciler, `longshot/ui/jsx-runtime`, the elements and hooks), which is written against this page.
-The renderer's rules are [architecture: mod UI in the renderer](../../../docs/dev/reference/architecture.md#mod-ui-in-the-renderer).
+The renderer's rules are [architecture: mod UI in the renderer](../dev/reference/architecture.md#mod-ui-in-the-renderer).
 
 ```
  mod's runtime (QuickJS)            host (main thread, acquire phase)          renderer (the thread that presents)
@@ -297,7 +297,7 @@ The surface carries `occlude` too (`MKWVK_UI_OCCLUDE_HIDE`, `_FADE`, `_NONE`; sn
 root whose `occlude` is not `none`, the renderer copies five depth texels around `(fx, fy)` out of the frame's scene
 depth at its gameplay upscale. It reads the copy back a frame or more later, never waiting for the GPU, turns each tap
 into a distance through the scene's own projection, and compares that with `depth`
-([architecture](../../../docs/dev/reference/architecture.md#mod-ui-in-the-renderer), rule 5). The share of taps the scene does not
+([architecture](../dev/reference/architecture.md#mod-ui-in-the-renderer), rule 5). The share of taps the scene does not
 hide scales the root's alpha: all of it for `hide`, from a floor of 0.3 for `fade`. It eases over about 0.1 s, and a new
 root starts at 0 until its first copy is read. When a root goes behind the scene (under half its taps shown) or comes
 out, the renderer posts `MKWVK_UI_EVENT_OCCLUDED` for its root (bool). The host keeps that for the `mods: world:` line's
@@ -309,7 +309,7 @@ out and draws it as it would over the picture, but into a cell of its own in one
 2048 x 1024 texels, 64 cells at most), on the present's command buffer before the window's pass (`gpu/vk/vk_imgui.h`
 `offscreen`). The world layer draws each cell as a quad standing on `point` and facing the camera, in its pass on the
 gameplay upscale's picture: as high as the root is drawn over the picture, or `metres` high in the world, each pixel tested
-against the scene's depth at the point's ([architecture](../../../docs/dev/reference/architecture.md#the-world-layer), rule 7). Such a
+against the scene's depth at the point's ([architecture](../dev/reference/architecture.md#the-world-layer), rule 7). Such a
 root is not copied for the point test above and posts no `OCCLUDED`. One that finds no cell, or a renderer that cannot
 draw it in the scene (an HDR window, `RX_VK_WORLD=0`), draws it over the picture as `hide`.
 

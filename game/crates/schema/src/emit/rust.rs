@@ -344,7 +344,7 @@ fn permissions(o: &mut String, s: &Schema) {
     );
     let _ = writeln!(
         o,
-        "/// A permission a manifest asks for (assets/modding/docs/permissions.md). Its number is its bit in a mod's grants"
+        "/// A permission a manifest asks for (docs/modding/permissions.md). Its number is its bit in a mod's grants"
     );
     let _ = writeln!(o, "/// (bit 0 is none).");
     let _ = writeln!(o, "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]");

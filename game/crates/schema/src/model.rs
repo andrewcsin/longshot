@@ -174,7 +174,7 @@ pub struct Module {
     pub js: Option<String>,
     /// Its hand-written declarations (`modapi/ui/longshot-ui.d.ts`, under `game/`).
     pub types: Option<String>,
-    /// The page of `assets/modding/docs/` that explains it.
+    /// The page of `docs/modding/` that explains it.
     pub guide: Option<String>,
     /// The features `has()` answers for it (a JavaScript module's own).
     pub features: Vec<String>,

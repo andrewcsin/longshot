@@ -1,6 +1,6 @@
 // Enemy HUD: the enemies around Link with their health, on the HUD, and a count of those defeated. Built on longshot/actors:
 // a frozen list of the live actors each frame, filtered events, and handles. (Labels over each enemy in the world are
-// assets/modding/examples/enemy-names: this is the HUD's version.) TSX, compiled by the game as it loads it.
+// docs/modding/examples/enemy-names: this is the HUD's version.) TSX, compiled by the game as it loads it.
 
 import { died, list, spawned } from "longshot/actors";
 import { Badge, Column, Hud, Row, Text, mount, useGame } from "longshot/ui";

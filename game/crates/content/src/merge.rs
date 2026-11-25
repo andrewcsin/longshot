@@ -1,7 +1,7 @@
 //! The merged-file step: files made on this PC from the RomFS layers and the parts the mods ship, served in the place
 //! of the files they are made of. Ported in its role from `host/romfs_merge.c` (Modding API spec 6.1); the loader runs
 //! it once every layer is added and before the resource size table is fitted (`Loader::publish_layers`), so the size
-//! table sizes the files made. assets/modding/docs/files.md is the mod author's guide.
+//! table sizes the files made. docs/modding/files.md is the mod author's guide.
 //!
 //! **The parts** ([`Parts`]), each with its mod's layer:
 //!

@@ -1,4 +1,4 @@
-//! An upscale recipe's job (assets/modding/docs/textures.md#upscale-recipes): what the game writes for the launcher's
+//! An upscale recipe's job (docs/modding/textures.md#upscale-recipes): what the game writes for the launcher's
 //! runner, and how it finds the runner's results. Ported from `host/texture_packs.c`'s upscale part.
 //!
 //! A mod's job is the folder `modcache/upscale/<owner>__<name>/<key>/` (`key` the recipe's, [`super::recipe::Upscale`]):

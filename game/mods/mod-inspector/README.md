@@ -1,7 +1,7 @@
 # Mod inspector (`system/mod-inspector`)
 
 A script system mod: a debugger and profiler of the mods that run. Its guide is
-[assets/modding/docs/system-mods.md](../../../assets/modding/docs/system-mods.md#the-mod-inspector).
+[docs/modding/system-mods.md](../../../docs/modding/system-mods.md#the-mod-inspector).
 
 - `src/main.ts`: the mod. The game compiles it as it loads it.
 - `mod.json`: its id, version, permissions and settings.

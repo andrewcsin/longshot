@@ -20,7 +20,7 @@
 //! longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
 //!                              [--name <version>] [--jobs N]
 //!                                                     (a version folder made from a commit's source: from_source/)
-//! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--no-self-update] [--]
+//! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--no-self-update] [--safe-start] [--]
 //!                       [game arguments]              (the profile's game folder updated when needed, the game started)
 //! longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
 //!                                                     (a release's builder into a version folder: fetch_cmd.rs)
@@ -99,7 +99,7 @@ const USAGE: &str =
                             [--name <version>] [--jobs N]
                             (a version folder made from a commit's source: the source's Rust, crates and tools
                             downloaded and checked, its builder compiled with what a release's carries)
-       longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game args]
+       longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--safe-start] [--] [game args]
                             (the profile's game folder beside this program, builds/default, updated or built when the
                             fast check says so, then the game started with the profile (default: profile/ beside this
                             program); in a version folder with no arguments, or by the name Longshot.exe or

@@ -50,6 +50,9 @@ pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// folders joined by the OS's path separator (`:`, `;` on Windows), each a mod's folder to link in beside the profile's
 /// mods. The Mod API's game side reads it (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).
 pub const DEV_MODS_VAR: &str = "LONGSHOT_DEV_MODS";
+/// The variable `play --safe-start` gives the game (`1`), for that play's starts: the Mod API's game side starts no mod
+/// then and says why (a player's way back in when a mod stops the game starting).
+pub const SAFE_START_VAR: &str = "LONGSHOT_SAFE_START";
 /// How many times in a row the game is built and started again after it asked for it over its channel
 /// (`restart_to_apply`, [`crate::channel`]) and exited normally.
 pub const MAX_RESTARTS: u32 = 3;

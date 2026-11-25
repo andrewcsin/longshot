@@ -142,7 +142,8 @@ HOS_SITE_ENGINE(physics_floorCarryThird, "physics.floorCarryThird", hos_site_flo
 /* The Voice Language option kept after a restart: game/oot_sites.c over game/oot_voice.c */
 HOS_SITE_ENGINE(options_voiceWritten, "options.voiceWritten", hos_site_voice_written)
 
-/* The OptimizeChangeBank thread's allocations tried again when their heap is full: game/oot_sites.c over game/oot_heap_retry.c */
+/* The OptimizeChangeBank thread's allocations tried again when their heap is full, and the rest of a build handed to the
+   parent that had room: game/oot_sites.c over game/oot_heap_retry.c */
 HOS_SITE_ENGINE(heap_gpuAlloc, "heap.gpuAlloc", hos_site_gpu_alloc)
 HOS_SITE_ENGINE(heap_gpuAllocOther, "heap.gpuAllocOther", hos_site_gpu_alloc)
 HOS_SITE_ENGINE(heap_cpuAlloc, "heap.cpuAlloc", hos_site_heap_alloc)

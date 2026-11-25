@@ -1,7 +1,8 @@
 //! The core fixes: what the game needs to run correctly on a PC. Always on (game/DESIGN.md, "Core and system mods").
 //!
 //! - [`heap_retry`]: the OptimizeChangeBank thread's allocations tried again in their heap's parents when it is full
-//!   (heap.gpuAlloc*, heap.cpuAlloc*).
+//!   (heap.gpuAlloc*, heap.cpuAlloc*, heap.object*, heap.block*), the rest of a build handed to the parent that had
+//!   room (heap.restOwn, heap.restEnd).
 //! - [`barrier`]: the game's job barriers wait for their masks to move instead of sleeping 20 us (barrier.*).
 //! - [`high_fps`]: the per-frame steps kept right above 60 fps, and the cloth's time below it (the sound job and the
 //!   music, the solver's steps, a horse's jump, a moving floor's carry, Link's driven body, a jump's takeoff, the

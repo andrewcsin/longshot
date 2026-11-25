@@ -64,7 +64,7 @@ impl ProfileLock {
     pub fn take(profile: &Path) -> Result<Option<ProfileLock>> {
         std::fs::create_dir_all(profile).at(profile)?;
         let path = profile.join(PROFILE_FILE);
-        let file = OpenOptions::new().create(true).append(true).open(&path).at(&path)?;
+        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).at(&path)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -91,7 +91,7 @@ impl ProfileLock {
 fn hold(dir: &Path, name: &str, code: &'static str, what: &str) -> Result<File> {
     std::fs::create_dir_all(dir).at(dir)?;
     let path = dir.join(name);
-    let file = OpenOptions::new().create(true).append(true).open(&path).at(&path)?;
+    let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).at(&path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Error::player(

@@ -25,7 +25,7 @@ const USE: &str = ".use";
 fn held(store: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(store).at(store)?;
     let path = store.join(LOCK);
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).at(&path)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).at(&path)?;
     file.lock().at(&path)?;
     Ok(file)
 }
@@ -44,14 +44,14 @@ pub struct InUse {
 pub fn in_use(store: &Path, key: &str) -> Result<InUse> {
     std::fs::create_dir_all(store).at(store)?;
     let path = use_file(store, key);
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).at(&path)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).at(&path)?;
     file.lock_shared().at(&path)?;
     Ok(InUse { _file: file })
 }
 
 /// Whether a build holds the lift of `key` ([`in_use`]); a mark no one holds is taken out with its lift.
 pub fn used_now(store: &Path, key: &str) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new().append(true).open(use_file(store, key)) else { return false };
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(use_file(store, key)) else { return false };
     matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 

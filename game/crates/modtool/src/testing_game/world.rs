@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use oot::flags::{FlagKind, hash};
 use oot::layout::{actors as la, flags as lf, player as lp, state as ls};
 use oot::locations::{Location, fake as locations};
+use serde_json::{Value as J, json};
 
 /// The first address the fake game maps (above the guest's null page).
 const BASE: u64 = 0x10_0000_0000;
@@ -170,6 +171,10 @@ pub struct World {
     link_life: u64,
     /// The actor links' ids handed out.
     link_ids: u32,
+    /// The actors' ids handed out (the engine's, in their handles).
+    actor_ids: u32,
+    /// The ModelBind component's class (`attach.modelBindVtable`).
+    model_bind_class: u64,
     /// What the spawner made (`game.spawned`): each its actor's key of the test's, its file, and why it ended
     /// (`None`: live).
     pub spawns: Vec<(String, String, Option<&'static str>)>,
@@ -241,7 +246,17 @@ pub struct ActorSpec {
     pub thrown_velocity: Option<[f32; 3]>,
 }
 
+/// Link's id among the engine's actors.
+const LINK_ACTOR_ID: u32 = 1;
+
+/// A bind the game made: the bone, the bind type and the offset's translation.
+type Bind = (String, u32, [f32; 3]);
+
 thread_local! {
+    /// The model binds the game made (`attach.modelBindSet`), by the ModelBind component: the bone, the bind type and
+    /// the offset's translation, as the request named them; and the components a clear emptied, in order.
+    static BINDS: std::cell::RefCell<HashMap<u64, Bind>> = std::cell::RefCell::new(HashMap::new());
+    static UNBOUND: std::cell::RefCell<Vec<(u64, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The pouch's counts by item name (this thread's fake game).
     static POUCH: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
 }
@@ -333,6 +348,8 @@ impl World {
             cell: 0,
             link_life: 0,
             link_ids: 0,
+            actor_ids: 1000,
+            model_bind_class: 0,
             link_sp: 0,
             pause_entries: 0,
             texts_waiting: Vec::new(),
@@ -481,6 +498,16 @@ impl World {
         host_sys::fake::write_u64(components + lp::COMPONENTS_MOVEMENT.offset(), movement);
         host_sys::fake::write_u64(movement + lp::MOVEMENT_ACTOR.offset(), link);
         self.link = link;
+        // (a live GameActor as the engine's handles name him, as any actor: his id, his state, his handle object)
+        {
+            use oot::layout::attach as lt;
+            let handle = self.alloc(0x100);
+            host_sys::fake::write_u32(link + lt::ACTOR_ID.offset(), LINK_ACTOR_ID);
+            host_sys::fake::write_u32(link + lt::ACTOR_STATE.offset(), 4);
+            host_sys::fake::write_u64(link + lt::ACTOR_HANDLE.offset(), handle);
+            host_sys::fake::write_u64(handle + lt::HANDLE_ACTOR.offset(), link);
+            host_sys::fake::write_u32(handle + lt::HANDLE_ID.offset(), LINK_ACTOR_ID);
+        }
         // (his life component: the life components' class, its resource named "Player", its life and maximum
         // parameters, which the game keeps in step with his save's flags)
         let lc = self.alloc(la::LIFE_MAX.offset() + 8);
@@ -657,6 +684,124 @@ impl World {
         self.link_sp = link_stack + 0x10000 - 0x100;
         self.make_spawn();
         self.make_pause();
+        self.make_attach();
+    }
+
+    /// The game's model bind (`actors.attach`): the ModelBind class, the link setter, the bind's set and clear, as
+    /// fake functions recorded at oot's call boundary (the request's link copied into the component, as the game's set
+    /// does; the bone, the type and the offset kept for `game.attached`).
+    fn make_attach(&mut self) {
+        use oot::layout::attach as lt;
+        BINDS.with_borrow_mut(HashMap::clear);
+        UNBOUND.with_borrow_mut(Vec::clear);
+        self.model_bind_class = self.method(Location::attach_modelBindVtable);
+        let link_set = self.alloc(8);
+        host_sys::fake::add_function(link_set, |a| {
+            let (link, actor) = (a[0], a[1]);
+            host_sys::fake::write_u64(link + lt::LINK_HANDLE as u64, read_u64(actor + lt::ACTOR_HANDLE.offset()));
+            host_sys::fake::write(link + lt::LINK_ID.offset(), &host_sys::fake::read(actor + lt::ACTOR_ID.offset(), 4));
+            host_sys::call::CallResult { x0: 1, ..Default::default() }
+        });
+        locations::set(Location::attach_linkSet, link_set);
+        let set = self.alloc(8);
+        host_sys::fake::add_function(set, |a| {
+            let (mb, req) = (a[0], a[1]);
+            let link = read_u64(req + lt::REQ_LINK as u64);
+            host_sys::fake::write(
+                mb + lt::MODELBIND_HANDLE.offset(),
+                &host_sys::fake::read(link + lt::LINK_HANDLE as u64, 8),
+            );
+            host_sys::fake::write(
+                mb + lt::MODELBIND_ID.offset(),
+                &host_sys::fake::read(link + lt::LINK_ID.offset(), 4),
+            );
+            let bone = mem_text(read_u64(req + lt::REQ_BONE as u64));
+            let ty =
+                u32::from_le_bytes(host_sys::fake::read(req + lt::REQ_TYPE as u64, 4).try_into().unwrap_or_default());
+            let f = |i: u64| {
+                f32::from_le_bytes(
+                    host_sys::fake::read(req + lt::REQ_OFFSET as u64 + 4 * i, 4).try_into().unwrap_or_default(),
+                )
+            };
+            BINDS.with_borrow_mut(|b| b.insert(mb, (bone, ty, [f(3), f(7), f(11)])));
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::attach_modelBindSet, set);
+        let clear = self.alloc(8);
+        host_sys::fake::add_function(clear, |a| {
+            let mb = a[0];
+            let parent = u32::from_le_bytes(
+                host_sys::fake::read(mb + lt::MODELBIND_ID.offset(), 4).try_into().unwrap_or_default(),
+            );
+            host_sys::fake::write_u32(mb + lt::MODELBIND_ID.offset(), u32::MAX);
+            UNBOUND.with_borrow_mut(|u| u.push((mb, parent)));
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::attach_modelBindClear, clear);
+    }
+
+    /// An actor's ModelBind component.
+    fn model_bind_of(a: &Actor) -> u64 {
+        read_u64(a.components + oot::layout::attach::MODELBIND.offset())
+    }
+
+    /// The game holds the actor bound itself (`game.holdActor`): its ModelBind names a parent of the game's.
+    pub fn hold_actor(&mut self, key: &str) -> bool {
+        let Some(a) = self.actor(key) else { return false };
+        host_sys::fake::write_u32(Self::model_bind_of(a) + oot::layout::attach::MODELBIND_ID.offset(), 1);
+        true
+    }
+
+    /// `game.attached`: the binds the game has now, and those cleared, by the test's actor keys.
+    pub fn attached(&self) -> J {
+        use oot::layout::attach as lt;
+        const MODES: [&str; 6] = ["follow", "upright", "position", "modelTurn", "scaled", "positionScaled"];
+        // (Link himself is named by the test's actor of type Player, the one it gave for him, else "Player")
+        let player_key = || {
+            self.actors
+                .iter()
+                .find(|(_, a)| {
+                    let lc = self.life_of(a);
+                    lc != 0 && mem_text(read_u64(lc + la::LIFE_RESOURCE.offset()) + la::RESOURCE_NAME) == "Player"
+                })
+                .map_or_else(|| "Player".to_owned(), |(k, _)| k.clone())
+        };
+        let key_of_id = |id: u32| {
+            if id == LINK_ACTOR_ID {
+                return Some(player_key());
+            }
+            self.actors
+                .iter()
+                .find(|(_, a)| host_sys::fake::read(a.address + lt::ACTOR_ID.offset(), 4) == id.to_le_bytes())
+                .map(|(k, _)| k.clone())
+        };
+        let key_of_mb =
+            |mb: u64| self.actors.iter().find(|(_, a)| Self::model_bind_of(a) == mb).map(|(k, _)| k.clone());
+        let mode = |t: u32| {
+            oot::attach::AttachMode::ALL.iter().position(|m| m.game_value() == t).map_or("follow", |i| MODES[i])
+        };
+        let mut live = Vec::new();
+        for (key, a) in &self.actors {
+            let mb = Self::model_bind_of(a);
+            let id = u32::from_le_bytes(
+                host_sys::fake::read(mb + lt::MODELBIND_ID.offset(), 4).try_into().unwrap_or_default(),
+            );
+            let Some((bone, ty, off)) = BINDS.with_borrow(|b| b.get(&mb).cloned()) else { continue };
+            if id == u32::MAX {
+                continue;
+            }
+            live.push(json!({ "child": key, "parent": key_of_id(id), "bone": bone, "mode": mode(ty),
+                "offset": { "x": off[0], "y": off[1], "z": off[2] }, "state": "made" }));
+        }
+        let ended: Vec<J> = UNBOUND.with_borrow(|u| {
+            u.iter()
+                .map(|(mb, parent)| {
+                    let bone = BINDS.with_borrow(|b| b.get(mb).map(|x| x.0.clone()));
+                    json!({ "child": key_of_mb(*mb), "parent": key_of_id(*parent), "bone": bone, "why": "detached" })
+                })
+                .collect()
+        });
+        json!({ "live": live, "ended": ended })
     }
 
     /// The game's pause manager (its entries, one a pause type, each with its count) and its 2D layer (`Layer2D`,
@@ -1376,6 +1521,24 @@ impl World {
         host_sys::fake::write_u64(address + la::VTABLE.offset(), Location::actors_vtable.addr());
         host_sys::fake::write_u64(address + la::COMPONENTS.offset(), components);
         host_sys::fake::write_u64(address + la::FILE.offset(), file);
+        // (a live GameActor as the engine's handles name it: its id, its state, its handle object; and a ModelBind
+        // component, free, which the game's bind action fills)
+        {
+            use oot::layout::attach as lt;
+            self.actor_ids += 1;
+            let id = self.actor_ids;
+            let handle = self.alloc(0x100);
+            host_sys::fake::write_u32(address + lt::ACTOR_ID.offset(), id);
+            host_sys::fake::write_u32(address + lt::ACTOR_STATE.offset(), 4);
+            host_sys::fake::write_u64(address + lt::ACTOR_HANDLE.offset(), handle);
+            host_sys::fake::write_u64(handle + lt::HANDLE_ACTOR.offset(), address);
+            host_sys::fake::write_u32(handle + lt::HANDLE_ID.offset(), id);
+            let mb = self.alloc(0x200);
+            host_sys::fake::write_u64(components + lt::MODELBIND.offset(), mb);
+            host_sys::fake::write_u64(mb + lt::MODELBIND_VTABLE.offset(), self.model_bind_class);
+            host_sys::fake::write_u32(mb + lt::MODELBIND_ID.offset(), u32::MAX);
+            host_sys::fake::write(mb + lt::MODELBIND_BONE.offset(), &0xffffu16.to_le_bytes());
+        }
         host_sys::fake::write(address + la::ROT.offset(), &floats(&oot::actors::rotation_from_angles(0.0, 0.0, 0.0)));
         host_sys::fake::write(address + la::SCALE.offset(), &floats(&[1.0, 1.0, 1.0]));
         host_sys::fake::write_u32(address + la::SERIAL.offset(), self.serial);
@@ -1552,6 +1715,8 @@ impl World {
                 for e in made {
                     self.make_write(&key, &a, &e);
                 }
+                // (then the site actors.bind, at the entry of its frame: the binds and clears asked for it)
+                oot::attach::fake_binds(a.address, self.link_sp);
             }
         }
     }

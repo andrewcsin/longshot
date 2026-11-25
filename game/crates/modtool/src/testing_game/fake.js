@@ -150,7 +150,22 @@
   }
 
   let startWaiters = [];
+  // (the keys a test pressed since the last frame: the debug page's key opens or closes it at each press, as the
+  // Mods tab's key does)
+  let pressedKeys = new Set();
+  let uiNow = null;
+  function debugKeyStep() {
+    const key = uiNow?._debugKey;
+    if (key && pressedKeys.has(key)) {
+      const m = uiNow._mounts.find((x) => x.surface === "debug");
+      if (m)
+        m.closed ? uiNow.openDebugPage("key") : uiNow.closeDebugPage();
+    }
+    pressedKeys = new Set();
+  }
   function stepped(kind, info) {
+    if (kind === "frame")
+      debugKeyStep();
     if (kind === "frame" || kind === "stop")
       netStep();
     if (kind === "start") {
@@ -615,7 +630,7 @@
         throw new Error(`the window "${windowId}" is closed already`);
       m.closed = true;
       if (this._focused === m.node)
-        this._focused = 0;
+        this._focus(0);
       this._send(m.node, "close", null);
       return this;
     }
@@ -624,11 +639,17 @@
       const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === windowId);
       if (!m || m.closed)
         throw new Error(`no window "${windowId}" is open`);
-      this._focused = m.node;
+      this._focus(m.node);
       return this;
     }
+    /** The focus moved: the renderer takes the player's input from the game while a mod's window has it
+     *  (modui_captures_input), and gives it back when none does */
+    _focus(node) {
+      this._focused = node;
+      call("uiCaptures", this.hasFocusedWindow());
+    }
     clickOutside() {
-      this._focused = 0;
+      this._focus(0);
       return this;
     }
     openDebugPage(from = "mods") {
@@ -645,7 +666,7 @@
         throw new Error("the debug page is open already");
       m.closed = false;
       this._debugFrom = from;
-      this._focused = m.node;
+      this._focus(m.node);
       this._send(m.node, "open", null);
       return this;
     }
@@ -656,7 +677,7 @@
         throw new Error("the debug page is not open");
       m.closed = true;
       if (this._focused === m.node)
-        this._focused = 0;
+        this._focus(0);
       this.debugBackTo = this._debugFrom === "mods" ? "mods" : "game";
       this._debugFrom = null;
       this._send(m.node, "close", null);
@@ -698,6 +719,7 @@
     const self = runner.self;
     const info = call("info");
     const ui = new Ui(info.id);
+    uiNow = ui;
     let stoppedByTest = false;
     const status = () => call("status");
     // (the mod's log from its start, as the runner reads it in the game; its faults apart)
@@ -712,10 +734,11 @@
     let strict = true;    // (a lenient game, game.fresh({ strict: false }), throws none: the game's own rules act)
     const input = Object.freeze({
       setPad(pad) { call("setPad", pad ?? {}); return self(); },
-      holdKey(name) { call("holdKey", name); return self(); },
+      holdKey(name) { call("holdKey", name); pressedKeys.add(name); return self(); },
       releaseKey(name) { call("releaseKey", name); return self(); },
       movePointer(dx, dy) { call("movePointer", { dx, dy }); return self(); },
-      get gameReads() { return call("gameReads"); },
+      // (whether a mod's window has the input: the game then reads nothing of the pad)
+      get gameReads() { return call("gameReads", uiNow?.hasFocusedWindow() ?? false); },
       get presses() { return call("presses"); },
       get rumbles() { return call("rumbles"); },
     });
@@ -911,6 +934,13 @@
       /** The fake RomFS's names the content stage is checked against: `actors` (null: every actor has a pack) */
       get romfs() { return romfs; },
       get sites() { return sites; },
+      /** The mod's attachments as the game has them: { live, ended }, by the test's actor keys */
+      get attached() { return call("attached"); },
+      /** The game holds this actor bound itself: attach() of it returns false */
+      holdActor(key) {
+        call("holdActor", key);
+        return self();
+      },
       /** The permission prompt the Mods tab draws now, a row a permission it asks for */
       get prompts() { return call("prompts"); },
       /** The player answers the prompt drawn (true: allow): applied at the next frame */

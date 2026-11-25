@@ -733,6 +733,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             World::refuse_spawn(str_of(a, "refuseSpawn(name): the actor file's name")?);
             Ok(J::Null)
         }
+        "uiCaptures" => {
+            // (the renderer's modui_captures_input: the host's input taken from the game, as with its menu open)
+            host_sys::fake::set_input_taken(a.as_bool() == Some(true));
+            Ok(J::Null)
+        }
+        "attached" => Ok(g.world.attached()),
+        "holdActor" => {
+            let key = str_of(a, "holdActor(key): the actor's key")?;
+            if !g.world.hold_actor(key) {
+                return Err(format!("holdActor: no actor {key:?} (setActor first)"));
+            }
+            Ok(J::Null)
+        }
         "answers" => {
             let name = str_of(a, "answers(query): the query's name")?;
             g.world.answers(name).map(J::Object).ok_or_else(|| format!("answers(\"{name}\"): no such query"))
@@ -982,7 +995,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "cameraView" => Ok(g.camera.view()),
-        "gameReads" => Ok(g.input.game_reads()),
+        "gameReads" => Ok(g.input.game_reads(a.as_bool() == Some(true))),
         "presses" => Ok(J::Array(g.input.presses.clone())),
         "rumbles" => Ok(J::Array(g.input.rumbles.clone())),
         "saveGame" | "loadSlot" | "reload" | "deleteSlot" | "copySlot" => {

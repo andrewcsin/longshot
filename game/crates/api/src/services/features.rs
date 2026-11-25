@@ -149,6 +149,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     if let Some(own) = host_own(name) {
         return own;
     }
+    // (a Preview feature a fake game shows, its sites placed: there, as a game run that showed it would make it)
+    if PREVIEW_ABSENT.contains(&name) && previews.iter().any(|p| p == name) {
+        return true;
+    }
     let items = oot::items::features();
     let rules = oot::rules::features();
     match name {

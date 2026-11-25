@@ -901,6 +901,30 @@ pub fn counts() -> AttachCounts {
     SLOT_STATE.counts()
 }
 
+/// No slot asked or held, and no cells, for a fake game's new world (the feature `fake`): its memory is new, and
+/// the slots and their cells are the process's.
+#[cfg(feature = "fake")]
+pub fn fake_reset(main: &MainThread) {
+    for s in &SLOT_STATE.slots {
+        s.set_state(S_FREE);
+    }
+    *ATTACHER.borrow(main) = Attacher::new(&SLOT_STATE);
+}
+
+/// The site `actors.bind` as a fake game reaches it (the feature `fake`): the published table's clears and bind for
+/// `actor`, made at its update on a stack at `sp`, as [`site_binds`] makes them.
+#[cfg(feature = "fake")]
+pub fn fake_binds(actor: u64, sp: u64) {
+    let Some(id) = game_sites::TableId::by_name(TABLE) else { return };
+    game_sites::rules::with_published::<BindTable, _>(id, |t| {
+        if let Some(t) = t {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[31] = sp;
+            site_binds(&mut GuestCtx::new(&mut raw), t, actor);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

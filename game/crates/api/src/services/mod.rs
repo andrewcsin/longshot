@@ -167,6 +167,8 @@ pub struct Services {
     pub(crate) saves: RefCell<crate::profiles::Run>,
     /// Features a fake game took away ([`Services::set_removed_features`]).
     removed_features: RefCell<Vec<String>>,
+    /// Preview features a fake game has ([`Services::set_previews_on`]).
+    previews_on: RefCell<Vec<String>>,
     disk: Arc<dyn Disk>,
 }
 
@@ -224,6 +226,7 @@ impl Services {
             native_sites: RefCell::default(),
             saves: RefCell::default(),
             removed_features: RefCell::default(),
+            previews_on: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
             captures_root,
         }

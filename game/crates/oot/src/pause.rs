@@ -251,6 +251,15 @@ struct Hold {
 static HOLD: MainCell<Hold> = MainCell::new(Hold { held: false, cleared: None });
 static HELD: AtomicBool = AtomicBool::new(false);
 
+/// Nothing held and the HUD not hidden, for a fake game's new world (the feature `fake`): what a game's start has.
+#[cfg(feature = "fake")]
+pub fn fake_reset(main: &MainThread) {
+    *HOLD.borrow(main) = Hold::default();
+    HELD.store(false, Ordering::Relaxed);
+    HUD_HIDDEN.store(false, Ordering::Relaxed);
+    HUD_WAS.store(false, Ordering::Relaxed);
+}
+
 /// Whether [`hold`] holds the game now (`game_pause_held`): any thread.
 #[must_use]
 pub fn held() -> bool {

@@ -798,6 +798,16 @@
       get spawned() { return call("spawned"); },
       dropFor(location, item) { return call("dropFor", { location, item }); },
       get rewards() { return call("rewards"); },
+      hasFeature(name) { return call("hasFeature", name); },
+      showText(text) { call("showText", text); return self(); },
+      get texts() { return call("texts"); },
+      allowTextShown() { call("allowTextShown"); return self(); },
+      setGamePaused(on) { call("setGamePaused", !!on); return self(); },
+      setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },
+      get paused() { return call("paused"); },
+      get hudHidden() { return call("hudHidden"); },
+      allowPause(on = true) { call("allowPause", !!on); return self(); },
+      allowHideHud(on = true) { call("allowHideHud", !!on); return self(); },
       get audio() {
         return {
           get plays() { return call("audio").plays; },

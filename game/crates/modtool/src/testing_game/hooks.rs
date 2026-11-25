@@ -635,6 +635,43 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let n = usize::try_from(a["length"].as_u64().unwrap_or(0)).unwrap_or(0);
             Ok(g.memory.peek(at, n).map_or(J::Null, |b| json!(b)))
         }
+        "hasFeature" => Ok(json!(
+            services.is_some_and(|s| s.feature_by_name(str_of(a, "hasFeature(name): the name").unwrap_or("")))
+        )),
+        "showText" => {
+            g.world.show_text(str_of(a, "showText(text): the text")?);
+            Ok(J::Null)
+        }
+        "texts" => Ok(J::Array(g.world.texts.clone())),
+        "allowTextShown" => {
+            if let Some(s) = services {
+                s.set_previews_on(vec!["game.textShown".into()]);
+            }
+            Ok(J::Null)
+        }
+        "setGamePaused" => {
+            g.world.set_game_paused(a.as_bool().unwrap_or(false));
+            Ok(J::Null)
+        }
+        "setGameHudShown" => {
+            g.world.set_hud_shown(a.as_bool().unwrap_or(true));
+            Ok(J::Null)
+        }
+        "paused" => Ok(json!(oot::pause::held())),
+        "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        "allowPause" => {
+            if a.as_bool() == Some(false) {
+                World::lack(oot::locations::Location::pause_request);
+                World::lack(oot::locations::Location::pause_release);
+            }
+            Ok(J::Null)
+        }
+        "allowHideHud" => {
+            if a.as_bool() == Some(false) {
+                World::lack(oot::locations::Location::pause_layerSetVisible);
+            }
+            Ok(J::Null)
+        }
         "audio" => {
             // (the mod's sounds and voices as the mixer holds them; a placed voice's actor by the test's key)
             let (Some(s), Some(main)) = (services, main) else {

@@ -322,6 +322,17 @@ pub fn watch(_main: &MainThread, on: bool) {
     }
 }
 
+/// Nothing recorded and the buffers to take again, for a fake game's new world (the feature `fake`): its memory is new.
+#[cfg(feature = "fake")]
+pub fn fake_reset() {
+    for e in &TEXTS.pool {
+        e.state.store(FREE, Ordering::Relaxed);
+    }
+    TEXTS.pool_on.store(false, Ordering::Release);
+    TEXTS.nready.store(0, Ordering::Relaxed);
+    TEXTS.seen().clear();
+}
+
 /// The next text recorded since, on the main thread (`game_texts_take`), `None` when there is none.
 #[must_use]
 pub fn take(_main: &MainThread) -> Option<TextSeen> {

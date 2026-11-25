@@ -14,7 +14,12 @@ export default {
     game.setActor("far", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 200, y: 0, z: 100 } });  // (out of range)
     await game.frames(2);
     const dots = dotsOf(game);
-    assert.deepEqual(dots.map((c) => [c.x, c.y, c.fill]), [[146, 100, "danger"], [100, 54, "#c0c0c0"]]);
+    // (the game lists actors first seen in one frame in no defined order: the dots compared sorted, by place then
+    // colour, so each one's place and colour is still checked)
+    const byPlace = (a: (string | number)[], b: (string | number)[]) =>
+      String(a).localeCompare(String(b));
+    assert.deepEqual(dots.map((c) => [c.x, c.y, c.fill]).sort(byPlace),
+      [[146, 100, "danger"], [100, 54, "#c0c0c0"]].sort(byPlace));
     const link = game.ui.canvas().find((c) => c.op === "path");
     assert.deepEqual(link?.points, [[100, 92], [106, 106], [94, 106]]);
     assert.equal(link?.closed, true);

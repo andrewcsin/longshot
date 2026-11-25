@@ -14,6 +14,9 @@ function view(game: FakeGame) {
 const enter = async (game: FakeGame) => {
   game.enterMap("Field");   // (in play: the game is held still there, not on the title screen)
   game.camera.set({ position: { x: 0, y: 2, z: 5 }, target: { x: 0, y: 2, z: 0 }, fov: 50 });
+  // (the game's camera is watched from the mod's first frame, and its view is known from the frame after: P is
+  // pressed once it is)
+  await game.frames(1);
   game.input.holdKey("P");
   await game.frames(1);
   game.input.releaseKey("P");

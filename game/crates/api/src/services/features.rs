@@ -44,7 +44,14 @@ impl Services {
         if self.removed_feature(f.name()) {
             return false;
         }
-        named(f.name(), f.kind(), self.audio_groups_known(), self.hosts().drawn)
+        let previews = self.previews_on.borrow();
+        named_with(f.name(), f.kind(), self.audio_groups_known(), self.hosts().drawn, &previews)
+    }
+
+    /// Preview features a fake game has (`Longshot.exe mod test`, a test's `allowTextShown`): here, as a game run that
+    /// showed them would make them. Never the game's own: its previews are absent until a run shows them.
+    pub fn set_previews_on(&self, names: Vec<String>) {
+        *self.previews_on.borrow_mut() = names;
     }
 
     /// Features this game lacks whatever it has, as a build lacks a feature whose hook site is not placed yet: a fake
@@ -126,8 +133,13 @@ fn sites_of(name: &str) -> &'static [&'static str] {
 /// Whether the feature of that name and kind is here (`audio_groups`: the audio mix knows the game's groups;
 /// `drawn`: what the renderer draws).
 fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> bool {
+    named_with(name, kind, audio_groups, drawn, &[])
+}
+
+/// [`named`], with the preview features in `previews` here.
+fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, previews: &[String]) -> bool {
     use oot::state::field as st;
-    if PREVIEW_ABSENT.contains(&name) || !drawn_for(name, drawn) {
+    if (PREVIEW_ABSENT.contains(&name) && !previews.iter().any(|p| p == name)) || !drawn_for(name, drawn) {
         return false;
     }
     let sites = sites_of(name);
@@ -218,7 +230,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
             Feature::ALL
                 .iter()
                 .filter(|f| f.name().starts_with(&prefix) && !matches!(f.kind(), FeatureKind::Namespace))
-                .any(|f| named(f.name(), f.kind(), audio_groups, drawn))
+                .any(|f| named_with(f.name(), f.kind(), audio_groups, drawn, previews))
         }
         _ => false,
     }

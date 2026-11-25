@@ -106,6 +106,9 @@ export default {
 
   "textShown where the build has it and state.write is granted: spaces made one": async (game, assert) => {
     flags(game).grant("state.write").allowTextShown();
+    // (the game's texts are watched from the mod's first frame, once its filter is there: a text opened before is the
+    // game's own)
+    await game.frames(1);
     game.showText("Hello  there.   Again.");
     await game.frames(1);
     assert.deepEqual(game.texts.map((t) => t.shown), ["Hello there. Again."]);

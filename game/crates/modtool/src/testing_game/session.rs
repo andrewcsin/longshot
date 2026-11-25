@@ -228,6 +228,7 @@ impl Session {
             };
             fault_rings.push(id, level, line);
         }));
+        oot::pause::fake_reset(&main);
         let grants = default_grants(&manifest);
         let manifest_for_systems = Arc::clone(&manifest);
         let game = Game {

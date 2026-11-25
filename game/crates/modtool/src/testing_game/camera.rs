@@ -83,7 +83,10 @@ impl Camera {
         };
         let angle = oot::camera::fov_hook(fov.to_radians() as f32).map_or(fov, |a| f64::from(a).to_degrees());
         oot::camera::matrix_hook(&matrix(e, t));
-        self.drawn = Some((e, t, (angle * 1e6).round() / 1e6, overridden));
+        // (the game's lens is an f32 in radians: its degrees are given as that f32's shortest decimal, 20 and not
+        //  19.999999 for a mod's 20)
+        let angle = (angle as f32).to_string().parse().unwrap_or(angle);
+        self.drawn = Some((e, t, angle, overridden));
     }
 
     /// `game.camera.view`: the view drawn, or null.

@@ -273,7 +273,7 @@ impl Services {
     }
 
     /// Whether the feature of that schema name is in this build.
-    pub(crate) fn feature_by_name(&self, name: &str) -> bool {
+    pub fn feature_by_name(&self, name: &str) -> bool {
         crate::bindings::Feature::by_name(name).is_some_and(|f| self.feature(f))
     }
 }

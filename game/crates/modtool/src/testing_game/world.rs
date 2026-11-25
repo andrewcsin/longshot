@@ -171,6 +171,13 @@ pub struct World {
     /// What the spawner made (`game.spawned`): each its actor's key of the test's, its file, and why it ended
     /// (`None`: live).
     pub spawns: Vec<(String, String, Option<&'static str>)>,
+    /// The texts a test showed, waiting for the game's update; opened, waiting for their set-text; and shown.
+    texts_waiting: Vec<String>,
+    texts_opened: Vec<(String, u64)>,
+    pub texts: Vec<serde_json::Value>,
+    /// The pause manager's entries and the HUD's layer.
+    pause_entries: u64,
+    hud_layer: u64,
     /// The stack Link's update calls the game on.
     link_sp: u64,
     /// The time played, as the play clock counts it.
@@ -298,6 +305,7 @@ impl World {
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
         SPAWN_NEXT.set(0);
         oot::spawn::fake_reset();
+        oot::texts::fake_reset();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
@@ -323,6 +331,11 @@ impl World {
             cell: 0,
             link_life: 0,
             link_sp: 0,
+            pause_entries: 0,
+            texts_waiting: Vec::new(),
+            texts_opened: Vec::new(),
+            texts: Vec::new(),
+            hud_layer: 0,
             spawns: Vec::new(),
             play_ns: 0,
             life_table: 0,
@@ -600,6 +613,154 @@ impl World {
         let link_stack = self.alloc(0x10000);
         self.link_sp = link_stack + 0x10000 - 0x100;
         self.make_spawn();
+        self.make_pause();
+    }
+
+    /// The game's pause manager (its entries, one a pause type, each with its count) and its 2D layer (`Layer2D`,
+    /// found by name as the game's action finds it), with the pause's request and release and the layer's
+    /// `OneShotSetLayerVisible` as fake functions: what `game.pause()` and `hideGameHud()` stand on.
+    fn make_pause(&mut self) {
+        use oot::layout::pause as lp2;
+        let types = oot::pause::PauseType::ALL;
+        let mgr = self.alloc(0x40);
+        let entries = self.alloc(lp2::ENTRY_SIZE * types.len() as u64);
+        for (i, t) in types.iter().enumerate() {
+            let e = entries + lp2::ENTRY_SIZE * i as u64;
+            host_sys::fake::write_u32(e + lp2::ENTRY_HASH.offset(), hash(t.name().as_bytes()));
+        }
+        host_sys::fake::write_u32(mgr + lp2::MGR_COUNT.offset(), types.len() as u32);
+        host_sys::fake::write_u64(mgr + lp2::MGR_ENTRIES.offset(), entries);
+        self.global(Location::pause_manager, mgr);
+        self.pause_entries = entries;
+        // (request and release: the type's count, by its hash)
+        let count = move |a: &[u64], d: i32| {
+            for i in 0..types.len() as u64 {
+                let e = entries + lp2::ENTRY_SIZE * i;
+                let h = u32::from_le_bytes(
+                    host_sys::fake::read(e + lp2::ENTRY_HASH.offset(), 4).try_into().unwrap_or_default(),
+                );
+                if u64::from(h) == a[0] & 0xffff_ffff {
+                    let at = e + lp2::ENTRY_COUNT.offset();
+                    let n = u32::from_le_bytes(host_sys::fake::read(at, 4).try_into().unwrap_or_default()) as i32;
+                    host_sys::fake::write_u32(at, (n + d).max(0) as u32);
+                }
+            }
+        };
+        let req = self.alloc(8);
+        host_sys::fake::add_function(req, move |a| {
+            count(a, 1);
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::pause_request, req);
+        let rel = self.alloc(8);
+        host_sys::fake::add_function(rel, move |a| {
+            count(a, -1);
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::pause_release, rel);
+        // (the 2D layer: one name list holding its hash at index 0, and the layer list's first layer, shown)
+        let layer = self.alloc(0x100);
+        host_sys::fake::write(layer + lp2::LAYER_FLAGS.offset(), &1u16.to_le_bytes());
+        let hashes = self.alloc(8);
+        host_sys::fake::write_u32(hashes, lp2::LAYER_2D);
+        let list = self.alloc(0x40);
+        host_sys::fake::write_u32(list + lp2::LIST_CAP.offset(), 1);
+        host_sys::fake::write_u64(list + lp2::LIST_HASHES.offset(), hashes);
+        host_sys::fake::write_u32(list + lp2::LIST_COUNT.offset(), 1);
+        let names = self.alloc(0x110);
+        host_sys::fake::write_u64(names + lp2::NAMES_LISTS_AT, list);
+        host_sys::fake::write_u32(names + lp2::NAMES_LIVE.offset(), 1);
+        let names_holder = self.alloc(0x40);
+        host_sys::fake::write_u64(names_holder + lp2::NAMES.offset(), names);
+        self.global(Location::pause_layerNames, names_holder);
+        let array = self.alloc(8);
+        host_sys::fake::write_u64(array, layer);
+        let layers = self.alloc(0x40);
+        host_sys::fake::write_u32(layers + lp2::LAYERS_COUNT.offset(), 1);
+        host_sys::fake::write_u64(layers + lp2::LAYERS_ARRAY.offset(), array);
+        self.global(Location::pause_layerList, layers);
+        let set = self.alloc(8);
+        host_sys::fake::add_function(set, move |a| {
+            let shown = host_sys::fake::read(a[0] + lp2::EVENT_VISIBLE.offset(), 1)[0] & 1;
+            host_sys::fake::write(layer + lp2::LAYER_FLAGS.offset(), &u16::from(shown).to_le_bytes());
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::pause_layerSetVisible, set);
+        self.hud_layer = layer;
+    }
+
+    /// A message box opens a text (`game.showText`): the game takes it from its message file at its next update.
+    pub fn show_text(&mut self, text: &str) {
+        self.texts_waiting.push(text.to_owned());
+    }
+
+    /// The texts opened since: the site `text.opened` reached as the game reaches it, the text at the screen's
+    /// fields, its file and label named.
+    fn texts_open(&mut self) {
+        use oot::layout::texts as lt;
+        for text in std::mem::take(&mut self.texts_waiting) {
+            let at = self.alloc(text.len() as u64 + 1);
+            host_sys::fake::write(at, text.as_bytes());
+            let screen = self.alloc(0x400);
+            host_sys::fake::write_u64(screen + lt::SCREEN_TEXT.offset(), at);
+            host_sys::fake::write_u32(screen + lt::SCREEN_TEXT_LEN.offset(), text.len() as u32);
+            let names = self.alloc(0x100);
+            host_sys::fake::write(names + 0x20, b"Fake/Msg.msbt\0");
+            host_sys::fake::write(names + 0x60, b"Fake_Label\0");
+            host_sys::fake::write_u64(names, names + 0x20);
+            host_sys::fake::write_u64(names + 8, names + 0x60);
+            let mut c = host_sys::Ctx::zeroed();
+            c.x[19] = screen;
+            c.x[20] = names;
+            c.x[21] = names + 8;
+            if let Some(site) = game_sites::SiteId::by_name("text.opened") {
+                game_sites::chain::fake_hit(site, &mut c);
+            }
+            self.texts_opened.push((text, at));
+        }
+    }
+
+    /// The texts opened handed to their panes' letter animation (`text.set`, after the mods' phase): what each shows,
+    /// a mod's text when one was swapped in.
+    fn texts_set(&mut self) {
+        for (text, at) in std::mem::take(&mut self.texts_opened) {
+            let mut c = host_sys::Ctx::zeroed();
+            c.x[0] = self.alloc(0x100);
+            c.x[1] = at;
+            c.x[2] = text.len() as u64;
+            if let Some(site) = game_sites::SiteId::by_name("text.set") {
+                game_sites::chain::fake_hit(site, &mut c);
+            }
+            let n = usize::try_from(c.x[2] & 0xffff_ffff).unwrap_or(0);
+            let shown = String::from_utf8_lossy(&host_sys::fake::read(c.x[1], n)).into_owned();
+            self.texts.push(serde_json::json!({ "text": text, "shown": shown, "frame": self.frame }));
+        }
+    }
+
+    /// The game's own pause menu open or shut (`game.setGamePaused`): its pause types counted as the menu asks them.
+    pub fn set_game_paused(&mut self, on: bool) {
+        use oot::layout::pause as lp2;
+        for (i, t) in oot::pause::PauseType::ALL.iter().enumerate() {
+            if t.bit() & oot::pause::MENU_TYPES != 0 {
+                let at = self.pause_entries + lp2::ENTRY_SIZE * i as u64 + lp2::ENTRY_COUNT.offset();
+                host_sys::fake::write_u32(at, u32::from(on));
+            }
+        }
+    }
+
+    /// The game shows or hides its own HUD (`game.setGameHudShown`: a cutscene hides it).
+    pub fn set_hud_shown(&mut self, on: bool) {
+        host_sys::fake::write(self.hud_layer + oot::layout::pause::LAYER_FLAGS.offset(), &u16::from(on).to_le_bytes());
+    }
+
+    /// The HUD shown now (its layer's bit).
+    pub fn hud_shown(&self) -> bool {
+        host_sys::fake::read(self.hud_layer + oot::layout::pause::LAYER_FLAGS.offset(), 1)[0] & 1 != 0
+    }
+
+    /// A build without the pause's request (`allowPause(false)`) or the HUD's action (`allowHideHud(false)`).
+    pub fn lack(loc: Location) {
+        locations::set(loc, 0);
     }
 
     /// The spawner's routines (`oot::spawn`, #68's): a create request the game takes is made into an actor at the
@@ -1332,6 +1493,7 @@ impl World {
     pub fn after_phase(&mut self) {
         self.count_published();
         self.pick_up();
+        self.texts_set();
         for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Bool(v));
         }
@@ -1360,6 +1522,7 @@ impl World {
         if self.link_here && self.mode != Mode::Paused {
             oot::player::seen(self.link);
         }
+        self.texts_open();
         // (a pickup made between frames is the game's update's: seen at this frame's poll once the items are watched;
         // before then, added after the mods' phase, as the watch starts at the first poll)
         if oot::items::watching() {

@@ -3873,20 +3873,19 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
     const bool typing = editing == &mods_settings_field;
     const char* hint = typing ? (edit_why ? edit_why : "Type it: Enter sets it, Esc puts it back.") : mods_settings_note;
-    const char* help = modui_settings_help();
-    if (narrow) {
-        const float help_h = (bottom - hh) * 0.4f;
-        bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
-        help_box(c, hx0, hx1, bottom + 8 * s, "", help, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
-    } else {
-        help_box(c, hx0, hx1, kHelpCentre, "", help, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
-    }
+    if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
     const float top = hh + 24 * s;
     c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
     float content = 0;
     modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
     if (const char* mod = hosted_mod()) modui_draw_settings(c, mod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
     c.d->PopClipRect();
+    // (the help after the page: the focused row is the page's drawing's, the overlay's windows drawn first clear it)
+    const char* help = modui_settings_help();
+    if (narrow)
+        help_box(c, hx0, hx1, bottom + 8 * s, "", help, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
+    else
+        help_box(c, hx0, hx1, kHelpCentre, "", help, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
     const float view = (bottom - top) / (c.s / 1.5f);
     host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
     const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},

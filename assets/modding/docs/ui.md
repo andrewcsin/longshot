@@ -660,6 +660,19 @@ loop, a callback or after an early `return`. A different order is a fault that s
 A component renders again when its state changes, when a `useGame` value or a `useSetting` it reads changes, or when
 its parent renders it with different props (compared shallowly: a component given the same props is skipped).
 
+Props made anew each render (a row read from the game every frame, `{ ...row }`) are never the same shallowly. Wrap
+such a component in **`memo(component, isEqual?)`**: it renders again only when its props changed **by their parts**
+(plain objects and arrays a few levels deep, a function by itself), or when `isEqual(before, now)` says so when given
+(`true`: the same, no render). Its own state, `useGame` and `useSetting` still render it. A callback prop must be the
+same function each render for this to skip (`useMemo(() => fn, [])`). The Insert menu draws each row this way: a frame
+with no change draws none again.
+
+```tsx
+const Line = memo(function Line({ row }: { row: { name: string; value: number } }) {
+  return <Text>{`${row.name}: ${row.value}`}</Text>;
+});
+```
+
 ## Style and layout
 
 Style is **tokens, not CSS**, and an unstyled mod already looks like the Insert menu:

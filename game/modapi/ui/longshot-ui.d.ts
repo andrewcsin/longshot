@@ -566,6 +566,11 @@ declare module "longshot/ui" {
   export function useReducer<S, A, I>(reducer: (state: S, action: A) => S, initial: I, init: (initial: I) => S):
     [S, (action: A) => void];
   export function useRef<T>(initial: T): { current: T };
+  /** The component drawn again only when `isEqual(before, now)` says its props changed; by default each prop is
+   *  compared by its parts (plain objects and arrays a few levels deep, a function by itself), so a row read anew
+   *  each frame with the same fields is not drawn again. Its own state set still draws it. */
+  export function memo<P extends object>(component: Component<P>,
+    isEqual?: (before: Readonly<P>, now: Readonly<P>) => boolean): Component<P>;
   export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
   /** After the frame's batch is committed; its cleanup before it runs again and when the component goes. */
   export function useEffect(fn: () => void | (() => void), deps?: readonly unknown[]): void;

@@ -25,10 +25,68 @@ pub const KEYS_MAX: usize = 4096;
 /// A text row's text, at most.
 pub const TEXT_MAX: usize = 4096;
 
-/// What the service remembers between frames: what `changed` last said.
+/// What the service remembers between frames: what `changed` last said, and the declarations read off the script's
+/// thread (`decls` never waits on the renderer: its lock and the menu's first build can take milliseconds).
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
-    told: Option<(u64, bool)>,
+    told: Option<(u64, bool, u64)>,
+    /// The declarations' answer as the mod reads it, by its generation.
+    ready: Option<(u64, J)>,
+    /// A read under way: its answer comes through here (the fake game's: read at the next step, `fake::settings::hold`).
+    building: Option<std::sync::mpsc::Receiver<(u64, J)>>,
+}
+
+/// The declarations read now, as `decls` answers them.
+fn read_decls() -> (u64, J) {
+    let (generation, decls) = rs::list();
+    let list: Vec<J> = decls.iter().map(decl_json).collect();
+    (generation, json!({ "generation": generation, "decls": list, "ready": true }))
+}
+
+impl SettingsHostService {
+    /// A read of the declarations started, unless one is under way.
+    fn start(&mut self) {
+        if self.building.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if rs::READ_OFF_THREAD {
+            let spawned = std::thread::Builder::new().name("settings-host decls".into()).spawn(move || {
+                let _ = tx.send(read_decls());
+            });
+            if spawned.is_err() {
+                return;
+            }
+        } else {
+            drop(tx);   // (read at the next step, on this thread: take)
+        }
+        self.building = Some(rx);
+    }
+
+    /// A read finished taken in: true when it was.
+    fn take(&mut self) -> bool {
+        let Some(rx) = &self.building else { return false };
+        if !rs::READ_OFF_THREAD {
+            if rs::held() {
+                return false;
+            }
+            self.ready = Some(read_decls());
+            self.building = None;
+            return true;
+        }
+        match rx.try_recv() {
+            Ok(r) => {
+                self.ready = Some(r);
+                self.building = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.building = None;   // (the thread ended without an answer: the next decls starts another)
+                false
+            }
+        }
+    }
 }
 
 /// A kind's name, as `SettingsHostDecl.kind` says it.
@@ -165,8 +223,11 @@ impl Services {
         if !self.held_by_any("settings.host") {
             return;
         }
-        let now = (rs::generation(), host_sys::options::renderer(MENU_OPEN, 0) != 0);
-        let told = &mut self.settings_host.get_mut().told;
+        let sv = self.settings_host.get_mut();
+        sv.take();
+        let ready = sv.ready.as_ref().map_or(0, |r| r.0);
+        let now = (rs::generation(), host_sys::options::renderer(MENU_OPEN, 0) != 0, ready);
+        let told = &mut sv.told;
         if *told == Some(now) {
             return;
         }
@@ -193,9 +254,17 @@ impl SettingsHostApi for Services {
     }
 
     fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let (generation, decls) = rs::list();
-        let list: Vec<J> = decls.iter().map(decl_json).collect();
-        Json::from_value(&json!({ "generation": generation, "decls": list }))
+        // (never waits: the answer read off the script's thread, else "not ready" and `changed` once it is)
+        let generation = rs::generation();
+        let mut sv = self.settings_host.borrow_mut();
+        sv.take();
+        if let Some((g, answer)) = &sv.ready
+            && *g == generation
+        {
+            return Json::from_value(answer);
+        }
+        sv.start();
+        Json::from_value(&json!({ "generation": generation, "decls": [], "ready": false }))
     }
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {

@@ -6,6 +6,19 @@ import type { FakeGame, Tests } from "longshot/testing";
 const start = async (game: FakeGame, name: string) => {
   game.setSetting("case", name);
   await game.frames(1);
+
+  "memo: a line is drawn again only when its props changed by their fields": async (game, assert) => {
+    await start(game, "memo");
+    const lines = () => game.logs.map((l) => l.text).filter((t) => t.startsWith("line "));
+    assert.deepEqual(lines(), ["line a", "line b"]);
+    game.ui.press("Again");
+    await game.frames(1);
+    assert.deepEqual(lines(), ["line a", "line b"], "rows made anew with the same fields: neither drawn again");
+    game.ui.press("Bump b");
+    await game.frames(1);
+    assert.deepEqual(lines(), ["line a", "line b", "line b"], "b changed: b alone drawn again");
+    assert.equal(game.ui.text(), "a 0 b 1 Again Bump b");
+  },
 };
 const ops = (game: FakeGame) => game.ui.lastBatch?.map((op) => op[0]) ?? [];
 

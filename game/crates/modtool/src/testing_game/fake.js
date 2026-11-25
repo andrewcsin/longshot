@@ -751,6 +751,8 @@
       get asked() { return call("menuAsked"); },
       /** How often the mod read the renderer's settings: { decls, rows, texts } */
       get reads() { return call("menuReads"); },
+      /** The declarations' read held back (true), as a renderer still busy at its start, or let go */
+      hold(on = true) { call("menuHold", !!on); return menu; },
     });
     const modsTab = Object.freeze({
       put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },

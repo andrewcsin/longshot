@@ -103,7 +103,9 @@ events reach only the permission's holders.
 - **`longshot/settings-host`** (`api::services::settings_host`, over `host_sys::renderer_settings`): `decls()`,
   `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
   `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation and whether the menu is open;
-  `changed` fires when either moves. Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `closed`.
+  `changed` fires when either moves. `decls()` never waits on the renderer (its lock, the list's first build): the
+  list is read on a thread of its own, `{ ready: false }` with no declaration until it is, and `changed` fires once
+  it is (the menu says Loading meanwhile). Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `closed`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
   `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
   folders bring, the permission prompt), `setMods([{ id, on }])`, `edit(op, args)` (`move`, `accept`, `restart`,

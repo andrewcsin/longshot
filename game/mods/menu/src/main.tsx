@@ -12,7 +12,7 @@
 // TSX, compiled by the game as it loads it.
 
 import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
-  Window, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
+  Window, memo, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
@@ -24,13 +24,15 @@ import type { Asking, View } from "./view.js";
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
   readonly generation: number;
+  /** The declarations read: false while the renderer is still reading them (decls answered not ready). */
+  readonly ready: boolean;
   readonly decls: readonly SettingsHostDecl[];
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
-  /** Each row's text, to tell a change: a row that did not change keeps its object, so its line is not drawn again. */
-  readonly seen: ReadonlyMap<string, string>;
+  /** The rows' text, to tell a change (a line is drawn again only when its own row changed: SettingLine is memo's). */
+  readonly seen: string;
 }
 
-const EMPTY: Data = { generation: -1, decls: [], rows: new Map(), seen: new Map() };
+const EMPTY: Data = { generation: -1, ready: false, decls: [], rows: new Map(), seen: "" };
 
 /** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
 const told = new Set<string>();
@@ -58,27 +60,22 @@ function shownPage(decls: readonly SettingsHostDecl[], view: View): string | nul
 function read(before: Data, view: View): Data {
   let { generation, decls } = before;
   const now = host.state();
-  if (now.generation !== generation) {
-    const d = host.decls();
+  if (now.generation !== generation || !before.ready) {
+    const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
+    if (!d.ready)
+      return before;
     generation = d.generation;
     decls = d.decls;
   }
   const page = shownPage(decls, view);
   const keys = [...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)), ...questionsOf(decls).map((q) => q.key)];
   const states = keys.length ? host.rows(keys) : [];
-  const same = generation === before.generation;
-  let changed = !same || keys.length !== before.rows.size;
+  const seen = JSON.stringify(states);
+  if (before.ready && generation === before.generation && seen === before.seen)
+    return before;
   const rows = new Map<string, SettingsHostRow | null>();
-  const seen = new Map<string, string>();
-  keys.forEach((k, i) => {
-    const s = states[i] ?? null;
-    const text = JSON.stringify(s);
-    const kept = same && before.seen.get(k) === text && before.rows.has(k);
-    rows.set(k, kept ? before.rows.get(k) ?? null : s);
-    seen.set(k, text);
-    changed ||= !kept;
-  });
-  return changed ? { generation, decls, rows, seen } : before;
+  keys.forEach((k, i) => rows.set(k, states[i] ?? null));
+  return { generation, ready: true, decls, rows, seen };
 }
 
 interface RowProps {
@@ -191,7 +188,7 @@ function tune(d: SettingsHostDecl) {
   tuneBar = mount(<TuneBar d={d} />, { open: true });
 }
 
-function SettingLine(props: RowProps): UiNode {
+function SettingLineOf(props: RowProps): UiNode {
   const { d, s, ask, open } = props;
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
@@ -255,6 +252,8 @@ function SettingLine(props: RowProps): UiNode {
       return null;
   }
 }
+/** A row's line, drawn again only when its declaration or its state changed by their fields (memo). */
+const SettingLine = memo(SettingLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. */
 function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
@@ -302,6 +301,8 @@ function Menu() {
   const open = useMemo(() => (id: string, label: string) =>
     setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
+  if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
+    return <SettingsPage><Text color="muted">Loading…</Text></SettingsPage>;
   const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
   if (q) {
     const s = data.rows.get(q.key);

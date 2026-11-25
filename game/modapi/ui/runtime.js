@@ -280,6 +280,37 @@
     return true;
   }
 
+  /** memo's default: the same props keys, each the same value by its parts (sameValue: plain objects and arrays a few
+   *  levels deep; a function the same function) */
+  function sameProps(a, b) {
+    const ka = keysOf(a), kb = keysOf(b);
+    if (ka.length !== kb.length)
+      return false;
+    for (const k of ka)
+      if (!hasOwn.call(b, k) || !sameValue(a[k], b[k], 0))
+        return false;
+    return true;
+  }
+
+  const MEMO = Symbol("memo");
+
+  /** memo(component, isEqual?): the component drawn again only when isEqual(before, now) says its props changed (by
+   *  default each prop by its parts: a row read anew each frame with the same fields is the same); its own state
+   *  setting it still draws it */
+  function memo(type, isEqual) {
+    if (typeof type !== "function")
+      throw new TypeErrorC("memo(component): a function component");
+    if (isEqual !== undefined && typeof isEqual !== "function")
+      throw new TypeErrorC("memo(component, isEqual): isEqual is a function (before, now) => boolean");
+    const eq = isEqual || sameProps;
+    const m = function (props) {
+      return type(props);
+    };
+    ObjectC.defineProperty(m, "name", { value: type.name || "Memo" });
+    m[MEMO] = (a, b) => !!eq(a, b);
+    return freezeOne(m);
+  }
+
   function propsDiff(before, after) {
     let d = null;
     for (const k of keysOf(after))
@@ -413,7 +444,9 @@
       return;
     }
     // a component: again only when it is dirty or its props changed (shallowly; a List's item by its own fields too)
-    if (!f.dirty && (f.type === ListItem ? sameItem(f.props, el.props) : shallowEqual(f.props, el.props)))
+    // (memo's: its own test of the props, by default each prop's value by its parts)
+    const same = f.type === ListItem ? sameItem : f.type[MEMO] || shallowEqual;
+    if (!f.dirty && same(f.props, el.props))
       return;
     f.props = el.props;
     renderComponent(f);
@@ -1749,7 +1782,7 @@
   // ---- the modules ----
 
   const ui = {
-    h, Fragment, mount,
+    h, Fragment, mount, memo,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
     Row: E.Row, Column: E.Column, Stack: E.Stack, Grid: E.Grid, Scroll: E.Scroll, Spacer: E.Spacer,
     Divider: E.Divider, Tabs, Tab: E.Tab, Section: E.Section,

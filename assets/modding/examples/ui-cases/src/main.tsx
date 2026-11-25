@@ -5,7 +5,7 @@
 // TSX, compiled by the game as it loads it.
 
 import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingRow, SettingsPage, Slot, Text, TextInput, Toggle,
-  Window, mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+  Window, memo, mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
 import type { Component, Projected as ProjectedPoint, UiNode } from "longshot/ui";
 import player from "longshot/player";
 import log from "longshot/log";
@@ -250,10 +250,30 @@ function Projected() {
   return <Window id="project"><Text>{text}</Text></Window>;
 }
 
+// memo: a line drawn again only when its props changed by their fields (its row is made anew each render)
+const MemoLine = memo(function MemoLine({ row }: { row: { readonly name: string; readonly n: number } }) {
+  log.info(`line ${row.name}`);
+  return <Text>{`${row.name} ${row.n}`}</Text>;
+});
+
+function Memoed() {
+  const [again, setAgain] = useState(0);
+  const [b, setB] = useState(0);
+  const rows = [{ name: "a", n: 0 }, { name: "b", n: b }];
+  return (
+    <Window id="memo">
+      <Column>{rows.map((r) => <MemoLine key={r.name} row={r} />)}</Column>
+      <Button onPress={() => setAgain(again + 1)}>Again</Button>
+      <Button onPress={() => setB(b + 1)}>Bump b</Button>
+    </Window>
+  );
+}
+
 const CASES: { readonly [name: string]: Component } = { keys: Keys, idle: Idle, effects: Effects, throws: Throws,
   order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang, settings: Settings, settingrows: SettingRows,
   slots: Slots,
-  chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many, huds: Huds, project: Projected };
+  chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many, huds: Huds, project: Projected,
+  memo: Memoed };
 
 function Pick() {
   const [name] = useSetting("case");

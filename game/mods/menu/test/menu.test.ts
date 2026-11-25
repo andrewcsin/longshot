@@ -319,4 +319,20 @@ export default {
     await game.frames(2);
     assert.equal(game.menu.reads.texts - after.texts, 2 * one, "two rows changed: those two drawn again, no more");
   },
+
+  "the declarations never make the menu wait: Loading until the renderer has them, then the page": async (game: Game,
+    assert: Assert) => {
+    game.menu.hold(true).declare([
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
+    ]).open(true);
+    await game.frames(5);
+    assert.deepEqual(game.faults, []);
+    assert.ok(game.ui.find("Loading…"), "the page says Loading while the renderer reads them");
+    assert.equal(game.menu.reads.decls, 0, "nothing read while held");
+    game.menu.hold(false);
+    await game.frames(3);
+    assert.deepEqual(game.faults, []);
+    assert.equal(input(game, "vsync").props.value, false, "the page drawn once they are read");
+  },
 };

@@ -14,6 +14,7 @@ struct Fake {
     texts: HashMap<(String, i32), String>,
     asked: Vec<String>,
     reads: [u64; 3],
+    held: bool,
 }
 
 thread_local! {
@@ -63,6 +64,18 @@ pub fn put_text_of(key: &str, value: i32, text: &str) {
 #[must_use]
 pub fn asked() -> Vec<String> {
     with(|f| f.asked.clone())
+}
+
+/// The declarations' read held back (true), as a renderer still busy at the start: `decls` answers "not ready" until
+/// it is let go.
+pub fn hold(on: bool) {
+    with(|f| f.held = on);
+}
+
+/// Whether the declarations' read is held back (`hold`).
+#[must_use]
+pub fn held() -> bool {
+    with(|f| f.held)
 }
 
 /// How often the code under test read the renderer's settings: the declarations' list, a row's state, a value's text.

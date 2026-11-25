@@ -221,6 +221,22 @@ pub fn list() -> (u64, Vec<Decl>) {
     }
 }
 
+/// Whether the declarations may be read from another thread than the caller's (the fake renderer's are the test
+/// thread's own: read there, at the next step).
+pub const READ_OFF_THREAD: bool = cfg!(not(feature = "fake"));
+
+/// Whether a read of the declarations is held back, as a renderer still busy at its start (the fake's `hold`; never
+/// the real one's).
+#[must_use]
+pub fn held() -> bool {
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::held()
+    }
+    #[cfg(not(feature = "fake"))]
+    false
+}
+
 /// The generation of the declarations: it moves on when they change (built, the menu's language changed).
 #[must_use]
 pub fn generation() -> u64 {

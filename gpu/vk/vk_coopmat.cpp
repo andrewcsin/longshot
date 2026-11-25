@@ -628,12 +628,12 @@ std::vector<uint32_t> software_test_input() {
 
 constexpr size_t kSoftwareFormDidNotRun = ~size_t(0);
 
-/// How a form's words differ from the ones it is compared with: differ, the words that are not the same (any NaN is a NaN); far,
+/// How a form's words differ from the ones it is compared with: differ, the words that are not the same (any NaN is a NaN); off,
 /// the words with a half more than 2 f16 ulps off, of the other sign, a NaN against a number or an infinity against a finite
 /// value (0x7bff and 0x7c00 are one apart in bits, not in value): what a lane or layout mistake gives, not a rounding. Both
 /// kSoftwareFormDidNotRun when the device could not run the form
 struct SoftwareWords {
-    size_t differ = kSoftwareFormDidNotRun, far = kSoftwareFormDidNotRun;
+    size_t differ = kSoftwareFormDidNotRun, off = kSoftwareFormDidNotRun;
     bool ran() const { return differ != kSoftwareFormDidNotRun; }
 };
 
@@ -650,7 +650,7 @@ SoftwareWords software_words_compare(const std::vector<uint32_t>& got, const std
     const auto nan_as_one = [](uint32_t h) { return (h & 0x7c00) == 0x7c00 && (h & 0x3ff) ? 0x7e00u : h; };
     // (finite f16 bits of one sign are in the order of their values: ulps apart is the bits' difference; +0 and -0 count as one.
     // An infinity or a NaN is near only its own kind: 65504 is one bit from infinity)
-    const auto near = [&](uint32_t a, uint32_t b) {
+    const auto within = [&](uint32_t a, uint32_t b) {
         a = nan_as_one(a), b = nan_as_one(b);
         if ((a & 0x7fff) == 0 && (b & 0x7fff) == 0) return true;
         if ((a ^ b) & 0x8000 || ((a & 0x7c00) == 0x7c00) != ((b & 0x7c00) == 0x7c00)) return false;
@@ -658,18 +658,18 @@ SoftwareWords software_words_compare(const std::vector<uint32_t>& got, const std
         return (a > b ? a - b : b - a) <= 2;
     };
     SoftwareWords r;
-    r.differ = r.far = 0;
+    r.differ = r.off = 0;
     for (uint32_t i = 0; i < 2 * kSoftwareTestLanes; i++) {
         const uint32_t g = got[8 * kSoftwareTestLanes + i], w = want[8 * kSoftwareTestLanes + i];
         r.differ += nan_as_one(g & 0xffff) != nan_as_one(w & 0xffff) || nan_as_one(g >> 16) != nan_as_one(w >> 16);
-        r.far += !near(g & 0xffff, w & 0xffff) || !near(g >> 16, w >> 16);
+        r.off += !within(g & 0xffff, w & 0xffff) || !within(g >> 16, w >> 16);
     }
     return r;
 }
 
 /// RX_VK_MMA_DOT2 (the extension is asked for in vk_main.cpp the same way, where the unrolled forms are tried): unset or 1, the
 /// Dot2 form is tried where the device has the f16 pair dot product and used where no word of the self-test is far from the
-/// loop's (SoftwareWords::far 0: each within 2 f16 ulps); 0, not tried
+/// loop's (SoftwareWords::off 0: each within 2 f16 ulps); 0, not tried
 bool software_dot2_wanted(bool mixed_dot_f16, const char* env) {
     return mixed_dot_f16 && (!env || !env_value_off(env));
 }
@@ -780,7 +780,7 @@ void choose_software_form() {
         const SoftwareWords r = software_form_words(form, quad, false, words) ? software_words_compare(words, loop) : SoftwareWords{};
         // (Dot2 rounds a K pair once, the loop twice: on these fragments its words are within 2 f16 ulps of the loop's, where a
         // lane or layout mistake is off by whole values)
-        const bool within_rounding = form == SoftwareMmaForm::Dot2 && r.far == 0;
+        const bool within_rounding = form == SoftwareMmaForm::Dot2 && r.off == 0;
         if (r.ran() && (r.differ == 0 || within_rounding)) {
             spirv::mma_software_form = (uint32_t)form;
             spirv::mma_software_quad = quad;
@@ -799,7 +799,7 @@ void choose_software_form() {
             logf("vk: software matrix multiplies: %s: its test did not run: not used", name);
         else
             logf("vk: software matrix multiplies: %s gave %zu of %u words other than the loop's (%zu more than 2 f16 ulps off): not used",
-                 name, r.differ, 2 * kSoftwareTestLanes, r.far);
+                 name, r.differ, 2 * kSoftwareTestLanes, r.off);
     }
     logf("vk: software matrix multiplies looped");
 }

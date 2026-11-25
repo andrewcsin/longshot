@@ -571,15 +571,15 @@ def compare(cxx, folder):
         f"    if (!one(0x{g:04x}u, 0x{w:04x}u, {d}, {f})) {{ std::printf(\"FAIL: %04x against %04x\\n\", 0x{g:04x}u, 0x{w:04x}u); return 1; }}"
         for g, w, d, f in cases)
     fixture = "#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <vector>\n" + compare_source() + r"""
-bool one(uint32_t got_half, uint32_t want_half, size_t differ, size_t far) {
+bool one(uint32_t got_half, uint32_t want_half, size_t differ, size_t off) {
     for (const int high : {0, 1}) {   // (either half of a word, in the middle of the results)
         std::vector<uint32_t> got(10 * kSoftwareTestLanes, 0x3c003c00u), want = got;
         const uint32_t at = 9 * kSoftwareTestLanes + 7, keep = high ? 0x3c00u : 0x3c00u << 16;
         got[at] = high ? got_half << 16 | keep : got_half | keep;
         want[at] = high ? want_half << 16 | keep : want_half | keep;
         const SoftwareWords r = software_words_compare(got, want);
-        if (r.differ != differ || r.far != far) {
-            std::printf("half %d: differ %zu far %zu, not %zu %zu\n", high, r.differ, r.far, differ, far);
+        if (r.differ != differ || r.off != off) {
+            std::printf("half %d: differ %zu far %zu, not %zu %zu\n", high, r.differ, r.off, differ, off);
             return false;
         }
     }
@@ -624,7 +624,7 @@ int main() {
             }
         }
     const SoftwareWords r = software_words_compare(dot2s, loops);
-    std::printf("%d %zu %zu %u\n", built, r.differ, r.far, 2 * kSoftwareTestLanes);
+    std::printf("%d %zu %zu %u\n", built, r.differ, r.off, 2 * kSoftwareTestLanes);
     return 0;
 }
 """
@@ -657,7 +657,7 @@ def switch(cxx, folder):
                                          "mma_software_form = (uint32_t)form", "choose_staged_b(form, quad, words)")]
     if order != sorted(order) or choose.count("mma_software_form = (uint32_t)form") != 1:
         raise SystemExit("choose_software_form does not run the loop, compare a form and only then use it")
-    if "const bool within_rounding = form == SoftwareMmaForm::Dot2 && r.far == 0;" not in choose:
+    if "const bool within_rounding = form == SoftwareMmaForm::Dot2 && r.off == 0;" not in choose:
         raise SystemExit("choose_software_form lets the Dot2 form through other than where every word is within 2 f16 ulps")
     staged = block(coopmat, "void choose_staged_b(")
     order = [staged.index(x) for x in ("software_stage_b_wanted(", "if (!dev.vk13.computeFullSubgroups)",

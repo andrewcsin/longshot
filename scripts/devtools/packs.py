@@ -25,7 +25,8 @@ checkout's own builder/ (docs/dev/developing.md, *Test a change against a base*)
         cache's format (kProgramCacheFormat) or the shader seed. A runtime this made before is
         refreshed in place: only the files that differ are replaced, the ones no longer wanted removed, and its caches,
         logs, saves and settings kept; its caches are dropped (the base's taken) only when its translator_stamp changed,
-        not when the base merely moved.
+        not when the base merely moved. Its logs/ is a link to <runtime>.logs beside it (logs_beside): the tree is
+        deleted whole and what its runs wrote stays.
     dev.py packs run [--tree T] -- ARGS...
         longshot-builder of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
         --root and the PC's stores as its --store, in T's own work folder of the development folder's work/, unless ARGS
@@ -601,6 +602,70 @@ def clone(src, dst):
     return shutil.copy2(src, dst)
 
 
+EVIDENCE = "logs"   # (what a run writes, game/game_layout.c; RUNTIME_DIRS's logs/)
+
+
+def evidence_dir(tree):
+    """Where a game folder's evidence lives: <tree>.logs, a folder of its own beside the tree (as a run folder keeps its
+    session/ and shots/ beside the game it drives)"""
+    return os.path.normpath(tree) + "." + EVIDENCE
+
+
+def link_folder(src, dst):
+    """dst a link to the folder src: a symbolic link whose target moves with it, or on Windows a junction (no right to make
+    a symbolic link is needed). Returns why it could not be made, or None"""
+    try:
+        os.symlink(os.path.relpath(src, os.path.dirname(dst)), dst)
+        return None
+    except OSError as e:
+        if os.name != "nt":
+            return str(e)
+    try:   # (a junction: folders only, and its target absolute)
+        import _winapi
+        _winapi.CreateJunction(os.path.abspath(src), dst)
+        return None
+    except (OSError, ImportError) as e:
+        return str(e)
+
+
+def logs_beside(tree):
+    """The game folder's logs/ made a link to evidence_dir(tree), so a run's logs, traces and profile folders land beside the
+    tree and the tree is deleted whole (reclaim: rm -rf <tree>) with the evidence kept. A logs/ that is a real folder (a tree
+    from before this, whose evidence is never moved) or a link that works is left as it is; a folder that cannot be linked
+    here keeps the logs inside the tree, as before. Returns the evidence folder, or None when nothing was linked"""
+    link, beside = os.path.join(tree, EVIDENCE), evidence_dir(tree)
+    if os.path.isdir(link):   # (a real logs/ of an older tree, or a link that leads to one: kept)
+        try:
+            return beside if os.path.samefile(link, beside) else None
+        except OSError:   # (no evidence folder beside it: a real logs/)
+            return None
+    if os.path.lexists(link):   # (a link whose folder went: made again)
+        os.remove(link)
+    try:
+        os.makedirs(beside, exist_ok=True)
+    except OSError as e:
+        print("%s: its logs stay inside it (%s)" % (tree, e), flush=True)
+        return None
+    why = link_folder(beside, link)
+    if why:
+        print("%s: its logs stay inside it (%s)" % (tree, why), flush=True)
+        return None
+    print("%s: its logs are beside it, in %s (the tree is deleted whole, the evidence stays)" % (tree, beside), flush=True)
+    return beside
+
+
+def drop_evidence(tree):
+    """The evidence folder logs_beside linked a tree to, removed with the tree (a warm-up deletes the runtime it made, as it
+    deleted the logs inside it): a logs/ that is a real folder goes with the tree, its own"""
+    link, beside = os.path.join(tree, EVIDENCE), evidence_dir(tree)
+    try:
+        linked = os.path.lexists(link) and os.path.samefile(link, beside)
+    except OSError:
+        return
+    if linked:
+        shutil.rmtree(beside, ignore_errors=True)
+
+
 def cmd_base(a):
     tree, d = os.path.abspath(a.tree), os.path.abspath(a.dir)
     work, game = os.path.join(d, "work"), os.path.join(d, "game")
@@ -633,6 +698,7 @@ def cmd_base(a):
     # (built without preparing; the outputs are recorded then, before the preparation, so nothing it writes beside the game
     # (caches, markers, files the renderer adds later) is ever taken for a build's output)
     longshot_builder(program, tree, b, work, game)
+    logs_beside(game)   # (before the preparation, whose profile and log land in it)
     b["outputs"] = build_outputs(game)
     if os.environ.get("LONGSHOT_NO_PREPARE", "0") != "0":   # (as longshot-builder reads it: set and not 0)
         b["not_prepared"] = "LONGSHOT_NO_PREPARE is set"
@@ -876,6 +942,7 @@ def cmd_rt(a):
             over[rel] = (p, src)
         needs_prepare |= meta["prepare"]
     os.makedirs(rt, exist_ok=True)
+    logs_beside(rt)   # (before the play state is seeded, so the base's logs land beside the tree too)
 
     def guard(rel):
         if rel in over and not resolves_inside(rt, os.path.dirname(os.path.join(rt, rel))):
@@ -951,6 +1018,7 @@ def cmd_warm(a):
         copied.append(name)
     b["warmed"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": a.run, "files": copied}
     write_base(d, b)
+    drop_evidence(rt)   # (the warm-up's runtime goes with its logs, as it did before they were beside it)
     shutil.rmtree(rt)
     say("the base's caches warmed by %d runs: %s" % (len(a.run), ", ".join(copied) or "nothing grew"))
 

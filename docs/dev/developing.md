@@ -77,9 +77,9 @@ python -I scripts/dev.py bases            # the bases, their packs, when each wa
 |---|---|
 | `base [REV]` | Build `REV`'s base (default: where this checkout left `main`) unless someone has: one per commit, in the development folder's `bases/` |
 | `pack` | Build this checkout as a pack over the nearest base in its history. Renderer-only changes build the renderer alone; docs, checks, CI files and developer tools nothing (`NOT_BUILT` in `scripts/devtools/packs.py`); anything else builds the game, without the renderer when only `host/` C files or the lift changed |
-| `rt [--empty]` | A game folder to run: the base's files copied (copy-on-write clones on btrfs or XFS), its romfs index with them, so it reads the same .nup; the pack over it. Run again, it refreshes the runtime in place: only files that differ are replaced, and its caches, logs, saves and settings stay |
+| `rt [--empty]` | A game folder to run: the base's files copied (copy-on-write clones on btrfs or XFS), its romfs index with them, so it reads the same .nup; the pack over it. Run again, it refreshes the runtime in place: only files that differ are replaced, and its caches, logs, saves and settings stay. Its `logs/` is a link to `<runtime>.logs` beside it: what a run wrote stays when the tree is deleted whole |
 | `bases` | The shared bases, their packs and when each was last used |
-| `game [--quick \| --timing] [--fsr]` | A whole game folder, `build-linux/game/` (`--quick`: `-O1` hot code; `--timing`: a measured build) |
+| `game [--quick \| --timing] [--fsr]` | A whole game folder, `build-linux/game/` (`--quick`: `-O1` hot code; `--timing`: a measured build). Its `logs/` is a link to `game.logs` beside it, as a runtime's is |
 | `vk` | The renderer alone (`longshot-builder compile --only renderer`), its exports checked |
 | `env` | The build environment as shell lines, for a build of your own |
 | `update ...` | A game folder of yours kept on main ([below](#keep-a-game-on-main)) |

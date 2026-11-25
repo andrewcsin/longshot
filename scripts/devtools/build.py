@@ -385,6 +385,7 @@ def cmd_game(a):
     cmd = packs_cmd(ROOT, "run", "--") + ["build", "--game", game_source(config()), "--out", out_dir, "--work", work,
                                           "--language", "en-US", "--upscaler", upscalers(env, a.fsr)]
     queued("build-" + pack_name(), "timing-cpu" if a.timing else "build", cmd + ([] if now else ["--no-prepare-shaders"]), env)
+    packs.logs_beside(out_dir)   # (its logs, traces and profile folders go beside it: the folder is deleted whole)
     say("game folder: %s" % out_dir)
     return 0
 

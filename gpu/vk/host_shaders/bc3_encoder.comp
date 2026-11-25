@@ -2,6 +2,11 @@
 // encode half the one-pass converter uses (bc3_encode.glsl), for the texels that are already decoded: a copy from a decoded ASTC
 // texture into one kept as BC3 (vk_texture.cpp, texture_copy_into_bc) reads the source texture where it is, through its
 // R8G8B8A8_UINT storage view. Compiled to bc3_encoder_comp_spv.h by scripts/shaders.py host.
+// Built again with BC3_FROM_TEXELS (bc3_texels_comp_spv.h), the second step of the two-step BC3 route (RX_VK_ASTC_BC_SPLIT, for
+// integrated GPUs): the same blocks from the same texels, read as packed words from the buffer astc_decoder.comp built with
+// ASTC_TO_TEXELS wrote (a whole level, width x height a layer, from in_offset words), with no image; and once more with
+// BC3_LSQ_PASSES=0 and BC3_BOX=0 too (bc3_texels_fast_comp_spv.h), the route's cheaper encode half. Every line of it is under
+// BC3_FROM_TEXELS.
 //
 // An invocation a 4x4 block of the region (width x height texels from (src_x, src_y) of layers src_layer...): its texels past the
 // region's last column or row repeat that column or row, as the converter's do. Output: 16 bytes a block, layer after layer, row
@@ -11,9 +16,21 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+#ifdef BC3_FROM_TEXELS
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { uint texels_in[]; };
+#else
 layout(set = 0, binding = 0, rgba8ui) uniform readonly restrict uimage2DArray src;
+#endif
 layout(std430, set = 0, binding = 1) writeonly restrict buffer Out { uvec4 blocks[]; };
 
+#ifdef BC3_FROM_TEXELS
+layout(push_constant) uniform TexelsPush {   // (astc_convert::TexelsPush)
+    uint in_offset;
+    uint width;
+    uint height;
+    uint out_offset;
+} pc;
+#else
 layout(push_constant) uniform Push {   // (astc_convert::ImagePush)
     int src_x;
     int src_y;
@@ -22,6 +39,7 @@ layout(push_constant) uniform Push {   // (astc_convert::ImagePush)
     uint height;
     uint out_offset;
 } pc;
+#endif
 
 #include "bc3_encode.glsl"
 
@@ -33,8 +51,12 @@ void main() {
     uint texels[16];
     for (int k = 0; k < 16; k++) {
         const ivec2 at = min(ivec2(id.xy) * 4 + ivec2(k & 3, k >> 2), last);
+#ifdef BC3_FROM_TEXELS
+        texels[k] = texels_in[pc.in_offset + (id.z * pc.height + uint(at.y)) * pc.width + uint(at.x)];
+#else
         const uvec4 v = imageLoad(src, ivec3(pc.src_x + at.x, pc.src_y + at.y, int(pc.src_layer + id.z)));
         texels[k] = v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
+#endif
     }
     blocks[pc.out_offset + (id.z * rows + id.y) * columns + id.x] = bc3_encode_block(texels);
 }

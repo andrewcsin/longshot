@@ -10,6 +10,10 @@
 // buffer, with no RGBA8 image between the two. Every line of the converter is under ASTC_TO_BC3: the decoder's build sees the
 // text it had, and its SPIR-V is the same word for word. The tile's shape, the push constants and the modes are in
 // gpu/vk/astc_convert.h; the design in the converter's main() below.
+// A third build, ASTC_TO_TEXELS (astc_texels_comp_spv.h), is the first step of the two-step BC3 route (RX_VK_ASTC_BC_SPLIT, for
+// integrated GPUs): this decoder as it is (its 8 x 8 workgroup, its main(), its 4,160 bytes of shared memory), storing each texel
+// as a packed word in a buffer instead of an image, where bc3_encoder.comp built with BC3_FROM_TEXELS reads them. Every line of it
+// is under ASTC_TO_TEXELS.
 
 #version 450
 #ifdef ASTC_TO_BC3
@@ -51,13 +55,13 @@ UNIFORM(7) uint native_tiling;
 UNIFORM(8) uint blocks_x;
 UNIFORM(9) uint blocks_y;
 UNIFORM(10) uint srgb;
-#ifdef ASTC_TO_BC3
+#if defined(ASTC_TO_BC3) || defined(ASTC_TO_TEXELS)
 UNIFORM(11) uint width;        // the level's texels: the decode's clip and the encode's edge
 UNIFORM(12) uint height;
-UNIFORM(13) uint tile_w;       // ASTC blocks a workgroup's tile spans (astc_convert::tile_of)
+UNIFORM(13) uint tile_w;       // ASTC blocks a workgroup's tile spans (astc_convert::tile_of); ASTC_TO_TEXELS: not read
 UNIFORM(14) uint tile_h;
-UNIFORM(15) uint out_offset;   // 16-byte units into out_blocks
-UNIFORM(16) uint mode;         // 0 BC3; 1 and 2 the fixture's (astc_convert.h)
+UNIFORM(15) uint out_offset;   // 16-byte units into out_blocks; ASTC_TO_TEXELS: words (texels) into out_texels
+UNIFORM(16) uint mode;         // 0 BC3; 1 and 2 the fixture's (astc_convert.h); ASTC_TO_TEXELS: not read
 #endif
 END_PUSH_CONSTANTS
 
@@ -77,6 +81,14 @@ layout(binding = BINDING_OUTPUT_IMAGE, std430) writeonly restrict buffer OutputB
 layout(constant_id = 0) const uint kTileTexels = 2560u;
 shared uint s_tile[kTileTexels];
 #define STORE_TEXEL(at, value) TileStore(at, value)
+#elif defined(ASTC_TO_TEXELS)
+// (the two-step route's first step) The level's texels, RGBA8 packed in a word (R | G << 8 | B << 16 | A << 24), layer after layer
+// (the dispatch's z), row after row, width x height a layer, from out_offset words: what bc3_encoder.comp built with
+// BC3_FROM_TEXELS reads
+layout(binding = BINDING_OUTPUT_IMAGE, std430) writeonly restrict buffer OutputTexels {
+    uint out_texels[];
+};
+#define STORE_TEXEL(at, value) TexelStore(at, value)
 #else
 // The texels are stored as their bytes, through an R8G8B8A8_UINT view of the (R8G8B8A8_UNORM, MUTABLE_FORMAT) image: an integer
 // store keeps the bits as they are, where a UNORM store of n / 255.0 is exact only on a driver that rounds to nearest.
@@ -851,6 +863,14 @@ void TileStore(ivec3 at, uvec4 value) {
         value.x | (value.y << 8u) | (value.z << 16u) | (value.w << 24u);
 }
 #endif
+#ifdef ASTC_TO_TEXELS
+// A decoded texel (at: the level's texel, the run's layer) into the buffer. Never past the level: the decode clips at image_extent,
+// which main() sets to the level's size
+void TexelStore(ivec3 at, uvec4 value) {
+    out_texels[out_offset + (uint(at.z) * height + uint(at.y)) * width + uint(at.x)] =
+        value.x | (value.y << 8u) | (value.z << 16u) | (value.w << 24u);
+}
+#endif
 
 void FillError(ivec3 coord, uint max_x, uint max_y) {
     for (uint j = 0u; j < max_y; ++j) {
@@ -1250,7 +1270,11 @@ void main() {
     offset += swizzle;
 
     const ivec3 coord = ivec3(gl_GlobalInvocationID * uvec3(block_dims, 1u));
+#ifdef ASTC_TO_TEXELS
+    image_extent = ivec3(int(width), int(height), 0x40000000);   // (the level: its texels are all the buffer holds of it)
+#else
     image_extent = imageSize(dest_image);
+#endif
     if (any(greaterThanEqual(coord, image_extent))) {
         return;
     }

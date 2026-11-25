@@ -185,6 +185,12 @@ HOST_SHADERS = ("astc_decoder", "bc3_encoder", "block_linear_unswizzle_2d")
 HOST_VARIANTS = (
     ("astc_bc3", "astc_decoder", ("-DASTC_TO_BC3",),
      "the one-pass ASTC to BC3 converter, whose encode half (bc3_encode.glsl) is Longshot's own"),
+    ("astc_texels", "astc_decoder", ("-DASTC_TO_TEXELS",),
+     "the two-step BC3 route's first step (RX_VK_ASTC_BC_SPLIT): the decoder storing its texels in a buffer"),
+    ("bc3_texels", "bc3_encoder", ("-DBC3_FROM_TEXELS",),
+     "the two-step BC3 route's second step (RX_VK_ASTC_BC_SPLIT=1): the encode half reading those texels"),
+    ("bc3_texels_fast", "bc3_encoder", ("-DBC3_FROM_TEXELS", "-DBC3_LSQ_PASSES=0", "-DBC3_BOX=0"),
+     "the two-step BC3 route's second step with the cheaper encode half (RX_VK_ASTC_BC_SPLIT=2): no least-squares pass, no box"),
 )
 HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them: the bytes match only with this target)
 

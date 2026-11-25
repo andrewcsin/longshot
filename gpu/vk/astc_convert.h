@@ -31,6 +31,14 @@ struct ImagePush {
 };
 static_assert(sizeof(ImagePush) == 24);
 
+/// bc3_encoder.comp built with BC3_FROM_TEXELS (the two-step route's encode, RX_VK_ASTC_BC_SPLIT): a level's texels (width x height
+/// a layer, packed RGBA8 words from in_offset words: what astc_decoder.comp built with ASTC_TO_TEXELS stored, at its Push::out_offset)
+/// to BC3 blocks from out_offset 16-byte blocks; dispatch ceil(columns / 8) x ceil(rows / 8) x layers
+struct TexelsPush {
+    uint32_t in_offset, width, height, out_offset;
+};
+static_assert(sizeof(TexelsPush) == 16 && sizeof(TexelsPush) <= sizeof(Push));   // (the converter's layout holds it)
+
 constexpr uint32_t kLanes = 64;         // the converter's workgroup
 constexpr uint32_t kTileSmall = 1600;   // texels of the small class's tile (specialization constant 0): footprints of 25 texels or fewer
 constexpr uint32_t kTileLarge = 2560;   // and of the others

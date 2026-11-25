@@ -54,6 +54,9 @@
 #include "host_shaders/astc_bc3_comp_spv.h"
 #include "host_shaders/astc_decoder_comp_spv.h"
 #include "host_shaders/bc3_encoder_comp_spv.h"
+#include "host_shaders/astc_texels_comp_spv.h"
+#include "host_shaders/bc3_texels_comp_spv.h"
+#include "host_shaders/bc3_texels_fast_comp_spv.h"
 #include "texdecode/texdecode.h"
 
 #define CHECK(x)                                                                                                      \
@@ -387,6 +390,7 @@ struct Table {
     X(vkDestroyDescriptorPool)                                                                                        \
     X(vkAllocateDescriptorSets)                                                                                       \
     X(vkUpdateDescriptorSets)                                                                                         \
+    X(vkResetDescriptorPool)                                                                                          \
     X(vkCreateBuffer)                                                                                                 \
     X(vkDestroyBuffer)                                                                                                \
     X(vkGetBufferMemoryRequirements)                                                                                  \
@@ -553,6 +557,10 @@ struct Gpu {
     VkPipelineLayout conv_layout{}, enc_layout{};
     VkPipeline conv_small{}, conv_large{}, enc_pipe{};
     VkDescriptorSet conv_set{}, enc_set{};
+    // (the two-step route, RX_VK_ASTC_BC_SPLIT: the decoder built with ASTC_TO_TEXELS, the encode half reading its texels ([0] the
+    // converter's, [1] the cheaper one); the converter's layout, two storage buffers, as the renderer binds them)
+    VkPipeline split_dec{}, split_enc[2]{};
+    VkDescriptorPool split_pool{};
 
     // 0: ready, 1: failed, 2: unavailable
     int open(const char* requested) {
@@ -756,6 +764,13 @@ struct Gpu {
             (cap == kTileSmall ? conv_small : conv_large) = compute_pipeline(ASTC_BC3_COMP_SPV, sizeof(ASTC_BC3_COMP_SPV), conv_layout, &spec);
         }
         enc_pipe = compute_pipeline(BC3_ENCODER_COMP_SPV, sizeof(BC3_ENCODER_COMP_SPV), enc_layout, nullptr);
+        split_dec = compute_pipeline(ASTC_TEXELS_COMP_SPV, sizeof(ASTC_TEXELS_COMP_SPV), conv_layout, nullptr);
+        split_enc[0] = compute_pipeline(BC3_TEXELS_COMP_SPV, sizeof(BC3_TEXELS_COMP_SPV), conv_layout, nullptr);
+        split_enc[1] = compute_pipeline(BC3_TEXELS_FAST_COMP_SPV, sizeof(BC3_TEXELS_FAST_COMP_SPV), conv_layout, nullptr);
+        const VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}};
+        VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpci.maxSets = 2, dpci.poolSizeCount = 1, dpci.pPoolSizes = sizes;
+        CHECK(vkCreateDescriptorPool(device, &dpci, nullptr, &split_pool) == VK_SUCCESS);
         VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         dsai.descriptorPool = pool, dsai.descriptorSetCount = 1, dsai.pSetLayouts = &conv_set_layout;
         CHECK(vkAllocateDescriptorSets(device, &dsai, &conv_set) == VK_SUCCESS);
@@ -824,6 +839,72 @@ struct Gpu {
         free_buf(out);
         free_buf(in);
         return result;
+    }
+
+    /// The two steps (RX_VK_ASTC_BC_SPLIT) over a level as the renderer binds it, in one submission as the renderer records a run: the
+    /// decoder built with ASTC_TO_TEXELS storing the level's texels (packed words, w x h a layer) from `pre` words of a texel buffer,
+    /// a barrier, then the encode half `enc` (0 the converter's, 1 the cheaper) reading them into BC3 blocks from `pre` blocks of an
+    /// output buffer. Returns the texels and the blocks' words; the words of either buffer around them must stay as they were
+    /// (0xEEEEEEEE): `guards` counts those that did not
+    struct Split { std::vector<uint32_t> texels, blocks; };
+    Split split(const Level& l, int enc, uint64_t& guards) {
+        using namespace mkwvk::astc_convert;
+        const uint32_t cols = (l.w + 3) / 4, rows = (l.h + 3) / 4, pre = 7;
+        const size_t texels = (size_t)l.w * l.h * l.layers, blocks = (size_t)cols * rows * l.layers;
+        const size_t tex_words = pre + texels + 5, out_words = (pre + blocks + 2) * 4;
+        Buf in = make_buf(l.swz.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memcpy(in.ptr, l.swz.data(), l.swz.size());
+        Buf mid = make_buf(tex_words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buf out = make_buf(out_words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memset(mid.ptr, 0xEE, tex_words * 4);
+        std::memset(out.ptr, 0xEE, out_words * 4);
+        // (a set a step: the decode's blocks and texels, the encode's texels and blocks)
+        VkDescriptorSet sets[2] = {};
+        VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        VkDescriptorSetLayout layouts[2] = {conv_set_layout, conv_set_layout};
+        dsai.descriptorPool = split_pool, dsai.descriptorSetCount = 2, dsai.pSetLayouts = layouts;
+        CHECK(vkAllocateDescriptorSets(device, &dsai, sets) == VK_SUCCESS);
+        const VkDescriptorBufferInfo bi[4] = {{in.buffer, 0, l.swz.size()}, {mid.buffer, 0, tex_words * 4}, {mid.buffer, 0, tex_words * 4},
+                                              {out.buffer, 0, out_words * 4}};
+        VkWriteDescriptorSet writes[4]{};
+        for (int i = 0; i < 4; i++) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[i].dstSet = sets[i / 2], writes[i].dstBinding = (uint32_t)(i % 2);
+            writes[i].descriptorCount = 1, writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, writes[i].pBufferInfo = &bi[i];
+        }
+        vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+        Push pc{};
+        std::memcpy(&pc, &l.push, sizeof l.push);   // (the decoder's eleven words first)
+        pc.width = l.w, pc.height = l.h, pc.out_offset = pre;
+        const TexelsPush tp{pre, l.w, l.h, pre};
+        begin();
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, split_dec);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 1, &sets[0], 0, nullptr);
+        vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, (l.bx + 7u) / 8u, (l.by + 7u) / 8u, l.layers);
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        if (enc >= 0) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, split_enc[enc]);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 1, &sets[1], 0, nullptr);
+            vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof tp, &tp);
+            vkCmdDispatch(cmd, (cols + 7) / 8, (rows + 7) / 8, l.layers);
+        }
+        to_host(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        submit_and_wait();
+        const uint32_t* t = static_cast<const uint32_t*>(mid.ptr);
+        const uint32_t* o = static_cast<const uint32_t*>(out.ptr);
+        for (size_t i = 0; i < tex_words; i++)
+            if ((i < pre || i >= pre + texels) && t[i] != 0xEEEEEEEEu) guards++;
+        for (size_t i = 0; i < out_words; i++)
+            if ((i < pre * 4 || i >= (pre + blocks) * 4 || enc < 0) && o[i] != 0xEEEEEEEEu) guards++;
+        Split r{std::vector<uint32_t>(t + pre, t + pre + texels), enc >= 0 ? std::vector<uint32_t>(o + pre * 4, o + (pre + blocks) * 4)
+                                                                         : std::vector<uint32_t>()};
+        CHECK(vkResetDescriptorPool(device, split_pool, 0) == VK_SUCCESS);
+        free_buf(out);
+        free_buf(mid);
+        free_buf(in);
+        return r;
     }
 
     /// The image encoder over a w x h region at (sx, sy) of layers [layer0, layer0 + layers) of an iw x ih x il RGBA8 image holding
@@ -1018,8 +1099,9 @@ struct Gpu {
             vkDestroyPipeline(device, pipeline, nullptr);
             vkDestroyPipelineLayout(device, pipe_layout, nullptr);
             vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
-            for (VkPipeline p : {conv_small, conv_large, enc_pipe})
+            for (VkPipeline p : {conv_small, conv_large, enc_pipe, split_dec, split_enc[0], split_enc[1]})
                 if (p) vkDestroyPipeline(device, p, nullptr);
+            if (split_pool) vkDestroyDescriptorPool(device, split_pool, nullptr);
             if (conv_layout) vkDestroyPipelineLayout(device, conv_layout, nullptr);
             if (enc_layout) vkDestroyPipelineLayout(device, enc_layout, nullptr);
             if (conv_set_layout) vkDestroyDescriptorSetLayout(device, conv_set_layout, nullptr);
@@ -1440,9 +1522,14 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
         using namespace mkwvk::astc_convert;
         uint64_t guards = 0, tile_bad = 0, tile_levels = 0, differ = 0, bc3_levels = 0, bc3_blocks = 0;
         std::map<std::string, Psnr> psnr;   // (by case and footprint)
-        /// tile (kTexels) against the exact decode; BC3 (kBc3) against the same module fed the exact decode (kFromTexels)
+        // (the two steps, RX_VK_ASTC_BC_SPLIT, on the same levels: their texels against the exact decode, no tolerance; their BC3 with
+        // the converter's encode half byte-equal to the converter's; with the cheaper one, within the same floors)
+        uint64_t split_guards = 0, split_texels_bad = 0, split_levels = 0, split_differ = 0;
+        std::map<std::string, Psnr> psnr_fast;
+        /// tile (kTexels) against the exact decode; BC3 (kBc3) against the same module fed the exact decode (kFromTexels); the two
+        /// steps beside them (not for the large class's second run of a small footprint: the steps have no tile)
         auto run_level = [&](const char* label, const Level& l, const std::vector<uint8_t>& want, bool large,
-                             std::vector<uint8_t>* ok, Psnr* into) {
+                             std::vector<uint8_t>* ok, Psnr* into, Psnr* into_fast = nullptr) {
             tile_bad += check_tile(label, gpu.convert(l, kTexels, nullptr, large, guards), want, l, ok);
             tile_levels++;
             const std::vector<uint32_t> one = gpu.convert(l, kBc3, nullptr, large, guards);
@@ -1454,6 +1541,25 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
                              l.bh, l.w, l.h, l.layers, (unsigned long long)d);
             differ += d, bc3_levels++, bc3_blocks += one.size() / 4;
             if (into) into->add(one, want, l.w, l.h, l.layers);
+            if (!large) {
+                const Gpu::Split full = gpu.split(l, 0, split_guards), fast = gpu.split(l, 1, split_guards);
+                uint64_t bad = 0;
+                for (size_t i = 0; i < full.texels.size(); i++) {
+                    const uint8_t* e = &want[i * 4];
+                    const uint32_t expect = e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24;
+                    bad += full.texels[i] != expect || fast.texels[i] != expect;
+                }
+                if (bad && !split_texels_bad)
+                    std::fprintf(stderr, "MISMATCH %s %ux%u level %ux%u x%u: %llu texels of the two steps' decode differ from texdecode\n", label,
+                                 l.bw, l.bh, l.w, l.h, l.layers, (unsigned long long)bad);
+                uint64_t sd = 0;
+                for (size_t b = 0; b < one.size() / 4; b++) sd += std::memcmp(&one[b * 4], &full.blocks[b * 4], 16) != 0;
+                if (sd && !split_differ)
+                    std::fprintf(stderr, "MISMATCH %s %ux%u level %ux%u x%u: %llu BC3 blocks of the two steps differ from the converter's\n",
+                                 label, l.bw, l.bh, l.w, l.h, l.layers, (unsigned long long)sd);
+                split_texels_bad += bad, split_differ += sd, split_levels++;
+                if (into_fast) into_fast->add(fast.blocks, want, l.w, l.h, l.layers);
+            }
             return one;
         };
         auto key = [](const char* what, uint32_t bw, uint32_t bh) {
@@ -1469,7 +1575,8 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
                 std::vector<uint32_t> index;
                 const Level l = vector_level(vectors, fp[0], fp[1], mode == 1, index);
                 std::vector<uint8_t> ok;
-                run_level(mode ? "vectors sRGB" : "vectors linear", l, reference(l), false, &ok, &psnr[key("vectors", fp[0], fp[1])]);
+                run_level(mode ? "vectors sRGB" : "vectors linear", l, reference(l), false, &ok, &psnr[key("vectors", fp[0], fp[1])],
+                          &psnr_fast[key("vectors", fp[0], fp[1])]);
                 for (size_t k = 0; k < index.size(); k++) decodes++, exact += ok[k];
             }
         }
@@ -1539,7 +1646,8 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
                 const Level l = make_level(bw, bh, w, h, layers, 1, true, false, synthetic_blocks(kind, bw, bh, w, h, layers));
                 const std::vector<uint8_t> want = reference(l);
                 check_synthetic(kind, l, want);
-                const std::vector<uint32_t> one = run_level(kKinds[kind], l, want, false, nullptr, &psnr[key(kKinds[kind], bw, bh)]);
+                const std::vector<uint32_t> one = run_level(kKinds[kind], l, want, false, nullptr, &psnr[key(kKinds[kind], bw, bh)],
+                                                            &psnr_fast[key(kKinds[kind], bw, bh)]);
                 const uint32_t iw = w + 9, ih = h + 5, il = layers + 2, sx = 5, sy = 3;
                 std::vector<uint8_t> image((size_t)iw * ih * il * 4);
                 uint32_t st = 12345u + (uint32_t)kind;
@@ -1668,6 +1776,22 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
         }
         std::printf("(the image encoder's blocks equal to the converter's: %llu of %llu)\n", (unsigned long long)image_same,
                     (unsigned long long)image_blocks);
+        // 8. the two steps (RX_VK_ASTC_BC_SPLIT): the decoder built with ASTC_TO_TEXELS, then the encode half from its buffer
+        const int low_fast = below(psnr_fast, "two steps, cheaper encode half");
+        if (print_table || low_fast) {
+            std::printf("BC3 of the two steps' cheaper encode half against the exact decode (dB): case, colour, alpha, worst block\n");
+            for (const auto& [name, v] : psnr_fast) std::printf("  %-16s %6.2f %6.2f %6.2f\n", name.c_str(), v.colour(), v.alpha(), v.worst());
+        }
+        if (split_texels_bad || split_differ || split_guards || low_fast) {
+            std::printf("FAIL: the two steps: %llu texels not texdecode's, %llu BC3 blocks not the converter's, %llu words written outside "
+                        "their texels or blocks, %d cases of the cheaper encode half below the floors\n", (unsigned long long)split_texels_bad,
+                        (unsigned long long)split_differ, (unsigned long long)split_guards, low_fast);
+            failed = true;
+        } else {
+            std::printf("PASS: the two steps on %llu levels: their texels bit-exact against texdecode, their BC3 byte-equal to the "
+                        "converter's, nothing written around either; the cheaper encode half within the floors on %zu footprint cases\n",
+                        (unsigned long long)split_levels, psnr_fast.size());
+        }
     }
 
     gpu.close();

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Game-free check that the GPU ASTC decoder (gpu/vk/host_shaders/astc_decoder.comp) decodes exactly as ARM's astcenc does, and
-that the one-pass converter built from it (ASTC_TO_BC3: astc_bc3_comp_spv.h) and the image encoder (bc3_encoder.comp) keep it.
+that the one-pass converter built from it (ASTC_TO_BC3: astc_bc3_comp_spv.h), the image encoder (bc3_encoder.comp) and the two-step
+route (RX_VK_ASTC_BC_SPLIT: the decoder built with ASTC_TO_TEXELS, then bc3_encoder.comp built with BC3_FROM_TEXELS) keep it.
 
 Reference: gpu/vk/texdecode/astc.cpp (texdecode), equal to astcenc 6.0.0 byte for byte; tests/texdecode_astc_vectors.vec holds
 4,694 blocks with astcenc's answers. Nothing here depends on suyu's decoder, which is wrong on some blocks.
@@ -18,8 +19,10 @@ hand-built blocks, and demands every texel equal to texdecode's. An illegal bloc
 partition with an HDR endpoint mode magenta (as texdecode and astcenc). On a failure it prints a table of how many blocks of each
 class are equal, one step off and further off; --table prints it always. Then the converter on the same levels: its tile against
 texdecode with no tolerance, its BC3 byte for byte the same encode half's fed texdecode's decode, decoded within stated PSNR
-floors per footprint (vectors, gradients, flats, edges), tile edges in every footprint and size, and the image encoder; --table
-prints the PSNR table too.
+floors per footprint (vectors, gradients, flats, edges), tile edges in every footprint and size, and the image encoder; then the
+two steps on the same levels: their texels bit-exact against texdecode, their BC3 byte-equal to the converter's, nothing written
+around either, and their cheaper encode half (BC3_LSQ_PASSES=0, BC3_BOX=0) within the same floors; --table prints the PSNR tables
+too.
 
 python -I -B tests/test_astc_decoder_gpu.py --headers <Vulkan headers> [--device llvmpipe] [--table] [--print-table]
 """
@@ -89,8 +92,14 @@ def check_sources():
     pc = names(re.search(r"uniform Push \{(.*?)\} pc;", encoder, re.S).group(1), r"\b(?:uint|int)\s+([^;]+);")
     if pc != image:
         raise SystemExit("FAIL: bc3_encoder.comp's push constants %s are not astc_convert::ImagePush's %s" % (pc, image))
+    # (the two-step route's encode, bc3_encoder.comp built with BC3_FROM_TEXELS)
+    texels = names(re.search(r"struct TexelsPush \{(.*?)\};", header, re.S).group(1), r"\buint32_t\s+([^;]+);")
+    tp = names(re.search(r"uniform TexelsPush \{(.*?)\} pc;", encoder, re.S).group(1), r"\buint\s+([^;]+);")
+    if tp != texels:
+        raise SystemExit("FAIL: bc3_encoder.comp's BC3_FROM_TEXELS push constants %s are not astc_convert::TexelsPush's %s" % (tp, texels))
     print("PASS: the encode half's one-colour table is the rule (256 values, 5 and 6 bits); the converter's push constants are "
-          "astc_convert::Push (%d fields), the image encoder's ImagePush (%d)" % (len(push), len(image)), flush=True)
+          "astc_convert::Push (%d fields), the image encoder's ImagePush (%d), the two steps' encode's TexelsPush (%d)"
+          % (len(push), len(image), len(texels)), flush=True)
 
 
 def main():

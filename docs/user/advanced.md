@@ -1,7 +1,8 @@
 # Advanced setup
 
 What the [settings](graphics-and-controls.md) don't cover: the build's options, the upscalers whose files come from
-their makers, switches in `longshot_env.txt`, and the game and the builder from the command line.
+their makers, switches in `longshot_env.txt`, a Zelda Notes server you choose, and the game and the builder from the
+command line.
 
 ## Build options
 
@@ -61,6 +62,29 @@ that the file isn't really called `longshot_env.txt.txt` (File Explorer: **View 
 The switches worth knowing as a player are on the pages that need them ([common problems](common-issues.md),
 [the Steam Deck](steam-deck-playbook.md), [slow performance](performance-report.md)). The full list is for developers:
 [switches](../dev/reference/switches.md).
+
+## Zelda Notes with a server you choose
+
+The game's Zelda Notes features (map sync, the ocarina songs and photos it uploads, its play reports) need a server.
+Longshot never talks to Nintendo's, but it can talk to any Zelda Notes server you name. Without one the game stays
+offline, as it always has.
+
+Put the server's address in `longshot_env.txt`:
+
+```
+LONGSHOT_PORTER_HOST=192.168.1.20
+```
+
+An IPv4 address or a name, looked up once when the game starts. The game expects two ports: gRPC on 6677 and the
+play reports and uploads (HTTP) on 6678. Set `LONGSHOT_PORTER_PORT_SERVICE` or `LONGSHOT_PORTER_PORT_REPORT` if the
+server uses others. In the game, set the Zelda Notes option to Use and load a save: map sync and the uploads start then. The
+log says `porter: on: every connection goes to ...` when it is set, and `porter: network request: offline` when it
+isn't.
+
+**Nothing is encrypted.** Your position on the map, the songs, the photos and the play reports cross the network as
+plain text, readable by the server and by anyone on the way. Only name a server you trust, and know that across the
+internet others on the way can read it too. The game connects to that server and nowhere else: any other address it
+asks for is refused.
 
 ## Start the game from the command line
 

@@ -281,12 +281,19 @@ HLE(_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE) { 
    (longshot) It was a 24-byte SteadyClockTimePoint written through x8; OoT reads x0 and leaves x8 unset (it was 0:
    the write faulted at guest 0). MKW does not import it. */
 HLE(_ZN2nn4time19StandardSteadyClock3nowEv) { RET((uint64_t)(hos_now_ns() / 1000000000LL)); }
+/* (longshot) StandardNetworkSystemClock::now() -> time_point (rep int64, seconds), in x0: the host clock, as
+   GetCurrentTime. Zelda Notes' map sync stamps its messages with it; the SDK's own asked the time service over IPC */
+HLE(_ZN2nn4time26StandardNetworkSystemClock3nowEv) { RET(now_posix()); }
 
 /* (longshot) nn::socket::detail::Poll(pollfd* fds, unsigned long n, int timeout_ms): offline, no descriptor is ever
    ready. OoT's gRPC poll engine (nn.npln.GrpcDispatcher) calls it through a function pointer, past the socket
    imports the runtime stubs, and the SDK's own Poll aborted on the uninitialized socket layer. It waits out the
    timeout (an infinite one in 50 ms steps, which the poll loop takes as a spurious wake) and reports a timeout. */
+int porter_on(void);   /* (nn_porter_net.c: a Zelda Notes server is set, LONGSHOT_PORTER_HOST) */
+void porter_poll(Ctx *c);
+void porter_play_report(uint64_t report);
 static void socket_poll(Ctx *c) {
+    if (porter_on()) { porter_poll(c); return; }   /* (the server's sockets) */
     const uint64_t fds = ARG(0), n = ARG(1);
     const int timeout = (int)ARG(2);
     const uint64_t m = n < 4096 ? n : 4096;
@@ -301,13 +308,43 @@ static void socket_poll(Ctx *c) {
 }
 HLE(_ZN2nn6socket6detail4PollEP6pollfdmi) { socket_poll(c); }
 HLE(_ZN2nn6socket6detail4PollEPNS0_6PollFdEmi) { socket_poll(c); }
+/* (longshot) nnsocketPoll, the same: offline too, gRPC polls through it from the start, and an error there made NPLN read
+   a null pointer in GrpcDispatcher */
+HLE(nnsocketPoll) { socket_poll(c); }
 
 /* (longshot) nn::account::EnsureNetworkServiceAccountIdTokenCacheAsync(AsyncContext*, UserHandle const&): offline,
    so no network service account. The generic stub's 0 said the task started, and OoT's npln worker (main
    0x8214eac0) then waited on the AsyncContext nothing had set up. This failure (account module 124, description
    280) takes the game's error branch right after the call. */
 HLE(_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE) {
+    if (porter_on()) { RET(0); return; }   /* (with a Zelda Notes server: the token is cached at once; GetSystemEvent says done) */
     RET(124 | (280 << 9));
+}
+/* (longshot) the account's AsyncContext: done at once, with success. The SDK's own asks the object at +24, which the
+   HLE above never makes (0: the destructor has nothing to release) */
+void hos_system_event_init(uint64_t key, int autoclear);   /* nn_os_sync.c */
+void hos_system_event_signal(uint64_t key);
+/* GetSystemEvent / GetCompletionEvent(this, SystemEvent* out): an event already signaled */
+static void signaled_event(Ctx *c) {
+    if (ARG(1)) {
+        hos_system_event_init(ARG(1), 0);
+        hos_system_event_signal(ARG(1));
+    }
+    RET(0);
+}
+HLE(_ZN2nn7account12AsyncContext14GetSystemEventEPNS_2os11SystemEventE) { signaled_event(c); }
+HLE(_ZN2nn7account12AsyncContext9GetResultEv) { RET(0); }
+/* (longshot) LoadNetworkServiceAccountIdTokenCache(u64* size, char* buf, u64 cap, UserHandle const&): a made-up token
+   for the Zelda Notes server, unsigned and tied to no account. JWT-shaped: header.payload.signature, base64url */
+HLE(_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE) {
+    static const char token[] = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0."
+                                "eyJpc3MiOiJsb2NhbCIsInN1YiI6IjAwMDAwMDAwMDAwMDAwMDEiLCJleHAiOjQxMDI0NDQ4MDB9.bG9jYWw";
+    if (!porter_on()) { RET(0); return; }   /* (off: as the import stub was) */
+    const uint64_t n = sizeof token - 1;
+    if (!ARG(1) || ARG(2) < n + 1 || !hos_guest_range(ARG(1), n + 1)) { RET(0x7C7C); return; }
+    hos_guest_copy(ARG(1), token, n + 1);
+    if (ARG(0) && hos_guest_range(ARG(0), 8)) G64(ARG(0)) = n;
+    RET(0);
 }
 
 /* (longshot) nn::nsd::GetEnvironmentIdentifier(EnvironmentIdentifier* out): char[8]; retail units say "lp1".
@@ -385,23 +422,15 @@ HLE(_ZN2nn3err9ShowErrorENS_6ResultE) { hos_log("err: the game shows error %#x (
                                                 (uint32_t)ARG(0) & 0x1FF, ((uint32_t)ARG(0) >> 9) & 0x1FFF); }
 
 /* ---- nn::prepo: play reports. The PlayReport builder (Add*, SetEventId) is the SDK's own code; saving one would
-   send it to the prepo service. Reports are dropped. ---------------------------------------------------------- */
-HLE(_ZN2nn5prepo10PlayReport4SaveEv) { RET(0); }
-HLE(_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE) { RET(0); }
+   send it to the prepo service. Reports go to the Zelda Notes server when one is set (nn_porter_net.c), else nowhere. */
+HLE(_ZN2nn5prepo10PlayReport4SaveEv) { porter_play_report(ARG(0)); RET(0); }
+HLE(_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE) { porter_play_report(ARG(0)); RET(0); }
 /* (longshot) PlayReport::Send(Uid const&), SDK 22's: kept nowhere, as Save. Left to the SDK it opened the prepo
    service through sm: and aborted on the empty reply (OoT's PlayReporter thread, ~5 minutes into a game). */
-HLE(_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE) { RET(0); }
+HLE(_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE) { porter_play_report(ARG(0)); RET(0); }
 /* (longshot) prepo::AsyncContext: the report "sent" at once. GetCompletionEvent(SystemEvent* out) gives an event
    already signaled (the SDK's own aborted on the context the empty IPC reply left), GetResult success. */
-void hos_system_event_init(uint64_t key, int autoclear);   /* nn_os_sync.c */
-void hos_system_event_signal(uint64_t key);
-HLE(_ZN2nn5prepo12AsyncContext18GetCompletionEventEPNS_2os11SystemEventE) {
-    if (ARG(1)) {
-        hos_system_event_init(ARG(1), 0);
-        hos_system_event_signal(ARG(1));
-    }
-    RET(0);
-}
+HLE(_ZN2nn5prepo12AsyncContext18GetCompletionEventEPNS_2os11SystemEventE) { signaled_event(c); }
 HLE(_ZN2nn5prepo12AsyncContext9GetResultEv) { RET(0); }
 HLE(_ZN2nn5prepo12AsyncContextD1Ev) {}
 
@@ -423,15 +452,16 @@ HLE(_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE) {
     G64(ARG(0) + 16) = 0;
     RET(0);
 }
-/* the network service account: not available (the game stays offline) */
+/* the network service account: available only with the Zelda Notes server (nn_porter_net.c) */
 HLE(_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE) {
-    *(uint8_t *)GP(ARG(0)) = 0;
+    *(uint8_t *)GP(ARG(0)) = (uint8_t)porter_on();
     RET(0);
 }
-HLE(_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE) { RET(0x7C7C); }   /* (an account error) */
+HLE(_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE) { RET(porter_on() ? 0 : 0x7C7C); }   /* (an account error) */
 HLE(_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE) {
-    G64(ARG(0)) = 0;
-    RET(0x7C7C);
+    const int on = porter_on();
+    G64(ARG(0)) = on ? 0x00000000ABCD0001ULL : 0;   /* (a made-up id: the server's one user) */
+    RET(on ? 0 : 0x7C7C);
 }
 /* nn::oe::GetCurrentGraphicsScale() -> a tier in w0, which the game sizes its frame by (0 x1, 1 x0.8, 2 x0.667: hos_output_parse) */
 HLE(_ZN2nn2oe23GetCurrentGraphicsScaleEv) {

@@ -55,7 +55,8 @@ to remove your PC and your data.
 ## What else Longshot connects to
 
 See [what Longshot connects to](updates-and-saves.md#what-longshot-connects-to): downloads from git.magicbean.dev, your
-Discord status, and the reports above. That's all.
+Discord status, the reports above, and a Zelda Notes server only if you name one (it is not ours: we see nothing of
+it). That's all.
 
 ## Your rights
 

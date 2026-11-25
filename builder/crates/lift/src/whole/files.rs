@@ -208,6 +208,8 @@ pub fn image_c(image: &Image, npdm: &Npdm) -> String {
         "nnosInitialize",
         "nninitInitializeSdkModule",
         "nvnBootstrapLoaderInternal",
+        // (the game's errno, which host/nn_porter_net.c's sockets set)
+        "__errno_location",
     ] {
         let _ = writeln!(s, "const uint64_t hos_entry_{} = {:#x}ULL;", sym.trim_start_matches('_'), ex(sym));
     }

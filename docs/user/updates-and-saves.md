@@ -112,6 +112,9 @@ kept: [privacy](privacy.md).
 - **Crash reports**, only when you press **Send** in the crash window after a crash, or on their own if you tick **Send
   crash reports automatically** in the launcher (off by default). **Failed build reports**, only when you press **Send
   to the team** on the launcher's problem page. Both go to the team, and only the team can read them.
+- **A Zelda Notes server you choose**, only if you set `LONGSHOT_PORTER_HOST` in `longshot_env.txt`: the game sends
+  that server your position on the map, the ocarina songs and photos it uploads and its play reports, unencrypted, and
+  connects nowhere else. None of it reaches the team ([Zelda Notes](advanced.md#zelda-notes-with-a-server-you-choose)).
 - **Files outside the game folder:** the launcher's folder, the settings and the saves (above), and shortcuts if you ask
   for them. **Bug report** and **Save my pipeline list** write files for you to send yourself: nothing is sent for you.
 

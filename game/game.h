@@ -65,6 +65,9 @@ void hos_cheat_set(int i, int on);
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
 void hos_perf_tracking(int enabled);
 
+/* ---- the network (host/nn_porter_net.c) */
+void game_online_start(void);   /* a Zelda Notes server is set: the game's changes before its online client starts (oot_npln.c) */
+
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);
 int hos_mods_file(const char *rel, char *out, size_t cap);

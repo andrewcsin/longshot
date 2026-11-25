@@ -34,14 +34,16 @@
 //! each back where the game still holds the cheat's value. (The C left them; the game's next write of that memory was
 //! its own.)
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::cell::RefCell;
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
 
 use api::journal::Live;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::services::native::CheatFile;
 use api::services::{ModApi, ModStorage};
 use api::settings::{SettingDecl, SettingValue};
@@ -56,8 +58,6 @@ use crate::{command, tab};
 /// The mod's id.
 pub const ID: &str = "system/cheats";
 
-const PERMISSIONS: &[&str] = &["memory.read", "memory.write", "input.read", "storage"];
-
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
 const INSERT_MENU_OPTION: i32 = 1;
 
@@ -66,20 +66,15 @@ pub const CHEATS_SWITCH: &str = "HOS_OOT_CHEATS";
 /// The test runs' switch for heart protection while the row was not touched (`HOS_OOT_PROTECT_HEARTS=1`).
 pub const HEARTS_SWITCH: &str = "HOS_OOT_PROTECT_HEARTS";
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json")).expect("game/mods/cheats/mod.json is a built-in mod's manifest").manifest
+});
+
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Cheats"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(PERMISSIONS),
-        sites: Cow::Borrowed(&[]),
-        settings: Cow::Owned(settings::settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// The mod, for the compile-time list of native system mods.
@@ -313,7 +308,7 @@ impl CheatsMod {
 
     /// The cheat rows back to their defaults: they hold for the run.
     fn reset_rows(&mut self, cx: &mut ModCx<'_>) {
-        let decls: Vec<SettingDecl> = settings::settings().into_iter().filter(|d| settings::per_run(&d.key)).collect();
+        let decls: Vec<SettingDecl> = MANIFEST.settings.iter().filter(|d| settings::per_run(&d.key)).cloned().collect();
         for d in decls {
             let mut s = cx.settings();
             if s.get(&d.key).is_ok_and(|v| v != d.default) {
@@ -505,5 +500,19 @@ mod tests {
         assert_eq!(files.cheat_files("A"), Some(vec!["x.txt".to_owned(), "y.txt".to_owned()]));
         assert_eq!(files.cheat_files("C"), None);
         assert_eq!(files.read("C", "x.txt").map_err(|e| e.code()), Err("cheats.read"));
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 5] = [settings::DEBUG_TOOLS, HEART_PROTECTION, NO_CLIP_FLIGHT, MOVEMENT_SPEED, FREE_CAMERA];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

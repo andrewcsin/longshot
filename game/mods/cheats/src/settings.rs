@@ -1,4 +1,4 @@
-//! The Debug tab's rows as settings, for the mod's manifest: the Debug tools switch (`gpu/vk/menu/debug_tools.cpp`)
+//! The Debug tab's rows as settings, declared in the mod's `mod.json`: the Debug tools switch (`gpu/vk/menu/debug_tools.cpp`)
 //! and the cheat rows under it, Heart protection, No-clip flight, Free camera and Movement speed
 //! (`gpu/vk/vk_menu.cpp`'s debug tools 0, 1, 7 and 11), shown while Debug tools is on. Their labels and help are the
 //! menu's.
@@ -15,10 +15,6 @@
 //! The fifth number, `HOS_OPT_CHEAT_ACTION` (34), is no row and no setting: it carries one action at a time (mark,
 //! return, set the clock, a pouch change, an age switch, a teleport, an inventory edit). It is the command
 //! [`crate::command::CHEAT_ACTION`].
-
-use std::borrow::Cow;
-
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// The Debug tools row's key: the cheat rows are shown, and work, while it is on.
 pub const DEBUG_TOOLS: &str = "debug_tools";
@@ -49,9 +45,6 @@ pub mod legacy {
     pub const SPEED: u16 = 36;
 }
 
-/// Movement speed's choices, as the row shows them.
-pub const SPEED_CHOICES: [&str; 5] = ["1x", "1.25x", "1.5x", "2x", "3x"];
-
 /// Movement speed's choices in percent of Link's own speed, as the game side reads them.
 pub const SPEED_PERCENT: [u16; 5] = [100, 125, 150, 200, 300];
 
@@ -68,119 +61,14 @@ pub fn per_run(key: &str) -> bool {
     PER_RUN.contains(&key)
 }
 
-const fn section(after: &'static str, order: i32) -> Section {
-    Section {
-        tab: Cow::Borrowed("debug"),
-        heading: Cow::Borrowed(""),
-        order,
-        after: Some(Cow::Borrowed(after)),
-        before: None,
-    }
-}
-
-const fn row(
-    key: &'static str,
-    kind: SettingKind,
-    default: SettingValue,
-    label: &'static str,
-    help: &'static str,
-    section: Section,
-    legacy_id: u16,
-) -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(key),
-        kind,
-        default,
-        label: Cow::Borrowed(label),
-        help: Cow::Borrowed(help),
-        section,
-        restart: false,
-        preset_exempt: true,
-        // (never saved, as the menu never saved them)
-        store: Store::Run,
-        legacy_id: Some(legacy_id),
-        shown_if: Some(Cow::Borrowed(DEBUG_TOOLS)),
-        format: Format::PLAIN,
-    }
-}
-
-/// The Debug tools row, as `gpu/vk/menu/debug_tools.cpp` had it (first on the Debug tab).
-#[must_use]
-pub fn debug_tools() -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(DEBUG_TOOLS),
-        kind: SettingKind::Toggle,
-        default: SettingValue::Bool(false),
-        label: Cow::Borrowed("Debug tools"),
-        help: Cow::Borrowed(
-            "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection \
-             and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed \
-             and damage.",
-        ),
-        section: Section {
-            tab: Cow::Borrowed("debug"),
-            heading: Cow::Borrowed(""),
-            order: i32::MIN,
-            after: None,
-            before: None,
-        },
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: None,
-        shown_if: None,
-        format: Format::PLAIN,
-    }
-}
-
-/// The mod's settings: Debug tools, then the cheat rows in the Debug tab's order (its Player group, then Camera &
-/// world).
-#[must_use]
-pub fn settings() -> Vec<SettingDecl> {
-    vec![
-        debug_tools(),
-        row(
-            HEART_PROTECTION,
-            SettingKind::Toggle,
-            SettingValue::Bool(false),
-            "Heart protection",
-            "Protects Link's hearts. Hits can still knock him back.",
-            section(DEBUG_TOOLS, 0),
-            legacy::HEARTS,
-        ),
-        row(
-            NO_CLIP_FLIGHT,
-            SettingKind::Toggle,
-            SettingValue::Bool(false),
-            "No-clip flight",
-            "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend.",
-            section(DEBUG_TOOLS, 10),
-            legacy::FLIGHT,
-        ),
-        row(
-            MOVEMENT_SPEED,
-            SettingKind::Choice { choices: Cow::Borrowed(&SPEED_CHOICES), hints: Cow::Borrowed(&[]) },
-            SettingValue::Int(0),
-            "Movement speed",
-            "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.",
-            section(DEBUG_TOOLS, 110),
-            legacy::SPEED,
-        ),
-        row(
-            FREE_CAMERA,
-            SettingKind::Toggle,
-            SettingValue::Bool(false),
-            "Free camera",
-            "Move and look with your usual controls. Page Up / Page Down or R / L changes height.",
-            section(DEBUG_TOOLS, 70),
-            legacy::CAMERA,
-        ),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::settings::{SettingDecl, SettingKind, Store};
+
+    fn settings() -> Vec<SettingDecl> {
+        crate::system_mod::manifest().settings.into_owned()
+    }
 
     #[test]
     fn the_rows_keys_and_numbers() {
@@ -215,6 +103,12 @@ mod tests {
 
     #[test]
     fn speed_in_percent() {
+        let s = settings();
+        let Some(SettingKind::Choice { choices, .. }) = s.iter().find(|d| d.key == MOVEMENT_SPEED).map(|d| &d.kind)
+        else {
+            panic!("Movement speed is a choice")
+        };
+        assert_eq!(choices.len(), SPEED_PERCENT.len(), "a percent for each of the row's choices");
         assert_eq!(speed_percent(0), 100);
         assert_eq!(speed_percent(3), 200);
         assert_eq!(speed_percent(9), 300);

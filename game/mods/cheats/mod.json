@@ -1,0 +1,49 @@
+{
+  "id": "system/cheats",
+  "name": "Cheats",
+  "version": "1.0.0",
+  "description": "The Debug tab's tools (heart protection, no-clip flight, a free camera, movement speed) and the cheat files.",
+  "author": "Longshot",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "rust": "sysmod-cheats",
+  "permissions": ["memory.read", "memory.write", "input.read", "storage"],
+  "system": { "enabled": "always" },
+  "settings": [
+    {
+      "id": "debug_tools", "type": "toggle", "label": "Debug tools",
+      "help": "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.",
+      "default": false,
+      "place": { "tab": "debug", "order": -2147483648 },
+      "native": { "store": "options", "presetExempt": true }
+    },
+    {
+      "id": "heart_protection", "type": "toggle", "label": "Heart protection",
+      "help": "Protects Link's hearts. Hits can still knock him back.",
+      "default": false,
+      "place": { "tab": "debug", "after": "debug_tools", "order": 0 },
+      "native": { "store": "run", "legacyId": 32, "presetExempt": true, "shownIf": "debug_tools" }
+    },
+    {
+      "id": "no-clip_flight", "type": "toggle", "label": "No-clip flight",
+      "help": "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend.",
+      "default": false,
+      "place": { "tab": "debug", "after": "debug_tools", "order": 10 },
+      "native": { "store": "run", "legacyId": 33, "presetExempt": true, "shownIf": "debug_tools" }
+    },
+    {
+      "id": "movement_speed", "type": "choice", "label": "Movement speed",
+      "help": "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.",
+      "options": ["1x", "1.25x", "1.5x", "2x", "3x"], "default": 0,
+      "place": { "tab": "debug", "after": "debug_tools", "order": 110 },
+      "native": { "store": "run", "legacyId": 36, "presetExempt": true, "shownIf": "debug_tools" }
+    },
+    {
+      "id": "free_camera", "type": "toggle", "label": "Free camera",
+      "help": "Move and look with your usual controls. Page Up / Page Down or R / L changes height.",
+      "default": false,
+      "place": { "tab": "debug", "after": "debug_tools", "order": 70 },
+      "native": { "store": "run", "legacyId": 35, "presetExempt": true, "shownIf": "debug_tools" }
+    }
+  ]
+}

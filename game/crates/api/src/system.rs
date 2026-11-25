@@ -17,8 +17,8 @@
 //! With no mod of the player's and no system mod that loads without one (`always`), nothing here reads a file.
 //! `HOS_SYSTEM_MODS_OFF` names system mods not looked at this run (`*`: none).
 
-/// The build's table of its system mods' folders (`SYSTEM_MODS`, `SYSTEM_IPC`, `SYSTEM_SWITCHES`,
-/// `system_switch_of`), made by `build.rs` from `game/mods` with the schema crate.
+/// The build's table of its system mods' folders (`SYSTEM_MODS`, `SYSTEM_IPC`), made by `build.rs` from `game/mods`
+/// with the schema crate.
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
 pub mod built {
     include!(concat!(env!("OUT_DIR"), "/system_mods.rs"));
@@ -51,10 +51,6 @@ pub struct SystemEntry {
     pub required: bool,
     /// The `longshot_options.ini` key that was its switch before it was a mod (`"system"."legacySwitch"`).
     pub legacy_switch: Option<Cow<'static, str>>,
-    /// A switch from before it was a mod whose `0` or `false` leaves it unread this run (`"offSwitch"`).
-    pub off_switch: Option<Cow<'static, str>>,
-    /// Switches that set one of its settings for the run (`"settingSwitches"`): (setting id, switch).
-    pub setting_switches: Cow<'static, [(Cow<'static, str>, Cow<'static, str>)]>,
 }
 
 /// The build's table of script system mods, and the local endpoints they declare (the only ones the network engine
@@ -72,15 +68,6 @@ impl SystemTable {
     #[must_use]
     pub fn entry(&self, name: &str) -> Option<&SystemEntry> {
         self.mods.iter().find(|e| e.name == name)
-    }
-
-    /// The switch that is system mod `id`'s setting this run (its `settingSwitches`), when it is set: its value.
-    /// Never for a mod that is not a system mod.
-    #[must_use]
-    pub fn setting_switch(&self, id: &str, setting: &str) -> Option<String> {
-        let e = self.entry(id.strip_prefix("system/")?)?;
-        let (_, sw) = e.setting_switches.iter().find(|(s, _)| s == setting)?;
-        host_sys::paths::switch(sw).filter(|v| !v.is_empty())
     }
 }
 
@@ -207,16 +194,9 @@ pub fn trusted_files(disk: &dyn Disk, table: &SystemTable, folder: &Path, name: 
     }
 }
 
-/// Whether system mod `name` is switched off for this run: its `offSwitch` says `0` or `false`, or
-/// `HOS_SYSTEM_MODS_OFF` names it (or is `*`).
+/// Whether system mod `name` is switched off for this run: `HOS_SYSTEM_MODS_OFF` names it (or is `*`).
 #[must_use]
 pub fn switched_off(entry: &SystemEntry, switch: &dyn Fn(&str) -> Option<String>) -> bool {
-    if let Some(sw) = &entry.off_switch
-        && let Some(v) = switch(sw)
-        && (v == "0" || v == "false")
-    {
-        return true;
-    }
     let Some(v) = switch("HOS_SYSTEM_MODS_OFF") else { return false };
     v.split([',', ' ']).filter(|p| !p.is_empty()).any(|p| p == "*" || p == entry.name)
 }
@@ -329,8 +309,6 @@ mod tests {
                 always: false,
                 required: false,
                 legacy_switch: None,
-                off_switch: Some("HOS_INSPECTOR".into()),
-                setting_switches: Vec::new().into(),
             }]
             .into(),
             ipc: Vec::new().into(),
@@ -359,7 +337,7 @@ mod tests {
         assert_eq!(verify(&d, &t, folder, "inspector").unwrap_err().code(), 3);
         d.put_link("/g/system_mods/inspector/src/link.ts");
         assert_eq!(verify(&d, &t, folder, "inspector").unwrap_err().code(), 2);
-        let off = |k: &str| (k == "HOS_INSPECTOR").then(|| "0".to_owned());
-        assert!(scan(&d, &t, Path::new("/g"), true, false, &off).found.is_empty());
+        let off = |k: &str| (k == "HOS_SYSTEM_MODS_OFF").then(|| "discord,inspector".to_owned());
+        assert!(scan(&d, &t, Path::new("/g"), true, false, &off).found.is_empty(), "HOS_SYSTEM_MODS_OFF names it");
     }
 }

@@ -216,7 +216,7 @@ pub fn api_of(v: &str) -> (u32, u32) {
 #[must_use]
 pub fn system_table() -> SystemTable {
     use api::system::SystemEntry;
-    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED, SYSTEM_SWITCHES};
+    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED};
     let mods: Vec<SystemEntry> = SYSTEM_MODS
         .iter()
         .map(|m| SystemEntry {
@@ -226,16 +226,6 @@ pub fn system_table() -> SystemTable {
             always: m.flags & SYSTEM_ALWAYS != 0,
             required: m.flags & SYSTEM_REQUIRED != 0,
             legacy_switch: m.legacy_switch.map(Into::into),
-            off_switch: SYSTEM_SWITCHES
-                .iter()
-                .find(|s| s.name == m.name && s.setting.is_none())
-                .map(|s| s.switch.into()),
-            setting_switches: SYSTEM_SWITCHES
-                .iter()
-                .filter(|s| s.name == m.name)
-                .filter_map(|s| s.setting.map(|set| (set.into(), s.switch.into())))
-                .collect::<Vec<_>>()
-                .into(),
         })
         .collect();
     SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
@@ -324,7 +314,6 @@ fn save_storage_root_of(run: Option<profiles::Run>) -> Option<PathBuf> {
 /// and the content stage's own.
 fn services_config() -> ServicesConfig {
     let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
-    let switches = system_table();
     ServicesConfig {
         disk: disk(),
         storage_root: user.join("modstore"),
@@ -333,10 +322,8 @@ fn services_config() -> ServicesConfig {
         mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
         options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
-        setting_switch: Box::new(move |id, setting| {
-            crate::mod_tests::setting_switch(id, setting)
-                .or_else(|| crate::run_set::get(id, setting))
-                .or_else(|| switches.setting_switch(id, setting))
+        setting_switch: Box::new(|id, setting| {
+            crate::mod_tests::setting_switch(id, setting).or_else(|| crate::run_set::get(id, setting))
         }),
     }
 }

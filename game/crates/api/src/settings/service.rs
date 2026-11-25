@@ -467,7 +467,7 @@ struct Native {
     script: bool,
 }
 
-/// A system mod's setting set by a switch this run (the build's table's `settingSwitches`): (mod, setting) to its
+/// A mod's setting set for this run (a mod test's, `LONGSHOT_SET`'s): (mod, setting) to its
 /// value, `None` when no switch sets it.
 pub type SettingSwitch = Box<dyn Fn(&str, &str) -> Option<String> + Send>;
 
@@ -481,7 +481,7 @@ pub struct NotKeybind;
 /// The settings service.
 pub struct Settings {
     options: Arc<dyn OptionsFile>,
-    /// A system mod's setting set by a switch this run (`settingSwitches`): (mod, setting) to its value.
+    /// A mod's setting set for this run (a mod test's, `LONGSHOT_SET`'s): (mod, setting) to its value.
     setting_switch: SettingSwitch,
     native: BTreeMap<String, Native>,
     changes: Vec<(String, String, Source)>,

@@ -1699,22 +1699,9 @@
           "pattern": "^[a-z0-9_]{1,64}$",
           "type": "string"
         },
-        "offSwitch": {
-          "description": "A switch of gpu/vk/switches.def whose 0 (or false) leaves it unread and unstarted for the run",
-          "pattern": "^HOS_[A-Z0-9_]{1,60}$",
-          "type": "string"
-        },
         "required": {
           "description": "The player cannot switch it off",
           "type": "boolean"
-        },
-        "settingSwitches": {
-          "additionalProperties": {
-            "pattern": "^HOS_[A-Z0-9_]{1,60}$",
-            "type": "string"
-          },
-          "description": "{ \"<setting id>\": \"<switch>\" }: each switch, set, is that text, number or toggle setting's value for the run",
-          "type": "object"
         }
       },
       "type": "object"

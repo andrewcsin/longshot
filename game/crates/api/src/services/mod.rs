@@ -94,7 +94,7 @@ pub struct ServicesConfig {
     pub save_user: Box<dyn Fn() -> Option<String> + Send + Sync>,
     /// `longshot_options.ini`'s lines.
     pub options: Arc<dyn OptionsFile>,
-    /// A system mod's setting set by a switch this run (the build's table's `settingSwitches`).
+    /// A mod's setting set for this run (a mod test's, `LONGSHOT_SET`'s).
     pub setting_switch: SettingSwitch,
 }
 

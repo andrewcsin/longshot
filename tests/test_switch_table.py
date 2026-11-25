@@ -101,12 +101,6 @@ def literals():
                 continue
             for m in LITERAL.finditer(code_of(line)):
                 found.setdefault(m.group(1), []).append("%s:%d" % (rel.as_posix(), n))
-    # (a system mod's mod.json names its switches, which the game reads through the build's table of them)
-    for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
-        system = json.loads(path.read_text(encoding="utf-8")).get("system") or {}
-        for name in [system.get("offSwitch")] + list((system.get("settingSwitches") or {}).values()):
-            if isinstance(name, str) and SWITCH_NAME.fullmatch(name):
-                found.setdefault(name, []).append(path.relative_to(ROOT).as_posix())
     # (a name the build hands a C file as a macro is read there: -DPGO_ENV="RX_VK_PGO_FILE" for the renderer's copy of
     #  host/pgo_rt.c, whose getenv(PGO_ENV) holds no literal of its own)
     for path in sorted((ROOT / "builder" / "crates" / "build-compile" / "src").rglob("*.rs")):

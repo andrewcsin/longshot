@@ -96,12 +96,8 @@ A system mod's `mod.json` says when it is on, in a `system` object (only a syste
 ```
 
 It may also name a `"legacySwitch"`, the `longshot_options.ini` key whose line was its switch before it was a mod
-([below](#a-switch-that-was-an-options-line)), an `"offSwitch"`, a switch of `gpu/vk/switches.def` whose `0` (or `false`)
-leaves it unread and unstarted for the run, and `"settingSwitches"`, `{ "<setting id>": "<switch>" }`: each switch, set
-to one of that text, number or toggle setting's values, is the setting's value for the run (what the mod reads; the
-Mods tab keeps the player's). Both are system-only, the build's table's (`api::system::built`'s
-`SYSTEM_SWITCHES` and `system_switch_of`), for switches kept from before the mod was one; no system mod names one now.
-A run sets any mod's setting with `LONGSHOT_SET` instead ([below](#a-setting-for-one-run-longshot_set)).
+([below](#a-switch-that-was-an-options-line)). A run turns a system mod off with `HOS_SYSTEM_MODS_OFF` and sets any mod's
+setting with `LONGSHOT_SET` ([below](#a-setting-for-one-run-longshot_set)).
 
 | `enabled` | Means |
 |---|---|
@@ -129,9 +125,8 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 (`game/crates/longshot-game/src/safe_start.rs`).
 
 `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` (or `*`, every one) keeps those system mods from being looked at in this run
-([switches](../dev/reference/switches.md)). The parity gates set `*`. A switch a system mod was off by before it was a mod
-would be its `"system"."offSwitch"`, which does the same for that one mod (none has one: the Discord status's
-`HOS_DISCORD=0` is `HOS_SYSTEM_MODS_OFF=discord` now).
+([switches](../dev/reference/switches.md)). The parity gates set `*`; the Discord status's old `HOS_DISCORD=0` is
+`HOS_SYSTEM_MODS_OFF=discord`.
 
 ### A setting for one run: LONGSHOT_SET
 

@@ -1,6 +1,6 @@
 //! The system mods' table in Rust (generate.py's `host/modapi/system_mods.h`): each script system mod the build ships,
-//! the hash of its shipped files, its manifest's `"system"` defaults, the local endpoints they declare and their
-//! switches. The game trusts an installed system mod only when its files hash to what this table says.
+//! the hash of its shipped files, its manifest's `"system"` defaults and the local endpoints they declare.
+//! The game trusts an installed system mod only when its files hash to what this table says.
 
 use std::fmt::Write as _;
 
@@ -18,7 +18,7 @@ fn opt(v: Option<&str>) -> String {
 }
 
 /// The table of the repository's system mods, as Rust for a build script to write into `$OUT_DIR` and include:
-/// `SYSTEM_MODS` (name, tree hash, flags, legacy switch), `SYSTEM_IPC`, `SYSTEM_SWITCHES` and `system_switch_of`.
+/// `SYSTEM_MODS` (name, tree hash, flags, legacy switch) and `SYSTEM_IPC`.
 pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
     Ok(render(&system_mods::read(s)?))
 }
@@ -76,44 +76,16 @@ fn render(sm: &SystemMods) -> String {
         ipc.len(),
         ipc.join(", ")
     );
-    let _ = writeln!(
-        o,
-        "/// A switch a system mod's \"system\" names, from before it was a mod: with no setting, its \"offSwitch\" (0 or false:\n\
-         /// the mod is not looked at this run); else the switch of that setting in its \"settingSwitches\" (set: the\n\
-         /// setting's value this run).\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct SystemSwitch {{\n    \
-         pub name: &'static str,\n    pub setting: Option<&'static str>,\n    pub switch: &'static str,\n}}\n"
-    );
-    let _ = writeln!(
-        o,
-        "/// Every switch the system mods name.\npub static SYSTEM_SWITCHES: [SystemSwitch; {}] = [",
-        sm.switches.len()
-    );
-    for w in &sm.switches {
-        let _ = writeln!(
-            o,
-            "    SystemSwitch {{ name: {}, setting: {}, switch: {} }},",
-            lit(&w.name),
-            opt(w.setting.as_deref()),
-            lit(&w.switch)
-        );
-    }
-    let _ = writeln!(o, "];\n");
-    let _ = writeln!(
-        o,
-        "/// The switch of a system mod's setting, or of the mod itself (`setting` none); none when it names none.\n\
-         pub fn system_switch_of(name: &str, setting: Option<&str>) -> Option<&'static str> {{\n    \
-         SYSTEM_SWITCHES.iter().find(|s| s.name == name && s.setting == setting).map(|s| s.switch)\n}}"
-    );
     o
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_mods::{Switch, SystemMod};
+    use crate::system_mods::SystemMod;
 
     #[test]
-    fn the_table_holds_each_mod_its_endpoints_and_switches() {
+    fn the_table_holds_each_mod_and_its_endpoints() {
         let sm = SystemMods {
             mods: vec![SystemMod {
                 name: "discord".into(),
@@ -125,11 +97,9 @@ mod tests {
                 legacy_switch: Some("discord".into()),
             }],
             ipc: vec!["discord-ipc-*".into()],
-            switches: vec![Switch { name: "discord".into(), setting: None, switch: "HOS_DISCORD".into() }],
         };
         let t = render(&sm);
         assert!(t.contains("    // game/mods/discord: \"enabled\": \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3, legacy_switch: Some(\"discord\") },"));
         assert!(t.contains("pub static SYSTEM_IPC: [&str; 1] = [\"discord-ipc-*\"];"));
-        assert!(t.contains("SystemSwitch { name: \"discord\", setting: None, switch: \"HOS_DISCORD\" },"));
     }
 }

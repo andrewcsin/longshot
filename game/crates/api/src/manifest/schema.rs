@@ -305,13 +305,7 @@ fn system() -> J {
                 "always: loads with no mod of the player's too; with-mods (the default): only beside one"},
             "required": {"type": "boolean", "description": "The player cannot switch it off"},
             "legacySwitch": {"type": "string", "pattern": OPTIONS_KEY, "description":
-                "The longshot_options.ini key whose line was its switch before it was a mod"},
-            "offSwitch": {"type": "string", "pattern": "^HOS_[A-Z0-9_]{1,60}$", "description":
-                "A switch of gpu/vk/switches.def whose 0 (or false) leaves it unread and unstarted for the run"},
-            "settingSwitches": {"type": "object",
-                                "additionalProperties": {"type": "string", "pattern": "^HOS_[A-Z0-9_]{1,60}$"},
-                                "description": "{ \"<setting id>\": \"<switch>\" }: each switch, set, is that text, \
-                                                number or toggle setting's value for the run"}
+                "The longshot_options.ini key whose line was its switch before it was a mod"}
         }
     })
 }

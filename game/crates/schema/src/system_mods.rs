@@ -177,32 +177,13 @@ pub struct SystemMod {
     pub legacy_switch: Option<String>,
 }
 
-/// A switch a system mod's `"system"` names: its `"offSwitch"` (no setting) or one of its `"settingSwitches"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switch {
-    /// The mod's name.
-    pub name: String,
-    /// The setting it sets, none for the mod's off switch.
-    pub setting: Option<String>,
-    /// The switch (`HOS_...`).
-    pub switch: String,
-}
-
-/// Every system mod's row, the local endpoints they declare (`"ipc"`, each once, in order), and their switches.
+/// Every system mod's row and the local endpoints they declare (`"ipc"`, each once, in order).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemMods {
     /// The mods, by name.
     pub mods: Vec<SystemMod>,
     /// Every `"ipc"` pattern, each once.
     pub ipc: Vec<String>,
-    /// Every switch.
-    pub switches: Vec<Switch>,
-}
-
-fn switch_name(s: &str) -> bool {
-    s.strip_prefix("HOS_").is_some_and(|r| {
-        (1..=60).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    })
 }
 
 fn options_key(s: &str) -> bool {
@@ -223,63 +204,18 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
         }
         let empty = J::Obj(Vec::new());
         let sysd = man.get("system").unwrap_or(&empty);
-        let allowed = ["enabled", "required", "legacySwitch", "offSwitch", "settingSwitches"];
+        let allowed = ["enabled", "required", "legacySwitch"];
         let J::Obj(sys_members) = sysd else {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"",
+                "\"system\" is an object of \"enabled\", \"required\" and \"legacySwitch\" (a run sets a setting with LONGSHOT_SET)",
             );
         };
         if sys_members.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"",
+                "\"system\" is an object of \"enabled\", \"required\" and \"legacySwitch\" (a run sets a setting with LONGSHOT_SET)",
             );
-        }
-        match sysd.get("offSwitch") {
-            None | Some(J::Null) => {}
-            Some(J::Str(off)) if switch_name(off) => {
-                out.switches.push(Switch { name: folder.name.clone(), setting: None, switch: off.clone() });
-            }
-            Some(_) => return fail(at, "\"system\".\"offSwitch\" is a switch's name (HOS_ and A-Z, 0-9, _)"),
-        }
-        let declared: Vec<(Option<&str>, Option<&str>)> = match man.get("settings") {
-            Some(J::Arr(items)) => items
-                .iter()
-                .filter(|x| matches!(x, J::Obj(_)))
-                .map(|x| (x.get("id").and_then(J::as_str), x.get("type").and_then(J::as_str)))
-                .collect(),
-            _ => Vec::new(),
-        };
-        match sysd.get("settingSwitches") {
-            None => {}
-            Some(J::Obj(sset)) => {
-                for (sid, env) in sset {
-                    let ty = declared.iter().rev().find(|(id, _)| *id == Some(sid.as_str())).and_then(|(_, t)| *t);
-                    if !matches!(ty, Some("text" | "number" | "toggle")) {
-                        return fail(
-                            at,
-                            format!(
-                                "\"system\".\"settingSwitches\": \"{sid}\" is not a text, number or toggle setting of the mod"
-                            ),
-                        );
-                    }
-                    let Some(env) = env.as_str().filter(|e| switch_name(e)) else {
-                        return fail(
-                            at,
-                            format!(
-                                "\"system\".\"settingSwitches\".\"{sid}\" is a switch's name (HOS_ and A-Z, 0-9, _)"
-                            ),
-                        );
-                    };
-                    out.switches.push(Switch {
-                        name: folder.name.clone(),
-                        setting: Some(sid.clone()),
-                        switch: env.to_owned(),
-                    });
-                }
-            }
-            Some(_) => return fail(at, "\"system\".\"settingSwitches\" is an object of setting ids and switches"),
         }
         let legacy = match sysd.get("legacySwitch") {
             None | Some(J::Null) => None,
@@ -379,9 +315,8 @@ mod tests {
     }
 
     #[test]
-    fn names_and_switches() {
+    fn names_and_keys() {
         assert!(id_name("mod-inspector") && !id_name("Mod") && !id_name(""));
-        assert!(switch_name("HOS_DISCORD") && !switch_name("HOS_") && !switch_name("hos_x"));
         assert!(options_key("discord_rpc") && !options_key("Discord"));
     }
 }

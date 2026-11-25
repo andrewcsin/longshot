@@ -3929,7 +3929,10 @@ bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel, uint3
         mods_settings_note = modui_settings_keybind_pad() ? "Press a button for it (Esc: no change)." : "Press a key for it (Esc: no change).";
         return true;
     }
-    if (press[7] && !strcmp(modui_settings_focus_key(), "@close")) {   // (the page's Resume: the menu closes, as Back does)
+    if (press[7] && (!strcmp(modui_settings_focus_key(), "@close") || !strncmp(modui_settings_focus_key(), "@close:", 7))) {
+        // (the page's Resume, or a control that opens a strip over the game (a row's Tune): pressed, then the menu closes,
+        // as Back closes it)
+        modui_settings_input(false, false, false, false, true);
         press[7] = false, press[5] = true;
         return true;
     }

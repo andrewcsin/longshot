@@ -46,6 +46,8 @@ function wantKeys(page: string): string[] {
       continue;
     if (d.kind === "binding")
       out.push(`${d.key}:key${BIND.keys[0]}`, `${d.key}:key${BIND.keys[1]}`, `${d.key}:reset`);
+    else if (d.kind === "slider")
+      out.push(d.key, `@close:${d.key}`);   // (its Tune button)
     else
       out.push(d.key);
   }
@@ -256,6 +258,22 @@ export default {
     game.ui.press(input(game, "@yes"));
     await game.frames(2);
     assert.deepEqual(game.menu.asked, ["set @ask 1"]);
+  },
+
+  "Tune puts a slider's row alone in a strip over the live game": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "slider", key: "sharpness", label: "Sharpness", opens: "", lo: 0, hi: 10 },
+    ]);
+    game.ui.press(input(game, "@close:sharpness"));
+    await game.frames(2);
+    const w = game.ui.window("tune");
+    assert.ok(w && w.open, "the tune window");
+    assert.equal(w.root.props.dock, "bottom");
+    assert.equal(w.root.props.passInput, true);
+    game.ui.change(game.ui.find({ type: "Slider" }, { within: w.root }), 7);
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, ["set sharpness 7"]);
   },
 
   "nothing is read while the menu is closed": async (game: Game, assert: Assert) => {

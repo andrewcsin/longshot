@@ -12,8 +12,8 @@
 // TSX, compiled by the game as it loads it.
 
 import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
-  mount, useEvent, useFrame, useState } from "longshot/ui";
-import type { UiNode } from "longshot/ui";
+  Window, mount, useEvent, useFrame, useState } from "longshot/ui";
+import type { Mounted, UiNode } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import log from "longshot/log";
@@ -150,6 +150,40 @@ function BindingRow({ d, s, ask }: RowProps) {
   );
 }
 
+// ---- the tune bar: one slider's row in a strip at the screen's bottom, over the live game (the old menu's tune mode) ----
+
+let tuneBar: Mounted | null = null;
+
+/** A slider's row alone, in a docked window that leaves the game its input and its picture: changed while watching. */
+function TuneBar({ d }: { d: SettingsHostDecl }) {
+  const [s, setS] = useState<SettingsHostRow | null>(() => host.rows([d.key])[0] ?? null);
+  useFrame(() => {
+    const now = host.rows([d.key])[0] ?? null;
+    if (JSON.stringify(now) !== JSON.stringify(s))
+      setS(now);
+  });
+  if (!s)
+    return null;
+  const unit = unitOf(d, s.value, (v) => host.texts(d.key, [v])[0] ?? "");
+  const values = unit === null ? valuesOf(d, CHOICES) : null;
+  return (
+    <Window id="tune" title={d.label} dock="bottom" passInput>
+      <Row align="center">
+        <Slider label={d.label} focusKey={d.key} help={helpOf(d, s)} value={s.value} min={d.lo} max={d.hi}
+          step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+          commitOnRelease={d.flags.commitOnRelease || undefined}
+          onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>Done</Text></Button>
+      </Row>
+    </Window>
+  );
+}
+
+function tune(d: SettingsHostDecl) {
+  tuneBar?.unmount();
+  tuneBar = mount(<TuneBar d={d} />, { open: true });
+}
+
 function SettingLine(props: RowProps): UiNode {
   const { d, s, ask, open } = props;
   const help = helpOf(d, s);
@@ -181,11 +215,18 @@ function SettingLine(props: RowProps): UiNode {
       const values = unit === null ? valuesOf(d, CHOICES) : null;
       if (unit === null && !values)
         return <ChoiceRow {...props} />;
-      return <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-        step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
-        commitOnRelease={d.flags.commitOnRelease || undefined}
-        onReset={() => settle(d.key, host.set(d.key, d.default))}
-        onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />;
+      return (
+        <Row>
+          <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+            step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+            commitOnRelease={d.flags.commitOnRelease || undefined}
+            onReset={() => settle(d.key, host.set(d.key, d.default))}
+            onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+          {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
+          <Button focusKey={`@close:${d.key}`} disabled={disabled} help="Tune it over the game: the menu closes, this row stays at the screen's bottom."
+            onPress={() => tune(d)}><Text>Tune</Text></Button>
+        </Row>
+      );
     }
     case "button":
     case "link":

@@ -25,7 +25,8 @@ running:
   shared code here): a path payload taken (empty, a NUL, too long refused); a download's request put and taken back (show,
   the name, the path), a name not Longshot's refused on both sides, a show past 1, a name's length past the payload, no
   path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
-- MkwVkHost's version 50: the broker's three functions last, in the struct and in host/rx_backend.c's table;
+- MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
+  host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
@@ -39,6 +40,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from vk_host_members import api_version, host_members, host_table, in_order  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 RUN_ALL_SKIP = {"windows": "the broker is Linux's for now (socket pairs, SCM_RIGHTS)"}
@@ -510,29 +512,19 @@ def main():
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
     # (version 51: the broker's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by position;
-    #  only version 54's texture packs, version 55's effects' reports and world layer and 56's models after them)
+    #  then version 54's texture packs, version 55's effects' reports and world layer and 56's models; later versions'
+    #  after those: tests/vk_host_members.py)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    fns = re.findall(r"\(\*(\w+)\)", host)
-    if fns[-3:] == ["ui2_present", "ui2_theme", "ui2_font"]:   # (version 63's UI2, after them)
-        fns = fns[:-3]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or fns[-9:] != [
-            "broker_perf_send", "broker_save_download", "broker_open", "game_texture_replacement",
-            "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report", "game_world_draws",
-            "game_world_models"]:
+    later = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
+             "game_world_draws", "game_world_models"]
+    if api_version(api) < 51 or not in_order(host_members(api), ["broker_perf_send", "broker_save_download", "broker_open"] + later):
         raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, then version 54's texture packs, "
                          "version 55's two and 56's one")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
-    table = table[:table.index("};")]
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-3:] == ["game_ui2_present", "game_ui2_theme", "game_ui2_font"]:
-        names = names[:-3]
-    if names[-9:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open", "game_texture_replacement",
-                      "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
-                      "game_world_draws", "game_world_models"]:
-        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three, then the texture packs', then "
-                         "version 55's two and 56's one (%r)" % names[-10:])
+    names = host_table(backend)
+    if not in_order(names, ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"] + later):
+        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not have the broker's three, then the texture packs', then "
+                         "version 55's two and 56's one (%r)" % names[-12:])
     for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
                      ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->broker_save_download && host->broker_open")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):

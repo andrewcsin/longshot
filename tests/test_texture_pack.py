@@ -14,7 +14,6 @@ textures are game/crates/longshot-game's, checked there.)
 import argparse
 import os
 import random
-import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block, between
+from vk_host_members import api_version, host_members, host_table, in_order
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -237,23 +237,16 @@ def check_source():
         raise SystemExit("pack_frame must do nothing with no pack")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # (version 54: the game side's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by
-    #  position; only version 55's two and 56's one after them)
-    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    fns = re.findall(r"\(\*(\w+)\)", host)
-    if fns[-3:] == ["ui2_present", "ui2_theme", "ui2_font"]:   # (version 63's UI2, after them)
-        fns = fns[:-3]
+    #  position; then version 55's two and 56's one, later versions' after them: tests/vk_host_members.py)
     want = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free"]
     later = ["game_post_report", "game_world_draws", "game_world_models"]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 54 or fns[-6:] != want + later:
+    if api_version(api) < 54 or not in_order(host_members(api), ["broker_open"] + want + later):
         raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-3:] == ["game_ui2_present", "game_ui2_theme", "game_ui2_font"]:
-        names = names[:-3]
-    if names[-6:] != want + later:
-        raise SystemExit("host/rx_backend.c: vk_host does not end with the texture packs' three, then 55's two and 56's one "
-                         "(%r)" % names[-7:])
+    names = host_table(backend)
+    if not in_order(names, ["hos_broker_open"] + want + later):
+        raise SystemExit("host/rx_backend.c: vk_host does not have the texture packs' three after the broker's, then 55's two "
+                         "and 56's one (%r)" % names[-12:])
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

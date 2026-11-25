@@ -3,15 +3,14 @@ docs/dev/reference/ui2-draw-list.md), game-free:
 
   - the C twins of the draw list and the input (gpu/vk/ui2_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
-  - the wiring, in the source: nothing past the switch's flag while LONGSHOT_UI2 is off; MkwVkHost's three members last,
-    at version 64, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the old mods'
+  - the wiring, in the source: nothing past the switch's flag while LONGSHOT_UI2 is off; MkwVkHost's three members of
+    version 64 after 56's, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the old mods'
     UI, its tick right after modui_tick's; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
 python -I -B tests/test_ui2_renderer.py [--cxx g++]
 """
 import argparse
-import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
+from vk_host_members import api_version, host_members, host_table, in_order  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -84,14 +84,13 @@ def check_wiring(c):
     c.true("vk_menu.cpp: UI2's tick right after modui_tick's (an old window's keys first)",
            0 <= tick.index("modui_tick();") < tick.index("ui2_tick();"))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
-    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    c.eq("vk_api.h: version 64's three members last in MkwVkHost", re.findall(r"\(\*(\w+)\)", host)[-3:],
-         ["ui2_present", "ui2_theme", "ui2_font"])
-    c.true("vk_api.h: MKWVK_API_VERSION 64 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 64)
+    # (version 64's after version 56's, the last before them; later versions' after them: tests/vk_host_members.py)
+    c.true("vk_api.h: version 64's three members together in MkwVkHost, after version 56's",
+           in_order(host_members(api), ["game_world_models", "ui2_present", "ui2_theme", "ui2_font"]))
+    c.true("vk_api.h: MKWVK_API_VERSION 64 or later", api_version(api) >= 64)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    c.eq("host/rx_backend.c: vk_host ends with them", names[-3:], ["game_ui2_present", "game_ui2_theme", "game_ui2_font"])
+    c.true("host/rx_backend.c: vk_host has them in the same place",
+           in_order(host_table(backend), ["game_world_models", "game_ui2_present", "game_ui2_theme", "game_ui2_font"]))
     game = (ROOT / "game/game.h").read_text(encoding="utf-8")
     for decl in ("const struct MkwUi2Frame *game_ui2_present(", "void game_ui2_theme(int theme);",
                  "void game_ui2_font(const unsigned char *data, size_t len);"):

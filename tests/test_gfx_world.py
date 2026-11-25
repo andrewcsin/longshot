@@ -34,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
+from vk_host_members import api_version, host_members, host_table, in_order  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -138,19 +139,13 @@ def check_wiring(c):
     rows = (vk / "switches.def").read_text(encoding="utf-8")
     c.true("switches: RX_VK_WORLD has a row", "SW(RX_VK_WORLD, " in rows)
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
-    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    fns = re.findall(r"\(\*(\w+)\)", host)
-    if fns[-3:] == ["ui2_present", "ui2_theme", "ui2_font"]:   # (version 63's UI2, after them)
-        fns = fns[:-3]
-    c.eq("vk_api.h: version 55's two functions, then 56's, last in MkwVkHost", fns[-3:],
-         ["game_post_report", "game_world_draws", "game_world_models"])
-    c.true("vk_api.h: MKWVK_API_VERSION 56 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 56)
+    # (later versions' members after them: tests/vk_host_members.py)
+    world = ["game_post_report", "game_world_draws", "game_world_models"]
+    c.true("vk_api.h: version 55's two functions, then 56's, together in MkwVkHost, after version 54's",
+           in_order(host_members(api), ["game_texture_replacement_free"] + world))
+    c.true("vk_api.h: MKWVK_API_VERSION 56 or later", api_version(api) >= 56)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-3:] == ["game_ui2_present", "game_ui2_theme", "game_ui2_font"]:
-        names = names[:-3]
-    c.eq("host/rx_backend.c: vk_host ends with them too", names[-3:], ["game_post_report", "game_world_draws", "game_world_models"])
+    c.true("host/rx_backend.c: vk_host has them in the same place", in_order(host_table(backend), ["game_texture_replacement_free"] + world))
     # the models
     c.true("renderer: the models are taken with the shapes' list, from version 56's game_world_models",
            "world_models::make(host->version >= 56 && host->game_world_models ? host->game_world_models() : nullptr, s.mstore, s.mlist);"

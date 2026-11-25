@@ -2,9 +2,10 @@
 in game/oot_cloth.c (cloth.sphere at the branch into the batch loop, check mode's cloth.sphereRecordsEnd at its way out).
 
 - The kernel (cloth_sphere_records) on random calls (a cloth around a moving sphere; lane 3 plain, the game's (the default
-  NaN, normal and huge values) or garbage; odd values anywhere; FZ on and off): built three ways (this CPU, x86-64-v2,
-  x86-64 = plain SSE2; -ffp-contract=off, as the build compiles it), the same bytes stored, the same records done and the
-  same reasons in every build. Against a plain model written here (IEEE float operations in SPEC.md's order, the first
+  NaN, normal and huge values), garbage or, under FZ with frictions up to 3, small normals (2^-126 .. 2^-120); odd values
+  anywhere; FZ on and off): built three ways (this CPU, x86-64-v2, x86-64 = plain SSE2; -ffp-contract=off, as the build
+  compiles it), the same bytes stored, the same records done and the same reasons in every build. (The kernel has one
+  path, with no lane-by-lane one to compare against: a record with a value it cannot take is left to the game's code.) Against a plain model written here (IEEE float operations in SPEC.md's order, the first
   two particles in contact of a group sharing one previous-position store) on the plain trials. By hand: the pair's
   store (the second particle's previous position left as it was), a NaN with a payload in a particle in contact and
   repeated particle numbers each stopping their record before anything of it is stored, another float mode (FPCR) or a
@@ -64,8 +65,9 @@ static uint64_t digest = 1469598103934665603ull;
 static void dig(const void *p, size_t n) { for (size_t i = 0; i < n; i++) digest = (digest ^ ((const uint8_t *)p)[i]) * 1099511628211ull; }
 static const uint32_t ODD[] = {0x7fc00000u, 0xffc00000u, 0x7fc12345u, 0x7f800001u, 0x7f800000u, 0xff800000u, 0x00000001u,
                                0x807fffffu, 0x00800000u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x5f800000u, 0x1f000000u};
-static uint32_t wval(int m) {   /* lane 3: 0 plain, 1 the game's, 2 garbage */
+static uint32_t wval(int m) {   /* lane 3: 0 plain, 1 the game's, 2 garbage, 3 small normals (or the game's NaN, a zero) */
     if (m == 0) return fb(1.0f);
+    if (m == 3) return rnd() % 5 ? (rnd() & 0x80000000u) | (0x00800000u + rnd() % 0x03000000u) : rnd() % 2 ? 0x7fc00000u : 0u;
     if (m == 1) { const uint32_t r = rnd() % 10; return r < 6 ? 0x7fc00000u : r < 8 ? fb(unit() * 50.0f - 25.0f) : 0x5e000000u + (rnd() & 0x1ffffff); }
     return rnd() % 3 ? ODD[rnd() % 14] : rnd();
 }
@@ -134,7 +136,7 @@ static void model(uint8_t *ps, uint8_t *qs) {
 /* ---- a random call ----------------------------------------------------------------------------------------------------- */
 static float C[3], RHO;
 static void make(int odd) {
-    wm = plain ? 0 : (int)(rnd() % 3);
+    wm = plain ? 0 : (int)(rnd() % 4);
     for (int i = 0; i < 3; i++) C[i] = unit() * 4.0f - 2.0f;
     RHO = 0.1f + unit() * 0.4f;
     memset(&K, 0, sizeof K);
@@ -144,7 +146,7 @@ static void make(int odd) {
     for (int i = 0; i < 3; i++) K.body[i] = fb(C[i] + unit() * 0.2f - 0.1f), K.spin[i] = fb(unit() * 4.0f - 2.0f);
     for (int i = 0; i < 3; i++) K.velocity[i] = fb(unit() - 0.5f);
     K.velocity[3] = plain ? 0 : wval(wm);
-    K.fpcr = plain ? 0 : (rnd() & 1) << 24, K.fpsr = 0x9fu;
+    K.fpcr = plain ? 0 : wm == 3 ? 1u << 24 : (rnd() & 1) << 24, K.fpsr = 0x9fu;
     for (int p = 0; p < NP; p++) {
         const float dist = (RHO + 0.03f) * (0.5f + unit());
         float dir[3] = {unit() - 0.5f, unit() - 0.5f, unit() - 0.5f}, nn = 0;
@@ -162,7 +164,7 @@ static void make(int odd) {
         uint16_t ix[16];
         for (int j = 0; j < 16; j++) {
             ix[j] = (uint16_t)((i * 16 + j) % NP);
-            const float R = 0.03f, f = unit();
+            const float R = 0.03f, f = wm == 3 ? unit() * 3.0f : unit();
             memcpy(rad + 64 * i + 4 * j, &R, 4), memcpy(fric + 64 * i + 4 * j, &f, 4);
         }
         for (int j = 15; j > 0; j--) { const int s = (int)(rnd() % (unsigned)(j + 1)); const uint16_t x = ix[j]; ix[j] = ix[s], ix[s] = x; }
@@ -221,7 +223,7 @@ int main(int argc, char **argv) {
         CHECK(!memcmp(prev + 16, q0 + 16, 16) && memcmp(prev, q0, 16));   /* particle 1's previous position untouched, 0's written */
     }
     {
-        plain = 0, make(0);
+        plain = 1, make(0), plain = 0;   /* (lane 3 plain: the stops below are the payload's and the repeat's) */
         K.fpcr = 1u << 24;
         static uint8_t p0[16 * NP], q0[16 * NP];
         memcpy(p0, pos, sizeof p0), memcpy(q0, prev, sizeof q0);

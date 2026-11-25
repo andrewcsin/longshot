@@ -2,15 +2,17 @@
 callbacks in game/oot_cloth.c (cloth.capsule at the branch into the batch loop, cloth.capsuleTail at the branch into the
 loop of the particles left over, and check mode's cloth.capsuleRecordsEnd and cloth.capsuleEnd at their ways out).
 
-- The kernel (cloth_capsule_batches, cloth_capsule_singles) on random batches and particles left over (the game's cloth around a capsule; lane 3 plain, the game's (the default
-  NaN, normal and huge values) or garbage; odd values anywhere; FZ on and off): the same bytes stored, the same batches
-  and particles done, the same contacts. Against a plain model written here (IEEE float operations in the routine's
-  operand order, the first two contacting lanes of a group sharing one previous-position store) on the plain trials. By
-  hand: the pair's store (Q of the second lane left as it was, Q' of the first taking both), the left-over particles'
-  clamp keeping -0, the default NaN in lane 3 stored as the default NaN, a NaN with a payload in lane 3 of a particle in
-  contact stored with its payload (as the Arm does), repeated indices stopping a batch before anything of it is stored.
-  Built four ways (this CPU, x86-64-v2, x86-64 = plain SSE2,
-  -ffp-contract=on): one digest.
+- The kernel (cloth_capsule_batches, cloth_capsule_singles), its vector paths and its lane-by-lane path
+  (CAP_FORCE_SLOW), on random batches and particles left over (the game's cloth around a capsule; lane 3 plain, the
+  game's (the default NaN, normal and huge values), garbage or, under FZ with frictions up to 3, small normals (the fast
+  paths must leave a particle whose lane-3 values become tiny to the lane-by-lane path); odd values anywhere; FZ on and
+  off): the same bytes stored, the same batches and particles done, the same contacts. Against a plain model written
+  here (IEEE float operations in the routine's operand order, the first two contacting lanes of a group sharing one
+  previous-position store) on the plain trials. By hand: the pair's store (Q of the second lane left as it was, Q' of
+  the first taking both), the left-over particles' clamp keeping -0, the default NaN in lane 3 stored as the default
+  NaN, a NaN with a payload in lane 3 of a particle in contact stored with its payload (as the Arm does), repeated
+  indices stopping a batch before anything of it is stored. Built five ways (this CPU, x86-64-v2, x86-64 = plain SSE2,
+  the lane-by-lane path, -ffp-contract=on): one digest.
 - The callbacks (game/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39):
   - off: both answer 0 and write nothing;
   - on: the batches' callback does every batch, the last included (the kernel's bytes, its pages marked), sets the list
@@ -53,6 +55,9 @@ KFIX = r'''
 #include <string.h>
 #include "cloth_capsule.h"
 #include "cloth_common.hpp"
+#ifndef CAP_FORCE_SLOW   /* (the lane-by-lane build passes it to both files) */
+#define CAP_FORCE_SLOW 0
+#endif
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #elif defined(__GNUC__)
@@ -69,8 +74,11 @@ static uint64_t digest = 1469598103934665603ull;
 static void dig(const void *p, size_t n) { for (size_t i = 0; i < n; i++) digest = (digest ^ ((const uint8_t *)p)[i]) * 1099511628211ull; }
 static const uint32_t ODD[] = {0x7fc00000u, 0xffc00000u, 0x7fc12345u, 0x7f800001u, 0x7f800000u, 0xff800000u, 0x00000001u,
                                0x807fffffu, 0x00800000u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x5f800000u, 0x1f000000u};
-static uint32_t wval(int m) {   /* lane 3: 0 plain, 1 the game's, 2 garbage */
+/* lane 3: 0 plain, 1 the game's, 2 garbage, 3 small normals (2^-126 .. 2^-120, either sign: under FZ a product or a
+   difference of them is tiny, which the Arm flushes) or now and then the game's */
+static uint32_t wval(int m) {
     if (m == 0) return fb(1.0f);
+    if (m == 3) return rnd() % 5 ? (rnd() & 0x80000000u) | (0x00800000u + rnd() % 0x03000000u) : rnd() % 2 ? 0x7fc00000u : 0u;
     if (m == 1) { const uint32_t r = rnd() % 10; return r < 6 ? 0x7fc00000u : r < 8 ? fb(unit() * 50.0f - 25.0f) : 0x5e000000u + (rnd() & 0x1ffffff); }
     return rnd() % 3 ? ODD[rnd() % 14] : rnd();
 }
@@ -173,7 +181,7 @@ static void model_singles(uint8_t *ps, uint8_t *qs, int n) {
 /* ---- a random call ----------------------------------------------------------------------------------------------------- */
 static void vset(uint32_t *u, float x, float y, float z, uint32_t w) { u[0] = fb(x), u[1] = fb(y), u[2] = fb(z), u[3] = w; }
 static void make(int odd) {
-    wm = plain ? 0 : (int)(rnd() % 3);
+    wm = plain ? 0 : (int)(rnd() % 4);
     for (int i = 0; i < 3; i++) A[i] = unit() * 4.0f - 2.0f, B[i] = A[i] + unit() * 2.0f - 1.0f;
     const float radius = 0.05f + unit() * 0.3f;
     vset(K.a, A[0], A[1], A[2], plain ? 0 : wval(wm)), vset(K.b, B[0], B[1], B[2], plain ? 0 : wval(wm));
@@ -183,7 +191,7 @@ static void make(int odd) {
     for (int l = 0; l < 4; l++) K.eps[l] = fb(1e-12f), K.one[l] = fb(1.0f);
     vset(K.centre, unit(), unit(), unit(), 0), vset(K.lin_vel, unit() - 0.5f, unit() - 0.5f, unit() - 0.5f, plain ? 0 : wval(wm));
     vset(K.ang_vel, unit() * 4.0f - 2.0f, unit() * 4.0f - 2.0f, unit() * 4.0f - 2.0f, 0);
-    K.fz = plain ? 0 : (int)(rnd() & 1);
+    K.fz = plain ? 0 : wm == 3 ? 1 : (int)(rnd() & 1);
     for (int p = 0; p < NP; p++) {
         const float t = unit() * 1.4f - 0.2f, dist = (radius + 0.03f) * (0.5f + unit());
         float dir[3] = {unit() - 0.5f, unit() - 0.5f, unit() - 0.5f}, nn = 0;
@@ -196,14 +204,14 @@ static void make(int odd) {
         }
         P[3] = wval(wm), Q[3] = wval(wm);
         memcpy(pos + 16 * p, P, 16), memcpy(prev + 16 * p, Q, 16);
-        const float pdv[4] = {0.0f, 1.0f, 0.03f, unit()};
+        const float pdv[4] = {0.0f, 1.0f, 0.03f, wm == 3 ? unit() * 3.0f : unit()};   /* (frictions above 1 too) */
         memcpy(pd + 16 * p, pdv, 16);
     }
     for (int i = 0; i < NREC; i++) {
         uint16_t ix[16];
         for (int j = 0; j < 16; j++) {
             ix[j] = (uint16_t)(i * 16 + j);
-            const float R = 0.03f, f = unit();
+            const float R = 0.03f, f = wm == 3 ? unit() * 3.0f : unit();
             memcpy(rad + 64 * i + 4 * j, &R, 4), memcpy(fric + 64 * i + 4 * j, &f, 4);
         }
         for (int j = 15; j > 0; j--) { const int s = (int)(rnd() % (unsigned)(j + 1)); const uint16_t x = ix[j]; ix[j] = ix[s], ix[s] = x; }
@@ -341,8 +349,8 @@ int main(int argc, char **argv) {
         memcpy(&w, pos + 16 * t3 + 12, 4);
         CHECK(s.done == 8 && s.contacts >= 1 && w == pay);
     }
-    printf("simd %d\nplain %ld %ld %ld %ld\ndigest %016llx\n", KC_SIMD, plain_checked, rec_done, tail_done, contacts,
-           (unsigned long long)digest);
+    printf("simd %d\nslow %d\nplain %ld %ld %ld %ld\ndigest %016llx\n", KC_SIMD, CAP_FORCE_SLOW, plain_checked, rec_done,
+           tail_done, contacts, (unsigned long long)digest);
     return 0;
 }
 '''
@@ -631,7 +639,7 @@ def kernels(cxx, tmp, trials):
     assert "#pragma clang fp contract(off)" in t and "fp-contract=off" in t, "cloth_capsule.cpp: the fp contract pragmas are gone"
     (tmp / "kfix.cpp").write_text(KFIX, encoding="utf-8")
     builds = [("this CPU", ["-march=native"]), ("x86-64-v2", ["-march=x86-64-v2"]), ("x86-64", ["-march=x86-64"]),
-              ("contract on", ["-march=native", "-ffp-contract=on"])]
+              ("lane by lane", ["-march=native", "-DCAP_FORCE_SLOW=1"]), ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
         if name == "x86-64-v2" and not supports_x86_64_v2(cxx, tmp):
@@ -653,7 +661,7 @@ def kernels(cxx, tmp, trials):
         p = out["plain"].split()
         print("PASS: %s (%s): the capsule kernel's batches and particles left over on %d trials; the plain model the same on %s "
               "plain trials (%s batches, %s particles left over, %s contacts); the cases by hand" %
-              (name, "vector paths" if out["simd"] == "1" else "plain SSE2",
+              (name, "lane by lane" if out["slow"] == "1" else "vector paths" if out["simd"] == "1" else "plain SSE2",
                trials, p[0], p[1], p[2], p[3]))
     if len(set(digests.values())) != 1:
         raise SystemExit("FAIL: the builds disagree: %s" % digests)

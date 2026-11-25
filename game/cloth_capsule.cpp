@@ -636,7 +636,7 @@ static int fast_single(const Prep &pr, const uint32_t P[4], uint32_t R, uint32_t
     float Rf = bf(R);
     float sc = ((L * r) - bf(pr.rad)) - Rf;
     if (!in_r_u(fb(sc))) return 0;
-    if (fz && (bad_w_mid(fb(Cw), fz) || bad_w_mid(fb(dw), fz))) return 0;
+    if (fz && (bad_w_mid(fb(abw * t), fz) || bad_w_mid(fb(Cw), fz) || bad_w_mid(fb(dw), fz))) return 0;
     hit = sc < 0.0f;
     if (!hit) return 1;
     if (!in_r_u(Q[0]) || !in_r_u(Q[1]) || !in_r_u(Q[2]) || !in_r_u(f) || bad_w_in(Q[3], fz)) return 0;
@@ -671,8 +671,8 @@ static int fast_single(const Prep &pr, const uint32_t P[4], uint32_t R, uint32_t
     float tfx = Tx * ff, tfy = Ty * ff, tfz = Tz * ff, tfw = Tw * ff;
     if (!in_r_u(fb(tfx)) || !in_r_u(fb(tfy)) || !in_r_u(fb(tfz))) return 0;
     if (fz) {
-        uint32_t ws[8] = {fb(nw), fb(nsw), fb(Ppw), fb(pqw), fb(Vw), fb(rdw), fb(nw * dn), fb(tfw)};
-        for (int i = 0; i < 8; i++)
+        uint32_t ws[10] = {fb(nw), fb(nsw), fb(Ppw), fb(pqw), fb(Vw), fb(Vw * dtf), fb(rdw), fb(nw * dn), fb(Tw), fb(tfw)};
+        for (int i = 0; i < 10; i++)
             if (bad_w_mid(ws[i], fz)) return 0;
     }
     Pp[0] = fb(Ppx); Pp[1] = fb(Ppy); Pp[2] = fb(Ppz); Pp[3] = fb(Ppw);

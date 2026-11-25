@@ -91,8 +91,9 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> [f32; 4] {
 }
 
 impl P<'_, '_> {
-    fn shape(&mut self, r: [f32; 4], fill: [f32; 4], radii: [f32; 4], border: (f32, [f32; 4]), clip: u32) {
-        if fill[3] <= 0.0 && (border.0 <= 0.0 || border.1[3] <= 0.0) {
+    /// A rounded rect: its fill, and its border (`border.0` the widths, left, top, right, bottom) inside its edge.
+    fn shape(&mut self, r: [f32; 4], fill: [f32; 4], radii: [f32; 4], border: ([f32; 4], [f32; 4]), clip: u32) {
+        if fill[3] <= 0.0 && (border.0.iter().all(|w| *w <= 0.0) || border.1[3] <= 0.0) {
             return;
         }
         self.out.list.quad(
@@ -100,7 +101,7 @@ impl P<'_, '_> {
                 rect: r,
                 color: fill,
                 border_color: border.1,
-                border_width: border.0,
+                border: border.0,
                 radii,
                 kind: quad::SHAPE,
                 clip,
@@ -172,12 +173,12 @@ impl P<'_, '_> {
                 Texture::None,
             );
         }
-        // (one border width a box: the widest side's; the contract's quad has one)
-        let bw = border.iter().copied().fold(0.0f32, f32::max) * s;
+        // (its border's widths, taffy's left, right, top, bottom, as the quad's left, top, right, bottom)
+        let bw = [border[0] * s, border[2] * s, border[1] * s, border[3] * s];
         self.shape(r, fade(c.visual.background, a), radii, (bw, fade(c.visual.border_color, a)), clip);
         let ink = fade(inh.color, a);
         let accent = fade(c.visual.accent, a);
-        let inside = rect(r[0] + bw, r[1] + bw, r[2] - bw, r[3] - bw);
+        let inside = rect(r[0] + bw[0], r[1] + bw[1], r[2] - bw[2], r[3] - bw[3]);
         let focused = self.cx.focus.is_some_and(|(f, _)| f == id);
         let col = |t: ColorToken| fade(theme.color(Color::Token(t)), a);
         if kind.focusable() || matches!(kind, Kind::Scroll | Kind::List | Kind::Canvas) {
@@ -247,7 +248,7 @@ impl P<'_, '_> {
                             Texture::Image(im.id),
                         );
                     }
-                    _ => self.shape(r, col(ColorToken::SurfaceSunken), radii, (0.0, [0.0; 4]), clip),
+                    _ => self.shape(r, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip),
                 }
             }
             Kind::Icon => {
@@ -267,12 +268,12 @@ impl P<'_, '_> {
                 let track = rect(r[0] + pad, mid - th * 0.5, r[2] - pad, mid + th * 0.5);
                 let tw = track[2] - track[0];
                 let at = if rtl { track[2] - tw * share } else { track[0] + tw * share };
-                self.shape(track, col(ColorToken::SurfaceSunken), [th * 0.5; 4], (0.0, [0.0; 4]), clip);
+                self.shape(track, col(ColorToken::SurfaceSunken), [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
                 let fill =
                     if rtl { rect(at, track[1], track[2], track[3]) } else { rect(track[0], track[1], at, track[3]) };
-                self.shape(fill, accent, [th * 0.5; 4], (0.0, [0.0; 4]), clip);
+                self.shape(fill, accent, [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
                 let k = h * 0.22;
-                self.shape(rect(at - k, mid - k, at + k, mid + k), accent, [k; 4], (0.0, [0.0; 4]), clip);
+                self.shape(rect(at - k, mid - k, at + k, mid + k), accent, [k; 4], ([0.0; 4], [0.0; 4]), clip);
             }
             Kind::Choice => {
                 #[allow(clippy::cast_possible_truncation)]
@@ -313,7 +314,7 @@ impl P<'_, '_> {
                 let t =
                     if waiting { "Press a key".to_string() } else { props.text.as_deref().unwrap_or("-").to_string() };
                 let well = col(ColorToken::SurfaceSunken);
-                self.shape(inside, well, radii, (0.0, [0.0; 4]), clip);
+                self.shape(inside, well, radii, ([0.0; 4], [0.0; 4]), clip);
                 self.label(
                     &t,
                     inside,
@@ -368,7 +369,7 @@ impl P<'_, '_> {
                 let t = prompt_text(props.action, props.key_name.as_deref(), self.cx.glyphs);
                 let cap = col(ColorToken::SurfaceRaised);
                 let edge = col(ColorToken::Border);
-                self.shape(r, cap, [(r[3] - r[1]) * 0.25; 4], (1.0f32.max(s), edge), clip);
+                self.shape(r, cap, [(r[3] - r[1]) * 0.25; 4], ([1.0f32.max(s); 4], edge), clip);
                 self.label(t, r, inh.font_size * 0.8, 700.0, ink, TextAlign::Center, clip);
             }
             Kind::Canvas => {
@@ -393,7 +394,7 @@ impl P<'_, '_> {
             Kind::Window => {
                 let bar = rect(r[0], r[1], r[2], r[1] + TITLE_BAR * s);
                 let top_radii = [radii[0], radii[1], 0.0, 0.0];
-                self.shape(bar, col(ColorToken::SurfaceRaised), top_radii, (0.0, [0.0; 4]), clip);
+                self.shape(bar, col(ColorToken::SurfaceRaised), top_radii, ([0.0; 4], [0.0; 4]), clip);
                 let pad = 18.0 * s;
                 let title =
                     self.cx.title.clone().or_else(|| props.title.as_deref().map(str::to_string)).unwrap_or_default();
@@ -417,7 +418,7 @@ impl P<'_, '_> {
                             rect(cell[0], cell[3] - 3.0 * s, cell[2], cell[3]),
                             accent,
                             [0.0; 4],
-                            (0.0, [0.0; 4]),
+                            ([0.0; 4], [0.0; 4]),
                             clip,
                         );
                     }
@@ -433,7 +434,7 @@ impl P<'_, '_> {
             let g = 3.0 * s;
             let ring = rect(r[0] - g, r[1] - g, r[2] + g, r[3] + g);
             let rr = radii.map(|x| x + g);
-            self.shape(ring, [0.0; 4], rr, (2.0 * s, col(ColorToken::Focus)), clip);
+            self.shape(ring, [0.0; 4], rr, ([2.0 * s; 4], col(ColorToken::Focus)), clip);
         }
         // (its children: cut to it when it scrolls or asks, moved by its scroll)
         let scrolls = matches!(kind, Kind::Scroll | Kind::List);
@@ -441,7 +442,7 @@ impl P<'_, '_> {
         let mut shift2 = shift;
         let mut inner = scrollers.to_vec();
         if scrolls || c.clips() || kind == Kind::Window {
-            cut = self.out.list.clip(clip, inside, radii.map(|x| (x - bw).max(0.0)));
+            cut = self.out.list.clip(clip, inside, crate::draw::inner_radii(radii, bw));
         }
         if scrolls {
             let off = self.cx.widgets.scroll.get(&key).copied().unwrap_or([0.0; 2]);

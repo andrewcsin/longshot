@@ -11,14 +11,16 @@ formulas below (the crate's snapshot tests and `mod test`'s `game.ui2.snapshot()
 disagree, say so, and fix one.
 
 **Today's drawer** (`gpu/vk/vk_ui2.cpp`) draws the frame through Dear ImGui's draw list, inside the overlays' ImGui frame,
-with no pipeline of its own: a shape is ImGui's rounded rect (one radius, the largest of its corners, on the corners that
-have one) and its border, a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image
-ImGui's rounded image, a mesh its triangles; a clip is its scissor (`rect`), never its rounded part. The colours are made
-ImGui's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own. It is an approximation of
+with no pipeline of its own, as convex polygons with ImGui's anti-aliased fringe: a shape is its rounded rect (each
+corner its own radius) filled inside its border's inner edge, its border the band between the two edges (each side its
+own width), a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image a rounded
+polygon of its texture, a mesh its triangles. A clip is its scissor (`rect`), and its rounded part (`round`, `radii`) by
+tessellation: what reaches one of its corners is cut to it as a polygon (Sutherland-Hodgman, the texture's place and the
+colours carried along; a border's band piece by piece, unfringed). The colours are made ImGui's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own. It is an approximation of
 this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
 swap, against the same frames.
 
-`MKW_UI2_VERSION` is 1. It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI2_VERSION` is 2 (2: a border's width a side). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -71,12 +73,12 @@ white). Every colour of the frame is already multiplied by the opacity of the no
 
 ### Quads
 
-`MkwUi2Quad` (96 bytes): `rect`, `uv`, `color`, `border_color`, `radii` (top-left, top-right, bottom-right,
-bottom-left), `border_width`, `blur`, `kind`, `clip`.
+`MkwUi2Quad` (112 bytes): `rect`, `uv`, `color`, `border_color`, `radii` (top-left, top-right, bottom-right,
+bottom-left), `border` (the widths: left, top, right, bottom), `blur`, `kind`, `clip`, `pad`.
 
 | `kind` | Draws |
 |---|---|
-| `SHAPE` (0) | the rounded rect `rect` with `radii`: `color` inside, and a border `border_width` wide inside its edge in `border_color` (0: none). Edges anti-aliased over a pixel |
+| `SHAPE` (0) | the rounded rect `rect` with `radii`: `color` inside its border's inner edge, and the border between the two edges in `border_color`, each side `border`'s width (all 0: none). The inner edge is `rect` inset by the widths, each corner's radius less the wider of its two sides (at least 0). Edges anti-aliased over a pixel |
 | `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `blur` under 0.25: drawn as a SHAPE with no border |
 | `MASK` (2) | a glyph: the texture's first channel (an R8 page's coverage) at `uv` over `rect`, times `color`. `rect` is the glyph's texels, placed on whole pixels: no edge to anti-alias |
 | `IMAGE` (3) | a picture (an image, a colour glyph): the texture's RGBA (straight alpha, sampled as linear, then premultiplied: `rgb * a`) at `uv` over `rect`, times `color` componentwise, cut to `radii` |
@@ -98,9 +100,13 @@ float sd_round_rect(vec2 p, vec4 r, vec4 radii) {
 }
 float coverage(float sd) { return clamp(0.5 - sd, 0.0, 1.0); }
 
-// A shape: the border's band over the fill
-const float sd = sd_round_rect(p, rect, radii);
-const float outer = coverage(sd), inner = border_width > 0.0 ? coverage(sd + border_width) : outer;
+// A shape: the border's band over the fill (border: left, top, right, bottom)
+vec4 inner_radii(vec4 radii, vec4 b) {
+    return max(radii - vec4(max(b.x, b.y), max(b.z, b.y), max(b.z, b.w), max(b.x, b.w)), vec4(0.0));
+}
+const float outer = coverage(sd_round_rect(p, rect, radii));
+const vec4 in_rect = rect + vec4(border.xy, -border.zw);
+const float inner = any(greaterThan(border, vec4(0.0))) ? coverage(sd_round_rect(p, in_rect, inner_radii(radii, border))) : outer;
 c = color * inner + border_color * max(outer - inner, 0.0);
 ```
 

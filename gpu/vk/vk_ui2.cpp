@@ -13,10 +13,12 @@
 //   1. the pages the frame drops, and its images, are given back (ui::user_texture_release: destroyed once no present in
 //      flight samples them); a fresh page gets a kept texture (Alpha8 for coverage, RGBA32 for colour glyphs), its dirty rect
 //      copied in and uploaded as only that rect; a fresh image a texture of its own. An idle frame uploads nothing;
-//   2. each batch in order: a shape as a rounded rect (ImGui's one radius, the largest of its corners, on the corners that have
-//      one) and its border, a shadow as a few rounded rects growing and fading (no Gaussian), a glyph as its page's part, an
-//      image (rounded), a mesh's triangles with their own colours; each cut to its clip's scissor (its rounded part not:
-//      ImGui has no rounded clip). Colours are made ImGui's (sRGB, straight alpha), so the HDR and sRGB paths are ImGui's own.
+//   2. each batch in order, as convex polygons with ImGui's anti-aliased fringe: a shape as its rounded rect (each corner its
+//      own radius) filled inside its border's inner edge, the border a band between the two edges (each side its own width),
+//      a shadow as a few rounded rects growing and fading (no Gaussian), a glyph as its page's part, an image (rounded), a
+//      mesh's triangles with their own colours. Each is cut to its clip's scissor, and to the clip's rounded rect by
+//      tessellation when it reaches one of its corners (the polygon cut by Sutherland-Hodgman, its uv and colours carried
+//      along). Colours are made ImGui's (sRGB, straight alpha), so the HDR and sRGB paths are ImGui's own.
 // Not done in the spike: the headless shots (menu_record_image), the Colour vision mod's correction (it applies, as ImGui's
 // vertex colours do), the IME's composition and its window's place (the host gives neither).
 #include "vk_ui2.h"
@@ -31,6 +33,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // (ImGui::ShadeVertsLinearUV: a polygon textured as AddImageRounded is)
 #include "ui2_draw.h"
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)
@@ -127,19 +130,6 @@ ImU32 col_of(const float c[4], float k = 1.0f) {
     return IM_COL32(enc(c[0]), enc(c[1]), enc(c[2]), (int)(a * 255.0f + 0.5f));
 }
 
-/// The corners a rounded rect gets from per-corner radii (top-left, top-right, bottom-right, bottom-left): ImGui's one
-/// rounding (the largest) and the corners that have any
-float rounding(const float r[4], ImDrawFlags* flags) {
-    const float most = std::max(std::max(r[0], r[1]), std::max(r[2], r[3]));
-    ImDrawFlags f = 0;
-    if (r[0] > 0) f |= ImDrawFlags_RoundCornersTopLeft;
-    if (r[1] > 0) f |= ImDrawFlags_RoundCornersTopRight;
-    if (r[2] > 0) f |= ImDrawFlags_RoundCornersBottomRight;
-    if (r[3] > 0) f |= ImDrawFlags_RoundCornersBottomLeft;
-    *flags = f ? f : ImDrawFlags_RoundCornersNone;
-    return most;
-}
-
 /// The clip `i` of the frame pushed as a scissor (0: the whole window), over what the caller had
 void push_clip(ImDrawList* dl, const MkwUi2Frame& f, uint32_t i) {
     if (i == 0 || i >= f.nclips) {
@@ -150,53 +140,280 @@ void push_clip(ImDrawList* dl, const MkwUi2Frame& f, uint32_t i) {
     dl->PushClipRect(ImVec2(c.rect[0], c.rect[1]), ImVec2(c.rect[2], c.rect[3]), false);
 }
 
-void draw_quad(ImDrawList* dl, const MkwUi2Quad& q, ImTextureData* tex) {
-    const ImVec2 a(q.rect[0], q.rect[1]), b(q.rect[2], q.rect[3]);
-    ImDrawFlags fl = 0;
-    const float r = rounding(q.radii, &fl);
+// ---- the geometry: rounded rects as convex polygons, cut to a clip's rounded rect by Sutherland-Hodgman ----
+
+/// A point of a polygon, with what is interpolated along it: its texture's place and its colour (linear, premultiplied)
+struct Pt {
+    float x, y, u, v;
+    float c[4];
+};
+using Poly = std::vector<Pt>;
+
+Pt lerp(const Pt& a, const Pt& b, float t) {
+    Pt p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t, {}};
+    for (int k = 0; k < 4; k++) p.c[k] = a.c[k] + (b.c[k] - a.c[k]) * t;
+    return p;
+}
+
+/// Segments a quarter circle of radius r takes for an error under a third of a pixel
+int arc_segments(float r) {
+    if (r <= 0.5f) return r > 0 ? 1 : 0;
+    const float step = 2.0f * std::acos(std::max(1.0f - 0.33f / r, -1.0f));
+    return std::clamp((int)std::ceil(1.5707964f / std::max(step, 1e-3f)), 2, 32);
+}
+
+/// The rounded rect r (left, top, right, bottom) with radii (top-left, top-right, bottom-right, bottom-left), each held
+/// to half the shorter side, as a convex polygon clockwise from its top-left corner's top; `segments` a corner (0: each
+/// its own), so two rects of the same segments have points that pair up (a border's outer and inner edges)
+void round_rect(const float r[4], const float radii[4], int segments, Poly& out) {
+    out.clear();
+    const float half = std::max(std::min(r[2] - r[0], r[3] - r[1]) * 0.5f, 0.0f);
+    const float cx[4] = {r[0], r[2], r[2], r[0]}, cy[4] = {r[1], r[1], r[3], r[3]};
+    const float sx[4] = {1, -1, -1, 1}, sy[4] = {1, 1, -1, -1};   // (towards the inside, from each corner)
+    const float start[4] = {3.1415927f, 4.712389f, 0.0f, 1.5707964f};
+    for (int k = 0; k < 4; k++) {
+        const float rad = std::clamp(radii[k], 0.0f, half);
+        const int n = segments > 0 ? segments : arc_segments(rad);
+        const float ox = cx[k] + sx[k] * rad, oy = cy[k] + sy[k] * rad;
+        for (int i = 0; i <= n; i++) {
+            const float a = start[k] + 1.5707964f * (n ? (float)i / (float)n : 0.0f);
+            out.push_back(Pt{ox + std::cos(a) * rad, oy + std::sin(a) * rad, 0, 0, {}});
+            if (!n) break;
+        }
+    }
+}
+
+/// poly cut to the convex polygon `by` (clockwise, y down): Sutherland-Hodgman, an edge of `by` at a time
+void clip_poly(Poly& poly, const Poly& by) {
+    Poly in;
+    for (size_t e = 0; e < by.size() && poly.size() >= 3; e++) {
+        const Pt& a = by[e];
+        const Pt& b = by[(e + 1) % by.size()];
+        const float ex = b.x - a.x, ey = b.y - a.y;
+        if (ex * ex + ey * ey < 1e-8f) continue;
+        auto side = [&](const Pt& p) { return ex * (p.y - a.y) - ey * (p.x - a.x); };   // (>= 0: inside, clockwise)
+        in.swap(poly);
+        poly.clear();
+        for (size_t i = 0; i < in.size(); i++) {
+            const Pt& p = in[i];
+            const Pt& q = in[(i + 1) % in.size()];
+            const float dp = side(p), dq = side(q);
+            if (dp >= 0) poly.push_back(p);
+            if ((dp >= 0) != (dq >= 0)) poly.push_back(lerp(p, q, dp / (dp - dq)));
+        }
+    }
+    if (poly.size() < 3) poly.clear();
+}
+
+/// What a quad or a mesh is cut to beyond its scissor: the clip's rounded rect, when it has radii and `box` reaches one
+/// of its corners (else null: the scissor alone is exact)
+const Poly* rounded_clip(const MkwUi2Frame& f, uint32_t i, const float box[4]) {
+    static Poly shape;
+    static uint32_t made_for = UINT32_MAX;
+    static uint64_t made_serial = 0;
+    if (i == 0 || i >= f.nclips) return nullptr;
+    const MkwUi2Clip& c = f.clips[i];
+    if (!(c.radii[0] > 0 || c.radii[1] > 0 || c.radii[2] > 0 || c.radii[3] > 0)) return nullptr;
+    const float* r = c.round;
+    const bool in_tl = box[0] >= r[0] + c.radii[0] || box[1] >= r[1] + c.radii[0];
+    const bool in_tr = box[2] <= r[2] - c.radii[1] || box[1] >= r[1] + c.radii[1];
+    const bool in_br = box[2] <= r[2] - c.radii[2] || box[3] <= r[3] - c.radii[2];
+    const bool in_bl = box[0] >= r[0] + c.radii[3] || box[3] <= r[3] - c.radii[3];
+    if (in_tl && in_tr && in_br && in_bl) return nullptr;
+    if (made_for != i || made_serial != f.serial) round_rect(r, c.radii, 0, shape), made_for = i, made_serial = f.serial;
+    return &shape;
+}
+
+ImVec2 iv(const Pt& p) { return ImVec2(p.x, p.y); }
+
+/// A convex polygon in one colour, its edges anti-aliased by ImGui's fringe
+void fill_poly(ImDrawList* dl, const Poly& poly, ImU32 col) {
+    if (poly.size() < 3 || !col) return;
+    static std::vector<ImVec2> pts;
+    pts.clear();
+    for (const Pt& p : poly) pts.push_back(iv(p));
+    dl->AddConvexPolyFilled(pts.data(), (int)pts.size(), col);
+}
+
+/// A convex polygon of the texture over `box` (its uv), in col, its edges anti-aliased (AddImageRounded's way)
+void image_poly(ImDrawList* dl, const Poly& poly, ImTextureData* tex, const float box[4], const float uv[4], ImU32 col) {
+    if (poly.size() < 3 || !col) return;
+    dl->PushTexture(tex->GetTexRef());
+    const int first = dl->VtxBuffer.Size;
+    fill_poly(dl, poly, col);
+    ImGui::ShadeVertsLinearUV(dl, first, dl->VtxBuffer.Size, ImVec2(box[0], box[1]), ImVec2(box[2], box[3]), ImVec2(uv[0], uv[1]),
+                              ImVec2(uv[2], uv[3]), true);
+    dl->PopTexture();
+}
+
+/// Triangles as they are, each vertex its own colour, on ImGui's white texel (no fringe: a mesh brings its own)
+void fan(ImDrawList* dl, const Poly& poly) {
+    if (poly.size() < 3) return;
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    const int n = (int)poly.size();
+    dl->PrimReserve((n - 2) * 3, n);
+    const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+    for (const Pt& p : poly) dl->PrimWriteVtx(iv(p), white, col_of(p.c));
+    for (int i = 1; i + 1 < n; i++) dl->PrimWriteIdx(base), dl->PrimWriteIdx((ImDrawIdx)(base + i)), dl->PrimWriteIdx((ImDrawIdx)(base + i + 1));
+}
+
+/// A border's band between two rounded rects whose points pair up (outer clockwise, inner inside it): with no rounded
+/// clip, a strip with a pixel's fringe each side; cut to one, each piece of it cut alone, unfringed
+void ring(ImDrawList* dl, const Poly& outer, const Poly& inner, const float c[4], const Poly* cut) {
+    const size_t n = outer.size();
+    if (n < 3 || inner.size() != n) return;
+    if (cut) {
+        Poly piece;
+        for (size_t i = 0; i < n; i++) {
+            const size_t j = (i + 1) % n;
+            piece = {outer[i], outer[j], inner[j], inner[i]};
+            for (Pt& p : piece) std::copy(c, c + 4, p.c);
+            clip_poly(piece, *cut);
+            fan(dl, piece);
+        }
+        return;
+    }
+    // (each point's outward normal, its two edges' averaged: ImGui's own fringe's way)
+    auto normals = [](const Poly& p, std::vector<ImVec2>& out) {
+        const size_t m = p.size();
+        out.assign(m, ImVec2(0, 0));
+        auto apart = [](const Pt& u, const Pt& w) { return std::fabs(u.x - w.x) + std::fabs(u.y - w.y) > 1e-4f; };
+        for (size_t i = 0; i < m; i++) {
+            const Pt& b = p[i];
+            size_t ia = (i + m - 1) % m, id = (i + 1) % m;   // (the nearest points apart from it: a square corner's repeats)
+            for (size_t k = 0; k < m && !apart(p[ia], b); k++) ia = (ia + m - 1) % m;
+            for (size_t k = 0; k < m && !apart(p[id], b); k++) id = (id + 1) % m;
+            const Pt& a = p[ia];
+            const Pt& d = p[id];
+            auto edge = [](const Pt& from, const Pt& to) {
+                const float x = to.y - from.y, y = from.x - to.x;   // (outward, for a clockwise polygon, y down)
+                const float l = std::sqrt(x * x + y * y);
+                return l > 1e-6f ? ImVec2(x / l, y / l) : ImVec2(0, 0);
+            };
+            const ImVec2 e0 = edge(a, b), e1 = edge(b, d);
+            ImVec2 m2((e0.x + e1.x) * 0.5f, (e0.y + e1.y) * 0.5f);
+            const float l2 = m2.x * m2.x + m2.y * m2.y;
+            if (l2 > 1e-6f) m2.x /= std::max(l2, 0.25f), m2.y /= std::max(l2, 0.25f);   // (held at sharp corners)
+            out[i] = m2;
+        }
+    };
+    static std::vector<ImVec2> no, ni;
+    normals(outer, no);
+    normals(inner, ni);
+    const ImU32 col = col_of(c), clear = col & ~IM_COL32_A_MASK;
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve((int)n * 18, (int)n * 4);
+    const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+    for (size_t i = 0; i < n; i++) {   // (four a point: outer's fringe, outer's solid, inner's solid, inner's fringe)
+        const Pt& o = outer[i];
+        const Pt& in = inner[i];
+        dl->PrimWriteVtx(ImVec2(o.x + no[i].x * 0.5f, o.y + no[i].y * 0.5f), white, clear);
+        dl->PrimWriteVtx(ImVec2(o.x - no[i].x * 0.5f, o.y - no[i].y * 0.5f), white, col);
+        dl->PrimWriteVtx(ImVec2(in.x + ni[i].x * 0.5f, in.y + ni[i].y * 0.5f), white, col);
+        dl->PrimWriteVtx(ImVec2(in.x - ni[i].x * 0.5f, in.y - ni[i].y * 0.5f), white, clear);
+    }
+    for (size_t i = 0; i < n; i++) {
+        const ImDrawIdx a = (ImDrawIdx)(base + i * 4), b = (ImDrawIdx)(base + ((i + 1) % n) * 4);
+        for (int k = 0; k < 3; k++) {   // (the three strips between this point's four and the next's)
+            dl->PrimWriteIdx((ImDrawIdx)(a + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k + 1));
+            dl->PrimWriteIdx((ImDrawIdx)(a + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k + 1)), dl->PrimWriteIdx((ImDrawIdx)(a + k + 1));
+        }
+    }
+}
+
+/// A rect as a polygon (a glyph's, an image's box), its corners' radii or none
+void box_poly(const float r[4], const float radii[4], Poly& out) {
+    static const float none[4] = {0, 0, 0, 0};
+    round_rect(r, radii ? radii : none, 0, out);
+}
+
+void draw_quad(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Quad& q, ImTextureData* tex) {
+    static Poly poly, inner;
+    const Poly* cut = rounded_clip(f, q.clip, q.rect);
     switch (q.kind) {
     case MKW_UI2_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: ImGui has no Gaussian)
         const float sigma = std::max(q.blur, 0.0f);
         constexpr int kSteps = 4;
+        const ImU32 col = col_of(q.color, 1.0f / kSteps);
         for (int i = kSteps; i >= 1; i--) {
             const float g = sigma * 2.0f * (float)i / kSteps;
-            dl->AddRectFilled(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), col_of(q.color, 1.0f / kSteps), r + g, fl);
+            const float r[4] = {q.rect[0] - g, q.rect[1] - g, q.rect[2] + g, q.rect[3] + g};
+            const float radii[4] = {q.radii[0] + g, q.radii[1] + g, q.radii[2] + g, q.radii[3] + g};
+            round_rect(r, radii, 0, poly);
+            if (const Poly* c = rounded_clip(f, q.clip, r)) clip_poly(poly, *c);
+            fill_poly(dl, poly, col);
         }
         break;
     }
     case MKW_UI2_QUAD_MASK:
-        if (tex) dl->AddImage(tex->GetTexRef(), a, b, ImVec2(q.uv[0], q.uv[1]), ImVec2(q.uv[2], q.uv[3]), col_of(q.color));
+        if (!tex) break;
+        if (!cut) {   // (the common case: a glyph's texels, whole pixels, no edge)
+            dl->AddImage(tex->GetTexRef(), ImVec2(q.rect[0], q.rect[1]), ImVec2(q.rect[2], q.rect[3]), ImVec2(q.uv[0], q.uv[1]),
+                         ImVec2(q.uv[2], q.uv[3]), col_of(q.color));
+            break;
+        }
+        box_poly(q.rect, nullptr, poly);
+        clip_poly(poly, *cut);
+        image_poly(dl, poly, tex, q.rect, q.uv, col_of(q.color));
         break;
     case MKW_UI2_QUAD_IMAGE:
-        if (tex) dl->AddImageRounded(tex->GetTexRef(), a, b, ImVec2(q.uv[0], q.uv[1]), ImVec2(q.uv[2], q.uv[3]), col_of(q.color), r, fl);
+        if (!tex) break;
+        box_poly(q.rect, q.radii, poly);
+        if (cut) clip_poly(poly, *cut);
+        image_poly(dl, poly, tex, q.rect, q.uv, col_of(q.color));
         break;
-    default: {   // (a shape: its fill, then its border inside its edge)
-        const ImU32 fill = col_of(q.color);
-        if (fill) dl->AddRectFilled(a, b, fill, r, fl);
-        const ImU32 edge = col_of(q.border_color);
-        if (q.border_width > 0 && edge) {
-            const float h = q.border_width * 0.5f;
-            dl->AddRect(ImVec2(a.x + h, a.y + h), ImVec2(b.x - h, b.y - h), edge, std::max(r - h, 0.0f), q.border_width, fl);
+    default: {   // (a shape: its fill inside its border's inner edge, then the border's band, each side its own width)
+        const bool bordered = (q.border[0] > 0 || q.border[1] > 0 || q.border[2] > 0 || q.border[3] > 0) && q.border_color[3] > 0;
+        if (!bordered) {
+            round_rect(q.rect, q.radii, 0, poly);
+            if (cut) clip_poly(poly, *cut);
+            fill_poly(dl, poly, col_of(q.color));
+            break;
         }
+        const float in_r[4] = {q.rect[0] + q.border[0], q.rect[1] + q.border[1], q.rect[2] - q.border[2], q.rect[3] - q.border[3]};
+        const float in_radii[4] = {std::max(q.radii[0] - std::max(q.border[0], q.border[1]), 0.0f),
+                                   std::max(q.radii[1] - std::max(q.border[2], q.border[1]), 0.0f),
+                                   std::max(q.radii[2] - std::max(q.border[2], q.border[3]), 0.0f),
+                                   std::max(q.radii[3] - std::max(q.border[0], q.border[3]), 0.0f)};
+        // (both edges with the same points a corner, so they pair up: the outer corner's count)
+        const float most = std::max(std::max(q.radii[0], q.radii[1]), std::max(q.radii[2], q.radii[3]));
+        const int seg = std::max(arc_segments(std::min(most, std::max(std::min(q.rect[2] - q.rect[0], q.rect[3] - q.rect[1]) * 0.5f, 0.0f))), 1);
+        round_rect(in_r, in_radii, seg, inner);
+        if (in_r[2] > in_r[0] && in_r[3] > in_r[1] && q.color[3] > 0) {
+            poly = inner;
+            if (cut) clip_poly(poly, *cut);
+            fill_poly(dl, poly, col_of(q.color));
+        }
+        round_rect(q.rect, q.radii, seg, poly);
+        if (in_r[2] <= in_r[0] || in_r[3] <= in_r[1]) {   // (all border: the box filled in its colour)
+            if (cut) clip_poly(poly, *cut);
+            fill_poly(dl, poly, col_of(q.border_color));
+            break;
+        }
+        ring(dl, poly, inner, q.border_color, cut);
         break;
     }
     }
 }
 
-/// A mesh's triangles, each with its own colours, on ImGui's white texel
+/// A mesh's triangles, each with its own colours, on ImGui's white texel; each cut to the clip's rounded rect when it
+/// reaches a corner of it
 void draw_mesh(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Batch& b) {
-    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    static Poly tri;
     for (uint32_t i = 0; i + 2 < b.count; i += 3) {
         const uint32_t at = b.first + i;
         if (at + 2 >= f.nindices) break;
-        dl->PrimReserve(3, 3);
-        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+        tri.clear();
+        float box[4] = {1e30f, 1e30f, -1e30f, -1e30f};
         for (int k = 0; k < 3; k++) {
             const uint32_t vi = f.indices[at + k];
             const MkwUi2Vertex v = vi < f.nvertices ? f.vertices[vi] : MkwUi2Vertex{};
-            dl->PrimWriteVtx(ImVec2(v.pos[0], v.pos[1]), uv, col_of(v.color));
+            Pt p{v.pos[0], v.pos[1], 0, 0, {v.color[0], v.color[1], v.color[2], v.color[3]}};
+            tri.push_back(p);
+            box[0] = std::min(box[0], p.x), box[1] = std::min(box[1], p.y), box[2] = std::max(box[2], p.x), box[3] = std::max(box[3], p.y);
         }
-        dl->PrimWriteIdx(base), dl->PrimWriteIdx((ImDrawIdx)(base + 1)), dl->PrimWriteIdx((ImDrawIdx)(base + 2));
+        if (const Poly* cut = rounded_clip(f, b.clip, box)) clip_poly(tri, *cut);
+        fan(dl, tri);
     }
 }
 
@@ -401,7 +618,7 @@ void ui2_draw(ImDrawList* dl) {
                 clip = q.clip;
                 push_clip(dl, *f, clip);
             }
-            draw_quad(dl, q, tex);
+            draw_quad(dl, *f, q, tex);
         }
         if (clip != UINT32_MAX) dl->PopClipRect();
     }

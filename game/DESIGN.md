@@ -1429,8 +1429,9 @@ page under a new id; only a page's dirty rect is sent. Events go back through th
 sink), their mod's serial with the top bit set.
 
 **The renderer**, for now (`gpu/vk/vk_ui2.cpp`): the frame drawn through Dear ImGui's draw list inside the overlays'
-frame, with no pipeline of its own (rounded rects with one radius, borders, images, glyph quads from the pages, a mesh's
-triangles, scissors; shadows as a few fading rects), so the HDR and sRGB paths stay ImGui's. The renderer's own drawer of
+frame, with no pipeline of its own (convex polygons with ImGui's fringe: rounded rects with a radius a corner, borders a
+width a side, images, glyph quads from the pages, a mesh's triangles; scissors, and rounded clips by cutting what reaches
+a clip's corner to its polygon; shadows as a few fading rects), so the HDR and sRGB paths stay ImGui's. The renderer's own drawer of
 the contract (one SDF shader: per-corner rounded rects, borders, erf shadows, rounded clips, the maths the reference
 renderer and the contract's page give) comes at the renderer's swap, against the same frames.
 
@@ -1465,8 +1466,6 @@ Not in the spike; in this order, each a step of the same track:
 
 ### Open questions of the spike
 
-- The draw list's quad has one border width; taffy's border is per side. bevy_ui's inset rounded box draws per-side
-  borders: the contract's version 2 could carry four.
 - Styles are interned for the run (4,096 a mod): a style made anew for each value of a number fills the table. A
   release op (`["unstyle", sid]`) once a mod's reconciler knows none uses it.
 - The UI is one present behind its input (the thread runs beside the present); a synchronous tick on the presenting

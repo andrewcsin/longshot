@@ -13,11 +13,11 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI2_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A quad's kind (`MKW_UI2_QUAD_*`).
 pub mod quad {
-    /// A rounded rect: its fill, and its border inside its edge (`border_width` wide, `border_color`).
+    /// A rounded rect: its fill, and its border inside its edge (`border`'s widths a side, `border_color`).
     pub const SHAPE: u32 = 0;
     /// A rounded rect's shadow: its fill blurred by a Gaussian of `blur` (sigma, px), drawn with an erf.
     pub const SHADOW: u32 = 1;
@@ -48,7 +48,7 @@ pub mod format {
     pub const RGBA8: u32 = 2;
 }
 
-/// One quad (`MkwUi2Quad`, 96 bytes).
+/// One quad (`MkwUi2Quad`, 112 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Quad {
@@ -62,14 +62,36 @@ pub struct Quad {
     pub border_color: [f32; 4],
     /// Its corners' radii, pixels: top-left, top-right, bottom-right, bottom-left.
     pub radii: [f32; 4],
-    /// Its border's width, pixels, inside its box (SHAPE; 0 none).
-    pub border_width: f32,
+    /// Its border's widths, pixels, inside its box: left, top, right, bottom (SHAPE; 0 none). The fill's edge is the
+    /// rounded rect inset by them, its radii [`inner_radii`].
+    pub border: [f32; 4],
     /// A shadow's sigma, pixels (SHADOW).
     pub blur: f32,
     /// [`quad`].
     pub kind: u32,
     /// The clip it is cut to: an index into [`Frame::clips`] (0: the whole target).
     pub clip: u32,
+    /// Reserved, 0.
+    pub pad: u32,
+}
+
+/// The radii of a rounded rect's inner edge, inset by `border` (left, top, right, bottom): each corner's radius less
+/// the wider of the two sides that meet there, at least 0.
+#[must_use]
+pub fn inner_radii(radii: [f32; 4], border: [f32; 4]) -> [f32; 4] {
+    let [l, t, r, b] = border;
+    [
+        (radii[0] - l.max(t)).max(0.0),
+        (radii[1] - r.max(t)).max(0.0),
+        (radii[2] - r.max(b)).max(0.0),
+        (radii[3] - l.max(b)).max(0.0),
+    ]
+}
+
+/// `r` inset by `border` (left, top, right, bottom).
+#[must_use]
+pub fn inset(r: [f32; 4], border: [f32; 4]) -> [f32; 4] {
+    [r[0] + border[0], r[1] + border[1], r[2] - border[2], r[3] - border[3]]
 }
 
 /// One vertex of a mesh (`MkwUi2Vertex`, 24 bytes): its place and its colour (the fringe's outer vertices at 0).
@@ -497,7 +519,7 @@ mod tests {
 
     #[test]
     fn the_c_twins_keep_their_sizes() {
-        assert_eq!(size_of::<Quad>(), 96);
+        assert_eq!(size_of::<Quad>(), 112);
         assert_eq!(size_of::<Vertex>(), 24);
         assert_eq!(size_of::<Clip>(), 48);
         assert_eq!(size_of::<Batch>(), 20);

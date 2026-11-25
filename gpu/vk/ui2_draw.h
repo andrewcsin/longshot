@@ -11,10 +11,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI2_VERSION 1u
+#define MKW_UI2_VERSION 2u
 
 /* a quad's kind */
-#define MKW_UI2_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge */
+#define MKW_UI2_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
 #define MKW_UI2_QUAD_SHADOW 1u   /* a rounded rect's shadow: its fill blurred by a Gaussian of sigma blur (an erf) */
 #define MKW_UI2_QUAD_MASK 2u     /* a glyph: the texture's red (an R8 page's coverage) times color */
 #define MKW_UI2_QUAD_IMAGE 3u    /* a picture: the texture's RGBA (premultiplied) times color, cut to the radii */
@@ -55,17 +55,18 @@
 #define MKW_UI2_BUTTON_RIGHT 2u
 #define MKW_UI2_BUTTON_MIDDLE 4u
 
-/* One quad (96 bytes) */
+/* One quad (112 bytes) */
 typedef struct MkwUi2Quad {
     float rect[4];           /* left, top, right, bottom; a shadow's is the shape's (drawn grown by 3 sigma) */
     float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE) */
     float color[4];          /* the fill (SHAPE, SHADOW), or what the texture is multiplied by (MASK, IMAGE) */
     float border_color[4];   /* SHAPE */
     float radii[4];          /* top-left, top-right, bottom-right, bottom-left */
-    float border_width;      /* inside the box (SHAPE; 0 none) */
+    float border[4];         /* the border's widths inside the box: left, top, right, bottom (SHAPE; 0 none) */
     float blur;              /* sigma (SHADOW) */
     uint32_t kind;           /* MKW_UI2_QUAD_* */
     uint32_t clip;           /* an index into the clips, 0 the whole target */
+    uint32_t pad;
 } MkwUi2Quad;
 
 /* One mesh vertex (24 bytes) */
@@ -161,8 +162,8 @@ typedef struct MkwUi2Output {
 #else
 #define MKW_UI2_ASSERT _Static_assert
 #endif
-MKW_UI2_ASSERT(sizeof(MkwUi2Quad) == 96 && offsetof(MkwUi2Quad, radii) == 64 && offsetof(MkwUi2Quad, kind) == 88 &&
-               offsetof(MkwUi2Quad, clip) == 92, "MkwUi2Quad: draw.rs's Quad");
+MKW_UI2_ASSERT(sizeof(MkwUi2Quad) == 112 && offsetof(MkwUi2Quad, radii) == 64 && offsetof(MkwUi2Quad, border) == 80 &&
+               offsetof(MkwUi2Quad, kind) == 100 && offsetof(MkwUi2Quad, clip) == 104, "MkwUi2Quad: draw.rs's Quad");
 MKW_UI2_ASSERT(sizeof(MkwUi2Vertex) == 24 && sizeof(MkwUi2Clip) == 48 && sizeof(MkwUi2Batch) == 20,
                "MkwUi2Vertex, MkwUi2Clip, MkwUi2Batch: draw.rs's");
 MKW_UI2_ASSERT(sizeof(MkwUi2Page) == 48 && offsetof(MkwUi2Page, pixels) == 32 && offsetof(MkwUi2Page, fresh) == 40,

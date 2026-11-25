@@ -212,9 +212,16 @@ fn quad_color(q: &Quad, p: [f32; 2], tex: Option<(&Tex, bool)>) -> [f32; 4] {
             [pm[0] * q.color[0] * k, pm[1] * q.color[1] * k, pm[2] * q.color[2] * k, pm[3] * q.color[3] * k]
         }
         _ => {
-            let sd = sd_round_rect(p, q.rect, q.radii);
-            let outer = coverage(sd);
-            let inner = if q.border_width > 0.0 { coverage(sd + q.border_width) } else { outer };
+            let outer = coverage(sd_round_rect(p, q.rect, q.radii));
+            let inner = if q.border.iter().any(|w| *w > 0.0) {
+                coverage(sd_round_rect(
+                    p,
+                    crate::draw::inset(q.rect, q.border),
+                    crate::draw::inner_radii(q.radii, q.border),
+                ))
+            } else {
+                outer
+            };
             let band = (outer - inner).max(0.0);
             let f = mul(q.color, inner);
             let b = mul(q.border_color, band);
@@ -400,6 +407,24 @@ mod tests {
     use super::*;
     use crate::draw::{DrawList, Texture};
     use crate::style::rgba8;
+
+    #[test]
+    fn each_side_of_a_border_has_its_own_width() {
+        let q = Quad {
+            rect: [0.0, 0.0, 40.0, 20.0],
+            color: [0.0, 0.0, 1.0, 1.0],
+            border_color: [1.0, 0.0, 0.0, 1.0],
+            border: [6.0, 0.0, 2.0, 0.0],
+            ..Quad::default()
+        };
+        // (left 6 px of border, right 2, none top and bottom)
+        assert_eq!(quad_color(&q, [3.5, 10.5], None), [1.0, 0.0, 0.0, 1.0], "inside the left band");
+        assert_eq!(quad_color(&q, [8.5, 10.5], None), [0.0, 0.0, 1.0, 1.0], "past it: the fill");
+        assert_eq!(quad_color(&q, [38.5, 10.5], None), [1.0, 0.0, 0.0, 1.0], "the right band");
+        assert_eq!(quad_color(&q, [36.5, 10.5], None), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(quad_color(&q, [20.5, 0.5], None), [0.0, 0.0, 1.0, 1.0], "no top band");
+        assert_eq!(crate::draw::inner_radii([8.0; 4], q.border), [2.0, 6.0, 6.0, 2.0]);
+    }
 
     #[test]
     fn a_red_rounded_rect_is_red_inside_clear_outside_and_soft_at_its_corner() {

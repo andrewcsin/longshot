@@ -7,8 +7,7 @@
 // of a binding another control uses asks first too (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods
 // tab system mod (system/mods-tab) fills.
 //
-// Cheap while the menu is closed: nothing is read (the declarations' read is started once, at the start, off the script's
-// thread, so the menu's first opening only takes its written answer). While it is open, the shown page's rows are read once a frame (one
+// Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read once a frame (one
 // call for all of them) and the page drawn again only when one changed.
 // TSX, compiled by the game as it loads it.
 
@@ -382,6 +381,4 @@ function Menu() {
 const now = host.state();
 if (!now.channel)
   log.info(`the menu waits for the renderer: ${now.why ?? ""}`);
-else
-  host.decls();   // (the declarations' read started off the script's thread now: ready, written, when the menu first opens)
 mount(<Menu />);

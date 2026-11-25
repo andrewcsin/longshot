@@ -373,7 +373,8 @@ impl Services {
         let st = self.mods_host.get_mut();
         // (moved: its content, not only a new snapshot: the loader builds one at every frame the tab is read, and a
         // stateChanged a frame had the tab read and drawn again at every frame, 2 ms of its script each)
-        let moved = st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
+        let moved =
+            st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
         let code = snap.rebuild != st.rebuild;
         let profile = st.seen.is_some() && (snap.changed != st.changed || code);
         st.changed = snap.changed;

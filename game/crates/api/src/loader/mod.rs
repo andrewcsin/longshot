@@ -617,6 +617,21 @@ pub struct Loader {
     start_sizes: Option<Option<Vec<u8>>>,
 }
 
+/// Why a built-in Rust mod is held back in this game build: a hook site its manifest lists that this build's tables do
+/// not place (one of its own the build had no place for, so the build left the whole mod out: `site_table::load`).
+/// `None` when every one is placed, or the build is one the tables do not name at all.
+fn native_not_here(man: &crate::mods::Manifest) -> Option<String> {
+    let lost: Vec<&str> = man.sites.iter().copied().filter(|s| game_sites::placed_in_build(s) == Some(false)).collect();
+    (!lost.is_empty()).then(|| {
+        format!(
+            "not available for your game version: its hook site{} {} {} not placed in this game build",
+            if lost.len() == 1 { "" } else { "s" },
+            lost.join(", "),
+            if lost.len() == 1 { "is" } else { "are" }
+        )
+    })
+}
+
 /// Why a mod with code of its own is held back while the game's build does not have it as it is now.
 const WAITS_BUILD: &str = "it waits for a build: its code goes into the game when the game is built again (Restart to \
                            apply in the Mods tab; a game Longshot Builder did not start, at its next start from the builder)";
@@ -1717,6 +1732,7 @@ impl Loader {
             let mut row = Row::new(id, PathBuf::new(), RowKind::NativeSystem(k), true);
             row.system = true;
             row.required = man.required;
+            row.held = native_not_here(man);
             systems.push((row, man.legacy_switch.as_ref().map(ToString::to_string)));
         }
         let switch = self.cfg.switch;

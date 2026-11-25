@@ -529,9 +529,10 @@ It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `bu
    `scripts/renhdrum.py` builds it (kept by the hash of what it is made from); the third-party objects
    (`compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
    store kept in the cache: a player's build takes each object by its key, so one the source's own compile would key
-   otherwise is compiled at that build); and the pack, by build-driver's writer (`sources::write`), of the files the
-   source's own `build-driver/src/sources.rs` `TREE` and `LEFT_OUT` name, `VERSION`, the objects, the library and the
-   tools, each member compressed quickly (zstd `-3`, else ruzstd's fastest).
+   otherwise is compiled at that build). Sources with Rust game code also get a `liblongshot_rs.a` built with the
+   pinned toolchain and its source key. Build these commits with a version of `from-source` that can package the archive.
+   The pack writer (`sources::write`) combines these artifacts with the source's `TREE` and `LEFT_OUT` file selection,
+   `VERSION` and the tools. Each member is compressed quickly (zstd `-3`, else ruzstd's fastest).
 6. **The builder** (`builder`): `cargo build --profile dist -p longshot-builder --target <triple> --locked --offline`
    with the pack inside (`LONGSHOT_SOURCES`) and the release's flags (no path of this PC in it; Linux: linked by the
    tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
@@ -586,7 +587,7 @@ developer's (it carries no tools, so all five Linux tools are downloaded; a nigh
 |---|---|---|---|
 | main before the Rust builder | 1 s | 23 MB | the archive, then `no_builder_in_source` |
 | first, empty cache | 218 s | 325 MB (archive 25, Rust 120, tools 106, crates 55, RenHDrum's crates) | source 1 s, Rust 14 s, tools 4 s, crates 5 s, RenHDrum 11 s, third-party objects 27 s, pack 3 s, the builder's compile 154 s |
-| a new commit, Rust, crates and tools kept | 109 s | 0 (the archive given) | the builder's compile 106 s (the workspace's crates and the fat LTO link; the dependencies kept), the rest 3 s |
+| a new commit, Rust, crates and tools kept | 109 s | 0 (the archive given) | the builder's compile 106 s (the workspace's crates and the LTO link, fat when this was measured (thin since: about 2.5 times faster); the dependencies kept), the rest 3 s |
 
 The cache then holds about 4 GB: Rust 0.6 GB, the cargo home 0.5 GB, the tools 0.5 GB (none with a nightly that
 carries them), cargo's target folder 2 GB, the tree 0.6 GB. The program is about 190 MB (its pack: 560 MB of files,

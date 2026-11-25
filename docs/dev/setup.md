@@ -32,7 +32,7 @@ build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOC
    | Hooks | Installs the pre-commit and commit-msg hooks |
    | Checks' tools | On Linux, fetches the pinned Vulkan and SPIR-V headers and glslang that the game-free checks use, and installs their pinned Python packages into mise's Python (the same pins as `requirements.txt`) |
    | Claude Code | If `claude` is installed and the `magicbean` plugin isn't, prints the two commands to install it |
-   | Rust | Checks that `cargo` is mise.toml's pinned Rust, which compiles longshot-builder |
+   | Rust | Checks that `cargo` is mise.toml's pinned Rust, which compiles longshot-builder and, in a developer's game build, the game's Rust (`longshot-rs`, for Linux or `x86_64-pc-windows-gnullvm`; a player's build links the release's prebuilt library) |
    | Build tools | Says whether `tools.lock`'s build tools are in the checkout's `tools/`, and `mise run tools` when they aren't |
 
 4. **Sign in** once, from this checkout: `python -I ../Tooling/scripts/forge.py login`. Click **Sign in with Discord**
@@ -42,8 +42,8 @@ build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOC
    (`pr create` does it too if you haven't).
 
 `mise tasks` lists the tasks: `setup`, `build` (`longshot-builder` with your arguments), `build-dev` (its `compile`
-alone), `rust` (`builder/`'s checks: rustfmt, clippy, `cargo test`), `dev`, `test`, `lint`, `tracy-tools` (and `ci:smoke`,
-CI's). Run any Python script from the checkout root with `python -I` (or `mise exec -- python -I ...` for the pinned
+alone), `tools` (tools.lock's build tools into the checkout), `rust` (`builder/`'s checks: rustfmt, clippy, `cargo test`),
+`dev`, `test`, `test-changed`, `lint`, `ci` (what CI checks on every change) and `tracy-tools`. Run any Python script from the checkout root with `python -I` (or `mise exec -- python -I ...` for the pinned
 interpreter). Python is for the development tools and the checks only: the builder is Rust, and no player needs Python.
 
 ## 2. Get the team's tooling
@@ -199,9 +199,9 @@ above; it needs nothing else, and unpacks what it carries into its cache at the 
 | `builder/` | The builder: `longshot-builder`, which the launcher runs, and its lifter's commands for developers, `longshot-builder dev` ([the builder](reference/builder.md), [the build](reference/build.md)); `builder/rt/`, the runtime the lifted code and the host share |
 | `longshot-rs/` | The one Rust staticlib the game links (`liblongshot_rs.a`), over the game's crates as they come; built with the workspace's `game` profile (the root `Cargo.toml`) |
 | `host/` | The Horizon OS runtime and the native NVN2 layer (`nvn_native.c`); `host/posix/` has the Win32 calls on Linux |
-| `host/game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
-| `host/game/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |
-| `host/game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every `longshot-builder` carries it: a pull request built with a nightly's tools gets its own tables |
+| `game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
+| `game/sites/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |
+| `game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every `longshot-builder` carries it: a pull request built with a nightly's tools gets its own tables |
 | `gpu/vk/` | The Vulkan renderer, with Eden's shader recompiler and sirit ([architecture](reference/architecture.md)) |
 | `gpu/render/`, `gpu/third_party/` | The op stream the host records and the renderer replays; suyu's headers, kept whole (none of its sources is compiled) |
 | `scripts/` | Development builds, test runs, profile readers, release tooling (`longshot_builder.py`: the release's `longshot-builder` built with the pinned Rust; its pack and deltas are `longshot-builder dev release`); `scripts/linux/` (the Linux build tools) |

@@ -80,18 +80,9 @@ Then claim something in the team room before you start on it ([claiming](docs/de
 
 ## CI
 
-CI is moving from Forgejo Actions to CircleCI, and both run until the cutover: [CI](docs/dev/reference/ci.md) says what
-runs when, on which runners. Run `mise run lint` and `mise run test` before you push, and put the results in the pull
-request.
-
-- **CircleCI:** sign up at https://circleci.com/signup and ask in Discord to be added to the MagicBeanDev org, so you can see runs, read logs and rerun jobs.
-- **CircleCI CLI:** `mise install` installs the pinned version, or see the [official install docs](https://circleci.com/docs/guides/toolkit/circleci-cli/). Run `circleci auth login` once.
-- **CircleCI MCP server**, so an AI agent can read failures and logs and rerun jobs. Claude Code: `claude mcp add --transport http circleci-mcp-server https://mcp.circleci.com/v1/mcp`, then `/mcp` and Authenticate. Cursor: search "circleci" in the MCP marketplace.
-- **CircleCI docs MCP**, so an agent can look things up in CircleCI's docs (no account needed): `claude mcp add --transport http circleci-docs https://circleci.mcp.kapa.ai`.
-- **Chunk CLI** (optional) runs this repo's checks on a remote CircleCI sidecar, handy for an agent or a machine without the toolchain. Install with `brew install CircleCI-Public/circleci/chunk` (Windows: see its [README](https://github.com/CircleCI-Public/chunk-cli)), run `chunk auth login`, then `chunk sidecar create`, `chunk sidecar sync` and `chunk validate`. The commands it runs are in `.chunk/config.json`.
-
-The software-Vulkan fixtures run only by hand: on Forgejo, *Actions* > *Authored Vulkan fixtures* > *Run workflow*, or
-locally ([run the checks](docs/dev/developing.md#run-the-checks)).
+CI is Forgejo Actions: [CI](docs/dev/reference/ci.md) says what runs when, on which runners. Its runs and logs are in the
+repository's *Actions* tab, linked from each pull request's checks. Run `mise run lint` and `mise run test` before you push,
+and put the results in the pull request.
 
 ## Licensing
 

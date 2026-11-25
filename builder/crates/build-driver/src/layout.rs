@@ -246,7 +246,7 @@ impl Stores {
 
 /// Whether `dir` is the builder's tree: the game's sources the compile reads.
 pub fn is_tree(dir: &Path) -> bool {
-    ["host", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
+    ["host", "game", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
 }
 
 /// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
@@ -262,7 +262,10 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
         }
         return Err(Error::player(
             "tools_incomplete",
-            format!("{} is not Longshot's tools (no host/, gpu/vk/, third_party/ and assets/ in it).", dir.display()),
+            format!(
+                "{} is not Longshot's tools (no host/, game/, gpu/vk/, third_party/ and assets/ in it).",
+                dir.display()
+            ),
         ));
     }
     let carried = crate::sources::embedded();
@@ -295,7 +298,13 @@ mod tests {
         assert!(!remove_work(&works, &w), "a build holds it");
         assert!(w.join("gen/lift.key").is_file());
         drop(held);
-        assert!(remove_work(&works, &w));
+        // (flock belongs to the open file, and another test of this process may be forking a child right now: the
+        // child holds the lock's file until its exec closes it, so the lock can outlive `held` for a moment)
+        let t0 = std::time::Instant::now();
+        while !remove_work(&works, &w) {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "let go, it goes");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(!w.exists());
         // (what a removal stopped part way left aside goes as it is)
         let aside = works.join(format!("{GONE}game-2-1"));

@@ -481,6 +481,8 @@ pub struct Row {
     pub start_grants: Grants,
     /// Its content stage's outputs (`modcache/content/<key>/`), served as its own files.
     pub content_out: Option<PathBuf>,
+    /// A folder `mod run` linked in for this run (`LONGSHOT_DEV_MODS`): never written to the profile's list.
+    pub dev: bool,
     /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
     pub exefs: Option<Exefs>,
     /// Its code modules (`exefs/subsdk*`) against the build's list (`exefs_modules.txt`): each file and its state.
@@ -530,6 +532,7 @@ impl Row {
             root: None,
             start_grants: Grants::default(),
             content_out: None,
+            dev: false,
             exefs: None,
             modules: Vec::new(),
             code_hash: None,
@@ -669,6 +672,10 @@ fn log(text: &str) {
 fn warn(text: &str) {
     host_sys::log::warn(text);
 }
+
+/// The environment switch naming the mod folders `longshot-builder mod run` links in (host/longshot_profile.h's
+/// `LONGSHOT_DEV_MODS`, set by the builder's play from its request's extra mod folders).
+pub const DEV_MODS: &str = "LONGSHOT_DEV_MODS";
 
 /// Whether a folder in the mods folder sits where its id says: a folder in an owner's folder is at
 /// `mods/<owner>/<name>/` of its id (or deeper, as emulators keep folders of folders); a folder directly in the mods
@@ -853,6 +860,7 @@ impl Loader {
             self.find_player_mods();
         }
         if !self.cfg.safe_start {
+            self.find_dev_mods();
             self.find_pins();
         }
         let player_mods = !self.rows.is_empty();
@@ -1544,6 +1552,34 @@ impl Loader {
         }
     }
 
+    /// The mod folders `longshot-builder mod run` links in for this run ([`DEV_MODS`], joined by the OS's path
+    /// separator): each a folder with `mod.json`, read where it is (its folder's name need not match its id), on unless
+    /// the list says otherwise, and in place of a mod of the same id in the mods folder (said in the log). Its script
+    /// is watched where it is, as any folder mod's is, so an edit reloads it.
+    fn find_dev_mods(&mut self) {
+        let Some(value) = (self.cfg.switch)(DEV_MODS).filter(|s| !s.is_empty()) else { return };
+        for dir in std::env::split_paths(&value) {
+            if self.cfg.disk.kind(&dir.join("mod.json")) != Some(EntryKind::File) {
+                warn(&format!("mods: {DEV_MODS}: {} has no mod.json: left out", dir.display()));
+                continue;
+            }
+            let name = dir.file_name().map_or_else(|| "dev".to_owned(), |n| n.to_string_lossy().into_owned());
+            let id = self.read_found(&dir, &name, false);
+            if let Some(i) = self.rows.iter().position(|r| r.id == id) {
+                log(&format!(
+                    "mods: {id}: the folder mod run linked in ({}) is used in place of {}",
+                    dir.display(),
+                    self.rows[i].path.display()
+                ));
+                self.rows.remove(i);
+            }
+            log(&format!("mods: {id}: linked in by mod run from {}", dir.display()));
+            let mut row = Row::new(id, dir, RowKind::Manifest { package: false }, true);
+            row.dev = true;
+            self.rows.push(row);
+        }
+    }
+
     /// The profile's mods from sources (docs/dev/reference/mod-store.md): each entry of the list with a `"version"` and
     /// a `"hash"` and no `"path"`, read from the builder's mod store (`LONGSHOT_MOD_STORE`) through its record
     /// ([`crate::store_disk`]: the disk the game is given lays the store over the files), at the folder
@@ -1842,7 +1878,8 @@ impl Loader {
         for e in &self.list.mods {
             if let Some(i) = (placed..self.rows.len()).find(|&i| self.rows[i].id == e.id) {
                 let mut r = self.rows.remove(i);
-                r.enabled = e.enabled;
+                // (mod run's folder is on for its run, whatever the profile says of its id)
+                r.enabled = e.enabled || r.dev;
                 self.rows.insert(placed, r);
                 placed += 1;
             }
@@ -2007,6 +2044,17 @@ impl Loader {
                         break;
                     }
                 }
+            }
+        }
+        // (a folder mod run linked in is this run's alone: the profile keeps its own entry for that id as it was, and
+        // gets none when it had none)
+        let dev: Vec<&str> = self.rows.iter().filter(|r| r.dev).map(|r| r.id.as_str()).collect();
+        out.retain(|m| !dev.contains(&m.id.as_str()) || old.iter().any(|o| o.id == m.id));
+        for m in &mut out {
+            if dev.contains(&m.id.as_str())
+                && let Some(o) = old.iter().find(|o| o.id == m.id)
+            {
+                *m = o.clone();
             }
         }
         for m in &mut out {

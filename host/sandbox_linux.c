@@ -438,6 +438,24 @@ static void mod_store_dirs(SbxInput *in) {
     }
 }
 
+/* The mod folders `longshot-builder mod run` links in for this run (LONGSHOT_DEV_MODS, joined by ':'), read only: each a
+   folder of its own, never the home, the root or a system folder. Their files are the author's, read where they are, so
+   an edit reaches the game's hot reload */
+static void dev_mod_dirs(SbxInput *in) {
+    const char *list = env("LONGSHOT_DEV_MODS");
+    if (!list) return;
+    char buf[4096];
+    if (snprintf(buf, sizeof buf, "%s", list) >= (int)sizeof buf) {
+        say("sandbox: LONGSHOT_DEV_MODS is too long: its folders are not read");
+        return;
+    }
+    for (char *save = NULL, *part = strtok_r(buf, ":", &save); part; part = strtok_r(NULL, ":", &save)) {
+        const char *dir = whole(part, NULL);
+        if (is_dir(dir) && sbx_folder_narrow(dir, in->home)) add_to(in->read_only, SBX_LIST_MAX, dir);
+        else say("sandbox: LONGSHOT_DEV_MODS: %s is not read: not a folder, or the home, the root or a system folder", part);
+    }
+}
+
 /* RX_VK_DLSS_DIR: read only when it is a folder of DLSS's runtime (a libnvidia-ngx-dlss.so in it), never a wider one */
 static void dlss_dir(SbxInput *in) {
     const char *dir = whole(env("RX_VK_DLSS_DIR"), NULL);
@@ -856,6 +874,7 @@ int hos_sandbox_start(int argc, char **argv) {
     in.control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));
     dlss_dir(&in);
     mod_store_dirs(&in);
+    dev_mod_dirs(&in);
     diagnostic_dirs(&in);
     /* a private /tmp of the game's own, as TMPDIR (set before any thread: setenv is not safe with others running) */
     char tmp[64];

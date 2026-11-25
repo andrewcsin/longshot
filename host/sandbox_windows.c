@@ -652,6 +652,16 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         in.mod_store[0] = blobs && is_dir(blobs) ? blobs : NULL;
         in.mod_store[1] = versions && is_dir(versions) ? versions : NULL;
     }
+    {   /* (the mod folders mod run links in, read where they are: LONGSHOT_DEV_MODS, joined by ';') */
+        const char *list = env("LONGSHOT_DEV_MODS");
+        for (int n = 0; list && *list && n < 8;) {
+            const char *end = strchr(list, ';');
+            const int len = end ? (int)(end - list) : (int)strlen(list);
+            const char *dir = len > 0 ? whole(keep("%.*s", len, list)) : NULL;
+            if (dir && is_dir(dir)) in.dev_mods[n++] = dir;
+            list = end ? end + 1 : NULL;
+        }
+    }
     in.romfs = is_dir(f.romfs) ? f.romfs : NULL;
     in.image = f.image && exists(f.image) ? f.image : NULL;
     in.nup = nup_of(f.image, game);

@@ -108,7 +108,9 @@ blobs have no names.
   newest, and nothing in the profile is deleted. The layout is in [the mod store](mod-store.md).
 - **Manual mods** are the profile's own: `<profile>/mods/<folder or .lsmod>`, edited by hand, read by path, hashed at
   load for trust, never in the cache and never collected. `add_file` and `import` copy into it; a dev folder is
-  linked for a run by `mod run` (the play's `extra_mod_dirs`), not copied.
+  linked for a run by `mod run` (the play's `extra_mod_dirs`, the game's `LONGSHOT_DEV_MODS`), not copied: the loader
+  reads it where it is, on, in place of a mod of the same id, its scripts watched there for hot reload; the sandbox
+  reads it too.
 - **A profile only points.** `profile.json`'s `mods` entries are `{"id", "version", "hash", "on"}` for a mod from a
   source and `{"id", "path": "mods/<name>", "on"}` for a manual one, every other key kept. The same mod may be on at
   one version in one profile and off, or at another, in the next; an update moves the pin, a rollback points back.

@@ -191,6 +191,19 @@ export default {
     game.menu.setLang("en");
   },
 
+  "a line with a range is a meter: its text and a bar at its level (the Microphone level)": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "audio", label: "Audio", opens: "" },
+      { page: "audio", kind: "line", key: "microphone_level", label: "Microphone level", opens: "", lo: 0, hi: 1000 },
+    ]);
+    game.menu.setRow("microphone_level", { value: 240, text: "Testing: 12% -> 24%" });
+    await game.frames(2);
+    const bar = game.ui.find({ type: "Progress" });
+    assert.equal(bar.props.value, 240, "the level");
+    assert.equal(bar.props.max, 1000, "lo to hi");
+    assert.ok(game.ui.find("Testing: 12% -> 24%"), "its text");
+  },
+
   "About lists the credits, and a vendor's mark only while its upscaler is in use": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "debug", label: "Debug", opens: "" },

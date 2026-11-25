@@ -603,7 +603,6 @@ void outputs_sync() {
          custom_output.w ? ", and one of the player's own" : "", list.c_str());
 }
 
-int cur_tab = TAB_GRAPHICS;
 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
 namespace mr = menu_restart;
@@ -1754,6 +1753,11 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
 // window, menu_mod_keys) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
 int64_t mods_now_ns() { return prof_now(); }
+/// The page whose rows the menu system mod read last, and when (mods_now_ns): it reads a page's rows only while it shows the
+/// page, so this is the page on screen (menu_on_tab)
+std::atomic<int64_t> page_read_ns{0};
+std::mutex page_read_mu;
+std::string page_read;
 /// A key's virtual-key code by the name a Keybind gives it (vk_modui.h modui_key_name), 0 none
 int mod_key_code(const char* name) {
     for (int vk = 0x08; name && *name && vk <= 0xFE; vk++)
@@ -2690,7 +2694,17 @@ void menu_restart_game() {
 void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
-bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
+/// The Microphone level line's text (menu/audio.cpp): the levels, then what the test hears, a paragraph each
+std::string mic_meter_text() {
+    const std::string status = mic_meter_status(mic_test_state);
+    return mic_meter_label(mic_test_state, mic_levels[0], mic_levels[1]) + (status.empty() ? "" : "\n\n" + status);
+}
+bool menu_on_tab(const char* tab) {
+    // (the menu system mod's page on screen: the one whose rows it read in the last half second)
+    if (!open_now.load() || page != 0 || mods_now_ns() - page_read_ns.load() > 500000000LL) return false;
+    std::lock_guard lk(page_read_mu);
+    return page_read == tab;
+}
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->rumble_test) host->rumble_test();
@@ -3694,7 +3708,18 @@ DeclTarget decl_target(const char* key) {
     if (!key) return {};
     DeclList& l = decl_now();
     const auto found = l.by_key.find(key);
-    return found == l.by_key.end() ? DeclTarget{} : l.target[(size_t)found->second];
+    if (found == l.by_key.end()) return {};
+    return l.target[(size_t)found->second];
+}
+/// (menu_decl_state: the page of the row read, as the page on screen)
+void note_page_read(const char* key) {
+    DeclList& l = decl_now();
+    const auto found = l.by_key.find(key ? key : "");
+    const char* page = found == l.by_key.end() ? nullptr : l.decls[(size_t)found->second].page;
+    if (!page || !*page) return;   // (the menu's own question, read on every page: no page of its own)
+    std::lock_guard lk(page_read_mu);
+    page_read = page;
+    page_read_ns = mods_now_ns();
 }
 void copy_text(char* out, size_t cap, const char* t) {
     if (cap) snprintf(out, cap, "%s", t ? t : "");
@@ -3789,6 +3814,7 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     }
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
+    note_page_read(key);
     const DeclTarget to = decl_target(key);
     if (to.what == DeclTarget::None || !out) return 0;
     *out = MkwVkSettingState{};
@@ -3827,6 +3853,10 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     else if (r.value) copy_text(out->text, sizeof out->text, r.text ? i18n::tr(r.text(out->value)) : std::to_string(out->value).c_str());
     else if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)   // (a module's button's own text: Apply, Stop test)
         copy_text(out->text, sizeof out->text, r.setting->text(0).c_str());
+    else if (r.setting && r.setting->kind == menu::Kind::Line && r.setting->slider_current) {   // (a meter: its level, lo to hi)
+        out->value = r.setting->slider_current();
+        if (r.setting->text) copy_text(out->text, sizeof out->text, r.setting->text(out->value).c_str());
+    }
     std::string hint;   // (hint(v, -1) is nullptr for a value with no line: never a std::string made from it)
     if (const char* line = r.hint && r.value ? r.hint(out->value, -1) : nullptr) hint = line;
     // (a row that takes a restart, changed from what the game started with: the old menu's After restart tag, its own

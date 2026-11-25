@@ -12,7 +12,7 @@
 // call for all of them) and the page drawn again only when one changed.
 // TSX, compiled by the game as it loads it.
 
-import { Button, Choice, Column, Keybind, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
+import { Button, Choice, Column, Keybind, Progress, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
   Window, memo, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import * as host from "./host.js";   // (longshot/settings-host, its texts in the menu's language)
@@ -248,8 +248,13 @@ function SettingLineOf(props: RowProps): UiNode {
     case "text":
       return <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={tr("None")}
         onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />;
-    case "line":
-      return <Text>{d.label}</Text>;
+    case "line":   // (a line with a range is a meter: its text, then its level as a bar, lo to hi; the Microphone level's)
+      return d.hi > d.lo ? (
+        <Column>
+          <Text>{s.text || d.label}</Text>
+          <Progress value={Math.max(0, s.value - d.lo)} max={d.hi - d.lo} />
+        </Column>
+      ) : <Text>{d.label}</Text>;
     case "binding":
       return <BindingRow {...props} />;
     default:

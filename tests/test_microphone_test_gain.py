@@ -40,17 +40,14 @@ def main():
     assert 'int microphone_gain = 100;' in header
     for row in ('Microphone gain', 'Test microphone'):
         assert '{TAB_AUDIO, "'+row+'"' in menu
-    assert '{TAB_AUDIO, "Microphone level"' not in menu
+    # (the live meter: a line of its own, a level from 0 to 1000 and the meter's text, shown only while the test runs,
+    # which the menu system mod draws as a bar; no value, so nothing saved and nothing to adjust)
+    assert '{TAB_AUDIO, "Microphone level", nullptr,' in menu and '.lo = 0, .hi = 1000,' in menu
+    assert '.slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); })' in menu
+    assert '.shown = MENU_HOOK([] { return mic_testing; })' in menu
+    assert 'r.setting->kind == menu::Kind::Line && r.setting->slider_current' in block(menu, 'int menu_decl_state(')
     assert 'mic_tick{mine}' in menu and '~MicTick() { mic_test_tick(focused); }' in menu
     assert 'mic_testing = !mic_testing;' in menu
-    # The meter must never register slider hit bounds: it has no editable row value.
-    meter = block(menu, 'void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {')
-    assert 'false, &unused0, &unused1, false)' in meter
-    assert 'hits.' not in meter
-    slider = block(menu, 'void slider_cell(')
-    assert 'ui::triangle' in block(slider, 'if (adjustable)')
-    assert '*t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;' in slider
-    assert 'mic_help_meter(c,' in block(menu, 'void help_box(')
     assert 'mic_testing' not in block(menu, 'void save()')
     assert 'mic_testing' not in block(menu, 'void menu_init()')
     # Gain uses the ordinary persisted row path; the test itself is session-only.
@@ -121,12 +118,20 @@ int main(void) {
         cpp = r'''
 #include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <string>
 bool mic_testing = false;
 int mic_levels[2] = {}, mic_test_state = 0;
 std::atomic<bool> open_now{true};
-constexpr int TAB_AUDIO = 1;
-int cur_tab = TAB_AUDIO, page = 0, calls, enabled_seen, gain_seen;
+int page = 0, calls, enabled_seen, gain_seen;
+// (the page the menu system mod reads rows of, and when: menu_decl_state's note)
+int64_t now_ns = 1000000000;
+int64_t mods_now_ns() { return now_ns; }
+std::atomic<int64_t> page_read_ns{1000000000};
+std::mutex page_read_mu;
+std::string page_read = "audio";
 struct { int mic = 1, microphone_gain = 100; } opts;
 int fake_test(int on, int gain, int *levels) {
     calls++; enabled_seen = on; gain_seen = gain;
@@ -134,7 +139,6 @@ int fake_test(int on, int gain, int *levels) {
     return on ? 11 : 0;
 }
 struct Host { int (*mic_test)(int,int,int*); } host_value{fake_test}, *host = &host_value;
-const char* const kTabIds[] = {"graphics", "audio"};
 @ON_TAB@
 @HELPER@
 int main() {
@@ -143,8 +147,9 @@ int main() {
     mic_test_tick(true); assert(enabled_seen && gain_seen == 200 && mic_levels[1] == 200);
     mic_test_tick(false); assert(!mic_testing && !enabled_seen && !mic_levels[1]);
     mic_testing = true; open_now = false; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
-    open_now = true; mic_testing = true; cur_tab = 0; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
-    cur_tab = TAB_AUDIO; mic_testing = true; page = 1; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
+    open_now = true; mic_testing = true; page_read = "graphics"; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
+    page_read = "audio"; mic_testing = true; now_ns += 1000000000; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
+    now_ns = page_read_ns; mic_testing = true; page = 1; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
     page = 0; mic_testing = true; opts.mic = 0; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
     opts.mic = 1; mic_test_tick(true); assert(!mic_testing); // restoring a device does not restart a test
     host = nullptr; mic_testing = true; mic_test_tick(true); assert(!mic_testing && !mic_test_state);

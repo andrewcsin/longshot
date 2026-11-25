@@ -1100,6 +1100,12 @@ def test_apply(cc, tmp_root):
         check(allowed(rules, str(d / "main.js")) & FS_READ_FILE and not allowed(rules, str(d / "main.js")) & (W | FS_MAKE_REG),
               "LONGSHOT_DEV_MODS: %s read alone" % d)
     check(not allowed(rules, str(case / "dev/other.txt")) & FS_READ_FILE, "LONGSHOT_DEV_MODS: nothing beside its folders")
+    # ... never the home, the root, a folder above the home nor a system folder (sbx_folder_narrow; Windows' plan refuses
+    # the same)
+    case = fresh()
+    rules, said, info, _ = apply(exe, case, extra={"LONGSHOT_DEV_MODS": "%s:/:/usr:%s" % (case / "home", case)})
+    check(not allowed(rules, str(case / "home/.ssh/id_ed25519")) & FS_READ_FILE,
+          "LONGSHOT_DEV_MODS: the home, the root, a system folder or one above the home not read")
     # a restart's broker (adopted): the kernel says whether the run before confined this process whole (a network socket and
     # a write of the trust file refused). Then no second layer; else this run confines itself, and what it cannot confine
     # holds a player's script mod, as at any start (audit N1: adopting the broker alone never counts as confined)

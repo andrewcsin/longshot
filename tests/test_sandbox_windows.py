@@ -226,6 +226,20 @@ static void plan(void) {
     CHECK("plan: the profile's mods elsewhere read", has(&p, "E:\\Mods", SBXW_READ));
     CHECK("plan: a development mod's folder read", has(&p, "F:\\Dev\\hud", SBXW_READ));
 
+    /* (a development mod's folder is never the home, a drive's root, a folder above them, nor a system folder: the
+       same rule as Linux's dev_mod_dirs, sbx_folder_narrow) */
+    in = layout();
+    in.dev_mods[0] = "C:\\Users\\p", in.dev_mods[1] = "C:\\", in.dev_mods[2] = "C:\\Windows",
+    in.dev_mods[3] = "C:\\Users";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a development mod at the home, a root, a system folder or above the home: not granted",
+          !find(&p, "C:\\Users\\p") && !find(&p, "C:\\") && !find(&p, "C:\\Windows") && !find(&p, "C:\\Users") &&
+          p.ndropped >= 4);
+    in.dev_mods[0] = "C:\\Users\\p\\mods\\hud", in.dev_mods[1] = NULL, in.dev_mods[2] = NULL, in.dev_mods[3] = NULL;
+    sbxw_plan(&in, &p);
+    CHECK("plan: a development mod in a folder of its own under the home: read",
+          has(&p, "C:\\Users\\p\\mods\\hud", SBXW_READ));
+
     in = layout();
     in.user_dir = "C:\\Games\\Longshot\\user";
     in.options_file = "C:\\Games\\Longshot\\user\\longshot_options.ini";

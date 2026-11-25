@@ -383,6 +383,8 @@ pub struct ModBundle {
     pub size: u64,
     /// Its `dependencies`, as `mod.json` writes them.
     pub dependencies: Vec<String>,
+    /// Its licence.
+    pub licence: Option<String>,
     /// Its shipped files.
     pub files: Vec<(String, Vec<u8>)>,
 }
@@ -417,6 +419,7 @@ impl ModBundle {
             sha256,
             size,
             dependencies,
+            licence: m.license.clone(),
             files,
         })
     }
@@ -433,6 +436,7 @@ impl ModBundle {
             permissions: self.permissions.clone(),
             replaces_game_files: self.files.iter().any(|(p, _)| p.starts_with("romfs/")),
             dependencies: self.dependencies.clone(),
+            licence: self.licence.clone(),
             ..Release::default()
         }
     }
@@ -620,16 +624,16 @@ pub fn offered(place: &Place, sources: &[Source]) -> Vec<Offered> {
     out
 }
 
-/// The newest release of a mod (pre-releases only when the source follows the branch, newest first then).
+/// The newest release of a mod, never a withdrawn one (pre-releases only when the source follows the branch, newest first then).
 #[must_use]
 pub fn newest<'a>(m: &'a RepoMod, s: &Source) -> Option<&'a Release> {
     let parse = |r: &Release| api::manifest::Version::parse(&r.version, false);
     if s.follow_branch
-        && let Some(r) = m.releases.iter().find(|r| r.prerelease)
+        && let Some(r) = m.releases.iter().find(|r| r.prerelease && !r.withdrawn)
     {
         return Some(r);
     }
-    m.releases.iter().filter(|r| !r.prerelease).max_by_key(|r| parse(r))
+    m.releases.iter().filter(|r| !r.prerelease && !r.withdrawn).max_by_key(|r| parse(r))
 }
 
 #[cfg(test)]

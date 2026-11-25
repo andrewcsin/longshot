@@ -395,6 +395,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
                 "replaces_game_files": latest.is_some_and(|r| r.replaces_game_files),
                 "fits": latest.and_then(repo::fits),
+                "licence": latest.and_then(|r| r.licence.clone()), "categories": o.m.categories,
                 "installed": have, "clash": o.clash,
             })
         })
@@ -463,6 +464,11 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let readme = file("README.md").map(|b| String::from_utf8_lossy(&b).into_owned());
     let vendored = vendored(file("vendor/longshot-vendor.json"));
     let mut licences: Vec<Value> = manifest.get("license").cloned().into_iter().collect();
+    if let Some(l) = sources::newest(&o.m, &o.source).and_then(|r| r.licence.clone()).map(Value::String)
+        && !licences.contains(&l)
+    {
+        licences.push(l);
+    }
     for v in &vendored {
         if let Some(l) = v.get("licence").filter(|l| !l.is_null() && !licences.contains(l)) {
             licences.push(l.clone());
@@ -475,6 +481,7 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size,
                    "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease,
                    "dependencies": r.dependencies, "api_minor": r.api_minor, "fits": repo::fits(r),
+                   "licence": r.licence, "withdrawn": r.withdrawn,
                    "risk": crate::tier::of(r).0, "unsafe": crate::tier::is_unsafe(r),
                    "replaces_game_files": r.replaces_game_files})
             })
@@ -491,6 +498,7 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         "replaces_game_files": newest.is_some_and(|r| r.replaces_game_files),
         "fits": newest.and_then(repo::fits),
         "game_api": api::bindings::API_VERSION,
+        "categories": o.m.categories,
     }))
 }
 
@@ -693,7 +701,8 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
                 let release =
                     o.m.releases
                         .iter()
-                        .filter(|r| !r.prerelease && Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
+                        .filter(|r| !r.prerelease && !r.withdrawn)
+                        .filter(|r| Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
                         .max_by_key(|r| Version::parse(&r.version, false))
                         .cloned()?;
                 Some(Step { id: d.id.clone(), source: o.source, release, needed_by: Some(step.id.clone()) })

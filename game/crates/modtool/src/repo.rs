@@ -75,6 +75,9 @@ pub struct RepoMod {
     /// Words it is found by.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// What kind of mod it is (`ui`, `gameplay`, `graphics`...), the repo's own words beside its tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
     /// Its icon's URL (HTTPS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -119,6 +122,13 @@ pub struct Release {
     /// `install` fetches the required ones it can (`install --plan` lists them first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
+    /// Its licence (an SPDX expression, as its `mod.json`'s `license`).
+    #[serde(default, alias = "license", skip_serializing_if = "Option::is_none")]
+    pub licence: Option<String>,
+    /// Taken back by its source (a bad release): never offered as the newest, an update or a dependency, and not
+    /// installed unless named by its version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     /// It replaces game files (it ships a `romfs/`): shown beside its tier.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaces_game_files: bool,

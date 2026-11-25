@@ -671,3 +671,21 @@ fn each_release_says_whether_it_fits_this_game() {
     assert_eq!((d["fits"].as_bool(), d["versions"][0]["fits"].as_bool()), (Some(false), Some(false)));
     assert_eq!(d["game_api"], api::bindings::API_VERSION);
 }
+
+#[test]
+fn a_withdrawn_release_is_never_the_newest_and_releases_say_their_licence() {
+    let w = World::new("withdrawn");
+    let mut bad = release("1.1.0", &"5".repeat(64), "https://cdn.example/bad.lsmod");
+    bad["withdrawn"] = json!(true);
+    let mut good = release("1.0.0", &"6".repeat(64), "https://cdn.example/good.lsmod");
+    good["licence"] = json!("MIT");
+    let mods = json!([{"id": "a/hud", "categories": ["ui"], "tags": ["hud"], "releases": [good, bad]}]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let r = w.cli(Op::Search(SearchArgs::default()));
+    assert_eq!(r["mods"][0]["latest"]["version"], "1.0.0", "the withdrawn 1.1.0 is not offered");
+    assert_eq!((r["mods"][0]["licence"].as_str(), r["mods"][0]["categories"][0].as_str()), (Some("MIT"), Some("ui")));
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/hud".into(), source: None }));
+    assert_eq!(d["versions"][1]["withdrawn"], true);
+    assert_eq!(d["licences"], json!(["MIT"]));
+}

@@ -13,4 +13,5 @@ pub use options::OptionsFile;
 #[cfg(feature = "runtime")]
 pub use service::{
     Keybind, MenuHandle, MenuRow, NotKeybind, Publish, Published, SettingRow, SettingSwitch, Settings, Source,
+    value_text,
 };

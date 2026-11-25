@@ -657,6 +657,9 @@ pub struct Loader {
     start_sizes: Option<Option<Vec<u8>>>,
     /// A tool's reading of the start, without the game ([`Loader::offline`]): the API features are not checked.
     offline: bool,
+    /// The entries of the mods folders left out by name (`-` or `_` first), each its path under the folder and why
+    /// ([`Loader::skipped`]).
+    skipped: Vec<(String, String)>,
     /// What the start's resolver was given and decided ([`Loader::resolved`]).
     resolved: Resolved,
 }
@@ -836,6 +839,7 @@ impl Loader {
             layers_host: None,
             start_sizes: None,
             offline: false,
+            skipped: Vec::new(),
             resolved: Resolved::default(),
         }
     }
@@ -871,6 +875,13 @@ impl Loader {
                 }
             })
             .collect()
+    }
+
+    /// The entries of the mods folders the start left out by their name (a `-` or `_` first, the player's way to keep a
+    /// mod there off): each its path under its folder (`/` between parts) and why.
+    #[must_use]
+    pub fn skipped(&self) -> &[(String, String)] {
+        &self.skipped
     }
 
     /// What the start's resolver was given and decided (empty before [`Loader::scan`]).
@@ -1650,6 +1661,8 @@ impl Loader {
             }
             if name.starts_with(['-', '_']) {
                 log(&format!("mods: {}/{name} is off (its name starts with {})", dir.display(), &name[..1]));
+                let at = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                self.skipped.push((at, format!("its name starts with {}: left out", &name[..1])));
                 continue;
             }
             let sub = dir.join(&name);

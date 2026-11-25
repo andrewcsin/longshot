@@ -1734,3 +1734,17 @@ fn the_tabs_switch_reaches_the_profile_written_in_place() {
     let now = ModsList::parse(mem.text("/p/profile.json").unwrap().as_bytes()).unwrap();
     assert_eq!(l.list_switches(&now), (Vec::new(), Vec::new()));
 }
+
+#[test]
+fn a_folder_named_off_is_left_out_and_said() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "a");
+    files_mod(&disk, "-b");
+    files_mod(&disk, "_c");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.rows().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["local/a"]);
+    let skipped: Vec<&str> = l.skipped().iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(skipped, ["-b", "_c"]);
+    assert!(l.skipped()[0].1.contains("starts with -"));
+}

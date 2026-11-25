@@ -546,6 +546,17 @@ fn properties() -> J {
                  sites their handlers use)"}),
         ),
         (
+            "snapshot",
+            json!({"type": "object", "maxProperties": site_table::snapshot::FIELDS,
+                   "propertyNames": {"pattern": "^[a-z][A-Za-z0-9]{0,31}$"},
+                   "additionalProperties": {"type": "string",
+                       "pattern": "^(f32|i32|u32|bool)(\\[([1-9]|[1-5][0-9]|6[0-4])\\])?$"},
+                   "description":
+                "The values the mod's rules and handlers read at a hit, by name and type (f32, i32, u32 or bool, or a \
+                 table of 1 to 64 of one: \"f32[8]\"), at most 256 values in all. Its script publishes them whole \
+                 with longshot/hooks' publish"}),
+        ),
+        (
             "replaces",
             json!({"anyOf": [
                 {"type": "string", "pattern": id_pattern()},

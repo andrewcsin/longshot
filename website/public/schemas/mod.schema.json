@@ -1671,6 +1671,18 @@
       "description": "Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its sites.toml beside mod.json, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the sites their handlers use)",
       "type": "array"
     },
+    "snapshot": {
+      "additionalProperties": {
+        "pattern": "^(f32|i32|u32|bool)(\\[([1-9]|[1-5][0-9]|6[0-4])\\])?$",
+        "type": "string"
+      },
+      "description": "The values the mod's rules and handlers read at a hit, by name and type (f32, i32, u32 or bool, or a table of 1 to 64 of one: \"f32[8]\"), at most 256 values in all. Its script publishes them whole with longshot/hooks' publish",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-z][A-Za-z0-9]{0,31}$"
+      },
+      "type": "object"
+    },
     "system": {
       "additionalProperties": false,
       "description": "(Longshot's own system mods only) how it starts; only a system mod's is read",

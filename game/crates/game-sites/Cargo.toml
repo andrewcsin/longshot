@@ -11,6 +11,8 @@ build = "build.rs"
 [dependencies]
 guest.workspace = true
 host-sys.workspace = true
+# (a mod's snapshot's layout and its rules, read by the one reader the builder and `mod check` use)
+site-table.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]

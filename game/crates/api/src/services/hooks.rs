@@ -32,20 +32,21 @@
 //! have, is listed with that note and never hooked.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use game_sites::chain::{self, Handler, HandlerHandle, Retired};
 use game_sites::modsite::{self, Answer, Arg, ArgType, Visit};
 use game_sites::phase::{self, Phase};
+use game_sites::snapshot;
 use game_sites::{MainThread, SiteCx, SiteError, SiteId};
 
 use crate::bindings::{HooksApi, SiteInfo, SiteShape, SiteThread};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::script::ScriptHost;
-use crate::value::{CallbackId, Value};
+use crate::value::{CallbackId, Json, Value};
 
 use super::Services;
 use super::host::InPlace;
@@ -389,6 +390,44 @@ pub(crate) struct HooksService {
     shared: Arc<Shared>,
     handler_set: bool,
     told_lost: i64,
+    /// Each running mod's published snapshot, for a mod whose `mod.json` declares one.
+    snaps: BTreeMap<ModId, Snap>,
+}
+
+/// A running mod's snapshot: its cell, its layout and the words it published last (the next publish starts from
+/// them, so a mod publishes only what changed).
+struct Snap {
+    id: snapshot::SnapshotId,
+    layout: snapshot::Layout,
+    words: Vec<u64>,
+}
+
+/// One field of a `publish` set into a snapshot's words, as its type keeps it: `Err` with why the value is not one.
+fn snap_set(f: &snapshot::Field, v: &serde_json::Value, words: &mut [u64]) -> Result<(), String> {
+    let one = |v: &serde_json::Value| -> Result<u64, String> {
+        match (f.ty, v) {
+            (snapshot::SnapType::Bool, serde_json::Value::Bool(b)) => Ok(u64::from(*b)),
+            (t, serde_json::Value::Number(n)) if t != snapshot::SnapType::Bool => {
+                n.as_f64().and_then(|x| t.word(x)).ok_or_else(|| format!("{}: {n} is not a {} value", f.name, t.name()))
+            }
+            (t, _) => Err(format!("{}: a {} value", f.name, t.name())),
+        }
+    };
+    let Some(slot) = words.get_mut(f.at..f.at + f.len) else { return Err(format!("{}: past the snapshot", f.name)) };
+    if !f.table {
+        slot[0] = one(v)?;
+        return Ok(());
+    }
+    let serde_json::Value::Array(a) = v else {
+        return Err(format!("{}: a table of {} {} values, as an array", f.name, f.len, f.ty.name()));
+    };
+    if a.len() > f.len {
+        return Err(format!("{}: {} values, past the table's {}", f.name, a.len(), f.len));
+    }
+    for (w, x) in slot.iter_mut().zip(a) {
+        *w = one(x)?;
+    }
+    Ok(())
 }
 
 impl HooksService {
@@ -996,10 +1035,34 @@ impl Services {
         }
     }
 
-    /// A stopped mod's listeners let go (its rows' slots off, their handlers taken off the game's sites) and its data
-    /// rules set back to off.
+    /// A starting mod's snapshot cell claimed, when its `mod.json` declares a snapshot: zeros until it publishes.
+    pub(crate) fn hooks_starting(&mut self, id: &ModId, m: &crate::manifest::ModManifest) {
+        let h = self.hooks.get_mut();
+        if let Some(old) = h.snaps.remove(id) {
+            snapshot::release(old.id);
+        }
+        if m.snapshot.is_empty() {
+            return;
+        }
+        match snapshot::claim(m.snapshot.words()) {
+            Some(cell) => {
+                let words = vec![0; m.snapshot.words()];
+                h.snaps.insert(id.clone(), Snap { id: cell, layout: m.snapshot.clone(), words });
+            }
+            None => host_sys::log::warn(&format!(
+                "mods: {id}: {} mods hold a snapshot already: its rules and handlers read none",
+                snapshot::CELLS
+            )),
+        }
+    }
+
+    /// A stopped mod's listeners let go (its rows' slots off, their handlers taken off the game's sites), its data
+    /// rules set back to off, and its snapshot cell let go.
     pub(crate) fn hooks_gone(&self, id: &ModId) {
         let mut h = self.hooks.borrow_mut();
+        if let Some(s) = h.snaps.remove(id) {
+            snapshot::release(s.id);
+        }
         for i in 0..h.rows.len() {
             let r = &mut h.rows[i];
             let had = !r.listeners.is_empty();
@@ -1104,6 +1167,32 @@ impl HooksApi for Services {
                 }
             })
             .collect())
+    }
+
+    fn publish(&self, cx: &mut CallCx<'_>, values: &Json) -> ApiResult<()> {
+        let v = values.to_value()?;
+        let serde_json::Value::Object(o) = v else {
+            return Err(ApiError::argument("the values: an object of the snapshot's names and their values"));
+        };
+        let mut h = self.hooks.borrow_mut();
+        let Some(s) = h.snaps.get_mut(cx.mod_id) else {
+            return Err(ApiError::argument("the mod's mod.json declares no snapshot (\"snapshot\": names and types)"));
+        };
+        let mut words = s.words.clone();
+        for (name, v) in &o {
+            let Some(f) = s.layout.field(name) else {
+                return Err(ApiError::argument(format!(
+                    "the snapshot has no field {:?}",
+                    name.chars().take(40).collect::<String>()
+                )));
+            };
+            snap_set(f, v, &mut words).map_err(ApiError::argument)?;
+        }
+        if words != s.words {
+            snapshot::publish(s.id, words.clone().into_boxed_slice());
+            s.words = words;
+        }
+        Ok(())
     }
 
     fn set_value(&self, cx: &mut CallCx<'_>, site: &str, value: f64) -> ApiResult<()> {
@@ -1239,6 +1328,20 @@ mod tests {
         assert_eq!(h.rows[0].retired.len(), 1);
         game_sites::retire::reclaim();
         assert!(h.rows[0].retired[0].passed(), "no hook was in the chain");
+    }
+
+    #[test]
+    fn a_publish_sets_each_field_at_its_type() {
+        let l = snapshot::Layout::parse([("speed", "f32"), ("on", "bool"), ("t", "u32[3]")]).unwrap();
+        let mut w = vec![0; l.words()];
+        snap_set(l.field("speed").unwrap(), &serde_json::json!(2.5), &mut w).unwrap();
+        snap_set(l.field("on").unwrap(), &serde_json::json!(true), &mut w).unwrap();
+        snap_set(l.field("t").unwrap(), &serde_json::json!([1, 2]), &mut w).unwrap();
+        assert_eq!(w, [u64::from(2.5f32.to_bits()), 1, 1, 2, 0]);
+        assert!(snap_set(l.field("on").unwrap(), &serde_json::json!(1), &mut w).is_err(), "a bool is a bool");
+        assert!(snap_set(l.field("t").unwrap(), &serde_json::json!([1, 2, 3, 4]), &mut w).is_err(), "past the table");
+        assert!(snap_set(l.field("t").unwrap(), &serde_json::json!([-1]), &mut w).is_err(), "not a u32");
+        assert!(snap_set(l.field("speed").unwrap(), &serde_json::json!([1]), &mut w).is_err(), "not a table");
     }
 
     #[test]

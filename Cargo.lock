@@ -126,6 +126,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
+ "site-table",
  "thiserror 2.0.21",
 ]
 

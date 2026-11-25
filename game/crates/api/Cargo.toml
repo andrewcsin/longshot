@@ -21,6 +21,8 @@ profile-mods = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 lewton = { workspace = true, optional = true }
 serde_json.workspace = true
+# (a mod's snapshot's layout and its rules: the manifest's reader needs it without the runtime)
+site-table.workspace = true
 thiserror.workspace = true
 
 [features]

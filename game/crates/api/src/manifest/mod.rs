@@ -196,6 +196,9 @@ pub struct ModManifest {
     pub default_language: Option<String>,
     /// (system mods) its `"system"` block.
     pub system: Option<SystemBlock>,
+    /// Its published snapshot's layout (`"snapshot"`): the values its rules and handlers read at a hit, empty when it
+    /// declares none.
+    pub snapshot: site_table::snapshot::Layout,
 }
 
 impl ModManifest {
@@ -625,6 +628,20 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         Some(v) => read_save_flags(v, asks("storage"))?,
         None => Vec::new(),
     };
+    let snapshot = match root.get("snapshot") {
+        None => site_table::snapshot::Layout::default(),
+        Some(J::Object(o)) => {
+            let mut pairs = Vec::new();
+            for (k, v) in o {
+                let Some(ty) = v.as_str() else {
+                    return bad("snapshot", format!("{}: a type (\"f32\", \"u32[8]\"), as text", short(k, 40)));
+                };
+                pairs.push((k.as_str(), ty));
+            }
+            site_table::snapshot::Layout::parse(pairs).or_else(|e| bad("snapshot", e))?
+        }
+        Some(_) => return bad("snapshot", "not an object of names and types"),
+    };
     let default_language = match opt_str(root, "defaultLanguage")? {
         None => None,
         Some(s) => {
@@ -682,6 +699,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         save_flags,
         default_language,
         system: system_block,
+        snapshot,
     })
 }
 
@@ -819,6 +837,17 @@ mod tests {
     fn m(extra: &str) -> Result<ModManifest, ManifestError> {
         let t = format!("{{\"id\":\"a/b\",\"name\":\"B\",\"version\":\"1.0.0\"{extra}}}");
         parse(t.as_bytes(), Reader::Player)
+    }
+
+    #[test]
+    fn a_snapshot_is_read_as_its_layout() {
+        let man = m(",\"snapshot\":{\"speed\":\"f32\",\"heights\":\"u32[4]\"}").unwrap();
+        assert_eq!(man.snapshot.words(), 5);
+        assert_eq!(man.snapshot.field("speed").map(|f| f.ty), Some(site_table::snapshot::SnapType::F32));
+        assert!(m("").unwrap().snapshot.is_empty());
+        for bad in ["[]", "{\"speed\":3}", "{\"speed\":\"f16\"}", "{\"Speed\":\"f32\"}"] {
+            assert_eq!(m(&format!(",\"snapshot\":{bad}")).unwrap_err().field, "snapshot", "{bad}");
+        }
     }
 
     #[test]

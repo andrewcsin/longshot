@@ -469,6 +469,27 @@ the game's sites from a mod holding `hooks.observe` or above, one with a site of
 (`sites::modsites::table_tier`); `Longshot.exe mod check` says the same (`sites.permission`). Every mod's `sites.toml`
 is still its code: hashed and accepted in the Mods tab before a build takes it, whatever its tier.
 
+## The published snapshot
+
+State crosses threads one way each: the mod's script publishes a whole snapshot once a frame it changes something,
+and sites send what they capture back through bounded buffers. No mutable state is shared between a hit and the
+script.
+
+- **The snapshot** (`game_sites::snapshot`): the values and small tables the mod's `mod.json` declares
+  (`"snapshot": { "speed": "f32", "heights": "f32[8]" }`; the layout is site-table's `snapshot::Layout`, one 64-bit
+  word an element, at most 256). The mod's start claims one of 128 cells (zeros); `longshot/hooks`' `publish` sets
+  the fields it names over what it published before and swaps the whole snapshot in with one pointer store. A hit
+  counts itself into the cell, reads the snapshot it loaded and counts itself out, so it never sees half an update;
+  the one replaced is retired with the cell's reader count ([When a replaced table is freed](#when-a-replaced-table-is-freed)).
+  The mod's stop lets the cell go. A decision reaches hits after the publish: the game's job threads may still be
+  running then, so some hits of that frame see the old snapshot and some the new.
+- **Capture buffers** (`game_sites::capture`): one a capture of a mod at a site, a lane per game thread (one writer,
+  the script the one reader; a thread that ends gives its lane back), each a last value, a count or a short ring of 16
+  records (four values and up to 64 bytes of text each). Overflow is counted, never blocking. The script reads them
+  at its next frame. Captured game data is game content: it never leaves the PC.
+- **Per-thread scratch** (`game_sites::scratch`): 16 values a mod's handler keeps between hits on the same thread,
+  for state carried from one site to the next in one chain of game work; zeros for a new claim of the mod's cell.
+
 ## A mod's own sites (the unsafe tier)
 
 A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the

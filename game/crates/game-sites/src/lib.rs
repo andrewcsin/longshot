@@ -13,6 +13,9 @@
 //! - [`chain`]: a site's chain of handlers, its owner and its subscribers, published whole and run by the hook;
 //! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
 //! - [`retire`]: what was replaced while a hook may still read it, let go once no hook can;
+//! - [`snapshot`]: each mod's published snapshot, the values its rules and handlers read at a hit;
+//! - [`capture`]: what hits send back to the mod's script, per site and per thread, bounded;
+//! - [`scratch`]: the few values a mod's handler keeps between hits on one thread;
 //! - [`modsite`]: the pool of slots for the mods' own sites;
 //! - [`vslot`]: the `vslot` sites, a host thunk put in a vtable's slot at the start;
 //! - [`phase`]: the frame phases, and the [`MainThread`] token only the acquire phase makes (and `phase::in_place`, for
@@ -23,13 +26,16 @@
 //! the whole; game/DESIGN.md, "Site chains", the rules.
 #![allow(unsafe_code)]
 
+pub mod capture;
 pub mod chain;
 mod ffi;
 pub mod modsite;
 pub mod phase;
 pub mod retire;
 pub mod rules;
+pub mod scratch;
 mod slot;
+pub mod snapshot;
 mod table;
 pub mod vslot;
 

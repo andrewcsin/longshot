@@ -14,6 +14,7 @@
 
 pub mod host;
 pub mod signature;
+pub mod snapshot;
 pub mod table;
 pub mod tables;
 

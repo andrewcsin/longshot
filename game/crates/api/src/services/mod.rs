@@ -337,6 +337,7 @@ impl Services {
             settings.migrate(storage, id.as_str(), m);
         }
         self.running.get_mut().insert(id.clone(), system);
+        self.hooks_starting(id, m);
         let order = self.load_order.get_mut();
         order.retain(|o| o != id);
         order.push(id.clone());

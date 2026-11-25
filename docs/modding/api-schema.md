@@ -99,8 +99,6 @@ game/crates/longshot-game/               the crates wired together behind game/g
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
                                          mod-inspector), each with its mod.json (and its own sites.toml)
                                          (system-mods.md)
-assets/modding/packages/api/             the API's longshot.d.ts (generated; mod types copies it into a mod's
-                                         types/) and the package.json whose version is the API's
 docs/modding/                            the guide, and the reference and permission table (generated)
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
@@ -118,8 +116,6 @@ Why these names:
 - **`docs/modding/`** for what mod authors read: the docs, the examples and the template (which `mod init` carries),
   beside the developers' docs: no build ships them (`assets/` holds what one does). The game folder carries none of
   it (no `sdk/`). The system mods are crates and folders of `game/mods/`, beside the code they use.
-- **`assets/modding/packages/api/`**: the API's declarations, with a `package.json` that is `"private": true` (nothing
-  is on npm): `schema-gen` checks its `version` is the API's.
 - **`api` and `script` apart**: `api` holds the services and the loader and knows no interpreter; it starts script
   mods through its own trait (`api::script::ScriptHost`), which `script` implements. A native system mod depends on
   `api` alone. The game's own reads and writes are `oot`'s, which `api` calls; no service touches guest memory itself.
@@ -139,7 +135,7 @@ bindings are not committed: `api`'s `build.rs` makes them again at each build.
 |---|---|
 | `$OUT_DIR/bindings.rs` of `api` (`api::bindings`) | The API's Rust side, made at each build by `api`'s `build.rs` through `schema::emit::rust`, with no interpreter in it. See [The Rust bindings](#the-rust-bindings) |
 | `$OUT_DIR/system_mods.rs` of `api` (included by `api::system`) | The system mods the build ships (`game/mods/<name>/`): each script one's name, the hash of its files and its manifest's `system` defaults, the local endpoints they declare (`SYSTEM_IPC`) and their switches. Made from `game/mods/` by `schema::emit::system_mods_rust`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
-| `assets/modding/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
+| `$OUT_DIR/longshot.d.ts` of `api` (`api::bindings::DTS`) | The API's TypeScript declarations, made at each build by `api`'s `build.rs` through `schema::emit::dts`, never checked in: `Longshot.exe mod types` writes them into a mod's `types/longshot.d.ts`. One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
 | `docs/modding/reference.md` | The reference |
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |
 | `docs/modding/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |

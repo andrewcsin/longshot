@@ -1,6 +1,7 @@
 //! Makes the API's bindings from the schema (`game/modapi/schema/*.toml`): `$OUT_DIR/bindings.rs`, included by
 //! `src/bindings.rs` (and `$OUT_DIR/permissions.rs`, their permissions alone, without the feature `runtime`), and the table of the system mods' folders (`game/mods`): `$OUT_DIR/system_mods.rs`, included by
-//! `src/system.rs`. The schema crate reads and checks both and writes the Rust.
+//! `src/system.rs`; and the API's TypeScript declarations, `$OUT_DIR/longshot.d.ts`, which `src/bindings.rs` holds as
+//! `DTS` for the mod tools (a mod's `types/`). The schema crate reads and checks both and writes them.
 
 use std::path::PathBuf;
 
@@ -25,4 +26,9 @@ fn main() {
         Err(e) => panic!("the system mods' table: {e}"),
     };
     std::fs::write(out.join("system_mods.rs"), table).expect("system_mods.rs is written");
+    let dts = match schema::emit::dts(&schema) {
+        Ok(t) => t,
+        Err(e) => panic!("the API's declarations: {e}"),
+    };
+    std::fs::write(out.join("longshot.d.ts"), dts).expect("longshot.d.ts is written");
 }

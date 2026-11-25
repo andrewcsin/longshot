@@ -2,10 +2,11 @@
 //!
 //! - [`rust`]: the Rust bindings `api`'s `build.rs` writes into `$OUT_DIR` (generate.py's C header, redone for Rust);
 //! - [`system_mods_rust`]: the system mods' table, from their folders (generate.py's `system_mods.h`, in Rust);
-//! - [`outputs`]: every file of the repository made from the schema, which `schema-gen` writes or checks:
-//!   `longshot.d.ts` ([`dts`]), the reference ([`reference`]), the permission table ([`permissions`]) and the
-//!   author's guide with its generated blocks filled ([`guide`]);
-//! - [`check_packages`]: the API package's version is the API's.
+//! - [`dts`]: the TypeScript declarations, `longshot.d.ts`, which `api`'s `build.rs` writes into `$OUT_DIR` for the
+//!   mod tools (no copy is checked in);
+//! - [`outputs`]: every file of the repository made from the schema, which `schema-gen` writes or checks: the
+//!   reference ([`reference`]), the permission table ([`permissions`]) and the author's guide with its generated
+//!   blocks filled ([`guide`]).
 //!
 //! (The fake game's `schema.json`, its services and its copies of the shipped JavaScript went with mod-tools: `mod
 //! test` runs a mod on the game's own engine, which reads the schema's Rust bindings and the JavaScript itself.)
@@ -41,11 +42,10 @@ pub struct Output {
     pub text: String,
 }
 
-/// Every file of the repository made from the schema, in generate.py's order: the declarations, the reference, the
-/// permission table and the guide.
+/// Every file of the repository made from the schema, in generate.py's order: the reference, the permission table and
+/// the guide.
 pub fn outputs(s: &Schema) -> Result<Vec<Output>, SchemaError> {
     let mut out = vec![
-        Output { rel: paths::OUT_DTS.into(), text: dts(s)? },
         Output { rel: paths::OUT_REFERENCE.into(), text: reference(s) },
         Output { rel: paths::OUT_PERMISSIONS.into(), text: permissions(s) },
     ];
@@ -62,30 +62,6 @@ pub fn outputs(s: &Schema) -> Result<Vec<Output>, SchemaError> {
 pub(crate) fn read_text(path: &Path) -> Result<String, SchemaError> {
     let text = std::fs::read_to_string(path).map_err(|e| SchemaError::io(path, e))?;
     Ok(text.replace("\r\n", "\n"))
-}
-
-/// The package whose version follows the API's (`@longshot/api`): it must say `<api version>.x`. One line for each that does not.
-#[must_use]
-pub fn check_packages(s: &Schema) -> Vec<String> {
-    let mut bad = Vec::new();
-    for rel in paths::PACKAGES {
-        let path = s.root.join(rel);
-        if !path.exists() {
-            bad.push(format!("{rel} is missing"));
-            continue;
-        }
-        let version = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| crate::json::parse(&t).ok())
-            .and_then(|j| j.get("version").and_then(crate::json::J::as_str).map(str::to_owned));
-        let shown = version.clone().unwrap_or_else(|| "None".into());
-        let v = version.unwrap_or_default();
-        let major_minor = v.split('.').take(2).collect::<Vec<_>>().join(".");
-        if major_minor != s.version {
-            bad.push(format!("{rel}: version {shown} is not the API's {}.x", s.version));
-        }
-    }
-    bad
 }
 
 /// The first lines of an output in `//` comments (the declarations).

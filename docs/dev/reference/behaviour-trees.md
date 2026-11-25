@@ -12,7 +12,7 @@ on the player's PC, from the player's own game files: the repository holds no tr
 | New nodes, and the schema of the player's game they are checked against | `game/crates/content/src/ainb/add.rs` |
 | The `tree` lines of a new actor's pack | `game/crates/content/src/pack.rs` |
 | Calls and queries from a tree | `game/modapi/behaviour/runtime.js` (`call`, `query`) |
-| The checks | `cargo test -p content` (a file read and written with no change is the same bytes; changes and adds on made trees); the fake game's tests in `assets/modding/packages/mod-tools` |
+| The checks | `cargo test -p content` (a file read and written with no change is the same bytes; changes and adds on made trees); `mod test`'s fake game, `cargo test -p modtool` |
 
 The code was ported from C that never ran in the game (Phase 5's behaviour-tree calls), and no game run has loaded a
 changed tree yet.

@@ -1,5 +1,5 @@
 // The types of "longshot/ui" and "longshot/ui/jsx-runtime", written by hand: the modules are JavaScript Longshot ships
-// (modapi/ui/runtime.js), not schema functions. modapi/generate.py includes this file in @longshot/api's longshot.d.ts.
+// (modapi/ui/runtime.js), not schema functions. modapi/generate.py includes this file in the API's longshot.d.ts.
 // The elements are components (there are no tag names: JSX.IntrinsicElements is empty), each with its props; the props
 // are the host's (docs/modding/ui-channel.md), and the guide is docs/modding/ui.md.
 

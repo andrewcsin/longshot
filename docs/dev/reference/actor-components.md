@@ -11,7 +11,7 @@ What a mod sees is [Content](../../modding/content.md#components) and
 | The pack spec written from the plan | `game/crates/content/src/plan/outputs.rs` |
 | A new actor's pack, made from the pack of the actor it copies | `game/crates/content/src/pack.rs` |
 | Scripted components | `game/modapi/behaviour/runtime.js`, loaded as `longshot/behaviour` by `game/crates/script/src/modules.rs`; the components a new actor's scripts name, `api::services::content` (`content_scripts`) |
-| The checks | `cargo test -p content` (`pack.rs`'s tests make packs from small made ones); the fake game's tests in `assets/modding/packages/mod-tools` |
+| The checks | `cargo test -p content` (`pack.rs`'s tests make packs from small made ones); `mod test`'s fake game, `cargo test -p modtool` |
 
 ## What the game's packs say
 

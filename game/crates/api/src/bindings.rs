@@ -40,3 +40,8 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 // (the manifest's reader alone: `Risk` and `Permission`)
 #[cfg(not(feature = "runtime"))]
 include!(concat!(env!("OUT_DIR"), "/permissions.rs"));
+
+/// The API's TypeScript declarations, `longshot.d.ts`: made from the schema at each build (`schema::emit::dts`), never
+/// checked in; the mod tools write them into a mod's `types/`.
+#[cfg(feature = "runtime")]
+pub const DTS: &str = include_str!(concat!(env!("OUT_DIR"), "/longshot.d.ts"));

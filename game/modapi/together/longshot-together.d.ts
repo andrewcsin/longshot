@@ -1,6 +1,6 @@
 // The types of "longshot/mods", "longshot/net", "longshot/ipc" and "longshot/worker", written by hand: the modules are JavaScript Longshot
 // ships (modapi/together/runtime.js) over the host's own checks, not schema functions. modapi/generate.py includes this
-// file in @longshot/api's longshot.d.ts. The guides are docs/modding/mods-together.md, net.md and workers.md.
+// file in the API's longshot.d.ts. The guides are docs/modding/mods-together.md, net.md and workers.md.
 
 declare module "longshot/mods" {
   import type { Event, Value, Permission } from "longshot";

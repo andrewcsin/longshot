@@ -8,7 +8,7 @@ What it shows:
 
 - another mod's API used as a library: Longshot's built-in [Discord status](../../system-mods.md#the-discord-status)
   (`system/discord`) exports `setActivity` and `clearActivity`, imported with `import { setActivity } from
-  "mod:system/discord"`; its types are in `@longshot/api`, so nothing is installed or downloaded for it;
+  "mod:system/discord"`; its types are in the API's `longshot.d.ts`, so nothing is installed or downloaded for it;
 - a system mod as a dependency ([mods together](../../mods-together.md#system-mods-as-libraries)):
   `"? system/discord >= 0.3.0"`, optional, so this mod runs with the Discord status switched off too, and an optional
   dependency on a system mod is imported like a required one; while it is off, each call is refused with

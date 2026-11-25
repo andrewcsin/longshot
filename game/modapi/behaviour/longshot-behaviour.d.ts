@@ -1,5 +1,5 @@
 // The types of "longshot/behaviour", written by hand: the module is JavaScript Longshot ships (modapi/behaviour/runtime.js)
-// over longshot/actors and longshot/game, not schema functions. modapi/generate.py includes this file in @longshot/api's
+// over longshot/actors and longshot/game, not schema functions. modapi/generate.py includes this file in the API's
 // longshot.d.ts. The guide is docs/modding/behaviour.md.
 
 declare module "longshot/behaviour" {

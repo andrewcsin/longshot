@@ -520,14 +520,14 @@ Something went wrong in the mod. It does not stop the mod, and neither does one 
 Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, labels in the world (`World`), windows, the settings page and other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's own runtime.
 
 JavaScript Longshot ships (`modapi/ui/runtime.js`), not schema functions: its exports and their rules are in
-[ui.md](ui.md), and their types in `modapi/ui/longshot-ui.d.ts`, included in `@longshot/api`.
+[ui.md](ui.md), and their types in `modapi/ui/longshot-ui.d.ts`, included in the API's `longshot.d.ts`.
 
 ## longshot/ui/jsx-runtime
 
 The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment.
 
 JavaScript Longshot ships (`modapi/ui/runtime.js`), not schema functions: its exports and their rules are in
-[ui.md](ui.md), and their types in `modapi/ui/longshot-ui.d.ts`, included in `@longshot/api`.
+[ui.md](ui.md), and their types in `modapi/ui/longshot-ui.d.ts`, included in the API's `longshot.d.ts`.
 
 ## longshot/storage
 
@@ -3192,7 +3192,7 @@ A file's size in bytes, or null when the mod has no file of that path.
 Other mods (spec 9.8): their exports (`import ... from "mod:owner/name"`, or `load()` for an optional one), their events, registries several mods add to, and claims. Calls between mods are asynchronous and copy their values. For Longshot's own system mods only, `inspect()` and the switches of other mods (docs/modding/system-mods.md).
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
-[mods-together.md](mods-together.md), and their types in `modapi/together/longshot-together.d.ts`, included in `@longshot/api`.
+[mods-together.md](mods-together.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.
 
 Permissions its members check: `mods.inspect`, `mods.control`.
 
@@ -3203,7 +3203,7 @@ Features (`has()`): `mods`.
 The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at a serial phase.
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
-[net.md](net.md), and their types in `modapi/together/longshot-together.d.ts`, included in `@longshot/api`.
+[net.md](net.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.
 
 Permissions its members check: `net:<origin>`, `net:*`, `net.lan`.
 
@@ -3214,7 +3214,7 @@ Features (`has()`): `net`, `net.connect`, `net.fetch`.
 Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are heard at a serial phase. For Longshot's own system mods only, for now.
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
-[ipc.md](ipc.md), and their types in `modapi/together/longshot-together.d.ts`, included in `@longshot/api`.
+[ipc.md](ipc.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.
 
 Permissions its members check: `ipc`.
 
@@ -3225,7 +3225,7 @@ Features (`has()`): `ipc`, `ipc.connect`.
 Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk by messages. In a worker, the only module besides `longshot` and `longshot/log`.
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
-[workers.md](workers.md), and their types in `modapi/together/longshot-together.d.ts`, included in `@longshot/api`.
+[workers.md](workers.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.
 
 Features (`has()`): `worker`.
 
@@ -3234,7 +3234,7 @@ Features (`has()`): `worker`.
 Scripted components (the actor kit): a mod's own behaviour, attached to actor types (its new actors' `scripts`, or `attach()` for the game's), run from the actors' events and the frame's snapshot at the rate the component asks, each actor with a state of its own. JavaScript Longshot ships, over `longshot/actors` and `longshot/game`.
 
 JavaScript Longshot ships (`modapi/behaviour/runtime.js`), not schema functions: its exports and their rules are in
-[behaviour.md](behaviour.md), and their types in `modapi/behaviour/longshot-behaviour.d.ts`, included in `@longshot/api`.
+[behaviour.md](behaviour.md), and their types in `modapi/behaviour/longshot-behaviour.d.ts`, included in the API's `longshot.d.ts`.
 
 Permissions its members check: `actors.read`.
 

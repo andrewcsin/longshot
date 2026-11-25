@@ -139,7 +139,7 @@ pub fn reference(s: &Schema) -> String {
             o += "\n\n";
             o += &format!(
                 "JavaScript Longshot ships (`{js}`), not schema functions: its exports and their rules are in\n[{guide}]({guide}), \
-                 and their types in `{types}`, included in `@longshot/api`.\n\n"
+                 and their types in `{types}`, included in the API's `longshot.d.ts`.\n\n"
             );
             if !m.permissions.is_empty() {
                 o +=

@@ -6,4 +6,4 @@ types/longshot-testing.d.ts
 types/longshot-env.d.ts
 # Never commit anything made from the game (docs/modding/tools.md).
 *.skeleton.gltf
-# mod.d.ts (its exports' declarations) is committed: schema-gen puts it into @longshot/api.
+# mod.d.ts (its exports' declarations) is committed: the schema crate puts it into the API's longshot.d.ts.

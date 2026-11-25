@@ -121,9 +121,9 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
   system mod's export can do what the system mod holds (Discord's local socket, `ipc`), and the calling mod gets none of
   it. `caller()` is the player's mod; a system mod that guards an export (`guard`) checks the caller's own permissions.
 - **Its types are in the API's.** Each library system mod's published declarations (its committed `mod.d.ts`) are
-  part of the API's `longshot.d.ts` (written by `schema-gen` (game/tools/schema-gen)), which `Longshot.exe mod types`
-  writes into a mod's `types/`, so a dependent needs nothing more, with no portal and no path to a checkout or a game
-  folder. Add the `mod.json` entry (`"dependencies"`) by hand: the old tools' `add` is not in the builder's.
+  part of the API's `longshot.d.ts` (made from the schema when Longshot is built: `api`'s build.rs), which
+  `Longshot.exe mod types` writes into a mod's `types/`, so a dependent needs nothing more, with no portal and no path
+  to a checkout or a game folder. Add the `mod.json` entry (`"dependencies"`) by hand: the old tools' `add` is not in the builder's.
 - **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the

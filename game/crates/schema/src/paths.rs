@@ -9,16 +9,12 @@ pub const SCHEMA_DIR: &str = "game/modapi/schema";
 pub const MODAPI_PARENT: &str = "game";
 /// The modding docs, where a JavaScript module's `guide` is.
 pub const DOCS_DIR: &str = "docs/modding";
-/// The TypeScript declarations (`@longshot/api`).
-pub const OUT_DTS: &str = "assets/modding/packages/api/longshot.d.ts";
 /// The reference.
 pub const OUT_REFERENCE: &str = "docs/modding/reference.md";
 /// The permission table.
 pub const OUT_PERMISSIONS: &str = "docs/modding/permissions.md";
 /// The author's guide: hand-written, with blocks the schema fills (`<!-- generated:NAME -->`).
 pub const GUIDE: &str = "docs/modding/scripting.md";
-/// The packages whose version is the API's (`"@longshot/api": "~0.1"` is a mod's `"api": "0.1"`).
-pub const PACKAGES: [&str; 1] = ["assets/modding/packages/api/package.json"];
 /// Where the script system mods are, the first one first: a folder of `game/mods/` hides the same name's in
 /// `assets/modding/system/` (they move from the second to the first), and one with a `Cargo.toml` is a native mod.
 pub const SYSTEM_MOD_DIRS: [&str; 2] = ["game/mods", "assets/modding/system"];

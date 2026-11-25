@@ -1,8 +1,8 @@
 //! The API's TypeScript types in a mod's folder (`types/`), for the author's editor and TypeScript 7's `tsgo`; the
 //! game itself never reads them (it strips types as it compiles).
 //!
-//! - `types/longshot.d.ts`: the API's declarations, `schema-gen`'s `longshot.d.ts` (`schema::paths::OUT_DTS`) built
-//!   into the binary, so they are the API of the Longshot that wrote them;
+//! - `types/longshot.d.ts`: the API's declarations, made from the schema when `api` is built ([`api::bindings::DTS`])
+//!   and so built into the binary: they are the API of the Longshot that wrote them;
 //! - `types/longshot-testing.d.ts`: the test API's (`longshot/testing`: `Tests`, `FakeGame`, `Assert`), what a mod's
 //!   tests import their types from (`game/modapi/testing/longshot-testing.d.ts`, written by hand beside the runner);
 //! - `types/longshot-env.d.ts`: what is the mod's own of them, from its `mod.json`: the features it `requires` (the
@@ -22,8 +22,8 @@ use api::manifest::{ModManifest, SettingType, schema};
 use crate::error::{Error, Result};
 use crate::moddir::MANIFEST;
 
-/// The API's declarations (`schema::paths::OUT_DTS`, which `cargo run -p schema-gen` writes from the schema).
-pub(crate) const LONGSHOT_DTS: &str = include_str!("../../../../assets/modding/packages/api/longshot.d.ts");
+/// The API's declarations, made from the schema ([`api::bindings::DTS`]).
+pub(crate) const LONGSHOT_DTS: &str = api::bindings::DTS;
 
 /// The test API's declarations (`declare module "longshot/testing"`), written by hand beside the test runner.
 pub(crate) const TESTING_DTS: &str = include_str!("../../../modapi/testing/longshot-testing.d.ts");

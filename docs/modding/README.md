@@ -84,8 +84,8 @@ How to do one thing, each starting with an example:
 
 - [The reference](reference.md): every module, function, event and type, generated from the API's schema.
 - [Permissions](permissions.md): what each permission tells the player, and what needs it. Generated too.
-- The API as TypeScript declarations, for your editor: `Longshot.exe mod types` writes them into a mod's `types/` (in
-  the repository, [`assets/modding/packages/api/longshot.d.ts`](../../assets/modding/packages/api/longshot.d.ts)).
+- The API as TypeScript declarations, for your editor: `Longshot.exe mod types` writes them into a mod's `types/`
+  (made from the API's schema when Longshot is built: [api-schema.md](api-schema.md)).
 
 ## Not built yet
 

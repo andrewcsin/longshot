@@ -6,7 +6,7 @@
 // optional dependency ("? system/discord >= 0.3.0"): this mod runs whether or not the player has the Discord status
 // switched on. An optional dependency on a system mod is imported like a required one (its exports are always known);
 // while it is off, each call is refused with ModCallError (reason "not-running"). The types of "mod:system/discord"
-// are in @longshot/api.
+// are in the API's longshot.d.ts.
 //
 // The call needs discord.status, which the player grants this mod at its prompt ("Can change your Discord status"), and
 // shows only once the player lets mods set the status (system/discord's "Let mods set my Discord status", off till

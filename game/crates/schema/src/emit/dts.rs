@@ -1,4 +1,4 @@
-//! `longshot.d.ts`: the TypeScript declarations of `@longshot/api`, one `declare module` a module (generate.py's
+//! `longshot.d.ts`: the TypeScript declarations of the API, one `declare module` a module (generate.py's
 //! `emit_dts`).
 
 use std::collections::BTreeSet;

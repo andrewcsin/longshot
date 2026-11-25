@@ -215,9 +215,17 @@ def main():
         keys = ", ".join('"%s"' % k for k in ROWS)
         main_cpp.write_text(MENU_MAIN.replace("KEYS", keys).replace("// CORE", core) + stand_ins, encoding="utf-8")
         exe = Path(tmp) / "menu.exe"
+        # (the game's rows, game/menu/*.c: C, which gpu/vk/menu/game_rows.cpp asks for directly with MENU_LAYOUT_ONLY, as
+        # compile_menu links them)
+        objects = []
+        for c in sorted((ROOT / "game" / "menu").glob("*.c")):
+            obj = Path(tmp) / ("game_menu_" + c.stem + ".o")
+            subprocess.run([args.cxx, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", str(c), "-o", str(obj)],
+                           check=True)
+            objects.append(str(obj))
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DMENU_LAYOUT_ONLY", "-I" + tmp, "-I" + str(VK),
                         str(main_cpp)] + [str(m) for m in sorted((VK / "menu").glob("*.cpp"))] +
-                       [str(VK / "menu_model.cpp"), "-o", str(exe)], check=True)
+                       [str(VK / "menu_model.cpp")] + objects + ["-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], capture_output=True, encoding="utf-8")
         if out.returncode or "RESULT PASS" not in out.stdout:
             failed.append("menu: " + out.stdout + out.stderr)

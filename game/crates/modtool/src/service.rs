@@ -1091,10 +1091,48 @@ fn remove(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         removed.push(d.to_string_lossy().into_owned());
     }
     if removed.is_empty() {
+        if !a.all_profiles && !a.keep_files {
+            return remove_unlisted(a, env);
+        }
         return Err(OpError::new("not_found", format!("{}: not installed", a.id)));
     }
     (env.events)(Event::ProfileChanged { code_changed: true });
     Ok(json!({"id": a.id, "profiles": removed, "deleted": deleted}))
+}
+
+/// A folder or file of the profile's mods/ that no entry of profile.json names, deleted under the rules of a mod of
+/// one's own (only a name directly in mods/, no link followed, read-only bits cleared). `id` names it as a path
+/// (`mods/<name>`, a full path in mods/, or `<name>`). Not there: `not_found`; named by an entry: `refused` (remove
+/// it by its id).
+fn remove_unlisted(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dir = env.profile_dir()?;
+    let mods = dir.join("mods");
+    let given = Path::new(&a.id);
+    let name = if given.is_absolute() {
+        let canon = |p: &Path| std::fs::canonicalize(p).ok();
+        let parent = given.parent().and_then(canon);
+        (parent.is_some() && parent == canon(&mods)).then(|| given.file_name()).flatten()
+    } else {
+        let rel = a.id.strip_prefix("mods/").unwrap_or(&a.id);
+        (!rel.contains(['/', '\\'])).then(|| std::ffi::OsStr::new(rel))
+    }
+    .map(|n| n.to_string_lossy().into_owned())
+    .filter(|n| !n.is_empty() && n != "." && n != "..");
+    let not_found =
+        || OpError::new("not_found", format!("{}: not installed, and no folder of the profile's mods/", a.id));
+    let name = name.ok_or_else(not_found)?;
+    if std::fs::symlink_metadata(mods.join(&name)).is_err() {
+        return Err(not_found());
+    }
+    let rel = format!("mods/{name}");
+    let p = Profile::read(&dir)?;
+    if let Some(e) =
+        p.mods().iter().find(|e| matches!(e.pin(), Some(Pin::Manual { path }) if path.trim_end_matches('/') == rel))
+    {
+        return Err(OpError::refused(format!("{rel} is {}'s: remove it by its id", e.id())));
+    }
+    delete_own(&dir, &rel)?;
+    Ok(json!({"id": Value::Null, "path": rel, "profiles": [], "deleted": [dir.join(&rel).to_string_lossy()]}))
 }
 
 /// A mod of the profile's own folder deleted: `rel` (`mods/<name>`, a folder or a file), never anything outside the

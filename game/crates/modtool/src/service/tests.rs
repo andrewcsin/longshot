@@ -906,3 +906,23 @@ fn order_moves_a_mod_in_place() {
     let p = Profile::read(w.b.profile_dir.as_ref().unwrap()).unwrap();
     assert_eq!(p.mods().iter().map(crate::profile::Entry::id).collect::<Vec<_>>(), ["local/a", "local/c", "local/b"]);
 }
+
+#[test]
+fn remove_deletes_a_folder_of_mods_that_no_entry_names() {
+    let w = World::new("remove-unlisted");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("remove-unlisted-src");
+    src.write("a/romfs/x.bin", "x");
+    w.cli(Op::Import(PathArgs { path: src.path().join("a").to_string_lossy().into_owned(), ..PathArgs::default() }));
+    std::fs::create_dir_all(dir.join("mods/stray/romfs")).unwrap();
+    std::fs::write(dir.join("mods/stray/romfs/y.bin"), "y").unwrap();
+    let rm =
+        |id: &str| w.op(Caller::Cli, Op::Remove(RemoveArgs { id: id.into(), all_profiles: false, keep_files: false }));
+    assert_eq!(rm("mods/local~a").unwrap_err().code, "refused", "an entry's folder goes by its id");
+    assert_eq!(rm("../outside").unwrap_err().code, "not_found");
+    assert_eq!(rm("mods/none").unwrap_err().code, "not_found");
+    let r = rm(&dir.join("mods/stray").to_string_lossy()).unwrap();
+    assert_eq!(r["path"], "mods/stray");
+    assert!(!dir.join("mods/stray").exists());
+    assert!(dir.join("mods/local~a/romfs/x.bin").is_file());
+}

@@ -121,7 +121,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     install <id> [--version V] [--source URL] [--sha256 HASH] [--plan]
                                         with the dependencies it needs; --plan: only list what it would fetch
     update [id] [--refresh]             one mod, or every mod with an update
-    remove <id> [--all-profiles] [--keep-files]
+    remove <id | mods/folder> [--all-profiles] [--keep-files]
                                         (a mod of your own: its files in mods/ deleted, unless --keep-files)
     add <file.lsmod | folder> [--plan] [--replace]
                                         a mod of your own, copied into the profile's mods/ (--plan: only say

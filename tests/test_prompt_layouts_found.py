@@ -73,7 +73,6 @@ static size_t lay_tail_n;
 enum { N = 4096, EARLY = 0x10000, LATE = 0x200000 };
 static uint8_t file[N];
 static const uint8_t ring[2] = {0xa0, 0x42};
-static int tries_left = 30;
 /* the runs served: runs of them, at 100, 200, 300 */
 static void serve(int runs) {
     free(lay.ranges);
@@ -94,7 +93,7 @@ static void copy(uint64_t a, int whole, int runs) {
     if (whole)
         for (int r = 0; r < runs; r++) memcpy(window + a + 100 * (r + 1), ring, 2);
 }
-static void tick(void) { clock_ns += 2000000001; tries_left--; find_layouts(); }
+static void tick(void) { clock_ns += 2000000001; find_layouts(); }
 int main(void) {
     for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
     /* 1: the header alone at the first look: not taken; the copy whole at the next: taken, every run kept */
@@ -186,6 +185,29 @@ int main(void) {
     return 0;
 }
 '''
+
+MISSED_LOOK = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    serve(3);
+    copy(EARLY, 1, 3);
+    tick();
+    CHECK(lay.base == 0);
+    copy(EARLY, 0, 3);   /* the first copy vanished and the address is reused */
+    tick();
+    CHECK(lay.base == 0);
+    copy(EARLY, 1, 3);
+    tick();
+    CHECK(lay.base == 0);   /* the replacement copy needs its own second look */
+    window[EARLY + 200] = 0x55;
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 2);
+    printf("ok\n");
+    return 0;
+}
+'''
+
 
 MOVED = r'''
 int main(void) {
@@ -311,7 +333,8 @@ def main():
     first = HARNESS % parts
     head = first[:first.index("int main(void) {")]
     cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST),
-             ("moved", head + MOVED), ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS),
+             ("missed look", head + MISSED_LOOK), ("moved", head + MOVED),
+             ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS),
              ("layouts only", LIVE_ONLY % parts))
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in cases:

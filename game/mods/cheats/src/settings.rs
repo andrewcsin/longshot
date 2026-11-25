@@ -1,7 +1,6 @@
-//! The Debug tab's rows as settings, declared in the mod's `mod.json`: the Debug tools switch (`gpu/vk/menu/debug_tools.cpp`)
-//! and the cheat rows under it, Heart protection, No-clip flight, Free camera and Movement speed
-//! (`gpu/vk/vk_menu.cpp`'s debug tools 0, 1, 7 and 11), shown while Debug tools is on. Their labels and help are the
-//! menu's.
+//! The Debug tab's rows as settings, declared in the mod's `mod.json`: the Debug tools switch and the cheat rows under
+//! it, Heart protection, No-clip flight, Free camera and Movement speed, shown while Debug tools is on (the tools that
+//! act, Mark position to the inventory, are [`crate::debug_tab`]'s). Their labels and help are the old menu's.
 //!
 //! **Debug tools** keeps its key (`debug_tools`, in `tests/test_menu_ini_keys.py`'s FROZEN): the menu saved it, so it
 //! is still kept in the options file. It had no option number.
@@ -72,8 +71,11 @@ mod tests {
 
     #[test]
     fn the_rows_keys_and_numbers() {
-        let keys: Vec<(String, Option<u16>)> =
-            settings().into_iter().map(|s| (s.key.into_owned(), s.legacy_id)).collect();
+        let keys: Vec<(String, Option<u16>)> = settings()
+            .into_iter()
+            .filter(|s| !crate::debug_tab::KEYS.contains(&s.key.as_ref()))
+            .map(|s| (s.key.into_owned(), s.legacy_id))
+            .collect();
         assert_eq!(
             keys,
             [

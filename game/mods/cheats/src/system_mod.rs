@@ -50,10 +50,13 @@ use crate::cheats::{BuildId, CheatSource, Cheats, MAX_FILE_BYTES, SwitchStore};
 use crate::error::CheatError;
 use crate::memory::{Memory, Region, Unmapped};
 use crate::settings::{self, DEBUG_TOOLS, FREE_CAMERA, HEART_PROTECTION, MOVEMENT_SPEED, NO_CLIP_FLIGHT};
-use crate::{command, tab};
+use crate::{command, debug_tab, tab};
 
 /// The mod's id.
 pub const ID: &str = "system/cheats";
+
+/// The renderer's Autosave row (the Debug tab's), turned off as the Debug tools are turned on.
+const AUTOSAVE_ROW: &str = "autosave:";
 
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
 const INSERT_MENU_OPTION: i32 = 1;
@@ -253,11 +256,23 @@ pub struct CheatsMod {
     hearts_reset: bool,
     env_tools: bool,
     env_hearts: bool,
+    /// The inventory item and its count the Amount row was last set to from the game (`None`: not since the start).
+    amount_shown: Option<(i64, i32)>,
+    /// The inventory section whose row was chosen last: Amount is its item's.
+    inventory_section: usize,
 }
 
 impl CheatsMod {
     pub(crate) fn new() -> Self {
-        CheatsMod { cheats: None, hearts_touched: false, hearts_reset: false, env_tools: false, env_hearts: false }
+        CheatsMod {
+            cheats: None,
+            hearts_touched: false,
+            hearts_reset: false,
+            env_tools: false,
+            env_hearts: false,
+            amount_shown: None,
+            inventory_section: 0,
+        }
     }
 
     fn rows(&self, cx: &mut ModCx<'_>) -> Rows {
@@ -365,6 +380,65 @@ impl CheatsMod {
     }
 }
 
+impl CheatsMod {
+    /// A choice's index now (0 when it has none).
+    fn choice(cx: &mut ModCx<'_>, key: &str) -> i64 {
+        match cx.settings().get(key) {
+            Ok(SettingValue::Int(i)) => i,
+            _ => 0,
+        }
+    }
+
+    /// One of the Debug tools' actions, taken at Link's next update (refused, and logged, while the tools are off).
+    fn act(code: i32) {
+        if let Err(e) = command::run(i64::from(code), command::Origin::Menu) {
+            host_sys::log::warn(&format!("cheats: the action {code} is refused: {e}"));
+        }
+    }
+
+    /// The inventory item Amount is about (its place in `debug.json`'s items), `-1` none.
+    fn inventory_item(&self, cx: &mut ModCx<'_>) -> i64 {
+        let key = debug_tab::INVENTORY_SECTIONS.get(self.inventory_section).copied().unwrap_or_default();
+        let choice = Self::choice(cx, key);
+        debug_tab::item_at(debug_tab::data(), self.inventory_section, choice)
+            .and_then(|i| i64::try_from(i).ok())
+            .unwrap_or(-1)
+    }
+
+    /// The Amount row follows the chosen item's count as the game has it (when it moved, or another item was chosen).
+    fn show_amount(&mut self, cx: &mut ModCx<'_>) {
+        let item = self.inventory_item(cx);
+        let counts = oot::travel::inventory().counts;
+        let have = usize::try_from(item).ok().and_then(|i| counts.get(i).copied().flatten()).unwrap_or(0);
+        if self.amount_shown == Some((item, have)) {
+            return;
+        }
+        self.amount_shown = Some((item, have));
+        if let Err(e) = cx.settings().set(debug_tab::INVENTORY_AMOUNT, &SettingValue::Int(i64::from(have))) {
+            host_sys::log::warn(&format!("cheats: the Amount row could not follow the game: {e}"));
+        }
+    }
+
+    /// The player set the Amount row: the game's count of the chosen item set to it.
+    fn set_amount(&mut self, cx: &mut ModCx<'_>) {
+        let item = self.inventory_item(cx);
+        let want = i32::try_from(Self::choice(cx, debug_tab::INVENTORY_AMOUNT)).unwrap_or(0);
+        let Some(i) = usize::try_from(item).ok() else { return };
+        let Some(have) = oot::travel::inventory().counts.get(i).copied().flatten() else {
+            host_sys::log::info("cheats: load a save to edit the inventory");
+            return;
+        };
+        if self.amount_shown == Some((item, want)) {
+            return; // (the row following the game, not the player)
+        }
+        let amount = debug_tab::data().items.get(i).is_some_and(|it| it.amount);
+        for code in debug_tab::inventory_actions(i, amount, have, want) {
+            Self::act(code);
+        }
+        self.amount_shown = Some((item, want));
+    }
+}
+
 impl Mod for CheatsMod {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         self.env_tools = oot::sysmods::switch_on_or(CHEATS_SWITCH, false);
@@ -389,6 +463,9 @@ impl Mod for CheatsMod {
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
         self.switch_asked(cx);
+        if self.rows(cx).tools {
+            self.show_amount(cx);
+        }
         let Some((cheats, bases)) = self.cheats.as_mut() else { return };
         if !cheats.any_on() {
             return;
@@ -400,6 +477,27 @@ impl Mod for CheatsMod {
     }
 
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
+        if let Some(code) = debug_tab::action_of(key, |k| Self::choice(cx, k)) {
+            Self::act(code);
+            return;
+        }
+        match key {
+            debug_tab::INVENTORY_AMOUNT => return self.set_amount(cx),
+            k if debug_tab::INVENTORY_SECTIONS.contains(&k) => {
+                self.inventory_section = debug_tab::INVENTORY_SECTIONS.iter().position(|s| *s == k).unwrap_or(0);
+                self.amount_shown = None;
+                return self.show_amount(cx);
+            }
+            k if debug_tab::KEYS.contains(&k) => return,
+            // (the tools can change progress: the Debug tab's Autosave, the renderer's row, goes off with them)
+            DEBUG_TOOLS
+                if cx.settings().get_bool(DEBUG_TOOLS).unwrap_or(false)
+                    && host_sys::renderer_settings::set(AUTOSAVE_ROW, 0) != 1 =>
+            {
+                host_sys::log::warn("cheats: the Autosave row could not be turned off with the Debug tools");
+            }
+            _ => {}
+        }
         if key == HEART_PROTECTION {
             if self.hearts_reset {
                 self.hearts_reset = false;

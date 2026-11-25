@@ -33,6 +33,7 @@
 
 pub mod cheats;
 pub mod command;
+pub mod debug_tab;
 pub mod error;
 pub mod key;
 pub mod memory;
@@ -59,5 +60,21 @@ api::native_mod!(
         settings::NO_CLIP_FLIGHT,
         settings::MOVEMENT_SPEED,
         settings::FREE_CAMERA,
+        debug_tab::MARK_POSITION,
+        debug_tab::RETURN_TO_MARK,
+        debug_tab::CLOCK_HOUR,
+        debug_tab::SET_TIME,
+        debug_tab::POUCH_ITEM,
+        debug_tab::POUCH_CHANGE,
+        debug_tab::CHANGE_QUANTITY,
+        debug_tab::TELEPORT_TO,
+        debug_tab::TELEPORT,
+        debug_tab::SWITCH_AGE,
+        debug_tab::INVENTORY_SECTIONS[0],
+        debug_tab::INVENTORY_SECTIONS[1],
+        debug_tab::INVENTORY_SECTIONS[2],
+        debug_tab::INVENTORY_SECTIONS[3],
+        debug_tab::INVENTORY_SECTIONS[4],
+        debug_tab::INVENTORY_AMOUNT,
     ],
 );

@@ -1,4 +1,5 @@
 {
+  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
   "id": "local/scanlines",
   "name": "Scanlines",
   "version": "0.1.0",

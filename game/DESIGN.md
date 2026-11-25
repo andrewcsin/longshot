@@ -1480,6 +1480,12 @@ Not in the spike; in this order, each a step of the same track:
   the skeleton's update.
 - **Hiding Link's head for a first-person eye.** Only the whole model's shown byte is known, not its parts; a rig's
   `near` around 0.2 m with the eye inside the head stands in.
+- **Code signing comes later.** The runtime design (#2434: the runtime built once in CI, the game module and the DLSS
+  plugin linked on the player's PC) leaves Authenticode signing of the runtime and the builder out for now: only
+  `SHA256SUMS` is signed, as today, and the builder checks the runtime against it when it unpacks it. Which certificate
+  (a paid OV one, Azure Trusted Signing, SignPath's open-source programme) is decided when signing is built; the key
+  would be a sealed release secret, opened only on the deploy runner. The locally linked game module and plugin stay
+  unsigned, as a game folder is today.
 - **A game→launcher action (open Mods) is a separate design, later.** The game knows no launcher: no launcher's name
   or program in the build record or the environment, and no action of the game's opens one.
 

@@ -208,6 +208,14 @@ int main(int argc, char** argv) {
         mkwvk::cur_tab = tab == "audio" ? mkwvk::TAB_AUDIO : tab == "controls" ? mkwvk::TAB_CONTROLS : mkwvk::TAB_GRAPHICS;
         mkwvk::opts.ultrawide = 0; // Explicit 16:9, independent of any real monitor.
         mkwvk::outputs_sync();
+#ifdef LONGSHOT_CAPTURE_GAME_ROWS
+        for (const char* key : {"field_of_view", "ultrawide_menus"}) {
+            const auto missing = std::none_of(mkwvk::rows.begin(), mkwvk::rows.end(), [key](const mkwvk::Row& row) {
+                return row.value && std::string_view(mkwvk::ini_key(row)) == key;
+            });
+            check(!missing, key);
+        }
+#endif
         // Snapshot these fixture values as the starting state, without restart_init's language-file read.
         for (int i = 0; i < (int)std::size(mkwvk::rows); ++i) {
             auto& row = mkwvk::rows[i];

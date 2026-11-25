@@ -47,6 +47,8 @@ def main():
                    '-I' + str(source), '-I' + str(source / 'gpu/vk'), '-I' + str(source / 'host/posix'), '-I' + str(source / 'gpu/vk/compat'),
                    '-I' + str(source / 'third_party/imgui'), '-I' + str(args.vulkan_headers.resolve()),
                    str(Path(__file__).with_name('menu.cpp')), str(source / 'gpu/vk/vk_menu_i18n.cpp'), str(source / 'gpu/vk/menu_model.cpp')]
+        if (source / 'gpu/vk/menu/game_rows.cpp').is_file():
+            command.append('-DLONGSHOT_CAPTURE_GAME_ROWS')
         command += [str(p) for p in sorted((source / 'gpu/vk/menu').glob('*.cpp'))]   # (the Insert menu's modules: the rows)
         command += [str(source / 'third_party/imgui' / p) for p in ['imgui.cpp', 'imgui_draw.cpp', 'imgui_widgets.cpp', 'imgui_tables.cpp']]
         # Ask the compiler which repository files this translation unit actually uses.

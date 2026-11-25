@@ -339,6 +339,15 @@ struct Note {
     uint32_t noted = 0;
     uint64_t noted_frame = 0;
     uint64_t object = 0;     // (its object block's address: a tinted record's key with the geometry, material_note)
+    // (scene_tlas's own, of a note kept from frame to frame (the static shadow map's 3400 at the Kokiri spawn): its place's keys
+    // and cells, made once and held while the geometry's hash (k_geo) and the matrix (k_m) are what they were made from; and its
+    // bottom level's entry in S.blas, held while no entry was erased since (S.blas_epoch). A copy of the note takes them along)
+    mutable uint64_t k_geo = 0, k_place = 0, k_near = 0;
+    mutable int64_t k_cell[3]{};
+    mutable float k_m[12]{};
+    mutable bool keyed = false;
+    mutable Blas* k_blas = nullptr;
+    mutable uint64_t k_blas_epoch = 0;
 };
 
 /// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
@@ -780,6 +789,7 @@ struct State {
     uint64_t st_cascade_left[R_COUNT]{};              // (draws of the sun's cascades left out, by reason: casters the rays lack)
     std::unordered_set<uint64_t> cascade_left_keys;   // (their programs, each said once)
     int64_t st_ns = 0, st_note_ns = 0;
+    uint64_t blas_epoch = 1;   // (counts the entries erased from `blas`: a note's held entry stands while it is the same)
     uint64_t st_note_frames = 0;
     uint64_t presents = 0;
     // diagnostics
@@ -3409,13 +3419,18 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     // spawn, 30 a frame) was placed twice, as captured while the area loaded and as drawn now. Crossed cards of one geometry
     // stay apart. The frame's own draws come first)
     static const bool near_dedupe = env_int("RX_VK_RT_NEAR_DEDUPE", 1) != 0;   // (0: the exact hash alone)
-    const auto near_first = [&](const Geo& g, const float* m, bool kept = false) {
-        if (!near_dedupe) return true;
-        const uint64_t gh = GeoHash{}(g);
+    // (the near table's key of a geometry at a matrix, before its cell: the rotation and scale to 1/256)
+    const auto near_key = [](uint64_t gh, const float* m) {
         uint64_t h = gh ^ 0x6e3aull;
         for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)key_round((double)m[i] * 256.0));
+        return h;
+    };
+    const auto near_first = [&](const Geo& g, const float* m, bool kept = false, const Note* held = nullptr) {
+        if (!near_dedupe) return true;
+        const uint64_t gh = held ? held->k_geo : GeoHash{}(g);
+        const uint64_t h = held ? held->k_near : near_key(gh, m);
         int64_t c[3];
-        for (int i = 0; i < 3; i++) c[i] = (int64_t)std::floor((double)m[i * 4 + 3] / 0.02);
+        for (int i = 0; i < 3; i++) c[i] = held ? held->k_cell[i] : (int64_t)std::floor((double)m[i * 4 + 3] / 0.02);
         // (a cell's key is mix(mix(mix(k, x), y), z): the x and y steps shared by the cells of a row)
         const uint64_t loose = gh ^ 0x51c7ull;
         std::array<float, 9> r;
@@ -3436,7 +3451,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const auto key = [&](uint64_t k) { return mix(mix(mix(k, (uint64_t)c[0]), (uint64_t)c[1]), (uint64_t)c[2]); };
         const auto put = [&] {
             placed_coarse.insert(mix(mix(mix(coarse, (uint64_t)block(c[0])), (uint64_t)block(c[1])), (uint64_t)block(c[2])));
-            placed_near.insert(key(h));
+            // (the near table is asked only for the frame's own draws, and they all come before the first kept instance (the
+            // loop's order: own, carried, the static map's, then the remembered): a kept one need not be put in it)
+            if (!kept) placed_near.insert(key(h));
             placed_loose.add(key(loose), r);
         };
         if (!any) return put(), true;
@@ -3557,13 +3574,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
         const Geo& g = n.g;
+        const uint64_t ngeo = GeoHash{}(g);
+        if (n.k_geo != ngeo) n.k_geo = ngeo, n.keyed = false, n.k_blas = nullptr;   // (what the note holds is of this geometry)
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
         // (a note not drawn this frame whose vertex or index stream was written since it was noted may hold other geometry
         // there now (after a teleport, the next area's). Built from it, the index stream's words would be read as indices past
         // the vertices: a GPU fault (the device was lost with Kokiri's static shadow map's 3560 casters in the Market's first frame).
         // Noted before a loading screen: let go. Noted since (the area's own, its streams written as it streams in): its
         // indices read here first, and let go when one reaches past its vertices or they do not read. A static one is erased)
-        const uint64_t clean_key = at >= own && n.checked ? mix(mix(GeoHash{}(g), n.noted), 0x77c1ull) : 0;
+        const uint64_t clean_key = at >= own && n.checked ? mix(mix(ngeo, n.noted), 0x77c1ull) : 0;
         if (at >= own && n.checked && !clean_notes.has(clean_key) &&
             !(memory_written_since(guest_of(g.vbuf), g.vsize, n.noted) || memory_written_since(guest_of(g.ibuf), ibytes, n.noted)))
             clean_notes.insert(clean_key);
@@ -3938,7 +3957,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             place(n, identity, b.address, false, false, 0, {}, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
             continue;
         }
-        Blas& b = S.blas[g];
+        if (!n.k_blas || n.k_blas_epoch != S.blas_epoch) n.k_blas = &S.blas[g], n.k_blas_epoch = S.blas_epoch;   // (entries stay where they are until one is erased)
+        Blas& b = *n.k_blas;
         b.used = frame;
         bool stale = !b.built;
         if (b.built && b.queued != frame && b.clean != frame) {
@@ -4070,15 +4090,21 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (!b.built && b.queued != frame) continue;
         // (once at a place, to about a millimetre: a cascade's draw of what the pre-pass drew has another origin and a matrix
         // moved by it, the same place but for the rounding)
-        uint64_t h = GeoHash{}(g);
-        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)key_round((double)n.m[i] * 1024.0));
+        if (!n.keyed || std::memcmp(n.k_m, n.m, sizeof n.m) != 0) {   // (made once for a kept note: 21 roundings and hash steps)
+            uint64_t hp = ngeo;
+            for (int i = 0; i < 12; i++) hp = mix(hp, (uint64_t)key_round((double)n.m[i] * 1024.0));
+            n.k_place = hp, n.k_near = near_key(ngeo, n.m);
+            for (int i = 0; i < 3; i++) n.k_cell[i] = (int64_t)std::floor((double)n.m[i * 4 + 3] / 0.02);
+            std::memcpy(n.k_m, n.m, sizeof n.m), n.keyed = true;
+        }
+        const uint64_t h = n.k_place;
         // (the camera's draw is remembered also when a cascade's placed it at this place first: the cascades draw before it)
         if (remember && at < own && !n.cascade && !n.late && !n.skinned && !n.terrain) {
             Remembered& r = S.remembered[h];
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
-        if (!placed.insert(h) || !near_first(g, n.m, at >= own)) continue;
+        if (!placed.insert(h) || !near_first(g, n.m, at >= own, &n)) continue;
         hit::Why why;
         const hit::Region bits = cut_bits(n, frame, &why);
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
@@ -5010,6 +5036,7 @@ void scene_present() {
             if (now - it->second.used > keep) {
                 drop_blas(S, it->second);
                 it = S.blas.erase(it);
+                S.blas_epoch++;
                 S.st_evicted++;
             } else {
                 ++it;
@@ -5047,6 +5074,7 @@ void scene_present() {
                 const Geo g = *geo;
                 drop_blas(S, S.blas[g]);
                 S.blas.erase(g);
+                S.blas_epoch++;
                 S.st_evicted++;
             }
         }

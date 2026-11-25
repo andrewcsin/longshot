@@ -381,15 +381,24 @@ Diff compare8(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
     return d;
 }
 
-Diff compare10(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+Diff compare10(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, uint32_t w = 0) {
     CHECK(a.size() == b.size());
     Diff d;
+    int said = 0;
     for (size_t i = 0; i < a.size(); i++) {
         bool any = false;
+        uint32_t most = 0;
         for (int c = 0; c < 3; c++) {
             const int x = (int)(a[i] >> (10 * c) & 1023), y = (int)(b[i] >> (10 * c) & 1023);
-            d.max = std::max(d.max, (uint32_t)std::abs(x - y));
+            most = std::max(most, (uint32_t)std::abs(x - y));
             any |= x != y;
+        }
+        d.max = std::max(d.max, most);
+        // (the first pixels off by more than a code, where they are and what each side wrote: what a failure needs)
+        if (most > 1 && w && said < 6) {
+            said++;
+            std::printf("  at %zu,%zu old %u %u %u new %u %u %u\n", i % w, i / w, a[i] & 1023, a[i] >> 10 & 1023,
+                        a[i] >> 20 & 1023, b[i] & 1023, b[i] >> 10 & 1023, b[i] >> 20 & 1023);
         }
         d.differ += any, d.n++;
     }
@@ -478,7 +487,7 @@ void cv_hdr_case(bool native, float contrast, int mode) {
     char what[120];
     std::snprintf(what, sizeof what, "colour vision mode %d, %s HDR, contrast %.2f (10-bit PQ codes)", mode,
                   native ? "Native" : "Expanded", contrast);
-    report(what, compare10(download(a), download(b)), 1);
+    report(what, compare10(download(a), download(b), w), mode || !native ? 1 : 2);
     drop(src), drop(a), drop(nits), drop(fixed), drop(b);
 }
 
@@ -559,6 +568,11 @@ int main(int argc, char** argv) {
         }
     crt_case(2048, 1152, 1600, 900, 1, 2);   // (a picture larger than the window, as the scale pass's)
     crt_case(640, 360, 3840, 2160, 2, 3);    // (one smaller than the raster)
+    // (mode 0: no correction, the nits stage's round trip alone; Native's old pass wrote its codes as they were, so its
+    // new one is a decode and an encode through RGBA16F: two codes allowed)
+    cv_hdr_case(false, 1.0f, 0);
+    cv_hdr_case(false, 1.5f, 0);
+    cv_hdr_case(true, 1.0f, 0);
     for (int mode = 1; mode <= 3; mode++) {
         cv_sdr_case(1280, 720, 1280, 720, mode);
         cv_sdr_case(1600, 900, 1280, 720, mode);

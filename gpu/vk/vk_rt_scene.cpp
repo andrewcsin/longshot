@@ -3252,47 +3252,53 @@ namespace {
 /// A set of 64-bit keys for a frame: open addressing in a table kept from frame to frame, emptied by its stamp (begin).
 /// The keys are mix()'s results, well spread: the top bits pick the slot.
 struct FlatSet {
-    std::vector<uint64_t> keys;
-    std::vector<uint32_t> stamp;
+    struct Slot {
+        uint64_t key;
+        uint32_t stamp;
+    };
+    std::vector<Slot> slots;   // (a slot is the frame's while its stamp is `now`: one cache line a probe)
     uint32_t now = 0, shift = 54;
     size_t used = 0;
     void size_for(size_t want) {
         size_t n = 1024;
-        while (n < want * 4) n <<= 1;
-        keys.assign(n, 0), stamp.assign(n, 0), now = 1, used = 0;
+        while (n < want * 2) n <<= 1;
+        slots.assign(n, Slot{0, 0}), now = 1, used = 0;
         shift = 64;
         for (size_t v = n; v > 1; v >>= 1) shift--;
     }
     void begin(size_t expect) {
-        if (keys.size() < expect * 4 || keys.empty()) return size_for(expect);
+        if (slots.size() < expect * 2 || slots.empty()) return size_for(expect);
         used = 0;
-        if (++now == 0) std::fill(stamp.begin(), stamp.end(), 0u), now = 1;
+        if (++now == 0) {
+            for (Slot& s : slots) s.stamp = 0;
+            now = 1;
+        }
     }
     size_t slot(uint64_t k) const { return (size_t)((k * 0x9e3779b97f4a7c15ull) >> shift); }
     bool has(uint64_t k) const {
-        const size_t mask = keys.size() - 1;
+        const size_t mask = slots.size() - 1;
         for (size_t i = slot(k);; i = (i + 1) & mask) {
-            if (stamp[i] != now) return false;
-            if (keys[i] == k) return true;
+            if (slots[i].stamp != now) return false;
+            if (slots[i].key == k) return true;
         }
     }
     /// true when the key was not in the set (as std::unordered_set's insert(...).second)
     bool insert(uint64_t k) {
-        if ((used + 1) * 2 > keys.size()) {   // (more than the frame's guess: a table twice the size, the frame's keys put again)
+        if ((used + 1) * 2 > slots.size()) {   // (more than the frame's guess: a table twice the size, the frame's keys put again)
             std::vector<uint64_t> live;
             live.reserve(used);
-            for (size_t i = 0; i < keys.size(); i++)
-                if (stamp[i] == now) live.push_back(keys[i]);
-            size_for(keys.size());
+            for (const Slot& s : slots)
+                if (s.stamp == now) live.push_back(s.key);
+            size_for(slots.size());
             for (const uint64_t v : live) insert(v);
         }
-        const size_t mask = keys.size() - 1;
+        const size_t mask = slots.size() - 1;
         for (size_t i = slot(k);; i = (i + 1) & mask) {
-            if (stamp[i] != now) {
-                stamp[i] = now, keys[i] = k, used++;
+            if (slots[i].stamp != now) {
+                slots[i].stamp = now, slots[i].key = k, used++;
                 return true;
             }
-            if (keys[i] == k) return false;
+            if (slots[i].key == k) return false;
         }
     }
 };
@@ -3379,7 +3385,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         VkAccelerationStructureBuildRangeInfoKHR range;
     };
     std::vector<Build> builds;
-    std::vector<VkAccelerationStructureInstanceKHR> instances;
+    // (kept from frame to frame, under S.mu as the rest: a fresh 280 KB array every frame was new pages every frame, a tenth of
+    // this function in the sampler's profile)
+    static std::vector<VkAccelerationStructureInstanceKHR> instances;
+    instances.clear();
     S.placed_now.clear();
     instances.reserve(S.notes.size());
     // (the frame's sets as flat tables kept from frame to frame, emptied by a stamp: as std::unordered_set and multimap,
@@ -3388,9 +3397,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     static FlatSet placed, placed_near;   // (placed: a geometry at a place once: the pre-pass and a later pass may both draw it)
     static FlatLoose placed_loose;
     static FlatSet clean_notes;   // (the kept notes' geometry and generation found not written since, this frame)
+    static FlatSet placed_coarse;   // (a geometry's instances by blocks of four cells: asked before the 27 cells, near_first)
     {
         const size_t expect = S.notes.size() + S.carried.size() + S.statics.size() + S.remembered.size() + S.skin_notes.size() + 64;
-        placed.begin(expect), placed_near.begin(expect), placed_loose.begin(expect), clean_notes.begin(expect);
+        placed.begin(expect), placed_near.begin(expect), placed_loose.begin(expect), clean_notes.begin(expect), placed_coarse.begin(expect);
     }
     // (and once within 2 cm: the exact hash above splits a cascade's copy from the camera's when their rounding falls on two
     // sides of a step. The rotation and scale to 1/256, the place in 2 cm cells, the 27 cells around looked at)
@@ -3410,6 +3420,26 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const uint64_t loose = gh ^ 0x51c7ull;
         std::array<float, 9> r;
         for (int i = 0; i < 9; i++) r[i] = m[i + i / 3];
+        // (first the blocks of four cells the 27 lie in, one or two an axis, 3.4 lookups on average: every instance placed is in
+        // the coarse set by its geometry and its block, so where none of these blocks holds one of this geometry, no cell of the
+        // 27 does, in either table, and the answer is the same without asking them. Most instances stand alone)
+        const uint64_t coarse = gh ^ 0x3b9dull;
+        const auto block = [](int64_t v) { return v >> 2; };   // (floor(v / 4), below 0 too)
+        bool any = false;
+        for (int64_t bx = block(c[0] - 1); bx <= block(c[0] + 1) && !any; bx++) {
+            const uint64_t kx = mix(coarse, (uint64_t)bx);
+            for (int64_t by = block(c[1] - 1); by <= block(c[1] + 1) && !any; by++) {
+                const uint64_t ky = mix(kx, (uint64_t)by);
+                for (int64_t bz = block(c[2] - 1); bz <= block(c[2] + 1) && !any; bz++) any = placed_coarse.has(mix(ky, (uint64_t)bz));
+            }
+        }
+        const auto key = [&](uint64_t k) { return mix(mix(mix(k, (uint64_t)c[0]), (uint64_t)c[1]), (uint64_t)c[2]); };
+        const auto put = [&] {
+            placed_coarse.insert(mix(mix(mix(coarse, (uint64_t)block(c[0])), (uint64_t)block(c[1])), (uint64_t)block(c[2])));
+            placed_near.insert(key(h));
+            placed_loose.add(key(loose), r);
+        };
+        if (!any) return put(), true;
         for (int dx = -1; dx <= 1; dx++) {
             const uint64_t hx = kept ? 0 : mix(h, (uint64_t)(c[0] + dx)), lx = kept ? mix(loose, (uint64_t)(c[0] + dx)) : 0;
             for (int dy = -1; dy <= 1; dy++) {
@@ -3423,10 +3453,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 }
             }
         }
-        const auto key = [&](uint64_t k) { return mix(mix(mix(k, (uint64_t)c[0]), (uint64_t)c[1]), (uint64_t)c[2]); };
-        placed_near.insert(key(h));
-        placed_loose.add(key(loose), r);
-        return true;
+        return put(), true;
     };
     static const bool remember_env = env_int("RX_VK_RT_REMEMBER", 1) != 0;
     bool remember = remember_env;

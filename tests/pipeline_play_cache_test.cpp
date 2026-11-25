@@ -40,6 +40,12 @@ struct FakeCache {
 struct FakePipeline {};
 using VkPipelineCache = FakeCache*;
 using VkPipeline = FakePipeline*;
+// (the most pipelines a cache keeps, 0: no limit. Past it a pipeline put into the cache is dropped with no error, as Qualcomm's
+// Adreno driver drops what comes after its first 1024.5 MB: the cases cap and cap-off)
+size_t fake_cap = 0;
+void keep(VkPipelineCache c, uint64_t key) {   // (c->mu held)
+    if (!fake_cap || c->keys.size() < fake_cap || c->keys.count(key)) c->keys.insert(key);
+}
 #define VK_NULL_HANDLE nullptr
 struct VkPipelineCacheCreateInfo {
     int sType;
@@ -63,6 +69,7 @@ struct {
             return e && *e && std::strcmp(e, "0") != 0;
         }();
         bool compute_builds_serial = false;
+        uint64_t pcache_split = 0;   // (device_policy.h: the start's caches split at this many bytes, Qualcomm's driver; the case cap)
     } policy;
 } dev;
 VkPipelineCache pcache = nullptr;
@@ -152,7 +159,7 @@ VkResult vkMergePipelineCaches(int, VkPipelineCache dst, uint32_t count, const V
     for (uint32_t i = 0; i < count; i++) {
         if (src[i] == dst) std::abort();
         std::scoped_lock lk(dst->mu, src[i]->mu);
-        dst->keys.insert(src[i]->keys.begin(), src[i]->keys.end());
+        for (uint64_t k : src[i]->keys) keep(dst, k);
     }
     ++merges;
     return VK_SUCCESS;
@@ -194,9 +201,10 @@ VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
         }
         if (!in_driver) return VK_PIPELINE_COMPILE_REQUIRED;
         std::lock_guard lk(c->mu);
-        c->keys.insert(ci->key);   // (NVIDIA: what it takes from its own cache goes into the one asked)
+        keep(c, ci->key);   // (NVIDIA: what it takes from its own cache goes into the one asked)
         return *pl = &the_pipeline, VK_SUCCESS;
     }
+    if (has(c, ci->key)) return *pl = &the_pipeline, VK_SUCCESS;   // (in the cache it is made with: taken from it, not compiled)
     ++compiles;
     if (ci->key == block_key.load()) {
         blocked = true;
@@ -207,7 +215,7 @@ VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
         driver.insert(ci->key);
     }
     std::lock_guard lk(c->mu);
-    c->keys.insert(ci->key);
+    keep(c, ci->key);
     return *pl = &the_pipeline, VK_SUCCESS;
 }
 // (vk_draw.cpp guarded_graphics_held: a build with a cache holds the fetch lock shared for that one build. gap_key: before its
@@ -613,6 +621,21 @@ int run(const std::string& name) {
         CHECK(play_files_merge() == kPlayFilesKept);
         CHECK(file_keys(pcache_path) == std::set<uint64_t>{1});   // (not in place: the play files stay for the next start)
         for (uint32_t i = 1; i <= kPlayFilesKept; i++) CHECK(exists(play_path(i)));
+    } else if (name == "cap" || name == "cap-off") {
+        // (longshot, issue 1551) A driver that keeps the first pipelines put into a cache and drops the rest with no error, as
+        // Qualcomm's Adreno driver does past 1024.5 MB (31.0.178.0, X1-85): here past 50. test_pipeline_play_cache.py starts
+        // this twice on one folder; each start builds 120 pipelines before play (a start builds its compute pipelines first,
+        // which filled the cap on the Adreno) and saves. cap is Qualcomm's driver: the second start finds all 120 and compiles
+        // none. cap-off is another vendor's, one cache as before: the second compiles again the 70 the first could not keep
+        fake_cap = 50;
+        // (Qualcomm's driver: device policy splits the start's caches, 768 MB there; here at about 20 of this model's 8-byte keys)
+        if (name == "cap") dev.policy.pcache_split = 160;
+        const bool second = exists(pcache_path);
+        pcache_init();
+        for (uint64_t k = 1; k <= 120; k++) CHECK(make(k) == VK_SUCCESS);
+        pipeline_cache_save(true);
+        std::printf("%s: start %d compiled %d of 120\n", name.c_str(), second ? 2 : 1, compiles.load());
+        CHECK(compiles == (!second ? 120 : name == "cap" ? 0 : 70));
     } else if (name == "off" || name == "no-control") {
         if (name == "no-control") dev.vk13.pipelineCreationCacheControl = false;
         pcache = cache_of({});

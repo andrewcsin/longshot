@@ -14,6 +14,9 @@ save while a build sits between two of create_cached's builds finishes holding n
 close) keeps a generation a stuck build is in rather than hang.
 Cache loading off skips persistent imports/compaction and new play saves while required pipelines still build in memory, and
 pcache_saved_now (the warm pass's save, before prepare_run's record) says not saved.
+A driver that keeps only the first pipelines put into a cache (Qualcomm's Adreno driver past 1024.5 MB, issue 1551), two starts
+on one folder: on Qualcomm's driver the second start finds every pipeline the first built (device policy's split, set to this
+model's size), and on another vendor's, one cache as before, it compiles again those the first could not keep.
 
 No Vulkan loader, GPU or game. python -I -B tests/test_pipeline_play_cache.py [--cxx clang++] [--source gpu/vk/vk_draw.cpp]
 """
@@ -30,6 +33,9 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ["route", "save", "retry", "users", "merge", "merge-read-failed", "merge-create-failed", "compact", "compact-failed", "off", "no-control", "lock-users", "no-save", "no-save-periodic"]
 CASES += ["load-default", "load-one", "load-default-play-off", "load-off", "load-off-word", "load-off-play-on", "load-off-play-off"]
+# (two starts on one folder: a driver that keeps only the first pipelines of a cache, issue 1551)
+CASES += ["cap", "cap-off"]
+TWICE = {"cap", "cap-off"}
 
 
 def play_block(source):
@@ -115,12 +121,15 @@ def main():
                 env["RX_VK_PCACHE_LOAD"] = "1"
             if case == "lock-users":   # (the fetch lock on, as on Intel's Windows driver)
                 env["RX_VK_PCACHE_FETCH_LOCK"] = "1"
-            # (each case a fresh process: the switch is read once, the generations are the process's)
-            run = subprocess.run([str(exe), case, str(data)], capture_output=True, text=True, timeout=30, env=env)
-            sys.stdout.write(run.stdout)
-            if run.returncode:
-                sys.stdout.write(run.stderr)
-                failed.append(case)
+            # (each case a fresh process: the switch is read once, the generations are the process's. A case in TWICE is two
+            # starts on the same folder)
+            for _ in range(2 if case in TWICE else 1):
+                run = subprocess.run([str(exe), case, str(data)], capture_output=True, text=True, timeout=30, env=env)
+                sys.stdout.write(run.stdout)
+                if run.returncode:
+                    sys.stdout.write(run.stderr)
+                    failed.append(case)
+                    break
     if failed:
         print("FAIL: " + ", ".join(failed))
         return 1

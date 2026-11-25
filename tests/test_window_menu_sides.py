@@ -32,15 +32,21 @@ def main():
 extern "C" {
 #include "host/hos_wide.h"
 float hos_aspect_ratio;
+/* (host/hos_main.c's widescreen values) */
+volatile uint64_t hos_wide_out, hos_wide_scene;
+volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
+volatile uint32_t hos_wide_keep_mask = 0x1f;
 uint32_t hos_output_size(int height) { return height ? 1440 : 2560; }
 void hos_log(const char *, ...) {}
-extern volatile float hos_wide_ratio;
+void hos_wide_ui_tick(void);   /* (game/hos_wide_ui.c, linked below) */
 HOST
 }
+#include "game/options.h"
+static int wide_menus_value;   /* (the game's Ultrawide menus row, gpu/vk/vk_menu.h) */
+int* menu_game_value(int id) { return id == HOS_OPT_WIDE_MENUS ? &wide_menus_value : nullptr; }
 static void side_log(const char *, ...) {}
 #define logf side_log
 struct { float (*wide_menus)(uint32_t); } callbacks = {host_wide_menus}, *host = &callbacks;
-struct { int wide_menus; } opts;
 std::atomic<int64_t> world_drawn_at{0}, wheel_drawn_at{0};
 int64_t presents_now = 10;
 SIDES
@@ -49,7 +55,7 @@ int main() {
     hos_wide_start(1280,720);
     const float jitter = hos_wide_ratio;
     for (int mode = 0; mode <= 2; ++mode) {
-        opts.wide_menus = mode;
+        wide_menus_value = mode;
         hos_wide_resize(2520,1080);
         const WideSides wide = wide_sides();
         assert(wide.side == mode);
@@ -70,7 +76,7 @@ int main() {
         work = Path(temp)
         fixture, obj, exe = work / "test.cpp", work / "wide.o", work / "test"
         fixture.write_text(source)
-        planner = "".join(line for line in (ROOT / "host/hos_wide_ui.c").read_text().splitlines(keepends=True)
+        planner = "".join(line for line in (ROOT / "game/hos_wide_ui.c").read_text().splitlines(keepends=True)
                           if not line.startswith("#include"))
         head = FIXTURE_HEAD.replace("volatile float hos_wide_squeeze, hos_wide_ratio;", "extern volatile float hos_wide_squeeze, hos_wide_ratio;")
         head = head.replace("int hos_wide_window;", "extern int hos_wide_window;").replace(
@@ -78,7 +84,7 @@ int main() {
         ui, ui_obj = work / "ui.c", work / "ui.o"
         ui.write_text(head + planner + "\nextern volatile uint32_t hos_wide_keep_mask;\nA64Fn a64_lookup(uint64_t addr) { (void)addr; return NULL; }\n")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-c", str(ui), "-o", str(ui_obj)], check=True)
+                        "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"), "-c", str(ui), "-o", str(ui_obj)], check=True)
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE",
                         "-I", str(ROOT / "host/posix"), "-c", str(ROOT / "host/hos_wide.c"), "-o", str(obj)], check=True)
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),

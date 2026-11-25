@@ -35,14 +35,14 @@ def main():
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
-#include "gpu/vk/oot_ui_squeeze.h"
+#include "gpu/vk/ui_squeeze.h"
 static float submitted[36], updated[36], aspect = 2448.0f/1848;
 static unsigned char stream[144];
 static int full_reads, tail_reads, overlays;
 static bool window = true, has_update = false, readable = true;
 static bool window_fit_active() { return window; }
 static float ui_clip_scale[2];
-static bool ui_squeeze(uint8_t* b, uint64_t n, float clip[2]) { return oot_ui_squeeze(b,n,(aspect > 16.0f/9 ? (16.0f/9)/aspect : 1), (aspect < 16.0f/9 ? aspect/(16.0f/9) : 1),clip); }
+static bool ui_squeeze(uint8_t* b, uint64_t n, float clip[2]) { return ui_squeeze_block(b,n,(aspect > 16.0f/9 ? (16.0f/9)/aspect : 1), (aspect < 16.0f/9 ? aspect/(16.0f/9) : 1),clip); }
 static bool memory_read_as_submitted(uint64_t addr, void* dst, uint64_t n) {
     if (n == 144) ++full_reads; else ++tail_reads;
     if (!readable) return false;

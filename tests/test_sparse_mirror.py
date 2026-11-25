@@ -47,9 +47,9 @@ def check_source():
     if make.index("if (p->sparse) {   // (the blocks with memory)") > make.index("vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, 1, &all)"):
         raise SystemExit("vk_memory.cpp: mirror_make() copies the whole pool before it looks whether the mirror is sparse")
     bind = block(mem, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {")
-    fast = bind[:bind.index("ParLock plk;")]
+    fast = bind[:bind.index("std::lock_guard lk(pools_mu);")]
     need(fast, ["sparse_has(*p, off, size)", "sparse_touch(*p, off, size);"], "gpu_buffer_bind()'s path without the lock")
-    slow = bind[bind.index("ParLock plk;"):]
+    slow = bind[bind.index("std::lock_guard lk(pools_mu);"):]
     at = slow.index("if (p->sparse && !sparse_has(*p, off, size)) {")
     if not at < slow.index("mirror_sync(*p);") < slow.index("return remember({p->mirror, off, size, 0});"):
         raise SystemExit("vk_memory.cpp: gpu_buffer_bind() can hand out a sparse mirror's block with no memory")
@@ -68,7 +68,7 @@ def check_source():
                                                   "shadow_forget(", "return remember({p->buffer, off, size, 0});"],
          "gpu_buffer_bind()'s block with no memory")
     grow = block(mem, "void sparse_grow_all(const std::vector<Pool*>& pools) {")
-    need(grow, ["sparse_bind_infos(infos)", "full_barrier(up,", "vkCmdCopyBuffer(up, p.buffer, p.mirror", "cap_pages_over(p,",
+    need(grow, ["sparse_bind_infos(std::move(infos))", "full_barrier(up,", "vkCmdCopyBuffer(up, p.buffer, p.mirror", "cap_pages_over(p,",
                 "sparse_table(p, ma, i, i + 1)", "shadow_forget(p, c.dstOffset, c.size)", "p.released[i] = nullptr;", "++p.release_gen[i];",
                 "mirror_bytes + taking + b > mirror_budget()", "p.refill.clear();", "late_fix_emit();",
                 "vkCmdCopyBuffer(up, buf, p.mirror"], "sparse_grow_all()")
@@ -83,7 +83,7 @@ def check_source():
                "if (mirror_epoch - p.block_dead_since[i] < kSparseIdleEpochs) continue;", "mirror_epoch - last_bound_of(p, i) < kSparseIdleEpochs",
                "p.released[i] = p.blocks[i];"], "sparse_release()")
     need(block(mem, "void sparse_reap() {"), ["dead_blocks.front().value <= mem_completed", "sparse_live.count(d.buffer)",
-                                              "d.pool->release_gen[d.index] != d.gen", "sparse_bind_infos(infos, &unbound);", "free_sparse_block("], "sparse_reap()")
+                                              "d.pool->release_gen[d.index] != d.gen", "sparse_bind_infos(std::move(infos), &unbound);", "free_sparse_block("], "sparse_reap()")
     need(block(mem, "void mirror_free(Pool& p) {"), ["dead_sparse.back().blocks.push_back(a)", "std::erase(sparse_wanted, &p);", "if (d.pool == &p) d.pool = nullptr;",
                                                      "mirror_bytes -= std::min(mirror_bytes, size);"], "mirror_free()")
     need(block(mem, "void sparse_reap() {"), ["sparse_live.erase(d.buffer);", "destroy_sparse_buffer(",
@@ -101,8 +101,10 @@ def check_source():
     # (the binds are not waited for on the CPU: every submission of recordings waits for them on the GPU, and unbound memory is
     # freed once the binds' timeline has passed it)
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    if replay.count("if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;") != 3:
-        raise SystemExit("vk_replay.cpp: a submission of recordings (the flush, a submit, a parallel segment) does not wait for the sparse binds")
+    # (four: the held submits' flush, an upload chunk, a recording's submit, and a part's on the recorder thread, #1866)
+    if replay.count("if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;") != 4:
+        raise SystemExit("vk_replay.cpp: a submission of recordings (the flush, an upload chunk, a submit, a recorder's part) does "
+                         "not wait for the sparse binds")
     binds = block(mem, "bool sparse_bind_infos(")
     need(binds, ["si.pSignalSemaphores = &sparse_tl;", "vkQueueBindSparse(dev.queue, 1, &si, VK_NULL_HANDLE)"], "sparse_bind_infos()")
     if "vkWaitSemaphores(" in binds:

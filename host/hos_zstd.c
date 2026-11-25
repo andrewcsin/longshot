@@ -7,7 +7,7 @@
    Lifted, that is 11-17% of a core while the game streams, and during loads it runs for more than 250 ms with no OS call,
    holding a virtual core.
 
-   nx2/oot_patches.py puts hos_zstd_stream(c) first in f_80115c80. Off (HOS_NATIVE_ZSTD=0) it answers 0 and the lifted
+   The hook site zstd.stream (game/sites/sites.toml) calls hos_zstd_stream(c) at f_80115c80's entry. Off (HOS_NATIVE_ZSTD=0) it answers 0 and the lifted
    function runs. On (the default), it does what f_80115c80 does with the same calls into libzstd and answers 1 (x0 the result):
      - the stream object it is given (x0, S) is the game's, and every field the game reads is written as the game writes it:
        state byte (+0: 1 start, 2 decoding, 3 failed, 4 done), output pointer (+8), output room (+16, signed 32-bit), bytes
@@ -24,15 +24,17 @@
    changes decoder in its middle. A stream that cannot start on the host (a misaligned workspace, no free entry, a
    dictionary libzstd does not take) runs lifted from its start, as before.
 
-   The default (and HOS_NATIVE_ZSTD=1) also gives the thread's virtual core up while libzstd runs (as a sleep does:
-   hos_vcore_away/back), so the game's other threads can have it; HOS_NATIVE_ZSTD=2 decodes on the host and keeps the core.
+   The default (and HOS_NATIVE_ZSTD=2) keeps the thread's virtual core while libzstd runs. HOS_NATIVE_ZSTD=1 gives it up
+   meanwhile (as a sleep does: hos_vcore_away/back), so the game's other threads can have it; on an Arc 155H iGPU that
+   froze the game at loads in 7 runs of 10 (the game read no controller for 20 s to 5 min, lr 0x83489670), keeping the core
+   in none of 3, with loading screens no longer (RTX 4070 SUPER tours).
 
    The game's other zstd path, the resource loaders' whole-buffer decode (the ARes_Loading threads: about a fifth of a core
    while an area loads, more than the stream decode there), is zstd's decompressMultiFrame inlined in f_8010b380 (x0 the
    game's context, x1 and x2 the output and its room, x3 and x4 the frames, x5 and x6 a raw dictionary, x7 the DDict or 0).
    Its three callers set the context up in place, pass no raw dictionary, and read only the result. With
-   its own switch (HOS_NATIVE_ZSTD_FRAMES, on by default, 0: the lifted code) nx2/oot_patches.py's hos_zstd_frames(c) first
-   in f_8010b380 does the call with libzstd's own (ZSTD_decompress_usingDDict, the same multi-frame decode: skippable frames skipped,
+   its own switch (HOS_NATIVE_ZSTD_FRAMES, on by default, 0: the lifted code) the site zstd.frames calls hos_zstd_frames(c) at
+   f_8010b380's entry, which does the call with libzstd's own (ZSTD_decompress_usingDDict, the same multi-frame decode: skippable frames skipped,
    frames one after the other) and answers 1, x0 the result: the content size, or zstd's error code as the game's gives it
    (callers test only that it is one). The game's DDict is taken as above; the game's context is not written; the thread
    gives up its core for buffers of at least one maximum zstd block. Smaller decodes keep it.
@@ -49,6 +51,7 @@
 #include "hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
+#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_NATIVE_ZSTD; the check -includes both) */
 #endif
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
@@ -100,14 +103,25 @@ static int zs_wanted(const char *name) {
     return !e || !*e || env_on(name);
 }
 
+int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
+/* HOS_NATIVE_ZSTD unset or empty: the renderer's default for its GPU (device_policy.h native_zstd_keep_core). Until it has
+   one, a call keeps the core and the next asks again */
 static int zs_mode(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
     if (m < 0) {
-        m = zs_wanted("HOS_NATIVE_ZSTD") ? (env_int("HOS_NATIVE_ZSTD", 1) == 2 ? 2 : 1) : 0;
+        const char *e = getenv("HOS_NATIVE_ZSTD");
+        int chosen = 0;   /* (the GPU's default) */
+        if (!zs_wanted("HOS_NATIVE_ZSTD")) m = 0;
+        else if (e && *e) m = env_int("HOS_NATIVE_ZSTD", 2) == 1 ? 1 : 2;
+        else {
+            const int r = rx_option(HOS_OPT_NATIVE_ZSTD, 0);
+            if (r != 1 && r != 2) return 2;   /* (not known yet: kept for this call) */
+            m = r, chosen = 1;
+        }
         if (zs_publish(&mode, m) && m)
-            hos_log("zstd: the game's stream decode on the host's libzstd %s (HOS_NATIVE_ZSTD=%d%s)", ZSTD_versionString(), m,
-                    m == 1 ? ": the core given up while it decodes" : "");
+            hos_log("zstd: the game's stream decode on the host's libzstd %s (HOS_NATIVE_ZSTD=%d%s%s)", ZSTD_versionString(), m,
+                    chosen ? ", this GPU's default" : "", m == 1 ? ": the core given up while it decodes" : "");
     }
     return m;
 }
@@ -319,7 +333,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
     return (int32_t)S_LEFT(g);
 }
 
-/* (nx2/oot_patches.py: first in f_80115c80) 1 when the call was done here, x0 its result */
+/* (the site zstd.stream: f_80115c80's entry) 1 when the call was done here, x0 its result */
 int hos_zstd_stream(Ctx *c) {
     const int mode = zs_mode();
     if (!mode) return 0;
@@ -377,7 +391,7 @@ static int zf_mode(void) {
     return m;
 }
 
-/* (nx2/oot_patches.py: first in f_8010b380) 1 when the call was done here, x0 its result */
+/* (the site zstd.frames: f_8010b380's entry) 1 when the call was done here, x0 its result */
 int hos_zstd_frames(Ctx *c) {
     if (!zf_mode()) return 0;
     const uint64_t dctx = c->x[0], dst = c->x[1], src = c->x[3], ddict = c->x[7];

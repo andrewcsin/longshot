@@ -1,4 +1,6 @@
-/* nx2/oot_wide.py reads these when the game sizes its picture and builds views. */
+/* (longshot) Window, the Aspect ratio's ultrawide=2: the picture sized from the window at the start, and the live window's
+   shape for the camera, HUD, movies and menu sides (game/oot_wide_sites.c reads these when the game sizes its picture and
+   builds views). */
 #include "hos_wide.h"
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -7,9 +9,8 @@
 
 void hos_log(const char *fmt, ...);
 
-volatile uint64_t hos_wide_out, hos_wide_scene;
-volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
-volatile uint32_t hos_wide_keep_mask = 0xf;
+extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c) */
+extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 static _Atomic float window_aspect;
 int hos_wide_window = 0;
 extern float hos_aspect_ratio;

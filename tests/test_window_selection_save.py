@@ -3,9 +3,12 @@ import argparse
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import output_engine  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 
@@ -18,6 +21,7 @@ def main():
     helpers = runpy.run_path(str(root / "tests/test_menu_env_overrides.py"))
     menu = (root / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     source = helpers["fixture"](root)
+    prelude = helpers["menu_model_prelude"](root)   # (menu::Setting and the rows' model, #1633)
     start = source.index("void outputs_sync()")
     end = source.index("#ifdef _WIN32", start)
     source = source[:start] + r'''
@@ -39,13 +43,14 @@ void refresh_monitors() {}
 ''' + source[end:]
     start = source.index("struct Out {")
     end = source.index("const char* tx(int)", start)
-    source = source[:start] + menu[menu.index("struct Out {"):menu.index("/// The Render resolution: the value chosen")] + source[end:]
+    # (the output engine is the output module's since #1633: gpu/vk/menu/output.cpp)
+    source = source[:start] + output_engine(root, "/// The Output resolution: the game's own reduced size") + source[end:]
     source = source.replace('struct Host { int (*binding)(int, int, int); }',
                             'struct Host { int (*binding)(int, int, int); float (*aspect_ratio)() = nullptr; }')
     start = source.index("void env_part()")
     end = source.index("std::string slurp()", start)
     source = source[:start] + helpers["definition"](menu, "void outputs_sync") + "\n" + source[end:]
-    source = source[:source.index("int main(int argc")] + helpers["definition"](menu, "const char* tx_ultrawide") + r'''
+    source = source[:source.index("int main(int argc")] + r'''
 #include "menu_restart.h"
 menu_restart::State restart_state;
 int restart_slot_of(const Row& r) { return r.value == &opts.ultrawide ? 0 : -1; }
@@ -87,8 +92,10 @@ int main(int argc, char** argv) {
     with tempfile.TemporaryDirectory(prefix="window-selection-save-") as tmp:
         work = Path(tmp)
         src, exe = work / "check.cpp", work / "check.exe"
-        src.write_text(source, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(root / "host"),
+        src.write_text(prelude + source, encoding="utf-8")
+        # (-Wno-array-bounds: this fixture's rows have no restart slot, so the guarded restart_state.start[slot] reads
+        # outputs_follow_screen makes are proven -1 and warned about)
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-array-bounds", "-I", str(root / "host"),
                         "-I", str(root / "gpu/vk/compat"), "-I", str(root / "gpu/vk"), str(src), "-o", str(exe)], check=True)
         for width in (5120, 2560):
             subprocess.run([str(exe), str(work / "longshot_options.ini"), str(width)], check=True)

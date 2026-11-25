@@ -1,6 +1,6 @@
 """The profiling mode (HOS_PROFILE=1, host/profiling.c), without the game: the packed sample format written by
-hos_sample_write (cut out of profiling.c and compiled with a stub) reads back through scripts/samples.py as the plain
-format's lines, and scripts/profile_report.py reads a made-up profile folder (presents, frame trace, packed samples, events,
+hos_sample_write (cut out of profiling.c and compiled with a stub) reads back through scripts/profiling/samples.py as the
+plain format's lines, and scripts/perf.py report reads a made-up profile folder (presents, frame trace, packed samples, events,
 cpu.csv, a log) into a report that names the stutter, the main thread's hot function and the long wait for a virtual core.
 Then the source checks: the switch is read after longshot_env.txt in both mains, the old HOS_RECORD_STUTTERS says what took
 its place, both samplers write through hos_sample_write and start the mode, the renderer's frame trace goes into the folder
@@ -13,6 +13,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts"))
 from srccut import between, block  # noqa: E402
-import samples  # noqa: E402
+from profiling import samples  # noqa: E402
 
 PLAIN = [
     "# t0_ns 1000000000",
@@ -122,15 +123,18 @@ def report():
         wait_end = frames[40][2] - 10_000_000
         (d / "events.txt").write_text("%d vcore_wait 80.0 ms from %d: ARes_Loading_0 (priority 26) waited for a core: given by "
                                       "sead::MainThread\n" % (wait_end, wait_end - 80_000_000), encoding="utf-8")
-        (d / "cpu.csv").write_text("t_ns,process_cpu_ns,rss_mb,available_mb\n%d,0,1000,8000\n%d,%d,1100,7900\n" %
-                                   (t0, at, (at - t0) * 2), encoding="utf-8")
+        # (a line a second as the mode writes them, from before the first present to the last, two cores busy: the report
+        # takes the lines from the first present on)
+        cpu_at = list(range(t0, at, 1_000_000_000)) + [at]
+        (d / "cpu.csv").write_text("t_ns,process_cpu_ns,rss_mb,available_mb\n" + "".join(
+            "%d,%d,%d,%d\n" % (c, (c - t0) * 2, 1000 + i, 8000 - i) for i, c in enumerate(cpu_at)), encoding="utf-8")
         (d / "process.json").write_text(json.dumps({"env": {"HOS_PROFILE": "1", "HOS_SAMPLE_ALL": str(d / "all.txt")}}),
                                         encoding="utf-8")
         (d / "game.log").write_text("[hos host] prof: threads in 5 s: sead::MainThread 60%; ARes_Loading_0 12%;\n",
                                     encoding="utf-8")
-        out = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/profile_report.py"), str(d), "--maps", str(t)],
+        out = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/perf.py"), "report", str(d), "--maps", str(t)],
                              capture_output=True, text=True, encoding="utf-8")
-        need(out.returncode == 0, "profile_report.py failed:\n" + out.stdout + out.stderr)
+        need(out.returncode == 0, "perf.py report failed:\n" + out.stdout + out.stderr)
         rep = (d / "report.md").read_text(encoding="utf-8")
         need("**Frames:** 60 in" in rep or "**Frames:** 59 in" in rep, "the frame count is not in the report")
         need("1 frames of 50 ms or more" in rep, "the stutter is not counted")
@@ -166,9 +170,13 @@ def report():
 
 def sources():
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    need(main.count("    load_longshot_env();\n    hos_profiling_env();") == 2, "HOS_PROFILE=1 is not read after longshot_env.txt "
-         "in both mains")
-    need('{"HOS_RECORD_STUTTERS", "HOS_PROFILE=1' in main, "HOS_RECORD_STUTTERS does not name what took its place")
+    # (right after the file, or after the profile's start slot, which follows the file too: host/hos_main.c profile_start_slot)
+    need(len(re.findall(r"\n    load_longshot_env\(\);\n(?:    profile_start_slot\(\);[^\n]*\n)?    hos_profiling_env\(\);", main))
+         == 2, "HOS_PROFILE=1 is not read after longshot_env.txt in both mains")
+    # (a switch done with is a GONE row of the switches' table, #1309: what a run that still sets it is told)
+    gone = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
+    need(re.search(r'^GONE\(HOS_RECORD_STUTTERS, "[^"]*", "[^"]*HOS_PROFILE=1', gone, re.M),
+         "HOS_RECORD_STUTTERS does not name what took its place")
     need("record_stutters_env" not in main, "HOS_RECORD_STUTTERS is still read")
     prof = (ROOT / "host/profiling.c").read_text(encoding="utf-8")
     env = block(prof, "void hos_profiling_env(void)")
@@ -180,7 +188,7 @@ def sources():
          "the mode replaces a switch already set")
     for path in ("host/posix/prof.c", "host/mkw_glue.c"):
         src = (ROOT / path).read_text(encoding="utf-8")
-        need("hos_profiling_start();" in block(src, "void hos_prof_start(void)"), path + ": the mode's thread is not started")
+        need("hos_profiling_start();" in block(src, "void hos_prof_start(void) {"), path + ": the mode's thread is not started")
         need("else hos_sample_write(out, line);" in block(src, "static DWORD WINAPI sample_all_thread(void *p)"),
              path + ": the sampler does not write through hos_sample_write")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
@@ -189,8 +197,16 @@ def sources():
     threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     need('hos_profiling_event("vcore_wait' in block(threads, "static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m)"),
          "a long wait for a virtual core is not an event")
-    for script in ("crit.py", "hotlist.py", "vkprof.py", "chain.py", "cpu_report.py"):
-        need("samples.lines(" in (ROOT / "scripts" / script).read_text(encoding="utf-8"), script + " does not read packed samples")
+    # (every reader of a sample file goes through samples.py, whose readers read the packed format too through
+    # samples.lines: none opens one itself)
+    for module, reader in (("analyses.py", "samples.records("), ("chain.py", "samples.lines("), ("cpu.py", "samples.records("),
+                           ("report.py", "samples.timed("), ("trace.py", "samples.timed(")):
+        need(reader in (ROOT / "scripts/profiling" / module).read_text(encoding="utf-8"),
+             module + " does not read packed samples")
+    sample_reader = (ROOT / "scripts/profiling/samples.py").read_text(encoding="utf-8")
+    for name in ("records", "timed"):
+        body = sample_reader.split("def %s(path):" % name, 1)[-1].split("\ndef ", 1)[0]
+        need("for line in lines(path):" in body, "samples.%s does not read packed samples" % name)
 
 
 if __name__ == "__main__":

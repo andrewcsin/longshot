@@ -27,8 +27,8 @@ def main():
 #include <string.h>
 #include <windows.h>
 #define SEP '/'
-extern volatile uint64_t hos_wide_out, hos_wide_scene;
-extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
+volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c's) */
+volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 float hos_aspect_ratio;
 uint32_t hos_output_size(int height) { return height ? 1440 : 2560; }
 const char *hos_options_file(void) { return "./longshot_options.ini"; }

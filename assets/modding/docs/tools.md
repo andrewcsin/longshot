@@ -165,9 +165,9 @@ What to know:
   `requires`, `api`) and the mod checks, `dev` asks the game to start again rather than reload (the bridge's
   `mod_restart` with `manifest`, as [`restart --manifest`](#restart)): the game starts with the command and environment
   it was started with, and `dev` attaches to it once it answers. Nothing is to be done by hand.
-- **A mod new to the game** is found while the game runs (or at its next start), and is off until you turn it on in the
-  Mods tab and grant what it asks for, like any mod found for the first time
-  ([Changes while you play](../../../docs/user/using-mods.md#changes-while-you-play)).
+- **A mod new to the game** is found at its next start (one added while it runs is logged, [hot reload](dev.md)), and
+  is off until you turn it on in the Mods tab and grant what it asks for, like any mod found for the first time
+  ([Turn a mod off](../../../docs/user/using-mods.md#turn-a-mod-off)).
 - The game also reloads a folder mod by itself when its files change ([hot reload](dev.md)); `dev`'s reload comes
   only after the checks pass.
 
@@ -212,7 +212,7 @@ Eval is refused unless every gate holds, and the refusal names the gate:
 1. **Dev mode**: the game was started with `--mod-dev` (`longshot mod run` does).
 2. **`HOS_CONTROL_EVAL=1`** in the game's real environment: `longshot mod run --eval` sets it. `longshot_env.txt` can
    never set a `HOS_CONTROL` name, and `run` never takes one from `launch.json`.
-3. **A folder mod** of the game's `mods` folder: a package (`.lsmod`, `.zip`) is refused.
+3. **A folder mod**: a package (`.lsmod`, `.zip`) is refused.
 4. **Not a system mod.**
 5. **No permission of the unsafe tier** (`native`, `memory.read`, `memory.write`, `hooks.unsafe`, `exefs`) granted to the mod.
    Those grants live in the trust file.

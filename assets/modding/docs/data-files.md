@@ -164,5 +164,5 @@ messages; its reads settle at the next frame, and the 16 MB is that of the reads
 
 The checks are game-free (tests/test_mod_files.py runs the host's code; the fake game's are
 assets/modding/packages/mod-tools/test/files.test.mjs). A game run confirms the rest: a read settled in play, a JSON module of a
-packaged mod in the game's mods folder, a changed file read fresh while the game runs, and Windows' rules (a junction refused,
+packaged mod in the profile's mods folder, a changed file read fresh while the game runs, and Windows' rules (a junction refused,
 a name in another case not found).

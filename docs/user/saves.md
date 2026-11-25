@@ -118,7 +118,7 @@ it leaves the game folder's `user` where it is and keeps using it, so the two ar
 through the move (the PC lost power) leaves the saves whole: the next start finishes the move or starts it again.
 
 **Profiles:** each profile keeps its saves in a folder of its own, its `saves` (`save/` and `save-work/`, and what
-mods keep for each save, `modstore/`), which the game is given for that run (`LONGSHOT_PROFILE`). Your recordings and
+mods keep for each save, `modstore/`, theirs and those of a mod's own saves), which the game is given for that run (`LONGSHOT_PROFILE`). Your recordings and
 the mouse's sensitivity stay in the user folder above, the caches and logs in the game folder. If the saves folder
 cannot be made or written, the game does not start and says why, rather than play on another profile's saves.
 

@@ -266,13 +266,16 @@ The fake game keeps storage the way the game does, and a test drives the game's 
 
 ## On the disk
 
-Under the user folder, beside the game's `save` folder and never inside it:
+Under the user folder, beside the game's `save` folder and never inside it (`save/` is under the saves' folder, a launcher
+profile's `saves/` when there is one, else the user folder):
 
 ```
 <user folder>/modstore/
   global/<owner>~<name>.json                         global
   profile/<list>/<owner>~<name>.json                 profile; <list> is "default" or "list-<16 hex digits>"
   save/<user id>/slot_NN/<owner>~<name>.json         save, of save slot NN
+  save/<user id>/slot_NN/.profiles/<profile>/<owner>~<name>.json
+                                                     save, of slot NN of a save profile (below)
 ```
 
 The user folder is the one the game keeps its saves in (`~/.local/share/longshot` on Linux, `%APPDATA%\Longshot`
@@ -317,7 +320,6 @@ calls), so the launcher only has to when it moves files with the game closed.
   names.json                       {"format":1,"names":{"mooki/rando":"seed-12"}}: each mod's profile(name)
   <profile>/save/<user id>/        the profile's game saves, laid out as the player's own
   <profile>/save-work/             their work copies
-  <profile>/modstore/save/...      the mods' save data of its slots
   <profile>/profile.json           its record: {"format":1,"profile":...,"vanillaCompatible":...,"owners":{...},"mods":[{"id","version"}...]}
 ```
 
@@ -326,6 +328,12 @@ calls), so the launcher only has to when it moves files with the game closed.
 that loads, with its version (the log says what changed since the last start). A tool that copies the player's saves
 leaves `.profiles` out of an emulator's copy; one that offers a profile's saves to the default profile offers none of a
 profile whose `vanillaCompatible` is false.
+
+The mods' save data of a profile's slots is not in that folder: it is in the one store above, slot NN's
+`modstore/save/<user id>/slot_NN/.profiles/<profile>/`, so copying or deleting a slot's `slot_NN/` takes the profiles'
+data of that slot with it. An older Longshot kept it in `<profile>/modstore/save/`; the start that plays that profile
+moves it once: each file is written into the store, then deleted. A file the store already has is left where it was,
+never overwritten, and the folders emptied are removed. The profile's game saves stay where they are.
 
 ## What a game run must confirm
 

@@ -81,6 +81,8 @@ pub struct ServicesConfig {
     /// `<profile>/saves/modstore` when the run keeps its saves in a launcher profile: the per-save stores' root (`StorageConfig`'s
     /// `save_root`); `None` under `storage_root`.
     pub save_storage_root: Option<PathBuf>,
+    /// The save profile the run plays in when it is a mod's own (`StorageConfig::save_profile`).
+    pub save_profile: Option<String>,
     /// The profile's `profile.json`'s path (the storage profile's), when the run has a profile.
     pub mods_list: Option<String>,
     /// The save folder's last part, `None` before the game mounted its saves.
@@ -175,6 +177,7 @@ impl Services {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
             save_root: cfg.save_storage_root,
+            save_profile: cfg.save_profile,
             mods_list: cfg.mods_list,
             save_user: cfg.save_user,
         });
@@ -234,6 +237,7 @@ impl Services {
             disk,
             storage_root: "/u/modstore".into(),
             save_storage_root: None,
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(MemOptions::default()),

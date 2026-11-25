@@ -12,7 +12,6 @@
 //! <saves>/save/.profiles/names.json                the names the mods chose, by mod id (format 1)
 //! <saves>/save/.profiles/<profile>/save/<uid>/      the profile's saves, laid out as the default's
 //! <saves>/save/.profiles/<profile>/save-work/       their work copies
-//! <saves>/save/.profiles/<profile>/modstore/save/   the mods' per-save data (storage.save)
 //! <saves>/save/.profiles/<profile>/profile.json     its record: its mods and every mod's version it was last played with
 //! ```
 //!
@@ -20,6 +19,11 @@
 //! (`mooki~rando@seed-12`); past [`FOLDER_MAX`] bytes, `p-` and the FNV-1a hash of that. A dotted folder inside the
 //! save folder: the sandbox already lets the game write there, and the save tools and the newest-save lookup pass
 //! over dotted folders, so the profiles are never taken for a user's saves.
+//!
+//! The mods' own per-save data (`storage.save`) is never kept in that tree: there is one per-save store,
+//! `<saves>/modstore/save/<uid>/slot_NN/`, and a profile's slot NN is its `slot_NN/.profiles/<profile>/` there
+//! (`storage::StorageConfig::save_profile`). Data an older Longshot kept in `<saves>/save/.profiles/<profile>/modstore/save/`
+//! is moved there once, at the start that plays the profile ([`move_mod_saves`]).
 //!
 //! The choice is made once, at `game_init` ([`choose`]), from the mods that load, before the game reads a save: the
 //! host's `hos_saves_profile` then keeps the run's saves in the profile's folder (and with them the mods' per-save
@@ -326,6 +330,46 @@ pub fn changes(before: &BTreeMap<String, String>, mods: &[ProfileMod]) -> Vec<St
     out
 }
 
+/// The mods' per-save data an older Longshot kept in the profile's own tree (`<saves>/save/.profiles/<profile>/
+/// modstore/save/<uid>/slot_NN/<file>`) moved into the one per-save store at `store` (`<store>/save/<uid>/slot_NN/
+/// .profiles/<profile>/<file>`), once: each file written there and then deleted where it was; a file the store has
+/// already is left where it was, never overwritten; a file that cannot be read or written stays. Emptied folders are
+/// taken away. (moved, left because the store has it).
+pub fn move_mod_saves(disk: &dyn Disk, saves: &Path, store: &Path, profile: &str) -> (usize, usize) {
+    let old = profiles_dir(saves).join(profile).join("modstore");
+    let old_save = old.join("save");
+    let (mut moved, mut kept) = (0, 0);
+    let names = |d: &Path, kind| -> Vec<String> {
+        disk.list(d).unwrap_or_default().into_iter().filter(|e| e.kind == kind).filter_map(|e| e.name).collect()
+    };
+    for uid in names(&old_save, crate::disk::EntryKind::Dir) {
+        for slot in names(&old_save.join(&uid), crate::disk::EntryKind::Dir) {
+            let from_dir = old_save.join(&uid).join(&slot);
+            let to_dir = store.join("save").join(&uid).join(&slot).join(DIR).join(profile);
+            for file in names(&from_dir, crate::disk::EntryKind::File) {
+                let (from, to) = (from_dir.join(&file), to_dir.join(&file));
+                if disk.kind(&to).is_some() {
+                    kept += 1;
+                    continue;
+                }
+                let Ok(data) = disk.read(&from, crate::storage::SAVE_QUOTA + 4096) else { continue };
+                if disk.make_dirs(&to_dir)
+                    && disk.write_atomic(&to, &data)
+                    && disk.read(&to, crate::storage::SAVE_QUOTA + 4096).is_ok_and(|d| d == data)
+                {
+                    disk.remove_file(&from);
+                    moved += 1;
+                }
+            }
+            disk.remove_dir(&from_dir);
+        }
+        disk.remove_dir(&old_save.join(&uid));
+    }
+    disk.remove_dir(&old_save);
+    disk.remove_dir(&old);
+    (moved, kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +460,34 @@ mod tests {
         newer.push(m("n/new", false, false));
         let c = changes(&back, &newer[1..]);
         assert_eq!(c, ["a/shared was 1.2.3, is 2.0.0", "n/new 1.2.3 is new to it", "z/flags 1.2.3 is not loaded now"]);
+    }
+
+    #[test]
+    fn a_profiles_old_mod_save_data_moves_into_the_one_store_once() {
+        use crate::disk::MemDisk;
+        let disk = MemDisk::new();
+        let old = "/s/save/.profiles/mooki~rando/modstore/save/0001";
+        disk.put(format!("{old}/slot_00/mooki~rando.json"), "{\"a\":1}");
+        disk.put(format!("{old}/slot_02/mooki~rando.json"), "{\"b\":2}");
+        disk.put(format!("{old}/slot_02/other~mod.json"), "old");
+        let new = "/s/modstore/save/0001/slot_02/.profiles/mooki~rando/other~mod.json";
+        disk.put(new, "new");
+        disk.put("/s/save/.profiles/mooki~rando/save/0001/slot_00/progress.sav", "game");
+        let (moved, kept) = move_mod_saves(&disk, Path::new("/s"), Path::new("/s/modstore"), "mooki~rando");
+        assert_eq!((moved, kept), (2, 1));
+        assert_eq!(
+            disk.text("/s/modstore/save/0001/slot_00/.profiles/mooki~rando/mooki~rando.json").as_deref(),
+            Some("{\"a\":1}")
+        );
+        assert_eq!(disk.text(new).as_deref(), Some("new"), "never overwritten");
+        assert_eq!(disk.text(format!("{old}/slot_02/other~mod.json")).as_deref(), Some("old"), "left where it was");
+        assert!(disk.get(format!("{old}/slot_00/mooki~rando.json")).is_none(), "moved, not copied");
+        assert_eq!(
+            disk.text("/s/save/.profiles/mooki~rando/save/0001/slot_00/progress.sav").as_deref(),
+            Some("game"),
+            "game saves stay"
+        );
+        // (once: nothing left to move)
+        assert_eq!(move_mod_saves(&disk, Path::new("/s"), Path::new("/s/modstore"), "mooki~rando"), (0, 1));
     }
 }

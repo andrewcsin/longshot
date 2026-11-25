@@ -649,7 +649,7 @@ what the player was doing in the game as it appeared cannot answer it. It asks:
 
 The grants are kept in the profile's `profile.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
 `memory.write`, `hooks.unsafe`, `exefs`), which are kept in the profile's `trust.json` beside it, where the game cannot write while a script
-mod runs ([the trust file](../../../docs/dev/reference/mods.md#the-trust-file)). While a script mod runs, a yes to one of those
+mod runs ([the trust file](../../../docs/dev/reference/sandbox.md#the-trust-file)). While a script mod runs, a yes to one of those
 lasts the run (it is asked again at the next start) and taking one back is kept; a start with no script mod on keeps
 the yes. The Mods tab lists them on the mod's page: its **Permissions** line opens a page of them, each with its risk.
 An optional one can be switched there (granting asks for Enter a second time), which the mod hears; a
@@ -836,8 +836,7 @@ of time) cannot be caught at all.
 
 Put the mod's folder in the profile's `mods` folder, as it is (`longshot mod run` loads each folder of the game
 folder's `mods` folder instead, as a development mod): there is no build first, since the game compiles `src/` as
-it loads it. It goes in as `mods/<owner>/<name>/` of its id, as the launcher installs mods, or directly as
-`mods/<name>/` ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `longshot mod pack` (a
+it loads it. It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `longshot mod pack` (a
 `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:
 

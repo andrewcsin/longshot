@@ -6,7 +6,9 @@
 //! <user>/modstore/profile/<list>/<owner>~<name>.json          storage.profile: with the mod list ("default", or
 //!                                                             "list-" and the FNV-1a hash of the profile's
 //!                                                             profile.json's path)
-//! <user>/modstore/save/<user id>/slot_NN/<owner>~<name>.json  storage.save: with save slot NN
+//! <user>/modstore/save/<user id>/slot_NN/<owner>~<name>.json  storage.save: with save slot NN (the one per-save
+//!                                                             store: a mod's separate saves' slot NN is its
+//!                                                             slot_NN/.profiles/<save profile>/, api::profiles)
 //! ```
 //!
 //! A file, one a mod and a scope (format 1; `assets/modding/docs/storage.md#on-the-disk`):
@@ -291,6 +293,10 @@ pub struct StorageConfig {
     /// Where the per-save stores go (`save/<uid>/slot_NN/`) when not under `root`: `<profile>/saves/modstore`, a
     /// launcher profile's, so two profiles' slot 0 never share a mod's save data. `None`: under `root`, as before.
     pub save_root: Option<PathBuf>,
+    /// The save profile the run plays in when it is a mod's own (`api::profiles`, its folder's name): its slots' data
+    /// is `slot_NN/.profiles/<it>/` of the one per-save store, never a store of the profile's tree. `None`: the
+    /// player's own saves.
+    pub save_profile: Option<String>,
     /// The profile's `profile.json`'s path (`LONGSHOT_PROFILE`'s), when the run has a profile.
     pub mods_list: Option<String>,
     /// The save folder's last part (the user id), `None` before the game mounted its saves ("default").
@@ -325,7 +331,12 @@ impl StorageConfig {
 
     fn slot_dir(&self, slot: i32) -> PathBuf {
         let user = (self.save_user)().unwrap_or_else(|| "default".into());
-        self.save_root.as_ref().unwrap_or(&self.root).join("save").join(user).join(format!("slot_{slot:02}"))
+        let slot =
+            self.save_root.as_ref().unwrap_or(&self.root).join("save").join(user).join(format!("slot_{slot:02}"));
+        match &self.save_profile {
+            Some(p) => slot.join(crate::profiles::DIR).join(p),
+            None => slot,
+        }
     }
 }
 
@@ -1404,6 +1415,7 @@ mod tests {
             disk: Arc::clone(disk) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
             save_root: None,
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| Some("0001".into())),
         })
@@ -1419,6 +1431,7 @@ mod tests {
             disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
             save_root: save_root.map(PathBuf::from),
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| Some("0001".into())),
         };
@@ -1428,6 +1441,13 @@ mod tests {
             PathBuf::from("/profiles/two/modstore/save/0001/slot_00/a.json")
         );
         assert_eq!(two.scope_path("a.json", Scope::Global, 0), PathBuf::from("/u/modstore/global/a.json"));
+        // (a mod's separate saves: a flag of the one store, never a store of their own tree)
+        let sep =
+            StorageConfig { save_profile: Some("mooki~rando@seed-1".into()), ..cfg(Some("/profiles/two/modstore")) };
+        assert_eq!(
+            sep.scope_path("a.json", Scope::Save, 3),
+            PathBuf::from("/profiles/two/modstore/save/0001/slot_03/.profiles/mooki~rando@seed-1/a.json")
+        );
         assert!(two.scope_path("a.json", Scope::Profile, 0).starts_with("/u/modstore/profile"));
         let one = cfg(Some("/profiles/one/modstore"));
         assert_ne!(one.scope_path("a.json", Scope::Save, 0), two.scope_path("a.json", Scope::Save, 0), "never shared");

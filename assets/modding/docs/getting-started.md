@@ -443,7 +443,7 @@ local/first-mod: packed 3 files into .../mods/local/first-mod/local.first-mod_0.
 `longshot mod pack` zips `mod.json`, `src/` (what the game compiles and runs) and your other files (pictures, sounds, a
 README, a LICENSE), checked against the game's archive rules; tests and the tools' files (`tsconfig.json`,
 `.longshot/`, `node_modules/`) stay out. Its bytes are the same whoever packs the same files. A player copies the
-`.lsmod` into their `mods` folder ([installing mods](../../../docs/user/using-mods.md#by-hand-the-mods-folder)).
+`.lsmod` into their profile's `mods` folder ([installing mods](../../../docs/user/using-mods.md#install-a-mod)).
 
 **Publishing** waits for the mod portal, which is not built yet. `longshot mod publish --dry-run` already lints, packs
 and writes the release record the portal will take ([the tools](tools.md#publish)). Before you publish, change the

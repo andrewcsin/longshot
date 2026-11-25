@@ -930,8 +930,8 @@ void hos_fs_save_end(void) { ReleaseSRWLockShared(&save_lock); }
 
 /* (longshot, game_host.h) A mod's save profile (game/crates/api's profiles: a mod with "saves": "separate", or one that
    adds flags to the game's save): its folder, <saves>/save/.profiles/<name> (inside the save folder the sandbox already
-   gives the game, a dotted folder no save tool takes for a user's), keeps the run's save/, save-work/ and modstore/ from
-   now on, checked and made as a launcher profile's saves/ is. game_init calls it before the guest's first instruction, so the game
+   gives the game, a dotted folder no save tool takes for a user's), keeps the run's save/ and save-work/ from now on (the
+   mods' per-save data stays in the one store, <saves>/modstore, its slots flagged with the profile), checked and made as a launcher profile's saves/ is. game_init calls it before the guest's first instruction, so the game
    never opened the player's own saves; a folder that cannot be used, or a call after the game opened a save, ends the
    start, never falling back to the player's own saves */
 void hos_saves_profile(const char *folder) {

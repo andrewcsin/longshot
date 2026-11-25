@@ -17,13 +17,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// What the game and the player write in a game folder, by its name there (a file, or a folder and all in it):
-/// `verify` never checks, repairs nor counts it as extra. The saves (`user/`), the mods (`mods/`, `mods.json`, the
-/// mods' own cache), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`, the mouse's), the
+/// `verify` never checks, repairs nor counts it as extra. The saves (`user/`), the mods (`mods/`, the mods' own
+/// cache), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`, the mouse's), the
 /// caches and logs the game makes (`cache/`, `logs/`, its bug reports), the performance statistics.
-pub const USER_DATA: [&str; 15] = [
+pub const USER_DATA: [&str; 14] = [
     "user",
     "mods",
-    "mods.json",
     "modcache",
     "cache",
     "logs",

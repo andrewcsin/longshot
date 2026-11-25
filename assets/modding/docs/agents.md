@@ -119,7 +119,7 @@ anything posted. Tests use made-up map names.
 export: the quickest way for an agent to see what a mod holds. Turning it on is yours too: start the game with
 `longshot mod run --eval`. It works only when every gate holds, and the refusal names the one that did not
 ([eval](tools.md#eval)): the game in dev mode (`--mod-dev`), with `HOS_CONTROL_EVAL=1` in its environment (`run
---eval` sets it; `longshot_env.txt` cannot), for a folder mod of the game's `mods` folder, not a system mod, granted no
+--eval` sets it; `longshot_env.txt` cannot), for a folder mod (not a package), not a system mod, granted no
 permission of the unsafe tier, and running.
 
 So an agent uses eval only when you started the game with `run --eval`. It never asks you to grant an unsafe

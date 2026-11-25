@@ -139,13 +139,16 @@ A mod you never publish can use any owner, by convention `local/`.
 | `longshot/hud` | refused: reserved |
 | `system/mod-inspector` | refused: reserved (Longshot's own [system mods](system-mods.md)) |
 
-**Where the folder goes.** A mod from the portal is installed by the launcher into `mods/<owner>/<name>/`, its id's
-own path, and named `owner/name` in the profile's list (`profile.json`). A folder with `mod.json` inside another folder of the `mods` folder
-must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
+**Where the folder goes.** A mod from the portal is a source mod: the builder keeps it in its mod store, and the
+profile's list (`profile.json`) names it by its id, version and hash (`{"id", "version", "hash", "on"}`); the game reads
+its files through the mod store, and no folder of it is in the profile. A mod you add by hand (a manual mod) is a
+folder or package in the profile's `mods/`, one name deep (`mods/heart-tracker/`), and the list names it by its path
+(`"path": "mods/heart-tracker"`). The scan of a profile's `mods/` still accepts the id's own path: a folder with
+`mod.json` inside another folder of it must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
 it ends so); one that does not is refused, with the reason in the log and its Mods tab row (`its folder mods/... is
 not where its id ... goes`), and nothing of it is served. A folder directly in `mods/` (`mods/heart-tracker/`) may hold
 any id: that is how a mod you are making, or one you unpacked by hand, sits. A folder or file **without** `mod.json`
-(an emulator mod) has no owner and is named `local/` and its path under the mods folder.
+(an emulator mod) has no owner and is named `local/` and its path under the profile's `mods/`.
 
 ## Versions
 

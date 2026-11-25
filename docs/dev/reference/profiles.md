@@ -21,8 +21,9 @@ In these docs "profile" means this alone. A mod that keeps saves of its own play
   trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
   mods/                 its manual mods, a folder or package each (source mods are in the builder's mod store)
   settings.ini          the game's settings (longshot_options.ini's lines)
-  saves/                the saves alone: save/<uid>/slot_NN/, save-work/; and what mods keep for each save,
-                        modstore/save/<uid>/slot_NN/, and a mod's own save folders, save/.profiles/<name>/
+  saves/                the saves alone: save/<uid>/slot_NN/, save-work/; a mod's own save folders,
+                        save/.profiles/<name>/; and what mods keep for each save, modstore/save/<uid>/slot_NN/
+                        (a mod's own save folder's in slot_NN/.profiles/<name>/)
 ```
 
 A launcher names the folders and keeps which one is current in its own settings; the builder's default profile is

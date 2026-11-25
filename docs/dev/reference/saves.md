@@ -38,8 +38,14 @@ A launcher profile's `saves/` (`LONGSHOT_PROFILE`: [profiles](profiles.md)) take
 folder's place for `save/` and `save-work/`. A mod's own save folder (`game/crates/api/src/profiles.rs`, spec 9.6's
 "save profile": a mod with `"saves": "separate"` or `save.flags`) takes it in turn for the run: `game_init` chooses it
 from the mods that load and calls `hos_saves_profile` (`host/nn_fs.c`) before the guest's first instruction, so the
-folder is `<saves>/save/.profiles/<name>/` with its own `save/<user id>/`, `save-work/` and `modstore/`, and the
-player's own `save/<user id>/` is never opened. A folder that cannot be made or written ends the start. With no such
+folder is `<saves>/save/.profiles/<name>/` with its own `save/<user id>/`, `save-work/` and `profile.json`, and the
+player's own `save/<user id>/` is never opened. The mods' own per-save data (`storage.save`) is not in that folder:
+there is one store of it, `<saves>/modstore/save/<user id>/slot_NN/`, and a profile's slot NN is its
+`slot_NN/.profiles/<name>/<owner>~<mod>.json` there (`StorageConfig::save_profile` in `game/crates/api/src/storage.rs`).
+Data an older Longshot kept in `<saves>/save/.profiles/<name>/modstore/save/` is moved once, at the start that plays
+that profile (`move_mod_saves` in `profiles.rs`): each file is written into the store, then deleted; a file the store
+already has stays where it was and is never overwritten; the folders it empties are removed. The game saves stay where
+they were. A folder that cannot be made or written ends the start. With no such
 mod the saves are the folder above, untouched. A transfer to an emulator copies `save/<user id>/` alone. (In these docs
 a "profile" is the launcher's alone; the mod API keeps its names, `storage.saves.profile` and `SaveProfile`.)
 

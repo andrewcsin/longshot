@@ -75,7 +75,7 @@ the folder is written, not even its lock. Exit status 0 when every file is as th
 - **Extra**: a file neither the build's nor the game's or the player's data (a `<name>.old` a stopped swap left, a
   ReShade preset): listed, never touched.
 - **Excluded**: what the game and the player write there, never read nor touched: the saves (`user/`), the mods
-  (`mods/`, `mods.json`, `modcache/`), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`,
+  (`mods/`, `modcache/`), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`,
   `mouse_sens.txt`), the caches and logs the game makes (`cache/`, `logs/`, `bug-reports/`, `saves-moved.txt`), the
   performance statistics (`longshot_perf.ini`, `perf_pending/`, `perf_sent/`), and any `<name>.hosnew`
   (`build_driver::verify::USER_DATA`).

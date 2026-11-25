@@ -1062,6 +1062,7 @@ mod tests {
             disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
             save_root: None,
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| None),
         })

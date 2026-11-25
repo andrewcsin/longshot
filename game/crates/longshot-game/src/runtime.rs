@@ -91,7 +91,23 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
         .filter_map(|r| loader.manifest(&r.id))
         .map(|m| profiles::ProfileMod::of(&m))
         .collect();
-    saves_in(&mods, paths::dir(Dir::Saves), &api::disk::OsDisk)
+    let run = saves_in(&mods, paths::dir(Dir::Saves), &api::disk::OsDisk);
+    *CHOSEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(run.clone());
+    if let (Some(folder), Some(base)) = (run.profile.folder.as_deref(), run.base.as_deref()) {
+        // (the store's root as the services take it: <saves>/modstore, the user folder's when the saves are there)
+        let (moved, kept) = profiles::move_mod_saves(&api::disk::OsDisk, base, &base.join("modstore"), folder);
+        if moved + kept > 0 {
+            host_sys::log::info(&format!(
+                "saves: the profile {folder}'s mods' save data moved into the one per-save store ({moved} files{})",
+                if kept > 0 {
+                    format!("; {kept} left where they were, the store has them already")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    run
 }
 
 fn saves_in(mods: &[profiles::ProfileMod], base: Option<PathBuf>, disk: &dyn api::disk::Disk) -> profiles::Run {
@@ -273,10 +289,24 @@ fn profile_dir() -> Option<PathBuf> {
     paths::switch(profile_mods::SWITCH).filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
-/// The mods' per-save stores' root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
-/// host's `hos_saves_root`, not the user folder): `<saves>/modstore`, so they follow the saves; `None` otherwise.
+/// The save profile the run chose ([`choose_saves`]), once it did.
+static CHOSEN: Mutex<Option<profiles::Run>> = Mutex::new(None);
+
+fn chosen() -> Option<profiles::Run> {
+    CHOSEN.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The one per-save store's root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
+/// host's `hos_saves_root`, not the user folder): `<saves>/modstore`, so it follows the saves; `None` otherwise (the
+/// user folder's). The saves folder is the one the run started with: a mod's separate saves keep their game saves in
+/// a tree of their own, never their mods' data (that is a flag of this store, `StorageConfig::save_profile`).
 fn save_storage_root() -> Option<PathBuf> {
-    let saves = paths::dir(Dir::Saves)?;
+    save_storage_root_of(chosen())
+}
+
+/// [`save_storage_root`] for the run `run` chose (`None`: none chosen yet).
+fn save_storage_root_of(run: Option<profiles::Run>) -> Option<PathBuf> {
+    let saves = run.and_then(|r| r.base).or_else(|| paths::dir(Dir::Saves))?;
     (Some(&saves) != paths::dir(Dir::User).as_ref()).then(|| saves.join("modstore"))
 }
 
@@ -289,6 +319,7 @@ fn services_config() -> ServicesConfig {
         disk: Arc::new(api::disk::OsDisk),
         storage_root: user.join("modstore"),
         save_storage_root: save_storage_root(),
+        save_profile: chosen().and_then(|r| r.profile.folder),
         mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
         options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
@@ -378,6 +409,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
             disk: Arc::new(api::disk::OsDisk),
             storage_root: worker_root.clone(),
             save_storage_root: None,
+            save_profile: None,
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(api::settings::options::MemOptions::default()),
@@ -553,7 +585,11 @@ mod tests {
         assert_eq!(run.profile.id(), "a~rando@seed-3");
         assert_eq!(run.base.as_deref(), Some(user), "the names stay with the player's saves folder");
         assert_eq!(paths::dir(Dir::Saves), Some(dir.clone()));
-        assert_eq!(save_storage_root(), Some(dir.join("modstore")), "the mods' per-save data goes with them");
+        assert_eq!(
+            save_storage_root_of(Some(run.clone())),
+            None,
+            "the mods' per-save data stays in the one store (the user folder's here), the profile a flag of it"
+        );
         let record = disk.read(&dir.join("profile.json"), 1 << 16).expect("its record");
         let mods = profiles::record_mods(&String::from_utf8_lossy(&record));
         assert_eq!(mods.get("a/rando").map(String::as_str), Some("2.1.0"));

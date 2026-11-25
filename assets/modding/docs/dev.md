@@ -70,7 +70,7 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 
 ## Files, content and patches
 
-> **Not in this Longshot yet.** A mod added to or removed from the mods folder or the profile's list, or a package
+> **Not in this Longshot yet.** A mod added to or removed from the profile's `mods` folder or the profile's list, or a package
 > replaced, while the game runs: those are logged and apply at the next start. `profile.json` is read again when it
 > changes: a switch it changed is applied while the game runs. A change of a mod's `mod.json`, `exefs/`, `native/`,
 > `sites.toml` or `cheats/` checks the mods' code against the build again, and the Mods tab offers **Restart** to

@@ -281,8 +281,11 @@ __attribute__((always_inline)) bool simd_record(bool fz_on, __m128 c0, __m128 c1
     const __m128 T0 = _mm_mul_ps(c0, KC_SPLAT(V, 0));
     const __m128 T1 = _mm_mul_ps(c1, KC_SPLAT(V, 1));
     const __m128 T2 = _mm_mul_ps(c2, KC_SPLAT(V, 2));
-    const __m128 W = _mm_add_ps(_mm_add_ps(_mm_add_ps(c3, T0), T1), T2);
-    const __m128 D = _mm_add_ps(eps, _mm_sub_ps(P, W));
+    const __m128 S1 = _mm_add_ps(c3, T0);
+    const __m128 S2 = _mm_add_ps(S1, T1);
+    const __m128 W = _mm_add_ps(S2, T2);
+    const __m128 DW = _mm_sub_ps(P, W);
+    const __m128 D = _mm_add_ps(eps, DW);
     const __m128 Q = _mm_mul_ps(D, D);
     const float L = _mm_cvtss_f32(_mm_add_ss(_mm_add_ss(Q, _mm_shuffle_ps(Q, Q, 1)), _mm_movehl_ps(Q, Q)));
     if (!kc::in_r(L)) return false;
@@ -297,7 +300,8 @@ __attribute__((always_inline)) bool simd_record(bool fz_on, __m128 c0, __m128 c1
     const float e = rp - len;
     const float g = e * k;
     const __m128 coef = kc::fmin_arm4(_mm_set1_ps(g), lims);
-    const __m128 DELTA = _mm_mul_ps(_mm_mul_ps(D, _mm_set1_ps(r)), coef);
+    const __m128 DD = _mm_mul_ps(D, _mm_set1_ps(r));
+    const __m128 DELTA = _mm_mul_ps(DD, coef);
     __m128 Pp = _mm_add_ps(P, DELTA);
 
     kc::Checks ck;
@@ -313,8 +317,12 @@ __attribute__((always_inline)) bool simd_record(bool fz_on, __m128 c0, __m128 c1
     if (Scaled && !kc::in_r(rp)) return false;
     if (Long && (!kc::in_r(stiff) || !kc::in_r(k))) return false;
     if (fast) {
-        if (fz_on) {
-            if (!cw::fz_safe(cw::lane3(D)) || !cw::fz_safe(cw::lane3(DELTA)) || !cw::fz_safe(cw::lane3(Pp))) return false;
+        if (fz_on) {   /* (every lane-3 result: a tiny one is a zero on the Arm; such a record goes its way) */
+            kc::Checks w;
+            w.reset();
+            if (Mode == 1) w.add(T0), w.add(T1), w.add(T2), w.add(S1);   /* (mode 2: column lanes in the class, never tiny) */
+            w.add(S2), w.add(W), w.add(DW), w.add(D), w.add(DD), w.add(DELTA), w.add(Pp);
+            if (!cw::fz_safe_min3(w.mn)) return false;
         }
         Pp = cw::w_canon(Pp);
     }

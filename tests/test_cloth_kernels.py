@@ -8,8 +8,12 @@
   range it reports, and the call split in two (the second part on what the first left) the same bytes and flags as
   whole; the anchor pass in a guest memory of its own read through its range resolver, done whole (every changed slot
   among the records' and within the range reported) or declined (a negative count, vertices not mapped: the reason
-  given, nothing written). Their bytes go into the builds' digest. Their exactness against the game's routine is held
-  offline in an Arm emulator (the kits' check.py), outside this repository.
+  given, nothing written); a third of the anchor's plain trials under FZ with small normals in lane 3 of the particles,
+  the skin's columns and eps (2^-126 .. 2^-100, some a few units apart: their tiny products, sums and differences are
+  zeros on the Arm; the plain x86-64 build, which has no vector path, does each record the Arm's way). Their bytes go
+  into the builds' digest. Four made-up anchor records with a result that is tiny before rounding must store the bits
+  the Arm's rules give (written in). Their exactness against the game's routine is held offline in an Arm emulator (the
+  kits' check.py), outside this repository.
 - The link, tether and bend link passes (loops, kernels written from a spec: no scalar twin, no why function), on random
   cloth (grids, folded and stretched; records sharing particles so each sees what the one before wrote; FZ on and off;
   a third of the trials with garbage in every particle's lane 3: the default NaN as in the game, other NaN payloads
@@ -411,9 +415,27 @@ static void *grange(uint64_t a, uint64_t n) {
     if (a >= page && a - page < sizeof cpage) return n <= sizeof cpage - (a - page) ? cpage + (a - page) : NULL;
     return a >= GB && a - GB < AR_TOP && n <= AR_TOP - (a - GB) ? arena + (a - GB) : NULL;
 }
+/* under FZ, lane 3 of the particles, of the skin's columns and of eps as small normals (2^-126 .. 2^-100, powers of two,
+   just above 2^-126; in half the trials most of them within a few units of one of two values, so that their differences
+   are tiny too): a product, sum or difference that is tiny is a zero on the Arm, and the kernel must store that */
+static int snw;
+static uint32_t snb[2];
+static uint32_t sn_value(void) {
+    const uint32_t s = rnd() & 0x80000000u, k = rnd() % 16;
+    if (snb[0] && k < 8) { const uint32_t b = snb[rnd() & 1]; return (b & 0x80000000u) | ((b & 0x7fffffffu) + rnd() % 7 - 3); }
+    if (k < 11) return s | ((1u + rnd() % 27u) << 23) | (rnd() & 0x7fffffu);
+    if (k < 13) return s | ((1u + rnd() % 27u) << 23);
+    if (k < 15) return s | (0x00800001u + rnd() % 0x10000u);
+    return rnd() % 2 ? cw::DEFAULT_NAN : 0u;
+}
 static void t_anchor(void) {
     const int side = side_of(), edge = rnd() % 4 == 0, s20 = (int)(rnd() & 1), scaled = (int)(rnd() & 1);
     sheet(side, 0.05f + unit() * 2.0f);
+    snw = !harsh && rnd() % 3 == 0;   /* (the values up to 2^-106: one unit apart is tiny) */
+    snb[0] = snw && rnd() % 2 ? (rnd() & 0x80000000u) | (0x00800010u + rnd() % 0x0a800000u) : 0u;
+    snb[1] = snb[0] ? (rnd() & 0x80000000u) | (0x00800010u + rnd() % 0x0a800000u) : 0u;
+    if (snw)
+        for (int i = 0; i < side * side; i++) { const uint32_t w = sn_value(); memcpy(pos0 + 16 * i + 12, &w, 4); }
     const uint32_t stride = 16 + 4 * (rnd() % 4), n = (uint32_t)(side * side);
     const float ang = sym() * 3.0f, sc = 0.5f + unit(), ca = cosf(ang) * sc, sa = sinf(ang) * sc;
     const float m[16] = {ca, sa, 0.0f, 0.0f, -sa, ca, 0.0f, 0.0f, 0.0f, 0.0f, sc, 0.0f, sym() * 10.0f, sym() * 10.0f, sym(), 1.0f};
@@ -451,6 +473,11 @@ static void t_anchor(void) {
         const uint32_t v = harsh_value();
         switch (rnd() % 4) { case 0: mm[rnd() % 16] = v; break; case 1: eps[rnd() % 4] = v; break; case 2: s0 = v; break; default: sx = v; }
     }
+    if (snw) {   /* (in most of them the columns' lane 3 too: lane 3 off the class for the whole call) */
+        if (rnd() % 10 < 7)
+            for (int q = 3; q < 16; q += 4) mm[q] = sn_value();
+        eps[3] = rnd() % 2 ? sn_value() : 0u;
+    }
     const uint64_t recs = GB + AR_REC, nn = n;
     memcpy(arena + AR_OBJ + (s20 ? 0x38 : 0x28), &recs, 8), memcpy(arena + AR_OBJ + (s20 ? 0x40 : 0x30), &nn, 4);
     const uint32_t one = fb(1.0f);
@@ -459,8 +486,9 @@ static void t_anchor(void) {
     memcpy(arena + AR_SKIN + 0x18, &vb, 8), arena[AR_SKIN + 0x24] = (uint8_t)stride, memcpy(arena + AR_SKIN + 0x90, mm, 64);
     memcpy(arena + AR_CONST + 0x270, eps, 16);
     memcpy(arena + AR_SCALE + 0x18, &sx, 4), memcpy(arena + AR_SCALE + 0x1c, &one, 4), memcpy(arena + AR_SCALE + 0x20, &one, 4);
-    ClothAnchorCall call = {GB + AR_OBJ, GB + AR_SLOTS, GB + AR_SKIN, GB + AR_X4, scaled ? GB + AR_SCALE : 0, (int)(rnd() & 1),
-                            fpsr_in(), grange};
+    const int fz = snw ? 1 : (int)(rnd() & 1);
+    const uint32_t fpsr = snw && rnd() % 4 ? 0x9fu : fpsr_in();
+    ClothAnchorCall call = {GB + AR_OBJ, GB + AR_SLOTS, GB + AR_SKIN, GB + AR_X4, scaled ? GB + AR_SCALE : 0, fz, fpsr, grange};
     const int bad = rnd() % 16 == 0 ? 1 + (int)(rnd() % 2) : 0;   /* (1: a negative count; 2: the vertices not mapped) */
     if (bad == 1) { const int32_t neg = -1 - (int32_t)(rnd() % 100); memcpy(arena + AR_OBJ + (s20 ? 0x40 : 0x30), &neg, 4); }
     if (bad == 2) { const uint64_t far = GB + AR_TOP - 8; memcpy(arena + AR_SKIN + 0x18, &far, 8); }
@@ -491,6 +519,59 @@ static void t_anchor(void) {
         if (named[s]) dig(arena + AR_SLOTS + 16 * s, 16);
 }
 
+/* one record (particle 0 at vertex 0, a 16-byte record, strength and factor 1, no scale) under FZ: the slot the kernel
+   leaves */
+static void anchor_one(const uint32_t P[4], const uint32_t V[4], const uint32_t cols[16], const uint32_t eps[4], uint32_t radius,
+                       const uint32_t lims[2], uint32_t fpsr, uint32_t out[4]) {
+    memset(arena, 0, AR_TOP), memset(cpage, 0, sizeof cpage);
+    memcpy(arena + AR_SLOTS, P, 16), memcpy(arena + AR_VERTS, V, 16), memcpy(arena + AR_REC + 4, &radius, 4);
+    const uint64_t cst = GB + AR_CONST, recs = GB + AR_REC, vb = GB + AR_VERTS;
+    const uint32_t n1 = 1, one = fb(1.0f);
+    memcpy(cpage + (CLOTH_ANCHOR_CONSTANTS_CELL & 0xfff), &cst, 8);
+    memcpy(arena + AR_CONST + 0x270, eps, 16), memcpy(arena + AR_CONST + 0x50, lims, 8);
+    memcpy(arena + AR_OBJ + 0x28, &recs, 8), memcpy(arena + AR_OBJ + 0x30, &n1, 4), memcpy(arena + AR_OBJ + 0x6c, &one, 4);
+    memcpy(arena + AR_X4, &one, 4);
+    memcpy(arena + AR_SKIN + 0x18, &vb, 8), arena[AR_SKIN + 0x24] = 16, memcpy(arena + AR_SKIN + 0x90, cols, 64);
+    ClothAnchorCall call = {GB + AR_OBJ, GB + AR_SLOTS, GB + AR_SKIN, GB + AR_X4, 0, 1, fpsr, grange};
+    ClothAnchorResult r;
+    memset(&r, 0, sizeof r);
+    CHECK(cloth_anchor_81c7bd00(&call, &r) == 1 && r.records == 1);
+    memcpy(out, arena + AR_SLOTS, 16);
+}
+
+/* Made-up records under FZ with a result that is tiny before rounding, and the bits the Arm's rules give them (worked out
+   in exact arithmetic, a tiny result a zero; the game's routine in an Arm emulator stores the same): A, a column's lane 3
+   2^-120 times the vertex's x 2^-7 (2^-127); C, c0.w * V.x + c1.w * V.y = 2^-128 with every column lane in the class and
+   the particle's lane 3 2^-120; D, D.w = 2^-124 times r (about 0.2), then times the coefficient 5; B, lane x's
+   c0.x * V.x + c1.x * V.y = 2^-128 with every lane in the class (FPSR without UFC; the stored bytes are held here) */
+static void anchor_fixed(void) {
+    static const uint32_t EPS[4] = {0x34000000u, 0x34000000u, 0x34000000u, 0u}, HALF[2] = {0x3f000000u, 0x3f000000u},
+                          EIGHT[2] = {0x41000000u, 0x41000000u}, R02 = 0x3e4ccccdu;
+    static const struct { const char *name; uint32_t P[4], V[4], cols[16], radius; const uint32_t *lims; uint32_t fpsr, want[4]; } F[] = {
+        {"A", {0x3e9d999au, 0x3e800000u, 0x3f000000u, 0x08800000u}, {0x3c000000u, 0x3e800000u, 0x3f000000u, 0x3f800000u},
+         {0x3f800000u, 0, 0, 0x03800000u, 0, 0x3f800000u, 0, 0, 0, 0, 0x3f800000u, 0, 0, 0, 0, 0x03c00000u}, R02, HALF, 0x9fu,
+         {0x3e54cd28u, 0x3e7ffffdu, 0x3effffffu, 0x082acaf8u}},
+        {"C", {0x3e99999au, 0x3e800000u, 0x3f000000u, 0x03800000u}, {0x20400000u, 0xa0200000u, 0x3f000000u, 0x3f800000u},
+         {0x3f800000u, 0, 0, 0x20000000u, 0, 0x3f800000u, 0, 0x20000000u, 0, 0, 0x3f800000u, 0, 0, 0, 0, 0}, R02, HALF, 0x9fu,
+         {0x3e1d55deu, 0x3e031ce3u, 0x3efffffeu, 0x03031ce6u}},
+        {"D", {0x40a04000u, 0x3e800000u, 0x3f000000u, 0x01800000u}, {0x3c000000u, 0x3e800000u, 0x3f000000u, 0x3f800000u},
+         {0x3f800000u, 0, 0, 0, 0, 0x3f800000u, 0, 0, 0, 0, 0x3f800000u, 0, 0, 0, 0, 0}, 0x41200000u, EIGHT, 0x9fu,
+         {0x41202000u, 0x3e800004u, 0x3f000002u, 0x01800000u}},
+        {"B", {0x3f800000u, 0x3f000000u, 0x3f000000u, 0x3f800000u}, {0x20400000u, 0xa0200000u, 0x3f000000u, 0x3f800000u},
+         {0x20000000u, 0, 0, 0, 0x20000000u, 0x3f800000u, 0, 0, 0, 0, 0x3f800000u, 0, 0, 0, 0, 0x3f800000u}, R02, HALF, 0x10u,
+         {0x3e3730c4u, 0x3db730bcu, 0x3efffffdu, 0x3f800000u}},
+    };
+    for (unsigned i = 0; i < sizeof F / sizeof F[0]; i++) {
+        uint32_t out[4];
+        anchor_one(F[i].P, F[i].V, F[i].cols, EPS, F[i].radius, F[i].lims, F[i].fpsr, out);
+        if (memcmp(out, F[i].want, 16)) {
+            fprintf(stderr, "FAIL: anchor record %s: stored %08x %08x %08x %08x, the Arm's %08x %08x %08x %08x\n", F[i].name,
+                    out[0], out[1], out[2], out[3], F[i].want[0], F[i].want[1], F[i].want[2], F[i].want[3]);
+            exit(1);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     pos0 = (uint8_t *)calloc(1, SLOTS), posA = (uint8_t *)calloc(1, SLOTS), posB = (uint8_t *)calloc(1, SLOTS);
     pdata = (uint8_t *)calloc(1, SLOTS), verts = (uint8_t *)calloc(1, 64 * SLOTS / 16), arena = (uint8_t *)calloc(1, AR_TOP);
@@ -505,6 +586,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     const int trials = argc > 1 ? atoi(argv[1]) : 300;
+    anchor_fixed();
     for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();
     harsh = 1;
     for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();

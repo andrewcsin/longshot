@@ -776,9 +776,11 @@ mod tests {
     fn a_removed_handlers_guard_passes_after_the_grace() {
         let s = site("menu.update");
         let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
+        // (a hook counted in before the removal, as one that loaded the old chain: counted in after it, another test's
+        // reclaim on its own thread could let the removal go in between, and the guard would pass too early)
+        READERS[s.0].fetch_add(1, Ordering::SeqCst);
         let g = remove_retired(h).expect("there was one");
         assert!(remove_retired(h).is_none(), "once");
-        READERS[s.0].fetch_add(1, Ordering::SeqCst);
         retire::reclaim();
         assert!(!g.passed(), "a hook is still in the chain");
         READERS[s.0].fetch_sub(1, Ordering::SeqCst);

@@ -27,6 +27,12 @@ macro_rules! guest_atomic {
 
         impl GuestPtr<$int> {
             /// The word as an atomic, or `None` when it is null, not aligned or not all inside the guest window.
+            ///
+            /// ```compile_fail,E0133
+            /// use guest::GuestPtr;
+            ///
+            /// if false { let _ = GuestPtr::<u32>::new(0x100).atomic(); }
+            /// ```
             pub fn atomic(self) -> Option<$name> {
                 if self.is_null() {
                     return None;

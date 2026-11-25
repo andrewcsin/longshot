@@ -484,6 +484,11 @@ jobs:
         run: |
           set -euo pipefail
           checks=$(python3 -I -B tests/run_all.py --list --shard "$SHARD")
+          # (the developer longshot-builder: the 50 checks that make their site hooks run it (tests/sitehooks.py), each
+          # with cargo, which built it cold under the part's other checks, one at a time behind cargo's lock, 400 s and
+          # more each, past the limit for some)
+          echo "the developer longshot-builder, for the site-hook checks"
+          cargo build --locked -q -p longshot-builder
           if grep -qx 'tests/test_lifter_semantics.py' <<< "$checks"; then
             cargo build --locked --release -q -p longshot-builder
           fi
@@ -496,11 +501,11 @@ jobs:
             (cd builder && cargo build -q --release -p build-driver --example redact)
           fi
       # (--strict: a check whose compiler, headers or package is missing here fails instead of being skipped. --timeout
-      # 900: tests/test_recorder_sync.py took 445 s on CircleCI and more than 600 s here, beside 9 others)
+      # 1200: tests/test_recorder_sync.py took 445 s on CircleCI and more than 900 s on a 10-core runner beside 9 others)
       - name: Every check of this part
         env:
           SHARD: ${{ matrix.shard }}
-        run: python3 -I -B tests/run_all.py --strict --timeout 900 --shard "$SHARD"
+        run: python3 -I -B tests/run_all.py --strict --timeout 1200 --shard "$SHARD"
       - name: Compiler cache statistics
         if: ${{ !cancelled() }}
         run: ccache --show-stats

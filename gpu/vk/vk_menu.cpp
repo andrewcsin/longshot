@@ -3404,6 +3404,7 @@ struct DeclList {
     std::vector<DeclTarget> target;                    // (each declaration's)
     std::unordered_map<std::string, int> by_key;       // (a row's key: its declaration)
     const char* keep(std::string t) { return strings.emplace_back(std::move(t)).c_str(); }
+    const char* keep(const char* t) { return keep(std::string(t ? t : "")); }   // (a text id or a hook's: nullptr as "")
 };
 std::deque<DeclList> decl_lists;   // (the newest last; the one before kept: valid until the generation moves on twice)
 std::atomic<uint64_t> decl_generation{0};
@@ -3778,7 +3779,8 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     else if (r.value) copy_text(out->text, sizeof out->text, r.text ? i18n::tr(r.text(out->value)) : std::to_string(out->value).c_str());
     else if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)   // (a module's button's own text: Apply, Stop test)
         copy_text(out->text, sizeof out->text, r.setting->text(0).c_str());
-    std::string hint = r.hint && r.value ? r.hint(out->value, -1) : "";
+    std::string hint;   // (hint(v, -1) is nullptr for a value with no line: never a std::string made from it)
+    if (const char* line = r.hint && r.value ? r.hint(out->value, -1) : nullptr) hint = line;
     // (a row that takes a restart, changed from what the game started with: the old menu's After restart tag, its own
     // paragraph, which the menu mod translates alone)
     if (restart_changed(r)) hint += std::string(hint.empty() ? "" : "\n\n") + "Takes effect after a restart";

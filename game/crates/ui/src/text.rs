@@ -522,11 +522,15 @@ fn glyph_quad(
     out.quad(q, Texture::Page(g.page));
 }
 
+/// What a layout cut to its lines draws instead: the ellipsis's layout, the lines kept, and each cut line's (index,
+/// limit).
+type Cut<'a> = (&'a Layout<()>, usize, &'a [(usize, f32)]);
+
 /// Every glyph of `l`'s first `kept` lines (all with no cut list), the lines in `cuts` cut at their limit with the
 /// ellipsis after.
 fn paint_layout(
     l: &Layout<()>,
-    cut: Option<(&Layout<()>, usize, &[(usize, f32)])>,
+    cut: Option<Cut<'_>>,
     origin: [f32; 2],
     color: [f32; 4],
     clip: u32,

@@ -111,6 +111,7 @@ impl P<'_, '_> {
         );
     }
 
+    #[allow(clippy::too_many_arguments)] // (a label's text, box, font, colour and clip: the widgets' one way to draw a line)
     fn label(&mut self, s: &str, r: [f32; 4], size: f32, weight: f32, color: [f32; 4], align: TextAlign, clip: u32) {
         if s.is_empty() || color[3] <= 0.0 {
             return;

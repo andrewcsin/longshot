@@ -118,7 +118,8 @@ game/DESIGN.md, "Styles"; the types say each):
 - **taffy's layout**: `display`, `boxSizing`, `position`, `direction`, `overflow`, `inset`, `margin`, `padding`,
   `border`, `size`, `minSize`, `maxSize`, `aspectRatio`, `alignItems`, `alignSelf`, `justifyItems`, `justifySelf`,
   `alignContent`, `justifyContent`, `gap`, `flexDirection`, `flexWrap`, `flexBasis`, `flexGrow`, `flexShrink`,
-  `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`;
+  `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`. A `Box` runs its children
+  across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`;
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `textAlign`, `textWrapMode`;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,

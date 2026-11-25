@@ -61,7 +61,7 @@ struct Sink<'a> {
 
 impl Sink<'_> {
     fn at(&self, p: &[f32]) -> Vec<[f32; 2]> {
-        p.chunks_exact(2).map(|c| [self.x + c[0] * self.k, self.y + c[1] * self.k]).collect()
+        p.as_chunks::<2>().0.iter().map(|[x, y]| [self.x + x * self.k, self.y + y * self.k]).collect()
     }
     fn fill(&mut self, p: &[f32]) {
         let pts = self.at(p);

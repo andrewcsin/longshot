@@ -293,9 +293,9 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize) -> Result<
                 ));
             }
             let say = || format!("command {k} (path): a point's x and y are numbers from {} to {}", g(-c_), g(c_));
-            for xy in pts.chunks_exact(2) {
-                let x = num(&xy[0], -c_, c_).ok_or_else(say)?;
-                let y = num(&xy[1], -c_, c_).ok_or_else(say)?;
+            for [x, y] in pts.as_chunks::<2>().0 {
+                let x = num(x, -c_, c_).ok_or_else(say)?;
+                let y = num(y, -c_, c_).ok_or_else(say)?;
                 list.points.push([x, y]);
             }
             let Some(Value::Bool(closed)) = a.get(5) else {
@@ -641,6 +641,9 @@ impl Pen<'_> {
     }
 }
 
+/// An image's id, width and height by its src (`None`: not ready).
+pub type ImageOf<'a> = &'a dyn Fn(&str) -> Option<(u32, u32, u32)>;
+
 /// `list` drawn with the canvas's top-left at `origin` (target px), `scale` target px a virtual px, inside `clip`:
 /// its shapes as meshes, its texts through the atlas, its images as quads (`image` gives an image's id and size by
 /// its src; one not ready is left out). `ink` is the text's colour where a command gives none.
@@ -654,7 +657,7 @@ pub fn paint(
     theme: &Theme,
     fonts: &mut Fonts,
     atlas: &mut Atlas,
-    image: &dyn Fn(&str) -> Option<(u32, u32, u32)>,
+    image: ImageOf<'_>,
     out: &mut DrawList,
 ) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };

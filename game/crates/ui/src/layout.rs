@@ -6,6 +6,7 @@
 //! idle tree costs nothing here.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use taffy::prelude::*;
@@ -64,7 +65,7 @@ pub struct Laid {
     /// Its padding as laid out, likewise.
     pub padding: [f32; 4],
     /// Its style, resolved.
-    pub computed: Arc<Computed>,
+    pub computed: Rc<Computed>,
     /// What it inherited.
     pub inh: Inherited,
     /// Its state bits as laid out.
@@ -124,6 +125,10 @@ pub fn taffy_style(c: &Computed, rtl: bool, kind: Kind) -> Style {
             };
         }
         _ => {}
+    }
+    // (a window's body and a scroll's content run down unless the style says otherwise, as a page does)
+    if matches!(kind, Kind::Window | Kind::Scroll) && !c.flex_direction_set {
+        s.flex_direction = taffy::style::FlexDirection::Column;
     }
     s
 }
@@ -211,7 +216,7 @@ struct Item {
     id: u32,
     kind: Kind,
     parent: usize,
-    computed: Arc<Computed>,
+    computed: Rc<Computed>,
     inh: Inherited,
     state: u8,
     props: Arc<NodeProps>,
@@ -293,12 +298,10 @@ impl Build<'_, '_, '_, '_> {
                 }
             }
             Kind::Tabs => s.padding.top = top_plus(&s, TAB_STRIP),
-            Kind::List => {
-                if s.size.height.is_auto() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let all = p.count as f32 * p.item_size;
-                    s.size.height = Dimension::length(all.min(480.0));
-                }
+            Kind::List if s.size.height.is_auto() => {
+                #[allow(clippy::cast_precision_loss)]
+                let all = p.count as f32 * p.item_size;
+                s.size.height = Dimension::length(all.min(480.0));
             }
             _ => {}
         }
@@ -335,7 +338,7 @@ impl Build<'_, '_, '_, '_> {
             id,
             kind: n.kind,
             parent,
-            computed: Arc::clone(&computed),
+            computed: Rc::clone(&computed),
             inh: mine,
             state,
             props: Arc::clone(&n.props),

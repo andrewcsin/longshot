@@ -134,13 +134,11 @@ fn cjk_4k() {
         json!(["create", 1, "Window", {"title": "CJK", "width": 1800}]),
         json!(["style", 1, {"fontSize": "$text.body"}]),
     ];
-    let mut id = 2;
-    for line in 0..50u32 {
+    for (id, line) in (2..).zip(0..50u32) {
         let text: String = (0..40u32).filter_map(|k| char::from_u32(0x4E00 + line * 40 + k)).collect();
         ops.push(json!(["create", id, "Text", {"style": 1}]));
         ops.push(json!(["text", id, text]));
         ops.push(json!(["insert", 1, id, 0]));
-        id += 1;
     }
     ops.push(json!(["mount", 1, "window", null]));
     u.commit(&Value::Array(ops));

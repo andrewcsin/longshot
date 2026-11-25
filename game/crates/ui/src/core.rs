@@ -377,10 +377,10 @@ impl Core {
         }
         self.caret_t += input.dt.max(0.0);
         let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
-        if self.editor.is_some() && blink_was != self.caret_on() {
-            if let Some(k) = self.editor.as_ref().map(|e| e.0) {
-                self.dirty_root_of(k);
-            }
+        if blink_was != self.caret_on()
+            && let Some(k) = self.editor.as_ref().map(|e| e.0)
+        {
+            self.dirty_root_of(k);
         }
         let after = (self.hover, self.focus, self.press, self.window_focus, self.serial);
         if before != after {
@@ -431,13 +431,16 @@ impl Core {
         for k in &dirty {
             self.roots.entry(*k).or_default().dirty = true;
         }
+        let was_shown = self.roots.len();
         self.roots.retain(|k, _| order.contains(k));
+        // (a root no longer shown, a HUD root hidden with the game's HUD: the frame changes though nothing is dirty)
+        let hidden = self.roots.len() != was_shown;
         for r in self.roots.values_mut() {
             r.shown = true;
         }
         let any_dirty = self.roots.values().any(|r| r.dirty);
         let shown_changed =
-            before.4 != after.4 || self.image_drops.iter().len() > 0 || self.images.values().any(|i| !i.uploaded);
+            hidden || before.4 != after.4 || !self.image_drops.is_empty() || self.images.values().any(|i| !i.uploaded);
         if !any_dirty && !shown_changed && self.serial_frame_ok() {
             self.work.idle += 1;
             self.finish_output(input);
@@ -1021,12 +1024,11 @@ impl Core {
                 _ => {}
             }
         }
-        if inp.wheel[1] != 0.0 {
-            if let Some(w) = over_window
-                && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
-            {
-                self.scroll_by((w.0, h.id), -inp.wheel[1] * 48.0);
-            }
+        if inp.wheel[1] != 0.0
+            && let Some(w) = over_window
+            && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
+        {
+            self.scroll_by((w.0, h.id), -inp.wheel[1] * 48.0);
         }
         // (the keys and the controller: only for the window with the focus)
         let Some(w) = self.window_focus else { return };

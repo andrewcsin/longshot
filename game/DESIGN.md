@@ -1389,7 +1389,8 @@ are ever wanted).
   physical sides), `size`, `minSize`, `maxSize`, `gap` (one length or `{width, height}`), `aspectRatio`, `alignItems`,
   `alignSelf`, `justifyItems`, `justifySelf`, `alignContent`, `justifyContent`, `flexDirection`, `flexWrap`,
   `flexBasis`, `flexGrow`, `flexShrink`, `gridTemplateRows`, `gridTemplateColumns` (a count of `1fr` tracks, or `n`,
-  `"nfr"`, `"auto"`), `gridAutoFlow`, `gridRow`, `gridColumn` (`{start, end}` or `{span}`);
+  `"nfr"`, `"auto"`), `gridAutoFlow`, `gridRow`, `gridColumn` (`{start, end}` or `{span}`); a `Window`'s and a
+  `Scroll`'s `flexDirection` is `column` unless the style gives one (a `Box`'s is taffy's `row`);
 - parley's text properties (inherited): `color`, `fontSize`, `fontWeight` (100 to 900, `"normal"`, `"bold"`),
   `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `textAlign`, `textWrapMode`;
 - the visual (`game_ui::style::Visual`): `background`, `borderColor` (the widths are taffy's `border`), `borderRadius`

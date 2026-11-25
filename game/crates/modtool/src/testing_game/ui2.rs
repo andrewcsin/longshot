@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use api::services::ui2::Ui2Sink;
-use base64::Engine as _;
 use game_ui::core::{Core, Msg};
 use game_ui::draw::Frame;
 use game_ui::events::Event;
@@ -138,7 +137,8 @@ impl FakeUi2 {
             }
             "snapshot" => {
                 let png = with(|g| g.picture.as_ref().map(Picture::png).unwrap_or_default());
-                Ok(J::String(base64::engine::general_purpose::STANDARD.encode(png)))
+                // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)
+                Ok(J::Array(png.into_iter().map(J::from).collect()))
             }
             _ => Err(format!("game.ui2.{op}: not in the fake game")),
         }

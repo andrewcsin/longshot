@@ -5,6 +5,7 @@
 //! commit is `NotAvailableError` and nothing here runs a frame.
 
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sites::MainThread;
@@ -259,9 +260,9 @@ impl Services {
         let id = cx.mod_id.clone();
         let theme = Theme::default();
         let mut g = self.ui2.borrow_mut();
-        let computed: Arc<Computed> = match (style, g.mods.get_mut(&id)) {
+        let computed: Rc<Computed> = match (style, g.mods.get_mut(&id)) {
             (Some(s), Some(u)) => u.styles.resolve(&Arc::from([s]), 0, &theme),
-            _ => Arc::new(Computed::default()),
+            _ => Rc::new(Computed::default()),
         };
         let inh = Inherited::root(&theme).child(&computed);
         let ts = game_ui::layout::text_style(&inh, &game_ui::ops::NodeProps::default());

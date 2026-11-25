@@ -72,7 +72,9 @@ impl Textures {
         for i in &f.images {
             if let Some(rgba) = &i.fresh {
                 let texels = rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| {
                         [srgb_to_linear(p[0]), srgb_to_linear(p[1]), srgb_to_linear(p[2]), f32::from(p[3]) / 255.0]
                     })
@@ -386,7 +388,7 @@ pub fn draw(f: &Frame, t: &Textures, pic: &mut Picture) {
             }
         } else {
             let idx: Vec<u32> = f.list.indices.iter().skip(first).take(n).copied().collect();
-            for tri in idx.chunks_exact(3) {
+            for tri in idx.as_chunks::<3>().0 {
                 let v = |i: u32| f.list.vertices.get(i as usize).copied().unwrap_or_default();
                 triangle(pic, f, [v(tri[0]), v(tri[1]), v(tri[2])], b.clip);
             }

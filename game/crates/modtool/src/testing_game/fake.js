@@ -754,8 +754,8 @@
       type: (text) => { call("ui2.type", text); },
       key: (vk) => { call("ui2.key", vk); },
       focused: () => call("ui2.focused"),
-      /** The picture as the reference renderer draws it: a PNG's bytes, base64. */
-      snapshot: () => call("ui2.snapshot"),
+      /** The picture as the reference renderer draws it: a PNG's bytes. */
+      snapshot: () => new Uint8Array(call("ui2.snapshot")),
     });
     uiNow = ui;
     let stoppedByTest = false;

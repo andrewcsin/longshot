@@ -10,6 +10,7 @@
 //! taffy's physical ones.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use parley::{Alignment, FontStyle, FontWeight, LineHeight, TextWrapMode};
@@ -709,7 +710,10 @@ fn property(k: &str, v: &Value) -> R<Prop> {
     })
 }
 
-fn block(v: &Value, what: &str, states: bool) -> R<(Vec<Prop>, [Option<Vec<Prop>>; 5])> {
+/// A definition's base properties, and each state's block (hover, focus, press, selected, disabled).
+type Blocks = (Vec<Prop>, [Option<Vec<Prop>>; 5]);
+
+fn block(v: &Value, what: &str, states: bool) -> R<Blocks> {
     let Some(o) = v.as_object() else {
         return Err(format!("{what} is an object of properties"));
     };
@@ -889,6 +893,8 @@ pub struct Computed {
     pub visual: Visual,
     /// The style gives `direction` (else it is the parent's).
     pub direction_set: bool,
+    /// The style gives `flexDirection` (else a Window's and a Scroll's children run down, a Box's across).
+    pub flex_direction_set: bool,
 }
 
 impl Default for Computed {
@@ -898,6 +904,7 @@ impl Default for Computed {
             text: TextProps::default(),
             visual: Visual { opacity: 1.0, ..Visual::default() },
             direction_set: false,
+            flex_direction_set: false,
         }
     }
 }
@@ -1013,7 +1020,10 @@ impl Computed {
                     s.gap.height = h.no_auto(theme);
                 }
             }
-            Prop::FlexDirection(d) => s.flex_direction = *d,
+            Prop::FlexDirection(d) => {
+                s.flex_direction = *d;
+                self.flex_direction_set = true;
+            }
             Prop::FlexWrap(w) => s.flex_wrap = *w,
             Prop::FlexBasis(b) => s.flex_basis = b.with_auto(theme),
             Prop::FlexGrow(g) => s.flex_grow = *g,
@@ -1141,7 +1151,7 @@ pub enum Direction {
 #[derive(Debug, Default)]
 pub struct Resolver {
     defs: HashMap<u32, Arc<StyleDef>>,
-    cache: HashMap<(Arc<[u32]>, u8), Arc<Computed>>,
+    cache: HashMap<(Arc<[u32]>, u8), Rc<Computed>>,
     theme_generation: u64,
     /// Resolutions done (not found in the cache), for the metrics.
     pub misses: u64,
@@ -1173,7 +1183,7 @@ impl Resolver {
 
     /// `ids` in `state` under `theme`: the base properties of each in order, then each state's that applies (hover,
     /// focus, press, selected, disabled), the tokens made values; cached until the theme changes.
-    pub fn resolve(&mut self, ids: &Arc<[u32]>, state: u8, theme: &Theme) -> Arc<Computed> {
+    pub fn resolve(&mut self, ids: &Arc<[u32]>, state: u8, theme: &Theme) -> Rc<Computed> {
         if self.theme_generation != theme.generation {
             self.theme_generation = theme.generation;
             self.cache.clear();
@@ -1185,7 +1195,7 @@ impl Resolver {
         });
         let state = state & used;
         if let Some(c) = self.cache.get(&(Arc::clone(ids), state)) {
-            return Arc::clone(c);
+            return Rc::clone(c);
         }
         self.misses += 1;
         let mut c = Computed::default();
@@ -1209,11 +1219,12 @@ impl Resolver {
                 }
             }
         }
-        let c = Arc::new(c);
+        // (an Rc: taffy's Style is neither Send nor Sync, and the resolver and the layouts are the UI thread's alone)
+        let c = Rc::new(c);
         if self.cache.len() >= caps::STYLE_CACHE {
             self.cache.clear();
         }
-        self.cache.insert((Arc::clone(ids), state), Arc::clone(&c));
+        self.cache.insert((Arc::clone(ids), state), Rc::clone(&c));
         c
     }
 }
@@ -1263,7 +1274,7 @@ mod tests {
         let ids: Arc<[u32]> = Arc::from([1, 2]);
         let plain = r.resolve(&ids, 0, &t);
         let hover = r.resolve(&ids, state::HOVER, &t);
-        assert!(Arc::ptr_eq(&plain, &hover), "no hover block: the plain one");
+        assert!(Rc::ptr_eq(&plain, &hover), "no hover block: the plain one");
         let focus = r.resolve(&ids, state::FOCUS, &t);
         assert_eq!(focus.visual.background, rgba8(0, 255, 0, 255));
         assert_eq!(plain.layout.border.left, LengthPercentage::length(2.0));
@@ -1271,7 +1282,7 @@ mod tests {
         assert_eq!(plain.layout.padding.top, LengthPercentage::length(0.0));
         assert_eq!(r.misses, 2);
         let again = r.resolve(&ids, 0, &Theme::by_number(1, 2));
-        assert!(!Arc::ptr_eq(&plain, &again), "a new theme resolves again");
+        assert!(!Rc::ptr_eq(&plain, &again), "a new theme resolves again");
     }
 
     #[test]

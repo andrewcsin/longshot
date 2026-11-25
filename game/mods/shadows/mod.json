@@ -7,7 +7,6 @@
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
-  "rust": "sysmod-shadows",
   "permissions": ["hooks.unsafe"],
   "sites": ["shadow.cascadeSize", "shadow.fitBasis", "shadow.fitBox"],
   "system": { "enabled": "always" },

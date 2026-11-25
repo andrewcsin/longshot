@@ -7,7 +7,6 @@
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
-  "rust": "sysmod-sprint-walk",
   "permissions": ["hooks.unsafe"],
   "sites": ["sprint.link", "sprint.stance"],
   "system": { "enabled": "always" },

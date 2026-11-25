@@ -377,7 +377,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 
 | File | What it is |
 |---|---|
-| `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. Its code entry is `"rust": "<crate>"`, which only the game's build takes: a `mod.json` the game or the launcher reads from a file that names `rust` is refused |
+| `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. It names no code: the folder's `Cargo.toml` makes it a Rust mod. The game's build reads it with the game's own reader, and a bad one fails the build, naming the mod and the error |
 | `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
@@ -416,7 +416,7 @@ Its test checks every built-in mod's manifest; `api::native_mod!` checks each cr
 Nothing else names it: the registry finds it by its folder. The game's own code names a mod's crate only for a bridge
 to the host (the controllers' reads, the widescreen picture), each listed in that test.
 
-`Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id and its `rust`.
+`Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id.
 The built-in mods are checked as the build takes them instead (`modtool`'s `check_built_in`, run over every
 `game/mods/*` by its test `every_built_in_mod_passes`): a script one by the system mods' reader and every rule of
 `mod check`, a Rust one's `mod.json` by `api::manifest::native` and its `sites.toml` as the game's table of sites.

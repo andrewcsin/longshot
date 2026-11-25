@@ -6,14 +6,11 @@
 //! The file is in the player's format (`assets/modding/docs/manifest.md`): `id`, `name`, `version`, `description`,
 //! `permissions`, `sites` (the hook sites its handlers use), `dependencies`, `settings` (with their `place`), and
 //! `system` (`enabled`, `required`, `legacySwitch`), as [`super::parse`] reads them for a system mod: that reader checks
-//! it first. Two things are a built-in Rust mod's alone:
-//!
-//! - `"rust": "<crate>"`, its code entry: the crate the game is built with. Every reader of files refuses it
-//!   ([`super::parse`]): a mod's code is never Rust unless the build compiled it in.
-//! - a setting's `"native"` object, what an Insert-menu row has that a mod's own setting has not: `store` (`"options"`,
-//!   kept in `longshot_options.ini` under its id, or `"run"`, never kept; else its `scope`'s storage), `legacyId` (its
-//!   old `HOS_OPT_*` number), `presetExempt`, `shownIf`, `defaultText` (a slider's default's own text) and `hints` (a
-//!   choice's line of help per option). A setting may also be a `"button"` there.
+//! it first. A folder with a `Cargo.toml` is a Rust mod: its `mod.json` names no code. One thing is a built-in Rust
+//! mod's alone: a setting's `"native"` object, what an Insert-menu row has that a mod's own setting has not: `store`
+//! (`"options"`, kept in `longshot_options.ini` under its id, or `"run"`, never kept; else its `scope`'s storage),
+//! `legacyId` (its old `HOS_OPT_*` number), `presetExempt`, `shownIf`, `defaultText` (a slider's default's own text)
+//! and `hints` (a choice's line of help per option). A setting may also be a `"button"` there.
 
 use std::borrow::Cow;
 
@@ -23,15 +20,13 @@ use super::{ManifestError, Reader, setting};
 use crate::mods::{Enabled, Manifest};
 use crate::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
-/// A built-in Rust mod's manifest, with what its `mod.json` says of its code.
+/// A built-in Rust mod's manifest, and its description.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Native {
     /// The manifest the loader takes.
     pub manifest: Manifest,
     /// Its description.
     pub description: String,
-    /// Its crate (`"rust"`).
-    pub rust: String,
 }
 
 fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
@@ -64,15 +59,8 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
         Err(e) => return bad("", e.to_string()),
     };
     let Some(root) = root.as_object() else { return bad("", "the file is not a JSON object") };
-    let rust = match root.get("rust").and_then(J::as_str) {
-        Some(r) if !r.is_empty() && r.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') => {
-            r.to_owned()
-        }
-        _ => return bad("rust", "a built-in Rust mod names its crate (a-z, 0-9 and -)"),
-    };
     // (the player's format first, as the system mods' reader takes it: what is built-in alone left out)
     let mut player = root.clone();
-    player.remove("rust");
     if let Some(J::Array(list)) = player.get_mut("settings") {
         list.retain(|s| s.get("type").and_then(J::as_str) != Some("button"));
         for s in list.iter_mut().filter_map(J::as_object_mut) {
@@ -116,7 +104,6 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
             legacy_switch: legacy_switch.map(Cow::Owned),
         },
         description,
-        rust,
     })
 }
 
@@ -308,7 +295,7 @@ mod tests {
     use super::*;
 
     const ONE: &str = r#"{
-        "id": "system/t", "name": "T", "version": "1.2.3", "description": "A test mod.", "api": "0.1", "rust": "sysmod-t",
+        "id": "system/t", "name": "T", "version": "1.2.3", "description": "A test mod.", "api": "0.1",
         "permissions": ["hooks.unsafe"], "sites": ["camera.lens"],
         "system": { "enabled": "always" },
         "settings": [
@@ -326,7 +313,7 @@ mod tests {
     fn a_built_in_manifest_reads_into_the_loaders() {
         let n = parse(ONE).unwrap();
         let m = &n.manifest;
-        assert_eq!((n.rust.as_str(), n.description.as_str()), ("sysmod-t", "A test mod."));
+        assert_eq!(n.description, "A test mod.");
         assert_eq!((m.id.as_ref(), m.version.as_ref(), m.enabled), ("system/t", "1.2.3", Enabled::Always));
         assert_eq!(m.sites.as_ref(), ["camera.lens"]);
         assert_eq!(keys(m), ["field_of_view", "no-clip_mode", "reset"]);
@@ -349,21 +336,12 @@ mod tests {
     #[test]
     fn what_a_built_in_manifest_may_not_say() {
         let with = |from: &str, to: &str| parse(&ONE.replacen(from, to, 1)).map(|_| ()).unwrap_err().field;
-        assert_eq!(with(r#""rust": "sysmod-t","#, ""), "rust");
         assert_eq!(with(r#""system/t""#, r#""me/t""#), "id");
         assert_eq!(with(r#""legacyId": 51"#, r#""legacyId": 70000"#), "settings");
         assert_eq!(with(r#""presetExempt""#, r#""bogus""#), "settings");
         assert_eq!(with(r#""hints": ["", "Yes."]"#, r#""hints": ["x"]"#), "settings");
         // (the player's format is the system mods' reader's: a setting it refuses is refused here)
         assert_eq!(with(r#""min": 50"#, r#""min": 500"#), "settings");
-    }
-
-    #[test]
-    fn rust_code_is_refused_by_every_reader_of_files() {
-        let text = br#"{"id": "me/t", "name": "T", "version": "1.0.0", "rust": "sysmod-t"}"#;
-        for reader in [Reader::Player, Reader::Builtin, Reader::System] {
-            assert_eq!(super::super::parse(text, reader).unwrap_err().field, "rust", "{reader:?}");
-        }
     }
 
     #[test]

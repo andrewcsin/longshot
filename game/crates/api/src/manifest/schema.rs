@@ -4,7 +4,7 @@
 //! at [`URL`]. Its descriptions are `assets/modding/docs/manifest.md`'s and `settings.md`'s wording.
 //!
 //! The schema takes every manifest [`super::parse`] takes, for every reader: Longshot's own built-in mods' fields
-//! (`rust`, a setting's `native` and `place`, `legacyOption`, `ipc`, `system`) are in it, each said to be built-in
+//! (a setting's `native` and `place`, `legacyOption`, `ipc`, `system`) are in it, each said to be built-in
 //! only. What a schema cannot say is left to the reader, and `mod check` says it: a value twice across two lists (a
 //! permission in both lists, a setting's id, a dependency), a mod naming itself, a default against its own bounds, the
 //! reserved owners `longshot/` and `system/`, and the strict JSON rules (no key twice). The tests hold it to the
@@ -16,7 +16,7 @@ use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
     HELP_MAX, ID_MAX, KEY_MAX, KEY_NAMES, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX,
 };
-use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, RUST_BUILT_IN, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
+use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
 use crate::bindings::Permission;
 
 /// Where the schema is served, what a `mod.json`'s `"$schema"` names: the website's copy of [`text`],
@@ -402,12 +402,6 @@ fn properties() -> J {
                 1024,
                 "What the mod does, a sentence or two (1 to 1024 bytes). Longshot's built-in mods each have one",
             ),
-        ),
-        (
-            "rust",
-            json!({"type": "string", "pattern": "^[a-z0-9-]+$", "description": format!(
-                "(Longshot's own built-in Rust mods only) their crate's name: the game is built with their code. A \
-                 mod.json that names it is refused: {RUST_BUILT_IN}")}),
         ),
         (
             "runtime",

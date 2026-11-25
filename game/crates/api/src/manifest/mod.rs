@@ -26,10 +26,6 @@ use crate::json;
 pub use setting::{SettingScope, SettingSpec, SettingType};
 pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 
-/// Why a manifest from a file that names Rust code (`"rust"`) is refused.
-pub const RUST_BUILT_IN: &str =
-    "Rust code is only Longshot's own built-in mods', which the game is built with: a mod's code is a script";
-
 /// Names in `"exports"`, at most.
 pub const EXPORTS_MAX: usize = 256;
 /// Origins in `"net"` (and `net:` permissions together), at most.
@@ -355,10 +351,6 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     // (native mods are gone: said first, whatever else the manifest says)
     if root.contains_key("native") {
         return bad("native", permission::NATIVE_GONE);
-    }
-    // (Rust code is a built-in mod's alone, compiled into the game and read by `native`: from a file, never)
-    if root.contains_key("rust") {
-        return bad("rust", RUST_BUILT_IN);
     }
     for field in ["permissions", "optionalPermissions"] {
         if root

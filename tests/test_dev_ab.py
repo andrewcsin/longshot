@@ -127,7 +127,7 @@ class Scenes(unittest.TestCase):
         for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "mod.json"))):
             with open(path, encoding="utf-8") as f:
                 manifest = json.load(f)
-            if "rust" in manifest:
+            if os.path.isfile(os.path.join(os.path.dirname(path), "Cargo.toml")):
                 for s in manifest.get("settings", []):
                     rows[s["id"]] = (s["label"], s, path)
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:

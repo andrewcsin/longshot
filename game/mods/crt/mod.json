@@ -7,7 +7,6 @@
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
-  "rust": "sysmod-crt",
   "permissions": ["gfx.shader"],
   "system": { "enabled": "always" },
   "settings": [

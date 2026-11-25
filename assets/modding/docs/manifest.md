@@ -102,7 +102,6 @@ a mod naming itself, a default outside its own setting's bounds, and the reserve
 | `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |
 | `api` | string | with `runtime` or `sites` | none | The Modding API version the mod was written for, `major.minor` (`"0.3"`) |
 | `description` | string | no | none | What the mod does, a sentence or two (1 to 1024 bytes). Longshot's built-in mods each have one |
-| `rust` | string | no | none | Longshot's own built-in Rust mods only (`game/mods/<name>/`, their crate's name): the game is built with their code. A `mod.json` that names it is refused (field `rust`): a mod's code is a script ([system mods](system-mods.md#built-in-rust-mods)) |
 | `runtime` | string | no | none: a content-only mod | `"js"` is the only runtime. Leave it out for a mod that runs no code |
 | `entry` | string | with `runtime`, unless `content` | | The script that starts the mod, a path inside the mod: a TypeScript module (`"src/main.ts"`, `.tsx`, `.mts`), which the game compiles as it loads it, or a JavaScript one (`"main.js"`) |
 | `content` | string | no | none | The mod's content module, a `.ts`, `.tsx`, `.mts`, `.js` or `.mjs` file inside the mod, run once while the game starts to declare what the mod adds ([Content](content.md)). Only with `runtime`, and with `content.add` in `permissions` (or `content.patch`, for a module of [typed patches](content.md#typed-patches) alone). A mod with `content` and no `entry` adds its content and runs no script |

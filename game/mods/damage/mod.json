@@ -7,7 +7,6 @@
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
-  "rust": "sysmod-damage",
   "permissions": ["hooks.unsafe"],
   "sites": ["player.lifeHit", "player.lifeWrite"],
   "system": { "enabled": "always" },

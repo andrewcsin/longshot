@@ -132,13 +132,13 @@ fn declarations(m: &ModDir, report: &mut Report) {
 }
 
 /// A built-in mod of a checkout (`game/mods/<name>`), into `report`, as the build takes it: a script one by the system
-/// mods' reader and every rule of [`check`]; a Rust one (its `mod.json` names its crate, `"rust"`) by
+/// mods' reader and every rule of [`check`]; a Rust one (a folder with a `Cargo.toml`) by
 /// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
 #[cfg(test)]
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
     let file = dir.join(moddir::MANIFEST);
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
-    let rust = serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v.get("rust").is_some());
+    let rust = dir.join("Cargo.toml").is_file();
     if !rust {
         return check(&ModDir::open_as(dir, api::manifest::Reader::System)?, report);
     }

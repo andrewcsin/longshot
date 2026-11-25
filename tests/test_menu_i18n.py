@@ -60,7 +60,7 @@ class MenuI18nTests(unittest.TestCase):
         # (and a built-in Rust mod's settings as its mod.json declares them)
         for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
             manifest = json.loads(path.read_text(encoding="utf-8"))
-            if "rust" not in manifest:
+            if not (path.parent / "Cargo.toml").is_file():
                 continue
             for s in manifest.get("settings", []):
                 self.menu.update(t for t in (s.get("label"), s.get("help"), s.get("native", {}).get("defaultText")) if t)

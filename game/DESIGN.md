@@ -33,8 +33,8 @@ exception to the folder-per-built-in-mod rule below: the Insert menu's fallback,
 is no mod at all but engine code, with a UI tree of the engine's own, `engine:menu-fallback`, shown only while
 `system/menu` or `system/mods-tab` fails to load or start; a player never sees it listed and cannot switch or remove
 it.) Each is one self-contained folder, laid out
-as a player's mod: its `mod.json` in the player's format (a native one's code entry `"rust": "<crate>"`, checked by
-`api::manifest::native` when the game is built), and the hook sites it alone handles in its own `sites.toml`, which the lifter
+as a player's mod: its `mod.json` in the player's format (a native one is the folder with a `Cargo.toml`; its
+`mod.json` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it alone handles in its own `sites.toml`, which the lifter
 gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its
 `src/hooks.rs` ([system mods](../assets/modding/docs/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
 helpers more than one user shares and the core's sites.

@@ -879,11 +879,6 @@
         "js"
       ]
     },
-    "rust": {
-      "description": "(Longshot's own built-in Rust mods only) their crate's name: the game is built with their code. A mod.json that names it is refused: Rust code is only Longshot's own built-in mods', which the game is built with: a mod's code is a script",
-      "pattern": "^[a-z0-9-]+$",
-      "type": "string"
-    },
     "saveFlags": {
       "description": "The mod's own save flags, at most 256. Needs storage. Kept with the save slot in storage.save",
       "items": {

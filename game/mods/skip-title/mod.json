@@ -7,7 +7,6 @@
   "author": "Longshot",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
-  "rust": "sysmod-skip-title",
   "permissions": ["state.read", "input.write", "hooks.unsafe"],
   "sites": ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"],
   "system": { "enabled": "always" },

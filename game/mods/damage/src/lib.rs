@@ -14,10 +14,12 @@
 
 pub mod settings;
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::sync::Arc;
 
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 use oot::sysmods::damage::{life_hit, life_written};
@@ -47,20 +49,15 @@ pub const LIFE_HIT: &str = "player.lifeHit";
 /// The site of the other life write.
 pub const LIFE_WRITE: &str = "player.lifeWrite";
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json")).expect("game/mods/damage/mod.json is a built-in mod's manifest").manifest
+});
+
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Damage taken"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&["hooks.unsafe"]),
-        sites: Cow::Borrowed(&[LIFE_HIT, LIFE_WRITE]),
-        settings: Cow::Owned(settings::settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// `player.lifeHit` (`hos_site_life_hit`): the row's value as it is now.
@@ -171,5 +168,19 @@ mod tests {
         assert_eq!(g.w(12), 8);
         on_life_write(&mut g, 0);
         assert_eq!(g.w(12), 8);
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 1] = [settings::DAMAGE_TAKEN];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

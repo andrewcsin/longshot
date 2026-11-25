@@ -104,7 +104,7 @@ pinned rustup for Rust. gitleaks is mise.toml's prebuilt release, run by pre-com
 
 `build-linux.yml` and `build-windows.yml` keep `release-downloads-<platform>-<Cargo.lock, renhdrum.py, tools.lock>`: the
 downloads only, never anything unpacked or compiled. That is the pinned Rust's archives (`$RUNNER_TEMP/rust/*.tar.xz`),
-Cargo.lock's `.crate` files (`rust/crates`), tools.lock's archives (`tools-cache`) and, on Windows, llvm-mingw's archive
+Cargo.lock's `.crate` files (`rust/crates`), tools.lock's archives (`tools-cache`; on Linux also `link-tools/.cache`, the llvm and sysroot that link the builder) and, on Windows, llvm-mingw's archive
 (`llvm/.cache`). It is restored and saved only by a run of `main` or a `v*` tag, on the server's release runner. A key
 change restores the newest entry for the platform.
 

@@ -7,6 +7,7 @@ library only.
                                               [--linker <cc>] [--cache <folder>] [--out <file>] [--jobs N]
     python -I scripts/longshot_builder.py check <file> [--target linux|windows]
     python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host linux]
+    python -I scripts/longshot_builder.py link-tools <folder>
 
 Only what must run before there is a longshot-builder stays here; the rest of a release's packaging is the builder's own,
 `longshot-builder dev release` (builder/crates/longshot-builder/src/dev/release_cmd.rs: the pack it carries, `sources`
@@ -19,6 +20,10 @@ job takes that program from the Linux job as its tool.
   cache key): the Linux build of tools.lock's release (builder/tools/pins.sh pins it), which links the Windows
   longshot-builder, so it is needed before that program exists. (On Windows, tools.lock's own llvm-mingw:
   `longshot-builder dev tools install . --system windows-x64 --only llvm-mingw`.)
+- `link-tools`: tools.lock's linux-x64 `llvm` and `sysroot` from Longshot's store, each archive checked by its size and
+  SHA-256 and unpacked into <folder>/<name>, each printed as `<name>=<folder>`: what links the Linux longshot-builder
+  (`build --linker <llvm>/bin/clang --sysroot <sysroot>`), needed before there is a builder to install them with
+  (`longshot-builder dev tools install`). Needs the zstd program (the archives are .tar.zst).
 - `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program that loads glibc's
   libraries only (GLIBC_2.35 at most: the game's floor, Ubuntu 22.04), a Windows one with Windows' own only. It reads the program before anything runs it (a Windows one cannot run on
   the Linux runner that built it) and shares scripts/renhdrum.py's readers of ELF and PE headers.
@@ -185,6 +190,61 @@ def cmd_llvm_mingw(a):
     return 0
 
 
+LINK_TOOLS = ("llvm", "sysroot")
+
+
+def lock_lines(names, system):
+    """{name: (sha256, size, urls)} of tools.lock's lines for these tools on this system"""
+    found = {}
+    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if len(w) >= 9 and w[0] == "tool" and w[1] in names and w[3] == system:
+                if w[7] != "-":
+                    fail("tools.lock's %s line has a prefix (%s): link-tools takes a tool's own files only" % (w[1], w[7]))
+                found[w[1]] = (w[4], int(w[5]), w[8:])
+    missing = [n for n in names if n not in found]
+    if missing:
+        fail("tools.lock has no %s line for %s" % (", ".join(missing), system))
+    return found
+
+
+def cmd_link_tools(a):
+    zstd = shutil.which("zstd")
+    if not zstd:
+        fail("link-tools needs the zstd program (the archives are .tar.zst)")
+    for name, (sha256, size, urls) in sorted(lock_lines(LINK_TOOLS, "linux-x64").items()):
+        folder = os.path.join(a.folder, name)
+        # (as llvm-mingw: the archive kept in <folder>/.cache, checked by its size and SHA-256 each time; the unpacked
+        # folder taken only when its stamp, written last, names that SHA-256. CI keeps only .cache)
+        archive = os.path.join(a.folder, ".cache", sha256 + ".tar.zst")
+        try:
+            helpers.download(urls, archive, sha256, size=size, tries=3)
+        except (OSError, ValueError) as e:
+            fail("%s: %s" % (name, e))
+        if os.path.getsize(archive) != size:
+            fail("%s: %d bytes, not tools.lock's %d" % (name, os.path.getsize(archive), size))
+        stamp = os.path.join(folder, ".archive-sha256")
+        try:
+            with open(stamp, encoding="utf-8") as f:
+                fresh = f.read().strip() != sha256
+        except OSError:
+            fresh = True
+        if fresh:
+            shutil.rmtree(folder, ignore_errors=True)
+            tar = os.path.join(a.folder, ".cache", sha256 + ".tar")
+            if subprocess.run([zstd, "-d", "-q", "-f", archive, "-o", tar]).returncode:
+                fail("%s: zstd could not unpack %s" % (name, archive))
+            try:
+                helpers.extract(tar, folder)
+            finally:
+                os.remove(tar)
+            with open(stamp, "w", encoding="utf-8") as f:
+                f.write(sha256 + "\n")
+        print("%s=%s" % (name, folder))
+    return 0
+
+
 def cmd_build(a):
     target = a.target or renhdrum.host()
     triple = TARGETS[target]
@@ -345,6 +405,9 @@ def main(argv=None):
     m.add_argument("--name", action="store_true")
     m.add_argument("--host", choices=("linux",), default="linux")
     m.set_defaults(fn=cmd_llvm_mingw)
+    t = s.add_parser("link-tools", help="tools.lock's linux-x64 llvm and sysroot unpacked, each printed as <name>=<folder>")
+    t.add_argument("folder")
+    t.set_defaults(fn=cmd_link_tools)
     g = s.add_parser("game-rust", help="liblongshot_rs.a, the game's Rust, with the pinned Rust (for the release)")
     g.add_argument("--target", choices=sorted(GAME_RUST_TARGETS), help="linux or windows (default: this system's)")
     g.add_argument("--cache", help="the pinned Rust's and the crates' downloads (default: build/longshot-builder-rust)")

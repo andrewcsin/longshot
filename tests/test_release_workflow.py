@@ -120,7 +120,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     # (one path a line: a path starts with ${{ runner.temp }}, which has spaces)
                     paths = [p.strip() for p in re.search(r"path: \|\n((?:            .*\n)+)", step).group(1).splitlines()]
                     for path in paths:
-                        self.assertRegex(path, r"/(rust/\*\.tar\.xz|rust/crates|tools-cache|llvm/\.cache)$")
+                        self.assertRegex(path, r"/(rust/\*\.tar\.xz|rust/crates|tools-cache|llvm/\.cache|link-tools/\.cache)$")
                 self.assertEqual(kinds, {"downloads", "rust-target"})
                 # (the compiled Rust restored right before the shipped builder's one compile, and saved right after it)
                 build = workflow.index("longshot_builder.py build --target")
@@ -149,6 +149,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn("dev release attach", wf)
                 attach, check = wf.index("dev release attach"), wf.index("scripts/longshot_builder.py check")
                 self.assertLess(attach, check)
+        # (the shipped Linux program linked as the game is: tools.lock's clang and sysroot, fetched before the compile)
+        linux = text("build-linux.yml")
+        self.assertIn('--linker "$RUNNER_TEMP/link-tools/llvm/bin/clang" --sysroot "$RUNNER_TEMP/link-tools/sysroot"', linux)
+        self.assertLess(linux.index("longshot_builder.py link-tools"), linux.index("longshot_builder.py build --target"))
         linux, windows = text("build-linux.yml"), text("build-windows.yml")
         self.assertIn("name: longshot-builder-linux-tool\n          path: ${{ runner.temp }}/host/longshot-builder", linux)
         tool = windows.index("name: longshot-builder-linux-tool")

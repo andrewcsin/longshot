@@ -8,7 +8,7 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 
 | What | Where |
 |---|---|
-| The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `game/sites/sites.toml` |
+| The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `game/sites/sites.toml` (the core's), and each built-in mod's own in `game/mods/<name>/sites.toml` |
 | Where each is, one file per supported game build | `game/sites/<build id>/locations.toml` |
 | The reader, the resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
@@ -27,7 +27,11 @@ the host's callbacks and their contract stay as they are.
 ## The format
 
 A site is written twice, in two files. Its **definition**, in `game/sites/sites.toml`, says what the site is and what its
-callback may expect. That is the same in every game build. Its **location**, in `game/sites/<build id>/locations.toml`,
+callback may expect. A site that only a built-in mod (`game/mods/<name>/`) handles is defined in that mod's own
+`game/mods/<name>/sites.toml`, in the same format: the lifter gathers those from the mods' folders as it gathers a
+player's mod's (`sites::Tables::definition_files`, the core's first, then the mods' by folder name), and they are the
+game's own sites all the same (a `HOS_SITE` line and a location each). Each site has one owner: the core or one mod
+(`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). That is the same in every game build. Its **location**, in `game/sites/<build id>/locations.toml`,
 says only where the site is in that build:
 
 ```toml
@@ -445,7 +449,7 @@ arguments, and for the Mods tab ("Waits for a build", "Not available for your ga
 
 At lift time, after the lift has found the game's functions:
 
-1. **Read**: `sites::load` reads `game/sites/sites.toml` and `game/sites/<build id>/locations.toml` for main's build
+1. **Read**: `sites::load` reads `game/sites/sites.toml`, the built-in mods' `game/mods/*/sites.toml` and `game/sites/<build id>/locations.toml` for main's build
    id, and joins them. No locations file, or no sites: nothing is placed, and the functions are lifted as they are.
 2. **Resolve**: each signature is looked for in main's code as the lift translates it (after the ExeFS patch mods are
    written into it). It must be found **exactly once**; zero or several places stop the build, naming every such site and
@@ -526,7 +530,8 @@ does not name a location has 0 for it, so what needs it is off there. Struct off
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each
    function's unit, the unit's `.ll` holds `f_<entry>`, and `longshot-builder dev decode <hex word>` prints an instruction as
    the decoder reads it (the words from `image/image.bin`). All of it is made from your dump: it stays on your PC.
-2. Write its definition in `game/sites/sites.toml` (where its feature's other sites are: that order is the order of hooks at
+2. Write its definition in `game/sites/sites.toml`, or its built-in mod's `game/mods/<name>/sites.toml` with its line in
+   `builder/crates/sites/tests/site_owners.txt` (where its feature's other sites are: that order is the order of hooks at
    one instruction) and its location in the build's `locations.toml`. Find the function with a short signature. Find
    the point with an `offset` when the signature covers it, or with an [anchor](#anchors) when it is a call, a virtual
    call or a string and the signature would have to borrow words from elsewhere in the function. A site in a function

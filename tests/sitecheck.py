@@ -127,8 +127,14 @@ def _sites(path):
 
 
 def definitions(path=DEFS):
-    """[raw definition, ...] in the file's order"""
-    return _sites(path)
+    """[raw definition, ...] in the file's order; for the core's table, then each built-in mod's own
+    (game/mods/<name>/sites.toml, by folder name), as the lifter gathers them (builder/crates/sites
+    Tables::definition_files)"""
+    out = _sites(path)
+    if Path(path) == DEFS:
+        for own in sorted((ROOT / "game" / "mods").glob("*/sites.toml")):
+            out += _sites(own)
+    return out
 
 
 def table_path(build_id, game=GAME):

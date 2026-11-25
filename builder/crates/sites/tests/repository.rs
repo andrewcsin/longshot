@@ -2,7 +2,7 @@
 //! line in the host's list, and every engine site placed by a table. Game-free: the tables hold names, offsets and a
 //! few masked words per site, nothing else of the game.
 
-use sites::{HostList, ResolveError, Space, Tables, ident, is_name, load, parse_definitions, resolve};
+use sites::{HostList, ResolveError, Space, Tables, ident, is_name, load, resolve};
 use std::path::PathBuf;
 
 /// The build the repository supports (the one table it must have).
@@ -34,8 +34,7 @@ fn every_table_reads_and_has_its_host_lines() {
     let host = tables.host().unwrap().expect("game/sites.def");
     let builds = builds();
     assert!(builds.iter().any(|b| b == SUPPORTED), "no table for the supported build");
-    let defs_path = tables.definitions();
-    let defs = parse_definitions(&std::fs::read_to_string(&defs_path).unwrap(), "game/sites/sites.toml").unwrap();
+    let defs: Vec<toml::Table> = tables.owned_definitions().unwrap().into_iter().map(|(_, d)| d).collect();
     let mut placed = std::collections::BTreeSet::new();
     for b in &builds {
         assert!(b.len() == 40 && b.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{b}: not a build id");
@@ -203,4 +202,53 @@ fn the_drive_target_sites_are_each_found_once_at_their_copy() {
     let mut third = copies.clone();
     third.push((0x800, copy(23))); // (the first copy written again elsewhere)
     fails(made_up(&third), &sites[0].name, "found 2 times");
+}
+
+/// Each site's owner, in the order of the one table before the built-in mods' sites moved to their folders.
+const OWNERS: &str = include_str!("site_owners.txt");
+
+#[test]
+fn every_site_has_one_owner_and_the_sites_are_the_ones_before_the_split() {
+    let tables = Tables::new(game());
+    // (a site defined twice, by one owner or two, is refused here)
+    let owned = tables.owned_definitions().unwrap();
+    let got: Vec<(String, String)> = owned
+        .iter()
+        .map(|(o, d)| (d.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_owned(), o.clone()))
+        .collect();
+    let want: Vec<(String, String)> = OWNERS
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (n, o) = l.split_once('\t').expect("name<TAB>owner");
+            (n.to_owned(), o.to_owned())
+        })
+        .collect();
+    let (mut g, mut w) = (got.clone(), want.clone());
+    g.sort();
+    w.sort();
+    assert_eq!(g, w, "the sites and their owners: site_owners.txt");
+    // (sites at one instruction run in the tables' order: the same as before)
+    let at = |list: &[(String, String)], n: &str| list.iter().position(|(x, _)| x == n);
+    for b in builds() {
+        let text = std::fs::read_to_string(game().join("sites").join(&b).join("locations.toml")).unwrap();
+        let doc: toml::Table = text.parse().unwrap();
+        let mut by_place: std::collections::BTreeMap<(String, i64), Vec<String>> = Default::default();
+        for s in doc.get("site").and_then(|v| v.as_array()).into_iter().flatten() {
+            let (Some(name), Some(f)) =
+                (s.get("name").and_then(|v| v.as_str()), s.get("function").and_then(|v| v.as_str()))
+            else {
+                continue;
+            };
+            let off = s.get("offset").or_else(|| s.get("signature_offset")).and_then(|v| v.as_integer()).unwrap_or(-1);
+            by_place.entry((f.to_owned(), off)).or_default().push(name.to_owned());
+        }
+        for names in by_place.values().filter(|n| n.len() > 1) {
+            let mut now = names.clone();
+            now.sort_by_key(|n| at(&got, n));
+            let mut before = names.clone();
+            before.sort_by_key(|n| at(&want, n));
+            assert_eq!(now, before, "{b}: sites at one instruction in another order");
+        }
+    }
 }

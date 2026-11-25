@@ -1,4 +1,5 @@
-//! Makes the site table from `game/sites.def` (and each site's form from the site table, `game/sites/sites.toml`).
+//! Makes the site table from `game/sites.def` (and each site's form from the site tables, `game/sites/sites.toml` and
+//! the built-in mods' `game/mods/<name>/sites.toml`).
 //!
 //! For each site the lifted code names two symbols, which must be defined with exactly these names:
 //! `hos_site_on_<ident>` (a byte: the hook calls the slot when it is not 0) and `hos_site_fn_<ident>` (the slot: the
@@ -181,7 +182,23 @@ fn main() {
 
     let def = std::fs::read_to_string(&def_path).expect("game/sites.def is read");
     let lines = parse_def(&def);
-    let forms = parse_forms(&toml_path);
+    let mut forms = parse_forms(&toml_path);
+    // (the built-in mods' own sites: game/mods/<name>/sites.toml, as the lifter gathers them, builder/crates/sites
+    // Tables::definition_files)
+    let mods = game.join("mods");
+    println!("cargo::rerun-if-changed={}", mods.display());
+    let mut own: Vec<PathBuf> = std::fs::read_dir(&mods)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path().join("sites.toml"))
+        .filter(|p| p.is_file())
+        .collect();
+    own.sort();
+    for path in own {
+        println!("cargo::rerun-if-changed={}", path.display());
+        forms.extend(parse_forms(&path));
+    }
     let outcome: Vec<&str> =
         lines.iter().filter_map(|l| if let Line::Outcome { name } = l { Some(name.as_str()) } else { None }).collect();
 

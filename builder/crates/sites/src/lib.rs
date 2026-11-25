@@ -1,7 +1,7 @@
 //! The game's hook sites (docs/dev/reference/hooks.md), as the lifter reads and places them: the port of nx2/hooks.py's
 //! reader, resolver and placement.
 //!
-//! - [`load`]: the definitions (`game/sites/sites.toml`) joined with the build's locations
+//! - [`load`]: the definitions (`game/sites/sites.toml` and the built-in mods' `game/mods/<name>/sites.toml`) joined with the build's locations
 //!   (`game/sites/<build id>/locations.toml`), every rule of the format checked before anything is placed;
 //! - [`resolve()`]: each site's signature found exactly once in its module's code, and its guards there;
 //! - [`locate()`]: each site found only with the lift's functions (another site's function, an anchor, a fingerprint);
@@ -42,6 +42,10 @@ pub use table::{
 use cfg::plan::Plan;
 use image::Image;
 use std::path::{Path, PathBuf};
+use toml::Table;
+
+/// The owner of the core's sites (`game/sites/sites.toml`), as [`Tables::owned_definitions`] names it.
+pub const CORE: &str = "core";
 
 /// Why the sites cannot be placed: the lift stops, naming every site at fault (a hook is never placed by guess).
 #[derive(Debug, thiserror::Error)]
@@ -105,9 +109,61 @@ impl Tables {
         Tables { dir: dir.into() }
     }
 
-    /// The definitions: `sites/sites.toml`.
+    /// The core's definitions: `sites/sites.toml`.
     pub fn definitions(&self) -> PathBuf {
         self.dir.join("sites").join("sites.toml")
+    }
+
+    /// Every definitions file with its owner: the core's ([`Tables::definitions`], owner [`CORE`]), then each built-in
+    /// mod's own `mods/<name>/sites.toml` (owner `system/<name>`), by the folder's name. A built-in mod's sites are
+    /// gathered from its folder as a player's mod's are ([`modsites::TABLE`]), and are the game's own sites as the
+    /// core's are: each has its `game/sites.def` line and its place in each build's `locations.toml`.
+    pub fn definition_files(&self) -> Vec<(String, PathBuf)> {
+        let mut out = vec![(CORE.to_owned(), self.definitions())];
+        let mut mods: Vec<(String, PathBuf)> = std::fs::read_dir(self.dir.join("mods"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().join(modsites::TABLE)))
+            .filter(|(_, p)| p.is_file())
+            .map(|(n, p)| (format!("system/{n}"), p))
+            .collect();
+        mods.sort();
+        out.extend(mods);
+        out
+    }
+
+    /// Every definition, the core's then each built-in mod's ([`Tables::definition_files`]), each with its owner. A
+    /// site defined twice (by two owners, or twice by one) is refused: a site has one owner.
+    pub fn owned_definitions(&self) -> Result<Vec<(String, Table)>, ResolveError> {
+        let mut out: Vec<(String, Table)> = Vec::new();
+        for (owner, path) in self.definition_files() {
+            let shown = self.shown(&path);
+            if !path.is_file() {
+                return Err(TableError {
+                    place: shown,
+                    site: None,
+                    what: "the sites' definitions are missing (a build's locations.toml says only where each is)"
+                        .into(),
+                }
+                .into());
+            }
+            for def in parse_definitions(&self.read(&path)?, &shown)? {
+                let name = def.get("name").and_then(toml::Value::as_str).unwrap_or_default().to_owned();
+                if let Some((first, _)) =
+                    out.iter().find(|(_, d)| d.get("name").and_then(toml::Value::as_str) == Some(&name))
+                {
+                    return Err(TableError {
+                        place: shown,
+                        site: Some(name),
+                        what: format!("defined by {first} already: a site has one owner"),
+                    }
+                    .into());
+                }
+                out.push((owner.clone(), def));
+            }
+        }
+        Ok(out)
     }
 
     /// A build's locations: `sites/<build id>/locations.toml`.
@@ -155,17 +211,8 @@ pub fn load(tables: &Tables, build_id: &str, host: Option<&HostList>) -> Result<
     if id.is_empty() || !locs_path.is_file() {
         return Ok(None);
     }
-    let defs_path = tables.definitions();
-    let (defs_shown, locs_shown) = (tables.shown(&defs_path), tables.shown(&locs_path));
-    if !defs_path.is_file() {
-        return Err(TableError {
-            place: defs_shown,
-            site: None,
-            what: "the sites' definitions are missing (a build's locations.toml says only where each is)".into(),
-        }
-        .into());
-    }
-    let defs = parse_definitions(&tables.read(&defs_path)?, &defs_shown)?;
+    let (defs_shown, locs_shown) = (tables.shown(&tables.definitions()), tables.shown(&locs_path));
+    let defs: Vec<Table> = tables.owned_definitions()?.into_iter().map(|(_, d)| d).collect();
     let locs = parse_locations(&tables.read(&locs_path)?, &locs_shown, Some(&id))?;
     Ok(Some(join(&defs, &locs, &defs_shown, &locs_shown, host.map(|h| &h.engine))?))
 }

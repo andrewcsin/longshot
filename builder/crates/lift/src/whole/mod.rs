@@ -184,7 +184,8 @@ const EDITS: &str = env!("EDITS_SOURCES");
 fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
     let t = sites::Tables::new(tables);
     let id: String = build_id.to_ascii_lowercase().chars().take(40).collect();
-    for path in [t.definitions(), t.locations(&id), t.host_list(), t.game_list()] {
+    let defs = t.definition_files().into_iter().map(|(_, p)| p);
+    for path in defs.chain([t.locations(&id), t.host_list(), t.game_list()]) {
         if path.is_file() {
             k.file(tables, &path)?;
         } else {

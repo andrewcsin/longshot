@@ -9,6 +9,10 @@
 //! The same site tells a script mod's camera the angle (`oot::camera::fov_hook`, through `lens`), and puts an
 //! override's angle in its place: while this mod runs, that works at any percentage.
 //!
+//! `camera.lens` is the core's site, not this mod's (it has no `sites.toml`): the core's engine callback there serves
+//! the camera API whether this mod runs or not, so this mod's handler only hands its row down the chain
+//! (`oot::sysmods::fov::with_row`) and the core's callback scales by it.
+//!
 //! The setting is read on the game's threads through a published value; the handler is the journal's, so turning the
 //! mod off takes it off the site and the camera keeps the game's angle.
 

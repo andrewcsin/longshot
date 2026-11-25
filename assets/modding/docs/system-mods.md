@@ -378,10 +378,18 @@ Widescreen UI. The game is built with them (each a crate the `longshot-game` lis
 | File | What it is |
 |---|---|
 | `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. Its code entry is `"rust": "<crate>"`, which only the game's build takes: a `mod.json` the game or the launcher reads from a file that names `rust` is refused |
-| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too) has none |
+| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (`NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`): its manifest is `mod.json`, included as the crate is compiled and read once (`api::manifest::native`) |
 | `Cargo.toml` | Its crate |
+
+The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something
+other than that mod uses them too: a public API, the core's own features, or several mods. Its handler then goes on the
+core's site through its manifest's `sites`, and the shared game access stays in `oot::sysmods`:
+
+| Site | Used by | Why it stays the core's |
+|---|---|---|
+| `camera.lens` | Field of view; the camera API | The core's engine callback there tells a mod's camera the angle and puts an override's in place (`api::services::camera`, over `oot::camera`), whether Field of view runs or not. Field of view's handler only hands its row down the chain |
 
 A setting of a built-in Rust mod may say what an Insert menu row has that a mod's own setting has not, in a `"native"`
 object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which never changes; `"run"`: never kept),

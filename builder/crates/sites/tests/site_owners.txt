@@ -114,9 +114,9 @@ sprint.stance	core
 jump.takeoffSpeed	core
 jump.takeoffVelocity	core
 camera.lens	core
-shadow.cascadeSize	core
-shadow.fitBasis	core
-shadow.fitBox	core
+shadow.cascadeSize	system/shadows
+shadow.fitBasis	system/shadows
+shadow.fitBox	system/shadows
 jitter.viewRows	core
 jitter.viewRowX	core
 jitter.viewRowY	core

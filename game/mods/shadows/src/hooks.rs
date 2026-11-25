@@ -36,8 +36,8 @@
 
 use guest::GuestCtx;
 
-use crate::layout::sysmods::shadows as layout;
-use crate::mem;
+use oot::layout::sysmods::shadows as layout;
+use oot::mem;
 
 /// The Shadow resolution row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

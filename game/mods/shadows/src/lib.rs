@@ -1,7 +1,7 @@
 //! Shadows, a system mod: the sun's shadow maps at the game's own larger sizes, and the nearest one kept steady near
 //! Link (ported from `host/oot_shadow.c`, `host/oot_shadow_fit.c` and their three callbacks in `host/oot_sites.c`).
 //!
-//! The game's side of both is [`oot::sysmods::shadows`]; this crate is the mod around it: its settings, and handlers on
+//! The game's side of both is [`hooks`], at the mod's own sites (`sites.toml`); this crate is the mod around it: its settings, and handlers on
 //! the three sites (`shadow.cascadeSize`, `shadow.fitBasis`, `shadow.fitBox`), which are not outcome sites, so the
 //! mod owns them itself (`hooks.unsafe`). Each handler is journaled: turning the mod off takes them away, and the game
 //! fits and sizes its shadows as it shipped from the next frame (nothing is left written: the size is a register, the
@@ -14,18 +14,22 @@
 //! choices are the old switch `HOS_SHADOW_STABLE`'s (unset: with Highest only; `0`: never; `1`: at every size), which
 //! is gone.
 
-use std::borrow::Cow;
+pub mod hooks;
+
+use std::sync::LazyLock;
+
+use api::manifest::native;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use api::error::ApiResult;
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
-use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::mods::{Manifest, Mod, ModCx, ModError};
+use api::settings::SettingValue;
 use game_sites::SiteCx;
 use guest::GuestCtx;
+use hooks::{self as game, FitMode, ShadowRes, SteadyFit};
 use oot::layout::sysmods::shadows as layout;
-use oot::sysmods::shadows::{self as game, FitMode, ShadowRes, SteadyFit};
 
 /// The mod's id.
 pub const ID: &str = "system/shadows";
@@ -43,82 +47,8 @@ pub const LEGACY_RESOLUTION: u16 = 56;
 /// The sites the mod's handlers use.
 pub const SITES: [&str; 3] = ["shadow.cascadeSize", "shadow.fitBasis", "shadow.fitBox"];
 
-/// Shadow resolution's choices, as the row shows them.
-pub const RESOLUTIONS: [&str; 4] = ["Auto", "Game's", "High", "Highest"];
-/// Each choice's hint under the row.
-pub const RESOLUTION_HINTS: [&str; 4] = [
-    "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or more.",
-    "1600 pixels a side, the console's. About 31 MB of video memory.",
-    "2200 pixels a side. About 58 MB of video memory.",
-    "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About \
-     113 MB of video memory.",
-];
-
-/// Steady sun shadows' choices, in [`fit_mode`]'s order.
-pub const STEADY_CHOICES: [&str; 3] = ["Off", "With Highest", "Always"];
-/// Each choice's hint.
-pub const STEADY_HINTS: [&str; 3] = [
-    "The game's own fit at every size, as on the console: the shadows near you crawl while the camera turns.",
-    "Kept steady when the shadow map is 3072 pixels or more (Shadow resolution Highest); the game's own fit below it.",
-    "Kept steady at every size. Below Highest thin shadows near you are softer standing still.",
-];
-
 /// The lines kept for the log between two frames (the fit notes a few a minute; the rest are dropped).
 pub const NOTES_KEPT: usize = 32;
-
-const fn detail(after: &'static str, order: i32) -> Section {
-    Section {
-        tab: Cow::Borrowed("graphics"),
-        heading: Cow::Borrowed("detail"),
-        order,
-        after: Some(Cow::Borrowed(after)),
-        before: None,
-    }
-}
-
-/// The mod's settings, in the Graphics tab's Detail section: Shadow resolution after Grass distance, as the menu had
-/// it, and Steady sun shadows under it.
-#[must_use]
-pub fn settings() -> Vec<SettingDecl> {
-    vec![
-        SettingDecl {
-            key: Cow::Borrowed(RESOLUTION),
-            kind: SettingKind::Choice { choices: Cow::Borrowed(&RESOLUTIONS), hints: Cow::Borrowed(&RESOLUTION_HINTS) },
-            default: SettingValue::Int(0),
-            label: Cow::Borrowed("Shadow resolution"),
-            help: Cow::Borrowed(
-                "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, \
-                 fences and leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. \
-                 Highest also makes them shimmer less while the camera moves. Applies at once.",
-            ),
-            section: detail("grass_distance", 0),
-            restart: false,
-            // (a quality preset sets it back to Auto, as the menu's preset did: it is the preset's row)
-            preset_exempt: false,
-            store: Store::Options,
-            legacy_id: None,
-            shown_if: None,
-            format: Format::PLAIN,
-        },
-        SettingDecl {
-            key: Cow::Borrowed(STEADY),
-            kind: SettingKind::Choice { choices: Cow::Borrowed(&STEADY_CHOICES), hints: Cow::Borrowed(&STEADY_HINTS) },
-            default: SettingValue::Int(1),
-            label: Cow::Borrowed("Steady sun shadows"),
-            help: Cow::Borrowed(
-                "Keeps the sun's nearest shadow map fixed in the world, so the edges of thin shadows near you (fences, \
-                 chains, ivy, grass) no longer shimmer and crawl as the camera moves. Applies at once.",
-            ),
-            section: detail(RESOLUTION, 10),
-            restart: false,
-            preset_exempt: true,
-            store: Store::Options,
-            legacy_id: None,
-            shown_if: None,
-            format: Format::PLAIN,
-        },
-    ]
-}
 
 /// The memory tier the renderer chose (its quality preset's, or Auto's for this PC): 1 Minimum (4 GB), 2 Low (6 GB),
 /// 3 Balanced (8 GB), 4 High (12 GB) and up.
@@ -348,21 +278,17 @@ impl Default for Shadows {
     }
 }
 
-/// The mod's manifest: `hooks.unsafe` for its handlers on [`SITES`], its two settings, on unless the player turns it
-/// off.
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json"))
+        .expect("game/mods/shadows/mod.json is a built-in mod's manifest")
+        .manifest
+});
+
+/// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Shadows"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&["hooks.unsafe"]),
-        sites: Cow::Borrowed(&SITES),
-        settings: Cow::Owned(settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 impl Mod for Shadows {
@@ -413,6 +339,7 @@ mod tests {
     use host_sys::fake;
 
     use super::*;
+    use api::settings::Store;
 
     #[test]
     fn auto_follows_the_memory_tier_as_the_menu_did() {
@@ -445,7 +372,7 @@ mod tests {
         assert_eq!(fit_mode(1), FitMode::from_switch(None));
         assert_eq!(fit_mode(2), FitMode::from_switch(Some("1")));
         assert_eq!(fit_mode(7), FitMode::Highest);
-        let SettingValue::Int(d) = settings()[1].default else { panic!("a choice") };
+        let SettingValue::Int(d) = manifest().settings[1].default else { panic!("a choice") };
         assert_eq!(fit_mode(d), FitMode::default(), "the default is the unset switch's");
     }
 
@@ -514,7 +441,7 @@ mod tests {
 
     #[test]
     fn its_rows_keys_and_sites() {
-        let s = settings();
+        let s = manifest().settings;
         assert_eq!(s[0].key, RESOLUTION);
         assert_eq!(s[0].legacy_id, None, "56 was a resolved size, not the row's choice");
         assert_eq!(s[1].key, STEADY);
@@ -524,5 +451,19 @@ mod tests {
             assert!(!id.is_outcome(), "{site}: a mod may handle it");
         }
         assert_eq!(manifest().sites.as_ref(), SITES);
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        let keys: [&str; 2] = [RESOLUTION, STEADY];
+        assert_eq!(native::keys(&n.manifest), keys);
     }
 }

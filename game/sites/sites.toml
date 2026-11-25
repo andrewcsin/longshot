@@ -913,32 +913,6 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:camera", "s0:f32:angle"]
 
-# The sun's shadow map size (mods/shadows).
-[[site]]
-name = "shadow.cascadeSize"
-doc = "The sun's cascade size has been rounded to a multiple of 8 (w23; x19 the shadow object), before its store at +0xe0"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:shadow", "w23:u32:size"]
-
-# Steady sun shadows near Link (mods/shadows).
-[[site]]
-name = "shadow.fitBasis"
-doc = "The cascade fit's light basis has been built (the call returned; x19 the cascade), before the slice's arguments are set"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:cascade"]
-
-[[site]]
-name = "shadow.fitBox"
-doc = "The box fit's two modes have met with the slice's bounds in s5/s4 (min/max x) and s2/s3 (min/max y), x20 the cascade"
-at = "after"
-shape = "data"
-thread = "worker"
-args = ["x20:ptr:cascade", "s5:f32:minX", "s4:f32:maxX", "s2:f32:minY", "s3:f32:maxY"]
-
 # The temporal upscalers' camera jitter (host/rx_backend.c hos_dlss_jitter_clip; DLSS, FSR 4 and FSR 3.1).
 [[site]]
 name = "jitter.viewRows"

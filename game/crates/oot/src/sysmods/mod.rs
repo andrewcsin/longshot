@@ -22,7 +22,6 @@
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
 //! | Cheats (`host/cheats.c`) | [`cheats`] |
 //! | Heart containers (`host/oot_heart_containers.c`) | [`hearts`] |
-//! | Shadow resolution and steady sun shadows (`host/oot_shadow.c`, `oot_shadow_fit.c`) | [`shadows`] |
 //! | Voice language (`host/oot_voice.c`) | [`voice`], [`knobs`] |
 //! | Area names (`host/oot_area_names.c`) | [`area_names`] |
 //! | Discord (what `host/discord_rpc.c` reads from the game) | [`discord`] |
@@ -37,7 +36,6 @@ pub mod discord;
 pub mod fov;
 pub mod hearts;
 pub mod knobs;
-pub mod shadows;
 pub mod sprint;
 pub mod voice;
 pub mod widescreen;

@@ -1,0 +1,44 @@
+{
+  "id": "system/shadows",
+  "name": "Shadows",
+  "version": "1.0.0",
+  "description": "The sun's shadow map size, and its nearest shadow map kept steady in the world so thin shadows do not crawl.",
+  "author": "Longshot",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "rust": "sysmod-shadows",
+  "permissions": ["hooks.unsafe"],
+  "sites": ["shadow.cascadeSize", "shadow.fitBasis", "shadow.fitBox"],
+  "system": { "enabled": "always" },
+  "settings": [
+    {
+      "id": "shadow_resolution", "type": "choice", "label": "Shadow resolution",
+      "help": "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Highest also makes them shimmer less while the camera moves. Applies at once.",
+      "options": ["Auto", "Game's", "High", "Highest"], "default": 0,
+      "place": { "tab": "graphics", "section": "detail", "after": "grass_distance", "order": 0 },
+      "native": {
+        "store": "options",
+        "hints": [
+          "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or more.",
+          "1600 pixels a side, the console's. About 31 MB of video memory.",
+          "2200 pixels a side. About 58 MB of video memory.",
+          "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory."
+        ]
+      }
+    },
+    {
+      "id": "shadow_steady_fit", "type": "choice", "label": "Steady sun shadows",
+      "help": "Keeps the sun's nearest shadow map fixed in the world, so the edges of thin shadows near you (fences, chains, ivy, grass) no longer shimmer and crawl as the camera moves. Applies at once.",
+      "options": ["Off", "With Highest", "Always"], "default": 1,
+      "place": { "tab": "graphics", "section": "detail", "after": "shadow_resolution", "order": 10 },
+      "native": {
+        "store": "options", "presetExempt": true,
+        "hints": [
+          "The game's own fit at every size, as on the console: the shadows near you crawl while the camera turns.",
+          "Kept steady when the shadow map is 3072 pixels or more (Shadow resolution Highest); the game's own fit below it.",
+          "Kept steady at every size. Below Highest thin shadows near you are softer standing still."
+        ]
+      }
+    }
+  ]
+}

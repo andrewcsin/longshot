@@ -1,0 +1,102 @@
+# World
+
+How the mods' world layer works inside the game: `longshot/world`'s rays, travel and story state, `player.setAge`, the
+shapes and models `gfx.world` draws in the scene, and the actors' places those use. What a mod sees is in the modding
+docs: [World drawing](../../../assets/modding/docs/world.md) and [Writes](../../../assets/modding/docs/writes.md).
+
+| What | Where |
+|---|---|
+| `longshot/world` and `player.setAge`: rays, destinations and travel, the world's state | `game/crates/api/src/services/world.rs` |
+| The rays' cast on the physics step, and the query's layout | `game/crates/oot/src/rays.rs`, `game/crates/oot/src/layout/rays.rs` |
+| The map changes: teleports, the age switch, the destinations, their queue | `game/crates/oot/src/travel.rs` |
+| The shapes and models a mod draws, checked and capped | `game/crates/api/src/services/gfx.rs`, `game/crates/api/src/services/models.rs` |
+| Their frame's list handed to the renderer (`game_world_draws`, `game_world_models`) | `game/crates/longshot-game/src/world.rs`, `game/game.h` |
+| The actors' list, their places and attachments | `game/crates/api/src/services/actors.rs`, `game/crates/oot/src/actors.rs`, `game/crates/oot/src/attach.rs` |
+| The checks | `cargo test -p api` (world, gfx, models), `cargo test -p oot` (the layouts, the slots), `cargo test -p longshot-game`, `tests/test_gfx_world.py` |
+
+## Rays
+
+`world.ray(from, to)` casts a ray against the game's own collision and settles a Promise with its hit (`hit`,
+`position`, `normal`, `distance`) or null. A [colliding camera rig](camera.md#colliding) uses the same rays.
+
+The cast is not made on the main thread. The game's query executor (`rays.execute`) takes the physics world's
+reader/writer lock shared, and the physics step holds it exclusively for its whole step while it waits on job batches,
+which may run on the main thread: a cast from there could wait on a step that waits on it. So the step casts: the sites
+`physics.stepped` and `physics.steppedOther` are after each of the physics manager's two steps, with the world stepped
+and the lock still the stepping thread's (its read side lets its own writer in).
+
+The hand-over is a fixed array of 256 slots (`oot::rays::RAYS`), with no lock. The main thread writes a slot's ask and
+marks it asked (a release store); the step takes each asked slot with a compare-and-swap, casts, writes the answer and
+marks it done; the main thread reads a done answer (an acquire load) and frees the slot. A ray not answered within 4
+frames (`RAY_FRAMES`) is cancelled and settles null: an asked slot is freed at once, a casting one is marked dropped
+for the step to free. A stopped mod's rays are let go (`world_gone`). With no ray asked the sites are off, and a step
+costs its flag's load. A mod may ask 64 rays a frame.
+
+The query object is built as the game's own ground check (f_80e865e0) builds it on its stack: 0x180 bytes, its vtable,
+the ray's start and end, a collision filter from a preset of the game's table and a layer, and outputs for the hit,
+position, normal, fraction and distance (`layout/rays.rs`). A ray hits the scenery only. Which preset is the scenery
+(48, `PRESET_SCENERY`) is a best guess from the read, and the build offers rays only when the executor, the filter's
+setup, the query's vtable and both sites are found (`oot::rays::features`); elsewhere a ray settles null.
+
+### What a game run must confirm
+
+- A ray down from above Link hits the ground under him, at his feet's height, its normal up.
+- A ray through a wall stops at the wall, and one through an actor (not scenery) does not stop at it: the preset is the
+  scenery's.
+- The cost: with no ray asked, nothing measurable.
+
+## Destinations and travel
+
+`world.destinations()` lists the maps a mod may travel to; `world.travel(map)` and `player.setAge(age)` ask for a map
+change. Both go into the host's one queue of map changes (`oot::travel::ask_teleport`, `ask_age`), shared with the Debug
+tab, the control bridge and the input movie: one at a time, a later ask replacing one not taken yet, the outcome kept by
+its ticket. At most 8 asks wait at once, all mods together.
+
+A map change in this game runs only through an event: an entrance actor asks for `Dm_SY_BancChangeGo` with
+`NextBanc`, `NextStartPos` and `BootEventName`, the event calls GameSystemActor's ReserveBancChange, and the map loads
+when the event ends. The teleport sends that same request at Link's next update, on the thread that updates him. A
+request the game answers and then drops (nothing reserved, Link still there) is sent once more 1.5 s later.
+
+The world step (each frame after `update`, before the Promises settle) settles each travel by its ticket: `{ done,
+map, why }` once sent (with `why` when the event manager did not take it), not done when refused, replaced by a later
+travel, or not taken within 1,800 frames (30 s at 60: Link was not in play). Link arrives at the map's first entrance.
+
+## The world's state
+
+`world.states()`, `world.state(name)` and `world.setState(name, value)` read and write parts of the game's story state
+by Longshot's own names (`openForest`, `openDoorOfTime`, `kakarikoGate`, `gerudoCard`, `ganonCastleGate`, the six trials,
+`trialsCleared`, `ganonBossKey`). Each name is a few of the game's saved switches, known by their names' hashes, and the
+value each has when the part is on (`STATES` in `world.rs`; the fake game's copy is `WORLD_STATES` in the mod tools'
+`lib/services.js`).
+
+A state reads null with no save loaded, or when the game has one of its flags missing. `setState` writes only in play
+and not during a load; it checks every flag exists first (a missing one is logged and nothing is written), then writes
+each through the game's setter (`set_bool_queued`) and records each write in the mod's journal.
+Not there yet: Zora's Fountain, the rainbow bridge and the carpenters ([Writes](../../../assets/modding/docs/writes.md#the-worlds-state)
+says why).
+
+### What a game run must confirm
+
+- Each state's flags are the ones named: `openForest` on lets Link out of the forest as a child with no sword or
+  shield, `openDoorOfTime` opens the door, and so on.
+- The game's level logic does not write a state back right after it is set mid-game (the modding docs advise setting
+  them at a new playthrough's start).
+
+## Shapes and models in the scene
+
+`gfx.world` keeps each mod's shapes (lines, boxes, circles, billboards) and glTF models, checked and capped (2,000
+shapes and 16,384 primitives a mod), and publishes the whole list at the frame's end when any changed or any follows an
+actor. `longshot-game::world` lays it out as `game.h`'s `GameWorldList` and `GameWorldModelList` (a generation, a count
+and the items, valid until the generation has changed twice); the renderer copies it at once into its own primitives and
+draws them after the upscaler, before the game's HUD, tested against the scene's depth. The renderer's side, its checks
+and what a run must confirm are in [World drawing](../../../assets/modding/docs/world.md#for-contributors) and
+[architecture: the world layer](architecture.md#the-world-layer).
+
+## Actors' places
+
+The world services take actors' places from oot's actor list (`oot::actors`), read on the main thread with bounded
+reads; an actor's handle is its list (slot, generation), and a gone actor's handle is stale. A shape or model that
+follows an actor is drawn at the actor's position each frame (a model turned with its facing too), and is not drawn
+while the actor is not listed. A camera rig follows an actor the same way ([Camera](camera.md#an-override-and-its-rig)).
+`actors.attach` binds an actor to another's bone with the game's own model bind, made at the child's own update
+(`oot::attach`).

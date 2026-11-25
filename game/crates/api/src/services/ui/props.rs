@@ -410,7 +410,7 @@ static PROPS: [Prop; P_COUNT] = [
     pr("step", K::Num, None, 0.0, 1e9, &[], e(El::Slider)),
     pr("unit", K::Str, Some(S::Unit), 0.0, 16.0, &[], e(El::Slider)),
     pr("options", K::Options, None, 0.0, 0.0, &[], e(El::Choice)),
-    pr("selected", K::Int, None, 0.0, (NODES - 1) as f64, &[], e(El::Tabs) | e(El::List)),
+    pr("selected", K::Int, None, 0.0, (NODES - 1) as f64, &[], e(El::Tabs) | e(El::List) | e(El::Scroll)),
     pr("maxLength", K::Int, None, 1.0, TEXT_BYTES as f64, &[], e(El::TextInput)),
     pr("disabled", K::Bool, None, 0.0, 0.0, &[], INPUTS),
     pr("focusKey", K::Str, Some(S::FocusKey), 0.0, 64.0, &[], INPUTS),

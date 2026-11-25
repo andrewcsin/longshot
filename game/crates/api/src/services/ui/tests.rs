@@ -373,3 +373,26 @@ fn an_icon_of_an_item_is_an_image_of_the_games_and_its_name_is_checked() {
     // (no reader of the game's icons in this host: it fails, and is shown failed)
     assert_eq!(snap.images.len(), 1);
 }
+
+#[test]
+fn a_scroll_takes_the_child_it_keeps_in_view() {
+    let (main, mut s, id) = setup(&["ui.window"]);
+    let sink = Arc::new(Sink::default());
+    s.set_hosts(Hosts { ui: Some(sink.clone() as Arc<dyn UiSink>), ..Hosts::default() });
+    commit(
+        &s,
+        &main,
+        &id,
+        r#"[["create",1,"Window",{"id":"w"}],["create",2,"Scroll",{"selected":3,"height":120}],["insert",1,2,0],
+            ["mount",1,"window"]]"#,
+    )
+    .unwrap();
+    s.ui_frame_end(&main);
+    let snaps = sink.got.lock().unwrap().clone();
+    let scroll = snaps[0].nodes.iter().find(|n| n.id == 2).unwrap();
+    assert_eq!(scroll.look.selected, 3);
+    assert_ne!(scroll.look.flags & flag::HAS_SELECTED, 0);
+    // (a Column keeps nothing in view: refused by name)
+    let e = commit(&s, &main, &id, r#"[["create",5,"Column",{"selected":1}]]"#).unwrap_err();
+    assert!(e.contains("selected"), "{e}");
+}

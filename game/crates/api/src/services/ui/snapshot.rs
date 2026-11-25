@@ -286,7 +286,7 @@ pub struct Look {
     pub rgb: u32,
     /// A Grid's columns.
     pub columns: i32,
-    /// Tabs', a List's selected child, with `HAS_SELECTED`.
+    /// Tabs', a List's selected child, with `HAS_SELECTED`; a Scroll's child kept in view.
     pub selected: i32,
     /// A TextInput's most bytes (0 the default).
     pub max_length: i32,

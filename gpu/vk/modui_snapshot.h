@@ -155,7 +155,7 @@ typedef struct MkwVkUiNode {
     uint8_t prompt;           /* ButtonPrompt: MKWVK_UI_PROMPT_* */
     uint32_t rgb;             /* 0xRRGGBB, with MKWVK_UI_COLOR_RGB */
     int32_t columns;          /* Grid: 1 or more */
-    int32_t selected;         /* Tabs, List: the selected child (MKWVK_UI_FLAG_HAS_SELECTED; else the renderer's own) */
+    int32_t selected;         /* Tabs, List: the selected child (MKWVK_UI_FLAG_HAS_SELECTED; else the renderer's own); Scroll: the child it keeps in view */
     int32_t max_length;       /* TextInput: bytes, 0 the default (4096) */
     double value, min, max, step;   /* Slider; Progress (value of max); Choice (an option's index); Toggle (0 or 1) */
     const char *text;         /* Text's text, TextInput's and Keybind's value ("" none); text_len its bytes */

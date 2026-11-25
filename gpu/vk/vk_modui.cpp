@@ -90,6 +90,7 @@ std::string debug_mods;   // (the mods with a debug page, their ids one a line: 
 // ---- the renderer's own state, by node key (it outlives a snapshot) ----
 
 std::unordered_map<uint64_t, float> scroll_px;   // (a Scroll's or a List's offset, virtual px; a window's body by its root)
+std::unordered_map<uint64_t, int> reveal_seen;   // (a Scroll's selected child, the last one scrolled into view)
 std::unordered_map<uint64_t, float> follow_most; // (a follow="end" one's most, the last time it was laid out: at its end
                                                  // then, it is kept at its end: modui::follow_offset)
 std::unordered_map<uint64_t, int> tab_sel;       // (a Tabs' tab when the mod does not say)
@@ -359,6 +360,7 @@ void adopt() {
     if (hover_canvas && node_of(hover_canvas) < 0) hover_canvas = 0, hover_pending = false;
     // the renderer's state of nodes no longer in the snapshot: let go, so it never grows past the mods' nodes
     for (auto it = scroll_px.begin(); it != scroll_px.end();) it = by_key.count(it->first) ? std::next(it) : scroll_px.erase(it);
+    for (auto it = reveal_seen.begin(); it != reveal_seen.end();) it = by_key.count(it->first) ? std::next(it) : reveal_seen.erase(it);
     for (auto it = follow_most.begin(); it != follow_most.end();) it = by_key.count(it->first) ? std::next(it) : follow_most.erase(it);
     for (auto it = tab_sel.begin(); it != tab_sel.end();) it = by_key.count(it->first) ? std::next(it) : tab_sel.erase(it);
     for (auto it = layout_sent.begin(); it != layout_sent.end();) it = by_key.count(it->first) ? std::next(it) : layout_sent.erase(it);
@@ -948,6 +950,21 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), ui::kAccent, 2 * s);
         }
         if (d.collect) scrollables.push_back(Scrollable{key, r, modui::scroll_most(L)});   // (to the end: inside its padding)
+        if (n.type == MKWVK_UI_SCROLL && (n.flags & MKWVK_UI_FLAG_HAS_SELECTED)) {
+            // (its selected child kept in view: scrolled to it for the next drawing when the mod chose another, or the
+            // first time it is drawn; the wheel moves it freely until the mod chooses again)
+            const auto seen = reveal_seen.find(key);
+            if (seen == reveal_seen.end() || seen->second != n.selected) {
+                int c = n.first;
+                for (int i = 0; c >= 0 && i < n.selected; i++) c = snap->nodes[c].next;
+                if (c >= 0 && !d.lay->out[(size_t)c].hidden) {
+                    const modui::Rect& cb = d.lay->out[(size_t)c].box;   // (virtual px, scrolled: as its view)
+                    const float delta = modui::reveal_delta(cb.y, cb.h, L.view.y, L.view.h);
+                    scroll_px[key] = std::clamp(L.offset + delta, 0.0f, modui::scroll_most(L));
+                }
+                reveal_seen[key] = n.selected;
+            }
+        }
         if (n.flags & MKWVK_UI_FLAG_FOLLOW_END)   // (where it was laid out, and its end then: the next frame's follow_offset)
             scroll_px[key] = L.offset, follow_most[key] = modui::scroll_most(L);
         break;
@@ -1355,7 +1372,7 @@ void modui_tick() {
         if (captures.load(std::memory_order_relaxed) || editing) end_edit(false), captures.store(false), listening = false;
         if (snap_serial) {   // (the mods' UI gone, after one: nothing of it kept, so the next snapshot is adopted afresh)
             snap_serial = 0;
-            by_key.clear(), scroll_px.clear(), follow_most.clear(), tab_sel.clear(), layout_sent.clear();
+            by_key.clear(), scroll_px.clear(), reveal_seen.clear(), follow_most.clear(), tab_sel.clear(), layout_sent.clear();
             image_at.clear(), textures_keep(nullptr);
             window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear(), win_place.clear();
             debug_back.clear(), debug_mods.clear();
@@ -1921,9 +1938,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             // (its view: what scrolls in it shows inside its padding; the most it scrolls, to its end there)
             const Rect view = sp >= 0 ? px_rect(d, lay.out[(size_t)sp].view) : bp;
             const uint64_t sk = sp >= 0 ? key_of(sp) : rkey;
-            float delta = 0;
-            if (fr.y < view.y) delta = fr.y - view.y;
-            else if (fr.y + fr.h > view.y + view.h) delta = std::min(fr.y - view.y, fr.y + fr.h - view.y - view.h);
+            const float delta = modui::reveal_delta(fr.y, fr.h, view.y, view.h);
             const float most = sp >= 0 ? modui::scroll_most(lay.out[(size_t)sp]) : std::max(0.0f, ch - body_h);
             if (delta != 0)
                 scroll_px[sk] = std::clamp((scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale, 0.0f, most);
@@ -2081,7 +2096,7 @@ bool modui_settings_text_set(const char* text) {
 }
 void modui_settings_typing(const char* text, size_t caret_at) { settings_typed = text, settings_caret = caret_at; }
 
-void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
+void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float* scroll, float* content_h,
                          bool focused) {
     struct TypedForThisDraw {   // (modui_settings_typing's text is this drawing's: never a window's drawn later)
         ~TypedForThisDraw() { settings_typed = nullptr; }
@@ -2102,14 +2117,22 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     scr.v = Rect{0, 0, w, h};
     float scale = scr.scale;
     const modui::TextMeasure tm{&scale, measure_text};
+    // (its Scrolls' and Lists' offsets, the wheel's, the focus's and selected's; an uncontrolled Tabs' tab, as in a window)
+    std::vector<float> scrolled(snap->nnodes, 0.0f);
+    std::vector<int> tabs(snap->nnodes, 0);
+    for (uint32_t i = 0; i < snap->nnodes; i++) {
+        const uint64_t k = key_of((int)i);
+        if (const auto it = scroll_px.find(k); it != scroll_px.end()) scrolled[i] = it->second;
+        if (const auto it = tab_sel.find(k); it != tab_sel.end()) tabs[i] = it->second;
+    }
     static modui::MeasureMemo page_memo;   // (the settings page's own: another scale than the HUD's and windows')
-    const uint64_t page_key = memo_key_of(snap_serial, scale, {});
+    const uint64_t page_key = memo_key_of(snap_serial, scale, tabs);
     if (!page_memo.valid || page_memo.key != page_key) page_memo.reset(snap->nnodes, page_key);
-    modui::Layout lay(*snap, tm, modui::Inputs{}, &page_memo);
+    modui::Layout lay(*snap, tm, modui::Inputs{scrolled.data(), tabs.data()}, &page_memo);
     float cw = 0, ch = 0;
     lay.measure(sf->root, w, -1, &cw, &ch);
     if (content_h) *content_h = ch;
-    const float sc = std::clamp(scroll, 0.0f, std::max(0.0f, ch - h));
+    const float sc = std::clamp(scroll ? *scroll : 0.0f, 0.0f, std::max(0.0f, ch - h));
     lay.place(sf->root, Rect{0, -sc, w, std::max(ch, h)}, Rect{0, 0, w, h});
     /* (focused: its controls are the input's, as a focused window's; no window has it while the menu is open) */
     const bool take = focused && focus_win.empty();
@@ -2127,6 +2150,26 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
             if (focusables[i].auto_focus) pick = (int)i;
         set_focus(focusables[(size_t)(pick < 0 ? 0 : pick)].key, focusables[(size_t)(pick < 0 ? 0 : pick)].item,
                   focusables[(size_t)(pick < 0 ? 0 : pick)].fkey);
+    }
+    // the focused control kept in view for the next drawing: its scrolling parent moved, else the page itself (*scroll), so
+    // a row the keys reach below the area's end is never left off it
+    const int fi = focused_index();
+    if (fi < 0) return;
+    const int node = node_of(focus_node);
+    const Rect fr = focusables[(size_t)fi].r;   // (pixels)
+    int sp = node >= 0 ? snap->nodes[node].parent : -1;
+    if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST) sp = node;
+    while (sp >= 0 && snap->nodes[sp].type != MKWVK_UI_SCROLL && snap->nodes[sp].type != MKWVK_UI_LIST) sp = snap->nodes[sp].parent;
+    if (sp >= 0) {
+        const Rect view = px_rect(d, lay.out[(size_t)sp].view);
+        const float delta = modui::reveal_delta(fr.y, fr.h, view.y, view.h);
+        const uint64_t sk = key_of(sp);
+        if (delta != 0)
+            scroll_px[sk] = std::clamp((scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale, 0.0f,
+                                       modui::scroll_most(lay.out[(size_t)sp]));
+    } else if (scroll) {
+        const float delta = modui::reveal_delta(fr.y, fr.h, y0, y1 - y0);
+        *scroll = std::clamp(sc + delta / scr.scale, 0.0f, std::max(0.0f, ch - h));
     }
 }
 

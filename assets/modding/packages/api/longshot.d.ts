@@ -9013,8 +9013,11 @@ declare module "longshot/ui" {
   export type Follow = "none" | "end";
   export interface ScrollProps extends StackProps {
     follow?: Follow;
+    /** A child kept in view, by its index among the Scroll's children: scrolled to (the least scroll that shows it whole)
+     *  each time it changes, so a list's selected line never sits below its end; the wheel moves it freely between. */
+    selected?: number;
   }
-  /** A column that scrolls (the wheel; the focus kept in view). */
+  /** A column that scrolls (the wheel; the focus kept in view; its `selected` child kept in view). */
   export function Scroll(props: ScrollProps): UiNode;
   export interface SpacerProps extends LayoutProps {
     /** Its length along the axis, 0 to 4096; with none it grows. */

@@ -148,7 +148,7 @@ along its parent's axis) and `onLayout`.
 | `Column` | `gap`, `padding`, `align`, `justify`, `wrap`, `outline` | any | children down; `align` default stretch |
 | `Stack` | `gap`, `padding`, `align` (across), `justify` (down), `outline` | any | children over each other |
 | `Grid` | `columns` (1 to 32, default 2), `gap`, `padding`, `align`, `outline` | any | cells of equal width, rows as tall as their tallest |
-| `Scroll` | `gap`, `padding`, `align`, `justify`, `outline`, `follow` (`"none"`, `"end"`: kept at its end while it is there, `MKWVK_UI_FLAG_FOLLOW_END`) | any | a column that scrolls in its content rect, inside its padding (the wheel; the focus kept in view) |
+| `Scroll` | `gap`, `padding`, `align`, `justify`, `outline`, `follow` (`"none"`, `"end"`: kept at its end while it is there, `MKWVK_UI_FLAG_FOLLOW_END`), `selected` (a child's index: scrolled into view, the least scroll that shows it whole, each time it changes; `MKWVK_UI_FLAG_HAS_SELECTED`, `modui::reveal_delta`) | any | a column that scrolls in its content rect, inside its padding (the wheel; the focus kept in view) |
 | `Spacer` | `size` (its length along the axis, 0 to 4096) | none | nothing; with no size it grows |
 | `Divider` | `color` | none | a fine line across its parent |
 | `Tabs` | `selected` (index), `gap`, `padding`, `align`, `onChange` | `Tab` only | a strip of the tabs' titles, the one shown in gold |
@@ -348,7 +348,9 @@ change, none while the Insert menu is open); a click there, when the mouse is fr
 `draw_mod_page_view`: a line of the mod's page opens it, drawn in the generated rows' place); `modui_has_settings` says whether it has one, and
 `modui_settings_input` takes the menu's keys while the page has the focus. A focused `TextInput` is typed in the menu's own
 field (`modui_settings_text`, drawn in its place by `modui_settings_typing`), and its Enter posts a change and a submit
-as a window's does (`modui_settings_text_set`).
+as a window's does (`modui_settings_text_set`). Its Scrolls and Lists scroll as a window's do, and the focused control
+is kept in view: its Scroll moved, or the page's own scroll (`modui_draw_settings`' `*scroll`) when it is in none, so a
+line the keys reach below the area's end is scrolled to (`tests/test_modui_scroll.py`).
 
 ## Slots: mods' UI composed
 

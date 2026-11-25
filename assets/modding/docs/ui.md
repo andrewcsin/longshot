@@ -110,6 +110,11 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
   chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show, each
   cut to its view (inside its padding); Up and Down go item by item, past the view too, which scrolls the item reached
   into it. Each item is a component of its own, so `render` may use hooks.
+- **Keeping a child in view** (`Scroll`): `selected` is the index of one of its children, scrolled into view (the least
+  scroll that shows it whole) each time it changes, as a `List` scrolls to the item reached: a long column of lines
+  whose chosen one the mod knows (`<Scroll selected={chosen}>`) never leaves it below the view's end. Between changes
+  the wheel moves it freely. A settings page keeps its focused control in view the same way, inside its Scrolls or the
+  page itself.
 - **Following the end** (`Scroll`, `List`): `follow="end"` keeps it at its end while it is at its end, so what is
   added at the end shows, as a log's view does: it starts at its end, stays there as items come, and stays where the
   player leaves it once they scroll back (the wheel, or the focus moved up to an earlier item) until they scroll to the

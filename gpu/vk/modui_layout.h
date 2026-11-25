@@ -1,5 +1,5 @@
 // (longshot) Script mods' UI: the layout of a snapshot's trees (gpu/vk/modui_snapshot.h), apart from drawing (vk_modui.cpp) so
-// that the game-free tests lay out synthetic trees with a stand-in for the fonts (tests/test_modui_layout.py). A flexbox
+// that the game-free tests lay out synthetic trees with a stand-in for the fonts (tests/test_modui_scroll.py). A flexbox
 // subset (spec 11.4): gap, padding, grow, width, height, align, justify, wrap, in the 1920x1080 virtual space; what each
 // element is by default is the Insert menu's look (assets/modding/docs/ui-channel.md, "Layout").
 #pragma once
@@ -76,6 +76,15 @@ constexpr float kFollowSlack = 0.5f;   // (virtual px from its end that is still
 constexpr float kFollowEnd = 1e30f;    // (an offset past any end: the layout holds it to the end)
 inline float follow_offset(bool follow_end, float was, float was_most) {
     return follow_end && (was_most < 0 || was >= was_most - kFollowSlack) ? kFollowEnd : was;
+}
+
+/// How far a view must scroll (its offset's change; 0 when it shows already) so the span [top, top + h) shows in the view
+/// [view_top, view_top + view_h), all in one space: the nearest edge brought in, the span's top when it is taller than
+/// the view. A Scroll's `selected` child (MKWVK_UI_FLAG_HAS_SELECTED) and the focused control are kept in view with it
+inline float reveal_delta(float top, float h, float view_top, float view_h) {
+    if (top < view_top) return top - view_top;
+    if (top + h > view_top + view_h) return (top - view_top) < (top + h - view_top - view_h) ? top - view_top : top + h - view_top - view_h;
+    return 0;
 }
 
 /// The text size of a Text (or an Icon's), in virtual px

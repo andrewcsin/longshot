@@ -3623,7 +3623,7 @@ void draw_mod_page_view(ui::Ctx& c, const GameModRow* r, float cx0, float cx1, f
     float content = 0;
     const bool typing = editing == &mods_settings_field;
     modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
-    modui_draw_settings(c, mod_ui_id(*r), cx0 + 24 * s, top, cx1 - 24 * s, bottom, mods_page_scroll, &content, true);
+    modui_draw_settings(c, mod_ui_id(*r), cx0 + 24 * s, top, cx1 - 24 * s, bottom, &mods_page_scroll, &content, true);
     c.d->PopClipRect();
     const float view = (bottom - top) / (c.s / 1.5f);
     mods_page_scroll = std::clamp(mods_page_scroll, 0.0f, std::max(0.0f, content - view));

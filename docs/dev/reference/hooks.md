@@ -8,9 +8,9 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 
 | What | Where |
 |---|---|
-| The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `game/sites/sites.toml` (the core's), and each built-in mod's own in `game/mods/<name>/sites.toml` |
-| Where each is, one file per supported game build | `game/sites/<build id>/locations.toml` |
-| The reader, the resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
+| The sites, a row each: what each is, its form and its callback's arguments, and where it is in each supported game build (its `builds.<id>` entry) | `game/sites/sites.toml` (the core's, with its named locations), and each built-in mod's own in `game/mods/<name>/sites.toml` |
+| The reader: one, for the core and every mod (built-in or player) | `game/crates/site-table`, used by the lift, by `game-sites`' `build.rs` and by `Longshot.exe mod` |
+| The resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and what runs there | `game/sites.def` (the list), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
 | The core's own callbacks, on their sites from the start | `game/crates/oot` (`oot::engine::install`) |
@@ -20,25 +20,24 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | the Skip title system mod (`game/mods/skip-title`); how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
-`e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, and
-none of the supported build's own patches. A new game build needs only its own `locations.toml`: the definitions,
-the host's callbacks and their contract stay as they are.
+`e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short: a `builds` key is the id's first 8 to 40 digits). A
+build no site of the core's names, and whose required core sites cannot all be found by their signatures alone, gets no
+hooks, and none of the supported build's own patches. A new game build needs only its own `builds.<id>` entries (`mod
+sites port` writes a mod's): the definitions, the host's callbacks and their contract stay as they are.
 
 ## The format
 
-A site is written twice, in two files. Its **definition**, in `game/sites/sites.toml`, says what the site is and what its
-callback may expect. A site that only a built-in mod (`game/mods/<name>/`) handles is defined in that mod's own
-`game/mods/<name>/sites.toml`, in the same format: the lifter gathers those from the mods' folders as it gathers a
-player's mod's (`sites::Tables::definition_files`, the core's first, then the mods' by folder name), and they are the
-game's own sites all the same (a flag, a slot and a location each: a built-in mod's site that is not a rule needs no
-`game/sites.def` line, its slot made from its definition by `game-sites`' `build.rs` and `sites::Tables::host`, and
-its mod puts its handler on it by name at start, as Text speed and size does on `text.letterStep`). Each site has one owner: the core or one mod
-(`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). That is the same in every game build. Its **location**, in `game/sites/<build id>/locations.toml`,
-says only where the site is in that build:
+Every owner's sites are in one format (`format = 3`), read by one reader (`game/crates/site-table`): the core's in
+`game/sites/sites.toml`, each built-in mod's (`game/mods/<name>/`) in its own `game/mods/<name>/sites.toml`, and a
+player's unsafe mod's in its `sites.toml` beside its `mod.json` ([below](#a-mods-own-sites-the-unsafe-tier)). A row a
+site: its **definition**, what the site is and what its callback may expect, the same in every build; what finds it in
+any build (a `signature`, its `signature_offset` and `guards`); and **where it is in each supported build**, a
+`builds.<id>` entry: the function there (`fn`) and what of the rest differs there (an `offset`, other registers for its
+arguments, an anchor, ...).
 
 ```toml
-# game/sites/sites.toml
-format = 2
+# game/mods/text/sites.toml
+format = 3
 
 [[site]]
 name = "text.letterStep"
@@ -47,56 +46,87 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:anim", "w9:u32:letters", "s0:f32:time"]
-```
-
-```toml
-# game/sites/e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348/locations.toml
-format = 2
-build = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   # (the folder's name)
-
-[[site]]
-name = "text.letterStep"
-function = "f_80b1e140"
-offset = 0x74                      # (ldrh w9, [x20, #0x48]; then cbz w9 to the return)
 signature_offset = 0x74
 signature = "79409289 34000009/ff00001f 37100008/fff8001f"   # (ldrh w9, [x20, #0x48]; cbz w9, *; tbnz w8, #2, *)
+builds.e0f3ccfa = { fn = "f_80b1e140", offset = 0x74 }       # (ldrh w9, [x20, #0x48]; then cbz w9 to the return)
 ```
 
-That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (the text system mod, `game/mods/text`),
-with a made-up signature in place of the table's. The order of
-the definitions is the order of several hooks at one instruction. The locations may come in any order, but are kept in
-the same one.
+That is the shape of the Insert menu's Text speed and Text size (the text system mod, `game/mods/text`, which holds
+its site, its handler and its layout and is named nowhere else), with a made-up signature in place of the table's. A
+long entry may be written as a table of its own at the row's end, the same data:
 
-| Key | In | What | |
-|---|---|---|---|
-| `name` | both | dot-separated words, each a lower-case letter then letters and digits; its C identifier is the name with `_` for `.` (`text_letterStep`) | required, unique |
-| `doc` | definition | one line: what has happened, or is about to, when the site is reached | required |
-| `kind` | definition | `code` (found in the code), or `vslot` (below) | `code` |
-| `at` | definition | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)) | `entry` |
-| `can_return` | definition | `entry` only: the callback's non-zero answer returns from the function at once | `false` |
-| `rule` | definition | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | |
-| `value` | definition | a rule's host value, by name (`game/sites.def`'s `HOS_VALUE` lines) | |
-| `shape` | definition | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required |
-| `thread` | definition | `serial` or `worker`: where the site is reached. A filter needs `serial`; say `worker` when not sure | required |
-| `args` | definition; a location may repeat them | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. A build whose code holds them in other registers gives them in its location, each the same type and name, in the same order | `[]` |
-| `returns` | definition | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` |
-| `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `builder/crates/edits/src/entry_hooks.rs`) | `main` |
-| `require` | definition | `false`: a build's locations may leave the site out (it is then not placed in that build). Every other site must be located in every supported build | `true` |
-| `function` | location | the function's name in this build, `f_` and its address | required |
-| `signature` | location | the instruction words that find the function and the site (below) | one of these three |
-| `in` | location | another site's name: this site is in the function that site is found in ([anchors](#anchors)) | |
-| `fingerprint` | location | what the function does, to find it by ([fingerprints](#fingerprints)); beside a `signature`, a check that both find the same function | |
-| `signature_offset` | location | bytes from the function's entry to the signature's first word, a multiple of 4 | 0 |
-| `offset` | location | bytes from the function's entry to the instruction of the site, a multiple of 4; the forms inside a function only | `offset` or `point` |
-| `point` | location | the instruction of the site by what is there, in place of `offset` ([anchors](#anchors)) | |
-| `to` | location | `jump` only: bytes from the function's entry to the instruction the jump goes to, in the same function | |
-| `guards` | location | code elsewhere in the function the callback relies on: `[{ offset = <bytes from the entry>, signature = "<words>" }, ...]`, each checked where the site's function is found; one that differs stops the build as a signature not found does | `[]` |
+```toml
+[site.builds.e0f3ccfa]
+fn = "f_80733120"
+signature_offset = 0x68
+signature = "94000000/fc000000 1e204120 1e204101 91020260"
+point = { call = "f_80733620", shift = 1 }
+```
 
-The reader joins each definition with its location and checks the whole before anything is placed. It stops the lift on
-the first fault, naming the files, the site and the rule: a location of a site with no definition, a required site the
-build does not locate, a definition's key in a location (or a location's in the definitions), and other arguments than
-the definition's. Unknown keys are faults, so a misspelt key is not silently left out. (`sites::parse_table` reads a table
-with both in one file, `format = 1`, as the checks write them.)
+A site's sites file is its owner's, and each site has one owner: the core or one mod
+(`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). A mod uses only the core's sites and its own
+(the same test reads each built-in mod's `mod.json` and sources). A built-in mod's site is the game's own all the same
+(a flag, a slot and its entries: one that is not a rule needs no `game/sites.def` line, its slot made from its row by
+`game-sites`' `build.rs` and `Tables::host`, and its mod puts its handler on it by name at start). The order of the
+rows (the core's, then the built-in mods' by folder name) is the order of several hooks at one instruction.
+
+**Where a site is in a build**, by the builder, for each site:
+
+1. its entry for the build (`builds.<id>`, the key a prefix of the build's id): there; with a signature, checked against
+   it (the signature found exactly once, at that function), a mismatch stopping the build naming the site;
+2. no entry: its signature alone (with its `offset` when its form is at one, and no anchor), found exactly once in the
+   build's code, its guards there;
+3. neither: a mod's required site turns that mod off with why (a built-in mod is held back by the game, "not available
+   for your game version", a player's mod listed so in `mod_sites.txt`); an optional site (`require = false`) is not
+   placed; a required site of the core's makes the build one the tables do not support (nothing is placed) when no site
+   of the core's names the build, and stops the build when one does (the tables lost a site).
+
+The game side, built before any game is, knows which sites a supported build places from the same tables
+(`game_sites::placed`, the entries alone): a built-in mod that needs a site placed only by its signature in a build the
+tables do not list is held back there, and `mod sites port` gives it its entry.
+
+Each key, where it goes, and who may use it (**core**: the core's and the built-in mods' files; **mod**: a player's
+mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
+
+| Key | In | What | | Who |
+|---|---|---|---|---|
+| `name` | row | dot-separated words, each a lower-case letter then letters and digits; its C identifier is the name with `_` for `.` (`text_letterStep`) | required, unique | both |
+| `doc` | row | one line: what has happened, or is about to, when the site is reached | required | both |
+| `kind` | row | `code` (found in the code), or `vslot` (below) | `code` | core |
+| `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`) |
+| `can_return` | row | `entry` only: the callback's non-zero answer returns from the function at once | `false` | both (a mod's: serial sites) |
+| `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
+| `value` | row | a rule's host value, by name (`game/sites.def`'s `HOS_VALUE` lines) | | core |
+| `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
+| `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
+| `hot` | row | `true`: known to be reached many times a frame (the UI's per-pane sites, the animation loop, the actors' update, the heaps, the barriers). Metadata for now: nothing is placed otherwise; a hit-count run will confirm the marks | `false` | both |
+| `args` | row; an entry may give them again | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. An entry's are where each argument is in that build: the same names and types in the same order, perhaps other registers, so a callback never sees a difference (anything else stops the reader) | `[]` | both |
+| `returns` | row | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` | core |
+| `module` | row | `main`, the game's code (the SDK's functions are hooked by symbol: `builder/crates/edits/src/entry_hooks.rs`) | `main` | core |
+| `require` | row | `false`: a build may have no place for the site (it is then not placed in that build). Every other site must have one in every supported build | `true` | core |
+| `signature` | row or entry | the instruction words that find the function and the site (below); an entry's is that build's | one of `signature`, `within`, `fingerprint` | both |
+| `signature_offset` | row or entry | bytes from the function's entry to the signature's first word, a multiple of 4 | 0 | both |
+| `guards` | row or entry | code elsewhere in the function the callback relies on: `[{ offset = <bytes from the entry>, signature = "<words>" }, ...]`, each checked where the site's function is found; one that differs stops the build as a signature not found does | `[]` | both |
+| `offset` | row or entry | bytes from the function's entry to the instruction of the site, a multiple of 4; the forms inside a function only | `offset` or `point` | both |
+| `builds.<id>` | row | where the site is in build `<id>` (its id's first 8 to 40 hex digits; no key the start of another): a table of the entry keys | | both |
+| `fn` | entry | the function's name in that build, `f_` and its address | required in an entry (but a vslot's) | both |
+| `within` | entry or row | another site's name: this site is in the function that site is found in ([anchors](#anchors); `in` before format 3) | | core |
+| `fingerprint` | entry or row | what the function does, to find it by ([fingerprints](#fingerprints)); beside a `signature`, a check that both find the same function | | core |
+| `point` | entry or row | the instruction of the site by what is there, in place of `offset` ([anchors](#anchors)) | | core |
+| `to` | entry or row | `jump` only: bytes from the function's entry to the instruction the jump goes to, in the same function | | core |
+| `vtable`, `slot` | entry or row | a `vslot` site's vtable and slot in that build ([below](#vslot-sites)) | | core |
+| `site` | row | a player's mod's row naming one of the game's sites (`site = "items.pouchAdd"`, with `name` and `doc` only) | | mod |
+
+An entry with other arguments looks like this (made up): the build keeps `anim` in x20 where the definition says x19.
+
+```toml
+builds.0123abcd = { fn = "f_80b1e2c0", offset = 0x7c, args = ["x20:ptr:anim", "w9:u32:letters", "s0:f32:time"] }
+```
+
+The reader takes each row as the build has it (its entry's keys over its own) and checks the whole before anything is
+placed. It stops on the first fault, naming the file, the site and the rule: a definition's key in an entry, an entry's
+`fn` outside one, other arguments than the definition's, a `builds` key that is no build's or that starts another.
+Unknown keys are faults, so a misspelt key is not silently left out.
 
 ### Signatures
 
@@ -125,8 +155,10 @@ ReVanced's instruction filters do the same for Java bytecode.
 ```toml
 [[site]]
 name = "jump.takeoffVelocity"
-function = "f_804f5030"
-in = "physics.driveTargetOther"   # (the function that site is found in)
+# ...
+[site.builds.e0f3ccfa]
+fn = "f_804f5030"
+within = "physics.driveTargetOther"   # (the function that site is found in)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 ```
 
@@ -155,10 +187,10 @@ and may add:
 
 An anchor found other than once stops the lift with the places it found (`found 4 times in f_... (+0x4, +0xc, ...)`), or
 the matches it had without its slice, and `ordinal` past the end names how many there are. A site that waits on another
-(`in`, a `call`, `from` or `to` naming a site) is found after it, and a cycle is a fault. A site that names one that does
+(`within`, a `call`, `from` or `to` naming a site) is found after it, and a cycle is a fault. A site that names one that does
 not resolve is reported with it.
 
-`in` with an `offset`, and no `point`, needs only the other site's signature: it is found with the code alone, as a
+`within` with an `offset`, and no `point`, needs only the other site's signature: it is found with the code alone, as a
 signature is. An anchor needs the lift's functions, so it is found after discovery (`sites::locate`), where the lift has
 every function's instructions.
 
@@ -402,17 +434,13 @@ doc = "..."
 shape = "event"         # (events and data rules only: the hook runs on the caller's thread)
 thread = "worker"
 args = ["x0:ptr:actor"]
-
-# game/sites/<build id>/locations.toml
-[[site]]
-name = "actor.update"
-vtable = 0x80100000     # (the vtable's guest address in this build: 8-aligned; made up here)
-slot = 5                # (the method's index in it)
+builds.0123abcd = { vtable = 0x80100000, slot = 5 }   # (the vtable's guest address in this build, 8-aligned, and the
+                                                     # method's index in it; made up here)
 ```
 
 Nothing goes into the lifted code. The lift checks the slot (`sites::vslot`): the vtable's address plus 8 bytes a
 method lies in main's data, outside its code, and holds (in the image, relocated and bound) the address of a function
-the lift found; a location's `function`, when it gives one, is that function. A slot that does not hold stops the lift
+the lift found; an entry's `fn`, when it gives one, is that function. A slot that does not hold stops the lift
 naming the site, as a signature not found does. The slot's address goes into `gen/locations.c` as the location
 `vslot.<name>`. At its start, before the guest's first instruction, the game (`game_sites::vslot::install`) puts in
 each such slot the address of a host call (`host/hos_hostcall.c`) whose thunk runs the site as the lifted code runs a
@@ -425,17 +453,18 @@ table is a `vslot` site yet, and none has run in the game.
 
 ## A mod's own sites (the unsafe tier)
 
-A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`: one
-file, `format = 1`, each row both a definition and where it is (the keys of the two files above, with the mods' rules:
-[unsafe.md](../../modding/unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)). The build takes
+A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the
+format above, read by the same reader, with the mods' rules ([unsafe.md](../../modding/unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)):
+no `value`, `kind`, `module`, `point`, `within`, `fingerprint` or `require`, an entry holding only `fn`, `offset`,
+`signature`, `signature_offset`, `guards` and `args`, the forms a mod may use, a worker site an event or a data rule. The build takes
 the table of each mod whose code the player accepted as it is now (the hash the Mods tab keeps in the profile's `trust.json`;
 `build-driver`'s `modsites::collect`, over `game_files::code_mods`), on or off, and hands them to the lift in the
 list's order (`LiftOptions::mod_sites`; their ids, hashes and tables are in the lift's key, so a mod accepted, edited
 or moved lifts again, and none changes nothing).
 
 The lift places them after the game's own sites (`sites::modsites::place_mods`), **each mod whole or not at all**:
-each site is found by its signature in main's code, exactly once, or at the function its `builds` names for this
-build among several; its guards are checked; it is placed by the same `place` as the game's, against the lift. One
+each site is where its entry for the build says (its signature, when it has one, checked there), or found by its
+signature in main's code, exactly once; its guards are checked; it is placed by the same `place` as the game's, against the lift. One
 that does not resolve or fit, or meets a site of the game's at a branch (one per branch), an instruction it replaces
 or a jump, or a function the host wraps, leaves the whole mod out with why: the mod's failure, never the lift's. A
 mod's site is a numbered slot of the game side's pool, placed as the site `modsite.s<k>`: its hook tests
@@ -454,16 +483,18 @@ arguments, and for the Mods tab ("Waits for a build", "Not available for your ga
 
 At lift time, after the lift has found the game's functions:
 
-1. **Read**: `sites::load` reads `game/sites/sites.toml`, the built-in mods' `game/mods/*/sites.toml` and `game/sites/<build id>/locations.toml` for main's build
-   id, and joins them. No locations file, or no sites: nothing is placed, and the functions are lifted as they are.
+1. **Read**: `site_table::load` reads `game/sites/sites.toml` and the built-in mods' `game/mods/*/sites.toml`, each row
+   as main's build has it; a built-in mod with no place for a required site in it is left out whole (the lift says so).
+   A build the tables do not support, or no sites: nothing is placed, and the functions are lifted as they are. Those
+   with no entry for the build are found by their signature alone (`sites::find_unlocated`), as above.
 2. **Resolve**: each signature is looked for in main's code as the lift translates it (after the ExeFS patch mods are
    written into it). It must be found **exactly once**; zero or several places stop the build, naming every such site and
    up to four places, and, for a signature found nowhere, its nearest misses: the places where all its words but one
-   match, and which word differs. A site at an `offset` `in` another's function is placed with that one. A hook is never
+   match, and which word differs. A site at an `offset` `within` another's function is placed with that one. A hook is never
    placed by guess.
 3. **Locate**: with the lift's functions, each site found by an [anchor](#anchors) or a [fingerprint](#fingerprints),
    exactly once, or the build stops naming what it found.
-4. **Check against the lift**: the function found must be one the lift found, and the one `function` names; an `after`
+4. **Check against the lift**: the function found must be one the lift found, and the one the entry's `fn` names; an `after`
    point must be a plain instruction of it (a branch has no "after" inside the function: pick the instruction before it
    and test the branch's condition in the callback, as text speed does with the letter count). The host must list the
    site in `game/sites.def`, or the game would not link.
@@ -478,10 +509,10 @@ point: the call to f_80733620, +1 instruction]`, `[by in physics.driveTargetOthe
 summary: `hooks: 132 site(s), each found exactly once and placed (130 by signature, 2 by an anchor in the function)`.
 `gen/edits.txt` lists each function the edits change, its edits' key and what changes it.
 
-The hook itself (text speed's site) does what this C would:
+The hook itself (the camera's lens, for one) does what this C would:
 
 ```c
-if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state synced with c around the call */
+if (hos_site_on_camera_lens) hos_site_fn_camera_lens(c);    /* the state synced with c around the call */
 ```
 
 ### Why a build stops here
@@ -493,8 +524,9 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 | `its point, ...: found N times in f_...` / `not found in f_...` / `no number N` / `not the N it expects` | the anchor matches other than once in its function, or other than `of` times | an `ordinal`, a slice (`from`, `to`), or more `words`; for `of`, check the function again |
 | `the fingerprint matches N functions` / `no function passes the fingerprint; nearest: ...` | the fingerprint's tests do not tell one function apart | another test (a call, a string), or the failed test fixed |
 | `it names <site>, which does not resolve` | the site waits on another that stops | that one first |
-| `its signature finds f_..., the table names f_...` | the signature (or `in`, or the fingerprint) found a unique place, but in another function | the signature is wrong for this build |
-| `not located in this build, and game/sites/sites.toml requires it` | the build's locations leave a required site out | locate it, or `require = false` in its definition |
+| `its signature finds f_..., the table names f_...` | the signature (or `within`, or the fingerprint) found a unique place, but in another function than its entry's `fn` | the entry or the signature is wrong for this build |
+| `no place in build ..., which the core's other sites name` | a required site of the core's has no entry for a build the others list, and no signature to find it by | its entry, or `require = false` in its row |
+| `hooks: system/<name>: left out of this build, the mod held back: ...` (not a stop) | a built-in mod's required site has no place in this build | its entry (`mod sites port`); the game says so in the Mods tab |
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
 | `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width; for a rule over a table, no `HOS_TABLE` line, or one whose identifier is not the table's name with each dot an underscore (its readers' counter would be another's) | add the line, of the template's type |
 | `game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
@@ -503,44 +535,42 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 ## Named locations
 
 The game side's Rust that calls one of the game's functions or reads one of its data (a global's slot, a vtable it
-compares, a string it hands the game) names it, and each build's locations file says where it is in that build, beside
-its sites:
+compares, a string it hands the game) names it, and the core's `game/sites/sites.toml` says where it is in each build,
+in `[[location]]` tables after its sites:
 
 ```toml
-# game/sites/<build id>/locations.toml
+# game/sites/sites.toml
 [[location]]
 name = "items.pouchAdd"      # (a function: the lift checks it is one it found)
-function = "f_8xxxxxxx"
+builds.e0f3ccfa = { fn = "f_8xxxxxxx" }
 
 [[location]]
 name = "flags.manager"       # (a datum: the lift checks it lies in main's data, outside its code)
-data = 0x8xxxxxxx
+builds.e0f3ccfa = { data = 0x8xxxxxxx }
 ```
 
 | Key | What |
 |---|---|
 | `name` | dot-separated words, as a site's; its line in `game/crates/oot/src/locations.rs`'s `locations!` list is `<ident> = "<name>"` (the ident is the name with dots made underscores) |
-| `function` | the function's name in this build, `f_` and its address: one the lift found |
-| `data` | the datum's guest address in this build: in main's module, outside its `.text` |
+| `builds.<id>` | where it is in that build: `{ fn = "f_<address>" }`, a function the lift found, or `{ data = <address> }`, a guest address in main's module outside its `.text` |
 
-One of `function` and `data`, nothing else. The Rust reads each through `oot::locations::Location` (`.addr()`,
-`.func()`). The lift checks every location a build names (`builder/crates/sites` `named`): one the game's list does not
-have, a function the lift did not find or a datum in main's code stops it, naming each, as a signature not found does;
-the addresses go into `gen/locations.c` (`hos_locations_resolved`, written for every build: none, NULL). A build that
-does not name a location has 0 for it, so what needs it is off there. Struct offsets are not locations: they stay in
-`oot::layout`, beside what reads them.
+The Rust reads each through `oot::locations::Location` (`.addr()`, `.func()`). The lift checks every location the build
+has (`builder/crates/sites` `named`): one the game's list does not have, a function the lift did not find or a datum in
+main's code stops it, naming each, as a signature not found does; the addresses go into `gen/locations.c`
+(`hos_locations_resolved`, written for every build: none, NULL). A build a location has no entry for has 0 for it, so
+what needs it is off there. Struct offsets are not locations: they stay in `oot::layout`, beside what reads them.
 
 ## Adding a site
 
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each
    function's unit, the unit's `.ll` holds `f_<entry>`, and `longshot-builder dev decode <hex word>` prints an instruction as
    the decoder reads it (the words from `image/image.bin`). All of it is made from your dump: it stays on your PC.
-2. Write its definition in `game/sites/sites.toml`, or its built-in mod's `game/mods/<name>/sites.toml` with its line in
+2. Write its row in `game/sites/sites.toml`, or its built-in mod's `game/mods/<name>/sites.toml`, with its line in
    `builder/crates/sites/tests/site_owners.txt` (where its feature's other sites are: that order is the order of hooks at
-   one instruction) and its location in the build's `locations.toml`. Find the function with a short signature. Find
-   the point with an `offset` when the signature covers it, or with an [anchor](#anchors) when it is a call, a virtual
-   call or a string and the signature would have to borrow words from elsewhere in the function. A site in a function
-   another site already finds says `in` that site instead of repeating its words.
+   one instruction), and its entry for the build (`builds.e0f3ccfa = { fn = "f_...", offset = ... }`). Find the function
+   with a short signature. Find the point with an `offset` when the signature covers it, or with an [anchor](#anchors)
+   when it is a call, a virtual call or a string and the signature would have to borrow words from elsewhere in the
+   function. A site in a function another site already finds says `within` that site instead of repeating its words.
 3. Check it: `longshot-builder lift --work <work folder>` places every site as a build does and prints a line per site
    saying how it was found, or stops naming what did not resolve ([below](#why-a-build-stops-here)); with every other
    function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-builder dev sites --image
@@ -571,7 +601,7 @@ does not name a location has 0 for it, so what needs it is off there. Struct off
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
-- **What builds again**: the site tables of this build and the host's list (`game/sites.def`, whose `HOS_VALUE`
+- **What builds again**: the site tables and the host's list (`game/sites.def`, whose `HOS_VALUE`
   symbols the lift writes and whose lines it checks) are in the lift's key, and each function's edits in its own key
   ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
   whose sites changed. A change to the game side's Rust (`game/crates/`) alone lifts and compiles none of the game's
@@ -585,7 +615,7 @@ build. It is refused instead, when the read stage collects the patch files (buil
 kind is `refused`, its note names the site, `exefs_patches.txt` and the Mods tab say so ("cannot be applied", with the
 note), and the other files apply. Each file is checked on its own against the code as the game ships it; files that
 stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the
-code alone finds: each signature's words, guards and point, and a site at an offset `in` another's function.
+code alone finds: each signature's words, guards and point, and a site at an offset `within` another's function.
 A point by an anchor, or a function by a fingerprint alone, is found only in the lift, which checks them there.
 
 ## Not yet
@@ -594,7 +624,9 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 - Code after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).
-- A tool that proposes a new build's locations from the last build's: the fingerprints' tests are what it would match.
+- The core's own entries for a new build by a tool: `Longshot.exe mod sites port` writes a mod's (signatures first,
+  then the last build's code grown into a longer signature); the core's anchored and fingerprinted sites still need a
+  person, and the fingerprints' tests are what such a tool would match.
 
 ## What is done another way, and why
 

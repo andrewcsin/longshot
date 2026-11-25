@@ -115,12 +115,12 @@ mod that exports or emits for its reviewer.
 ### Your own hook sites: `sites.toml` and `longshot/hooks`
 
 A mod that needs a function the team has not named declares its own sites, in a `sites.toml` beside its `mod.json`, and
-holds `hooks.unsafe`. It is one file with each site whole in one row: the keys of the game's site definitions and of
-where a site is ([hooks.md](../dev/reference/hooks.md#a-mods-own-sites-the-unsafe-tier); the game keeps those
-in two files, a mod in one):
+holds `hooks.unsafe`. It is in the one format of every owner's sites, the game's own and the built-in mods' alike,
+read by the same reader ([hooks.md](../dev/reference/hooks.md#the-format)): a row a site, with what finds it in any game
+build (its signature) and, for each build you know, where it is there (a `builds.<build>` entry):
 
 ```toml
-format = 1
+format = 3
 
 [[site]]
 name = "letterStep"
@@ -131,7 +131,7 @@ signature = "1a2b3c4d 5e6f7a8b"      # (instruction words, made up here: the bui
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:anim"]
-builds = { 0123456789abcdef0123456789abcdef01234567 = "f_80012340" }   # (made up)
+builds.01234567 = { fn = "f_80012340" }   # (made up: the function in build 0123456789abcdef...)
 ```
 
 ```js
@@ -140,15 +140,17 @@ import { listen, sites } from "longshot/hooks";
 listen("letterStep", ({ anim }) => { /* at the next frame, once for each time a text pane stepped */ });
 ```
 
-**Found by signature, in any game version.** The build looks for each site's signature in the player's game: found
-exactly once, it is used, whatever the build. `builds` (optional) maps build ids to the function's name in that build:
-where the player's build is listed, the signature must find that function, and where the signature is found several
-times, the listed one is taken. Found nowhere, or several times and not settled, and **the whole mod is left out**:
-"not available for your game version". So one release works on game versions you never saw, and never hooks a guess.
-The build checks your table and finds each site in the player's game: its log says, a line a mod, whether the sites
-were placed or why not, and the game folder's `mod_sites.txt` keeps the same with a line a site (the Mods tab shows the
-reason). `Longshot.exe mod check` reads a table without a build, with the builder's reader of it, and `Longshot.exe mod
-sites port` finds your sites again in a new game version ([tools](tools.md#sites-port)).
+**Where it is, in each game version.** Where a `builds` entry names the player's build (its key the build id's first 8
+or more hex digits), the site is at that function, and its signature (when it has one) must be there: a mismatch is
+the mod's failure, said with the site. In any other build the signature finds it: found exactly once, it is used. Found
+nowhere, or several times, and **the whole mod is left out**: "not available for your game version". So one release
+works on game versions you never saw, and never hooks a guess. An entry may give the site's arguments in other
+registers for that build (`builds.01234567 = { fn = "f_...", args = ["x1:ptr:anim"] }`): the same names and types in
+the same order, so your listener never sees a difference. The build checks your table and finds each site in the
+player's game: its log says, a line a mod, whether the sites were placed or why not, and the game folder's
+`mod_sites.txt` keeps the same with a line a site (the Mods tab shows the reason). `Longshot.exe mod check` reads a
+table without a build, with the builder's reader of it, and `Longshot.exe mod sites port` finds your sites in a new
+game version and adds each one's entry for it ([tools](tools.md#sites-port)).
 
 **What a table may hold** is what the repository's tables hold: names, offsets and a few instruction words, most with
 their operands masked. Never more of the game's code than the signature needs, nor any other bytes of your dump.
@@ -157,8 +159,8 @@ their operands masked. Never more of the game's code than the signature needs, n
 
 | Rule | Why |
 |---|---|
-| No `function`, `value`, `kind` or `module`; `builds` instead of `function` | A mod names no function of one build and no host value |
-| No `point`, `in`, `fingerprint` or `require` | A site is found by its signature, and its instruction by its `offset` from its function's entry: the anchors and fingerprints of the game's tables are not a mod's yet |
+| No `value`, `kind` or `module`; a build's function only in its entry (`builds.<build> = { fn = ... }`), which holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args` | A mod names no host value, and a function only for the build it is that build's |
+| No `point`, `within`, `fingerprint` or `require` | A site is found by its signature or its entry, and its instruction by its `offset` from its function's entry: the anchors and fingerprints of the game's tables are not a mod's yet |
 | `at` is `entry`, `return`, `after`, `before`, `branch` or `allow` | `replace` does an instruction's work in C, and `jump` needs the lift's flags kept: the engine's |
 | A `worker` site is an `event`, or a `data` rule | On the game's threads nothing can ask your script in order: what a worker site saw is recorded and told at the next frame. It never answers (no `branch`, `allow` or `can_return`) |
 | A `filter` is `serial` | Only on the game's main thread does your listener run there and then |

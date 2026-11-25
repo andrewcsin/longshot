@@ -20,7 +20,7 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 - **The hook sites** ([docs/dev/reference/hooks.md](../docs/dev/reference/hooks.md)): `sites/sites.toml` and the built-in
   mods' `mods/<name>/sites.toml` (what each
-  site is), `sites/<build id>/locations.toml` (where it is in a build) and `sites.def` (each site's flag and slot). The
+  site is, and where it is in each supported build: its `builds.<id>` entries) and `sites.def` (each site's flag and slot). The
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
@@ -50,7 +50,7 @@ C had (the hook sites' slots and tables, `game_*`, the `hos_*` the host already 
 written as Field of view is:
 
 - the site's slot is `game-sites`', made from `sites.def` (a built-in mod's own site's from its `sites.toml`, with
-  no line there: Text speed and size's `text.letterStep`); the core installs its engine callbacks at start
+  no line there: Text speed and size's, in `mods/text`); the core installs its engine callbacks at start
   (`crates/oot/src/engine.rs`), and a system mod puts its handler on the sites its manifest names (the Field of view mod
   on `camera.lens`, over `oot::sysmods::fov::lens`);
 - the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;
@@ -83,7 +83,7 @@ where things are.
 | `DESIGN.md` | The contract the code follows: crates, threads, the journal, settings, site chains, what moved where |
 | `game.h` | What the game side gives the host and the renderer (exported by `crates/longshot-game`) |
 | `sites.def` | Every hook site the host knows: its flag and slot, values, tables, outcome sites |
-| `sites/` | The site tables (`sites.toml`, the core's; each built-in mod's own is its `mods/<name>/sites.toml`; `<build>/locations.toml`), read by the builder |
+| `sites/` | The core's site table (`sites.toml`: each site with its entry for each supported build, and the named locations; each built-in mod's own is its `mods/<name>/sites.toml`), read by `crates/site-table` for the builder and `game-sites` |
 | `modapi/` | The mod API's schema (`schema/*.toml`, the source of `longshot.d.ts` and the reference) and the JavaScript Longshot ships to mods |
 | `crates/guest` | Guest memory and registers: the only `unsafe` for them |
 | `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |
@@ -126,7 +126,7 @@ What stands in for something not in this tree yet, or binds what will move:
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
-  locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`
+  locations, which the lift writes into `gen/locations.c` from `sites/sites.toml`'s `[[location]]` entries for the build; `hos_input_movie_clock`
   (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
   `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,

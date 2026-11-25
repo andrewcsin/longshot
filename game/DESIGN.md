@@ -34,9 +34,14 @@ is no mod at all but engine code, with a UI tree of the engine's own, `engine:me
 `system/menu` or `system/mods-tab` fails to load or start; a player never sees it listed and cannot switch or remove
 it.) Each is one self-contained folder, laid out
 as a player's mod: its `mod.json` in the player's format (a native one is the folder with a `Cargo.toml`; its
-`mod.json` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it alone handles in its own `sites.toml`, which the lifter
-gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its
-`src/hooks.rs` ([system mods](../docs/modding/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
+`mod.json` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it
+alone handles in its own `sites.toml`: each site's row and where it is in each supported game build (`builds.<id>`), in
+the one format of every owner's sites (the core's `game/sites/sites.toml`, a player's mod's), read by one reader
+(`game/crates/site-table`) for the lifter and for `game-sites`' `build.rs`. Each site has one owner, and a mod uses only
+the core's sites and its own. A build with no place for one of a mod's required sites leaves that mod out, and the
+loader holds it back with why (`game_sites::placed_in_build`); it never fails the build. Their callbacks are in its
+`src/hooks.rs` ([system mods](../docs/modding/system-mods.md#built-in-rust-mods)); Text speed and size
+(`game/mods/text`) holds all of its own (site, handler, layout) and is named nowhere else. `oot` keeps the guest
 helpers more than one user shares and the core's sites.
 
 ## The crates
@@ -129,8 +134,9 @@ game thread, but a mod's own serial site reached on the main thread.
 ## Site chains
 
 `game/sites.def` lists every site the host knows, as today (`HOS_SITE`, `HOS_SITE_ENGINE`, `HOS_VALUE`, `HOS_TABLE`,
-`HOS_SITE_OUTCOME`, `HOS_MODSITE`), and a built-in mod's own site with no line there is given one from its
-`game/mods/<name>/sites.toml`. `game-sites`' `build.rs` reads them and generates, for each site, the two symbols the
+`HOS_SITE_OUTCOME`, `HOS_MODSITE`), and a built-in mod's own site with no line there is given one from its row in
+`game/mods/<name>/sites.toml`. `game-sites`' `build.rs` reads them (the tables with site-table, the lifter's reader)
+and generates, besides each supported build's placed sites (`PLACED`), for each site, the two symbols the
 lifted code names (`hos_site_on_<ident>`, a byte, and `hos_site_fn_<ident>`, the slot), its dispatcher, and its entry in
 the table. The lift and its key do not change.
 

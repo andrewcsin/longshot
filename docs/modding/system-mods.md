@@ -171,9 +171,10 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
-- Its types are its `mod.d.ts` beside `mod.json` (committed; written by `Longshot.exe mod types --lib`), and `schema-gen` (game/tools/schema-gen) puts them into the API's `longshot.d.ts`: a dependent's
-  `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no path. A change of its exports is
-  a `Longshot.exe mod types --lib`, then `cargo run -p schema-gen`.
+- Its types are its `mod.d.ts` beside `mod.json` (committed; written by `Longshot.exe mod types --lib`), and the `api`
+  crate's build (its `build.rs`, at each build: the declarations are not checked in) puts them into the API's
+  `longshot.d.ts`: a dependent's `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no
+  path. A change of its exports is a `Longshot.exe mod types --lib`; the next build of the game's Rust takes it.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
 
@@ -383,7 +384,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 | File | What it is |
 |---|---|
 | `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. It names no code: the folder's `Cargo.toml` makes it a Rust mod. The game's build reads it with the game's own reader, and a bad one fails the build, naming the mod and the error |
-| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none |
+| `sites.toml` | The hook sites the mod alone handles, in the one format of every owner's sites ([hooks](../dev/reference/hooks.md#the-format)), read with the core's by the same reader: each site's definition and where it is in each supported game build (its `builds.<id>` entry; `Longshot.exe mod sites port` writes a new build's). A build with no place for one of its required sites leaves the mod out, and the game holds it back, "not available for your game version", saying which. A mod uses only the core's sites and its own (a test reads its `mod.json` and sources). A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too: [below](#built-in-rust-mods)) has none. Text speed and size (`game/mods/text`) is the whole example: its site's row, its handler and its layout, named nowhere else |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
 | `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`; [Output effects](gfx.md#output-effects)) |
@@ -425,7 +426,7 @@ to the host (the controllers' reads, the widescreen picture), each listed in tha
 `Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id.
 The built-in mods are checked as the build takes them instead (`modtool`'s `check_built_in`, run over every
 `game/mods/*` by its test `every_built_in_mod_passes`): a script one by the system mods' reader and every rule of
-`mod check`, a Rust one's `mod.json` by `api::manifest::native` and its `sites.toml` as the game's table of sites.
+`mod check`, a Rust one's `mod.json` by `api::manifest::native` and its `sites.toml` by the tables' reader.
 
 ## Making a system mod
 

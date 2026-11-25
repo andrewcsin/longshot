@@ -370,10 +370,10 @@ fn update_and_remove() {
     // (the version before stays its grace period; a dry collection names nothing else)
     assert!(w.store().record("a/hud", "1.0.0").unwrap().is_some());
     w.cli(Op::StoreGc(GcArgs { dry_run: true }));
-    let r = w.cli(Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: false }));
+    let r = w.cli(Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: false, keep_files: false }));
     assert_eq!(r["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(w.pin("a/hud"), None);
-    let e = w.op(Caller::Cli, Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: false }));
+    let e = w.op(Caller::Cli, Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: false, keep_files: false }));
     assert_eq!(e.unwrap_err().code, "not_found");
 }
 
@@ -442,7 +442,7 @@ fn the_games_forged_requests_are_refused() {
     assert_eq!(game(Op::AddFile(PathArgs { path: "/x.lsmod".into(), ..PathArgs::default() })), refused);
     assert_eq!(game(Op::Import(PathArgs { path: "/x".into(), ..PathArgs::default() })), refused);
     assert_eq!(game(Op::StoreGc(GcArgs::default())), refused);
-    assert_eq!(game(Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: true })), refused);
+    assert_eq!(game(Op::Remove(RemoveArgs { id: "a/hud".into(), all_profiles: true, keep_files: false })), refused);
     assert_eq!(game(Op::Installed(InstalledArgs { profile: Some("/other".into()) })), refused);
     assert!(w.net.log.lock().unwrap().iter().all(|u| !u.contains("evil")), "nothing the game named was fetched");
     assert_eq!(w.pin("a/hud"), None);
@@ -832,4 +832,27 @@ fn import_names_one_mod_as_asked() {
     let both = src.path().to_string_lossy().into_owned();
     let e = w.op(Caller::Cli, Op::Import(PathArgs { path: both, name: Some("One".into()), ..PathArgs::default() }));
     assert_eq!(e.unwrap_err().code, "bad_args", "one name, two mods");
+}
+
+#[test]
+fn removing_a_mod_of_ones_own_deletes_its_folder_unless_kept() {
+    let w = World::new("remove-own");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("remove-own-src");
+    src.write("a/romfs/x.bin", "x");
+    src.write("b/romfs/y.bin", "y");
+    let imp = |n: &str| {
+        w.cli(Op::Import(PathArgs { path: src.path().join(n).to_string_lossy().into_owned(), ..PathArgs::default() }))
+    };
+    imp("a");
+    imp("b");
+    let f = dir.join("mods/local~a/romfs/x.bin");
+    let mut perm = std::fs::metadata(&f).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&f, perm).unwrap();
+    let r = w.cli(Op::Remove(RemoveArgs { id: "local/a".into(), all_profiles: false, keep_files: false }));
+    assert_eq!(r["deleted"].as_array().unwrap().len(), 1);
+    assert!(!dir.join("mods/local~a").exists(), "deleted, read-only file and all");
+    w.cli(Op::Remove(RemoveArgs { id: "local/b".into(), all_profiles: false, keep_files: true }));
+    assert!(dir.join("mods/local~b/romfs/y.bin").is_file());
 }

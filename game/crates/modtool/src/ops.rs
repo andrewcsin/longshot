@@ -316,6 +316,9 @@ pub struct RemoveArgs {
     /// Out of every profile of this PC (not from the game).
     #[serde(default)]
     pub all_profiles: bool,
+    /// A mod of the profile's own folder keeps its files in mods/ (by default they are deleted with it).
+    #[serde(default)]
+    pub keep_files: bool,
 }
 
 /// `request_trust`'s arguments.

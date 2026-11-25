@@ -1001,19 +1001,61 @@ pub fn ensure_on_mods(env: &Env<'_, '_>) -> Result<Vec<String>, Unavailable> {
 
 fn remove(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let dirs = if a.all_profiles { profile::known_profiles(env.cx) } else { vec![env.profile_dir()?] };
-    let mut removed = Vec::new();
+    let (mut removed, mut deleted) = (Vec::new(), Vec::new());
     for d in dirs {
         if Profile::read(&d)?.entry(&a.id).is_none() {
             continue;
         }
+        let manual = match Profile::read(&d)?.entry(&a.id).and_then(profile::Entry::pin) {
+            Some(Pin::Manual { path }) => Some(path),
+            _ => None,
+        };
         profile::edit(&d, |p| p.remove(&a.id).map(|_| ()))?;
+        if let Some(rel) = manual.filter(|_| !a.keep_files) {
+            delete_own(&d, &rel)?;
+            deleted.push(d.join(&rel).to_string_lossy().into_owned());
+        }
         removed.push(d.to_string_lossy().into_owned());
     }
     if removed.is_empty() {
         return Err(OpError::new("not_found", format!("{}: not installed", a.id)));
     }
     (env.events)(Event::ProfileChanged { code_changed: true });
-    Ok(json!({"id": a.id, "profiles": removed}))
+    Ok(json!({"id": a.id, "profiles": removed, "deleted": deleted}))
+}
+
+/// A mod of the profile's own folder deleted: `rel` (`mods/<name>`, a folder or a file), never anything outside the
+/// profile's mods/ and never through a link; read-only bits cleared first (a mod copied from a read-only place).
+fn delete_own(dir: &Path, rel: &str) -> Result<(), OpError> {
+    let fail = |e: std::io::Error| OpError::new("failed", format!("{rel}: {e}"));
+    let name = rel.strip_prefix("mods/").filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && *n != "..");
+    let Some(name) = name else {
+        return Err(OpError::refused(format!("{rel}: not a mod of the profile's mods/ (its files are kept)")));
+    };
+    let at = dir.join("mods").join(name);
+    let Ok(meta) = std::fs::symlink_metadata(&at) else { return Ok(()) };
+    if meta.is_symlink() || !meta.is_dir() {
+        return std::fs::remove_file(&at).map_err(fail);
+    }
+    fn writable(p: &Path) {
+        let Ok(m) = std::fs::symlink_metadata(p) else { return };
+        if m.is_symlink() {
+            return;
+        }
+        let mut perm = m.permissions();
+        if perm.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(p, perm);
+        }
+        if m.is_dir() {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                writable(&e.path());
+            }
+        }
+    }
+    writable(&at);
+    std::fs::remove_dir_all(&at).map_err(fail)
 }
 
 /// The name a mod's id has as a folder or file of the profile's `mods/`: `owner~name`.

@@ -89,9 +89,16 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.result(Value::Array(done));
         }
         Op::Remove => {
-            let a = Args::parse("remove", args, &["--all-profiles"], &[])?;
+            let a = Args::parse("remove", args, &["--all-profiles", "--keep-files"], &[])?;
             let id = one(&a, "remove", "id")?;
-            let r = perform(cx, ops::Op::Remove(ops::RemoveArgs { id, all_profiles: a.has("--all-profiles") }))?;
+            let r = perform(
+                cx,
+                ops::Op::Remove(ops::RemoveArgs {
+                    id,
+                    all_profiles: a.has("--all-profiles"),
+                    keep_files: a.has("--keep-files"),
+                }),
+            )?;
             out.line(format!("removed {}", s(&r, "id")));
             out.result(r);
         }

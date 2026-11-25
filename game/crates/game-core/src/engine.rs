@@ -302,6 +302,21 @@ mod tests {
     }
 
     #[test]
+    fn inventory_icon_update_skips_only_unbound_widgets() {
+        let name = "items.inventoryIconWidget";
+        let callback = callbacks().into_iter().find(|cb| cb.site == name);
+        let mut regs = guest::Ctx::zeroed();
+        regs.x.fill(0x8000_1000);
+        for (widget, skip) in [(0x8000_2000, 0), (0, 1), (0x8000_3000, 0)] {
+            regs.x[8] = widget;
+            // Without a placed callback the guest falls through to the widget dereference.
+            let outcome = callback.as_ref().zip(SiteId::by_name(name))
+                .map_or(0, |(cb, site)| cb.handler.run_for_test(site, &mut regs));
+            assert_eq!(outcome, skip, "widget {widget:#x}");
+        }
+    }
+
+    #[test]
     fn the_jitter_goes_to_the_third_lane_only() {
         let mut raw = guest::Ctx::zeroed();
         raw.vreg[19] = [0x1111_2222_3333_4444, (0xaaaa_bbbb_u64 << 32) | u64::from(1.0f32.to_bits())];

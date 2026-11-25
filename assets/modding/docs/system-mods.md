@@ -14,7 +14,7 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 [The mod inspector](#the-mod-inspector) · [The Discord status](#the-discord-status) ·
 [Other mods and the Discord status](#other-mods-and-the-discord-status) ·
 [Settings that were the engine's](#settings-that-were-the-engines) · [A switch that was an options line](#a-switch-that-was-an-options-line) ·
-[Making one](#making-a-system-mod) · [For contributors](#for-contributors)
+[Built-in Rust mods](#built-in-rust-mods) · [Making one](#making-a-system-mod) · [For contributors](#for-contributors)
 
 ## What is different
 
@@ -363,6 +363,31 @@ start alone (it writes nothing). It is system-only: the key is in the build's ta
 `game.switches`.
 
 Why the engine and not the mod: a mod that is off does not run, so it cannot read the line that says it is off.
+
+## Built-in Rust mods
+
+Most of Longshot's built-in mods are Rust: area names, cheats, colour vision, the CRT filter, Damage taken, Field of
+view, heart containers, Settings, shadows, Skip title screen, Sprint and walk, Text speed and size, Voice language and
+Widescreen UI. The game is built with them (each a crate the `longshot-game` list names), so nothing of theirs is in
+`system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:
+
+| File | What it is |
+|---|---|
+| `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. Its code entry is `"rust": "<crate>"`, which only the game's build takes: a `mod.json` the game or the launcher reads from a file that names `rust` is refused |
+| `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too) has none |
+| `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers |
+| `src/lib.rs` | The mod (`api::Mod`): its manifest is `mod.json`, included as the crate is compiled and read once (`api::manifest::native`) |
+| `Cargo.toml` | Its crate |
+
+A setting of a built-in Rust mod may say what an Insert menu row has that a mod's own setting has not, in a `"native"`
+object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which never changes; `"run"`: never kept),
+`legacyId` (its old option number, for input movies), `presetExempt`, `shownIf`, `defaultText` (a slider's default's
+own text) and `hints` (a line of help per choice); and it may be a `"button"`. Each crate's tests check that its
+`mod.json` parses and that the keys its code reads are the manifest's.
+
+`Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id and its `rust`:
+checking the built-in mods with it (the system mods' reader for a script one, `api::manifest::native` for a Rust one)
+is still to do.
 
 ## Making a system mod
 

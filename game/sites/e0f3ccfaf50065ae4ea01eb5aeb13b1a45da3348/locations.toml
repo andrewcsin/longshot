@@ -38,7 +38,7 @@ function = "f_80de6cb0"
 signature_offset = 0x14
 signature = "9108d908 910023e1"
 
-# Skip title screen (mods/skip-title over oot::sysmods::skip_title): the sequence nodes that wait for a press of a
+# Skip title screen (mods/skip-title, its src/hooks.rs): the sequence nodes that wait for a press of a
 # screen's button begin. f_832e8ad0 is SeqExecuteWaitScreenButtonInput's enter (its vtable's slot 23, after the name at
 # slot 13): it reads the node's ScreenName input ([[x0 + 0xe8] & ~3], a const char *), finds that screen and hooks the
 # node's listener (x0 + 0x20) to the screen's button decision, or ends the node failed when there is no such screen.

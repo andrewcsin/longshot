@@ -97,7 +97,8 @@ game/crates/longshot-game/               the crates wired together behind game/g
                                          (hosts.rs), the renderer's lists (post.rs, world.rs), content.read's reader
                                          (reader.rs), the Mods page (mods_page.rs), the network link (net.rs)
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
-                                         mod-inspector) (system-mods.md)
+                                         mod-inspector), each with its mod.json (and its own sites.toml)
+                                         (system-mods.md)
 assets/modding/                          what the build ships to mod authors (in assets/, which every builder carries)
   packages/api/                          the API's longshot.d.ts (generated; mod types copies it into a mod's
                                          types/) and the package.json whose version is the API's

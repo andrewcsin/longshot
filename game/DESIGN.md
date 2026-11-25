@@ -28,7 +28,12 @@ if the game needs it to run correctly on a PC, it is core.**
 | System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, shadows, Voice language, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
 
 A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord` and
-`mod-inspector` are today). Both kinds use the mod API and only the mod API.
+`mod-inspector` are today). Both kinds use the mod API and only the mod API. Each is one self-contained folder, laid out
+as a player's mod: its `mod.json` in the player's format (a native one's code entry `"rust": "<crate>"`, read at
+compile time by `api::manifest::native`), and the hook sites it alone handles in its own `sites.toml`, which the lifter
+gathers beside the core's `game/sites/sites.toml` (each site has one owner), with their callbacks in its
+`src/hooks.rs` ([system mods](../assets/modding/docs/system-mods.md#built-in-rust-mods)). `oot` keeps the guest
+helpers more than one user shares and the core's sites.
 
 ## The crates
 

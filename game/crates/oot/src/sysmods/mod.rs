@@ -7,12 +7,12 @@
 //! over, readers and writers of the game's records, calls into the game, and the parts of its logic that are about the
 //! game's own numbers. The API's services wrap these for the mods.
 //!
-//! Each feature's site callbacks (`host/oot_sites.c`, `host/oot_wide_sites.c`) are here as plain functions over the
-//! site's registers, which the mod's own handler calls through the API: they are **not** installed by the core, since
-//! a mod owns its non-outcome sites itself. The one exception is an outcome site (`HOS_SITE_OUTCOME` in
-//! `game/sites.def`), which nothing may set at run time: Voice language's `options.voiceWritten`. Its engine callback
-//! is here ([`voice::on_options_voice_written`]), installed by the core at start, and reads a [`knobs`] value the API
-//! sets.
+//! A feature's site callbacks that only its mod uses are the mod's own (`game/mods/<name>/src/hooks.rs`, beside its
+//! `sites.toml`). What stays here is what more than one user shares: the guest access the core's callbacks use too
+//! (Field of view's lens, which serves every mod's camera; Damage taken's scale, which heart protection uses), the
+//! widescreen picture `longshot-game` reads, and the one outcome site (`HOS_SITE_OUTCOME` in `game/sites.def`), which
+//! nothing may set at run time: Voice language's `options.voiceWritten`. Its engine callback is here
+//! ([`voice::on_options_voice_written`]), installed by the core at start, and reads a [`knobs`] value the API sets.
 //!
 //! | Feature | Module |
 //! |---|---|

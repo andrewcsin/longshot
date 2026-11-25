@@ -18,7 +18,8 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 ## What is here
 
-- **The hook sites** ([docs/dev/reference/hooks.md](../docs/dev/reference/hooks.md)): `sites/sites.toml` (what each
+- **The hook sites** ([docs/dev/reference/hooks.md](../docs/dev/reference/hooks.md)): `sites/sites.toml` and the built-in
+  mods' `mods/<name>/sites.toml` (what each
   site is), `sites/<build id>/locations.toml` (where it is in a build) and `sites.def` (each site's flag and slot). The
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
@@ -81,7 +82,7 @@ where things are.
 | `DESIGN.md` | The contract the code follows: crates, threads, the journal, settings, site chains, what moved where |
 | `game.h` | What the game side gives the host and the renderer (exported by `crates/longshot-game`) |
 | `sites.def` | Every hook site the host knows: its flag and slot, values, tables, outcome sites |
-| `sites/` | The site tables (`sites.toml`, `<build>/locations.toml`), read by the builder |
+| `sites/` | The site tables (`sites.toml`, the core's; each built-in mod's own is its `mods/<name>/sites.toml`; `<build>/locations.toml`), read by the builder |
 | `modapi/` | The mod API's schema (`schema/*.toml`, the source of `longshot.d.ts` and the reference) and the JavaScript Longshot ships to mods |
 | `crates/guest` | Guest memory and registers: the only `unsafe` for them |
 | `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |
@@ -93,7 +94,7 @@ where things are.
 | `crates/profile-mods` | A launcher profile's mods over the builder's `launcher-profile`: `profile.json`'s `"mods"`, its trust file and `mods/`, `LONGSHOT_PROFILE`'s mods' switches, its mods' stamp |
 | `crates/schema`, `tools/schema-gen` | The schema read, and everything made from it |
 | `crates/longshot-game` | `game.h`'s functions; wires the crates and lists the native system mods |
-| `mods/<name>` | The system mods: a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
+| `mods/<name>` | The system mods, one folder each laid out as a mod (`mod.json`; a Rust one's `sites.toml` and `src/hooks.rs`): a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
 
 ## What belongs here, and what doesn't
 

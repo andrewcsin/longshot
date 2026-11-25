@@ -38,6 +38,7 @@ At most 64 settings. Every setting has:
 | `restart` | no | `true`: it applies at the next start, and its row says so (the mod still reads the new value at once) |
 | `default` | no | Its value until the player changes it (each type's below) |
 | `legacyOption` | no | (Longshot's own system mods only) a `longshot_options.ini` key whose line was this setting before it was the mod's: taken once as its first value ([system mods](system-mods.md#settings-that-were-the-engines)). A toggle, a text or a number; a player's mod naming it is refused |
+| `place` | no | (Longshot's own system mods only) where its row goes in the Insert menu, as a native system mod's declaration says it: `{"tab": "gameplay", "section": "screen", "before": "bug_report", "order": 500}` (`tab` required; `section` a heading's id, the tab's top when not given; one of `after` and `before`, a row's key; `order` a whole number, lower first among the rows at the same anchor, 0 when not given). A player's mod naming it is refused |
 
 and the fields of its type (a field of another type is refused, so a typo does not go unnoticed; fields the reader does
 not know are kept for later versions):

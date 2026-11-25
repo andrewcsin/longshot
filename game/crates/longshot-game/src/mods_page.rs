@@ -1020,6 +1020,7 @@ mod tests {
             restart: false,
             default: serde_json::Value::Null,
             legacy_option: None,
+            place: None,
         }
     }
 

@@ -8,8 +8,9 @@ rows share a key, when one of FROZEN's keys is gone or changed, when a key is ne
 ini_key's own cases by value gives another key than the table. FROZEN holds each key with the value its row saves: a key
 that moves to another row (two rows' keys swapped) fails too, and so does an ini_key that stops giving a module row's own
 key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives its key itself, .key: those count with the table's. A
-row that moved into a system mod is a setting the mod declares with the same key (game/DESIGN.md "Settings"), placed by the
-Game settings system mod's table (game/mods/game-settings/src/lib.rs LAYOUT): those count too, their value the owning
+row that moved into a system mod is a setting the mod declares with the same key (game/DESIGN.md "Settings"), in the place
+its declaration gives (game/crates/longshot-game/tests/menu_places.tsv, which cargo test -p longshot-game checks against the
+declarations): those count too, their value the owning
 mod's ("game:<owner>"), and a key moved there keeps its old value's place in FROZEN (MOVED). No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
@@ -175,7 +176,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
 }
 
 # (the rows that moved into system mods: the value FROZEN names is kept now by the owning mod's setting of the same key,
-# "game:<owner>" as game/mods/game-settings names its owner; Damage taken's row stays the renderer's Debug tab's
+# "game:<owner>", the owning system mod's name upper-cased (skip-title SKIP_TITLE); Damage taken's row stays the renderer's Debug tab's
 # (gpu/vk/menu/debug_tools.cpp), showing the damage mod's value)
 MOVED = {
     "&opts.discord": "game:DISCORD",
@@ -204,7 +205,7 @@ MOVED = {
     "&opts.hud_minimap_scale": "game:WIDESCREEN",
     "&opts.damage_taken": "&damage_taken",
 }
-# (the game's rows of LAYOUT that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
+# (the game's rows of menu_places.tsv that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)
 GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement"}
 
@@ -216,22 +217,26 @@ def fail(message):
 
 def module_saved():
     """[(key, value expression)] of the saved rows modules describe: each row with a .key and a .value (a game row of
-    game/menu/, from before the system mods, is left out: the Game settings mod's table has it)"""
+    game/menu/, from before the system mods, is left out: menu_places.tsv has it)"""
     sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
     from menu_model_fixture import module_rows
     return [(r["key"].strip('"'), r["value"]) for r in module_rows(ROOT) if "key" in r and "value" in r and "game" not in r]
 
 
 def game_saved(renderer_keys):
-    """[(key, "game:<owner>")] of the saved settings the system mods declare in the menu's place (the Game settings mod's
-    LAYOUT), but those the renderer still draws itself (renderer_keys) and those that save no line"""
-    src = (ROOT / "game" / "mods" / "game-settings" / "src" / "lib.rs").read_text(encoding="utf-8")
-    layout = src[src.index("pub const LAYOUT"):]
-    layout = layout[:layout.index("\n];")]
-    out = re.findall(r'\b(?:screen|gameplay|controls|debug|at)\(\s*"([^"]+)",\s*o::(\w+)', layout)
+    """[(key, "game:<owner>")] of the saved settings the system mods declare in the menu's place (menu_places.tsv), but
+    those the renderer still draws itself (renderer_keys) and those that save no line"""
+    out = game_places()
     if not out:
-        fail("game/mods/game-settings: its LAYOUT was not found")
+        fail("game/crates/longshot-game/tests/menu_places.tsv: no rows")
     return [(key, "game:" + owner) for key, owner in out if key not in renderer_keys and key not in GAME_NOT_SAVED]
+
+
+def game_places():
+    """[(key, OWNER)] of game/crates/longshot-game/tests/menu_places.tsv: each system mod's row of the menu and its mod"""
+    places = ROOT / "game" / "crates" / "longshot-game" / "tests" / "menu_places.tsv"
+    rows = [line.split("\t") for line in places.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+    return [(r[0], r[1].removeprefix("system/").replace("-", "_").upper()) for r in rows]
 
 
 def module_keys():

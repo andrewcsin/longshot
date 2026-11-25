@@ -48,7 +48,6 @@ members = [
     "game/mods/crt",
     "game/mods/damage",
     "game/mods/fov",
-    "game/mods/game-settings",
     "game/mods/heart-containers",
     "game/mods/settings",
     "game/mods/shadows",
@@ -108,7 +107,6 @@ sysmod-colour-vision = { path = "game/mods/colour-vision" }
 sysmod-crt = { path = "game/mods/crt" }
 sysmod-damage = { path = "game/mods/damage" }
 sysmod-fov = { path = "game/mods/fov" }
-sysmod-game-settings = { path = "game/mods/game-settings" }
 sysmod-heart-containers = { path = "game/mods/heart-containers" }
 sysmod-settings = { path = "game/mods/settings" }
 sysmod-shadows = { path = "game/mods/shadows" }

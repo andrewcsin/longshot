@@ -43,7 +43,7 @@ pub fn settings() -> Vec<SettingDecl> {
         ),
         section: Section {
             tab: Cow::Borrowed("debug"),
-            heading: Cow::Borrowed("player"),
+            heading: Cow::Borrowed(""),
             order: 20,
             after: Some(Cow::Borrowed(HEART_PROTECTION)),
             before: None,

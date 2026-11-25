@@ -68,8 +68,14 @@ pub fn per_run(key: &str) -> bool {
     PER_RUN.contains(&key)
 }
 
-const fn section(heading: &'static str, order: i32) -> Section {
-    Section { tab: Cow::Borrowed("debug"), heading: Cow::Borrowed(heading), order, after: None, before: None }
+const fn section(after: &'static str, order: i32) -> Section {
+    Section {
+        tab: Cow::Borrowed("debug"),
+        heading: Cow::Borrowed(""),
+        order,
+        after: Some(Cow::Borrowed(after)),
+        before: None,
+    }
 }
 
 const fn row(
@@ -139,7 +145,7 @@ pub fn settings() -> Vec<SettingDecl> {
             SettingValue::Bool(false),
             "Heart protection",
             "Protects Link's hearts. Hits can still knock him back.",
-            section("player", 0),
+            section(DEBUG_TOOLS, 0),
             legacy::HEARTS,
         ),
         row(
@@ -148,7 +154,7 @@ pub fn settings() -> Vec<SettingDecl> {
             SettingValue::Bool(false),
             "No-clip flight",
             "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend.",
-            section("player", 30),
+            section(DEBUG_TOOLS, 10),
             legacy::FLIGHT,
         ),
         row(
@@ -157,7 +163,7 @@ pub fn settings() -> Vec<SettingDecl> {
             SettingValue::Int(0),
             "Movement speed",
             "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.",
-            section("player", 40),
+            section(DEBUG_TOOLS, 110),
             legacy::SPEED,
         ),
         row(
@@ -166,7 +172,7 @@ pub fn settings() -> Vec<SettingDecl> {
             SettingValue::Bool(false),
             "Free camera",
             "Move and look with your usual controls. Page Up / Page Down or R / L changes height.",
-            section("camera_world", 0),
+            section(DEBUG_TOOLS, 70),
             legacy::CAMERA,
         ),
     ]

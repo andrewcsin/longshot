@@ -202,7 +202,7 @@ pub struct SettingDecl {
     pub default: SettingValue,
     pub label: &'static str,
     pub help: &'static str,
-    pub section: Section,           // tab and heading, laid out by the Game settings mod
+    pub section: Section,           // its place: tab, heading, after/before a key, order
     pub restart: bool,
     pub preset_exempt: bool,
     pub store: Store,               // Options (longshot_options.ini) or Mod(scope): global, profile or save
@@ -217,7 +217,7 @@ pub struct SettingDecl {
   through the host, as today.
 - **The `HOS_OPT_*` ids go away** on the game side: code reads a typed setting by key (`cx.settings().get::<bool>("sprint")`).
   `legacy_id` is kept only so an input movie that recorded an option change by number still replays.
-- **The menu.** The "Game settings" system mod lays out the tabs, sections and order of every game row; each row's
+- **The menu.** Each game row's declaration says its place (tab, section, `after`/`before`, order); each row's
   data (key, label, help, kind, range or choices, section, `after`/`before`) goes to the renderer through `game.h`
   (`GameSettingRow`, `game_setting_row`, its default included for the bug report's changes), with a getter, a setter
   and the value's text in the setting's `Format`. (#2411's `GameMenuRow`s,
@@ -1391,9 +1391,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/game_layout.c/h` | `longshot-game::layout` |
 | `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader` (`Loader::publish_layers`: each layer's files, member files and patch files, the merged files of `content::merge`), `content::layers` (the size table's fit: `content::restbl`, `Builder::fit_sizes`, called by `publish_layers`) through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats` |
 | `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
-| `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
+| `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, each placed by its declaration |
 | the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
-| `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
+| `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings, each placed by its declaration |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
 
 ### The mod API (Phase 5's tip, `2596a0e3`)

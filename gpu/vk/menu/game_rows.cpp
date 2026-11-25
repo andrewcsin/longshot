@@ -1,7 +1,6 @@
 // The game's settings in the Insert menu (game/game.h GameSettingRow, game_setting_*): every setting a system mod declares
 // (Field of view, Text speed and size, Skip title screen, Sprint, Walk, the HUD's layout, the CRT filter, Colour vision,
-// Shadow resolution ...), laid out by the Game settings system mod (game/mods/game-settings: tab, section, after/before,
-// order). This module adds each to the menu in place, as any module's rows, by its key; the game side keeps its value and
+// Shadow resolution ...), each where its declaration places it (its section: tab, heading, after/before, order). This module adds each to the menu in place, as any module's rows, by its key; the game side keeps its value and
 // its line of longshot_options.ini (game_options_*), so the rows are unsaved here: a row reads the game's value before it is
 // drawn (sync) and sets it as the player does (on_change). The renderer's module reaches the game side only through MkwVkHost
 // (vk_api.h, version 49).

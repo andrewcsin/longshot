@@ -74,8 +74,8 @@ input gets the slot's old input in its place (or loses it, when the slot had non
 defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
 
 **Places and order** are the renderer's, in the declarations' order: the menu model (`gpu/vk/menu_model.h`) works out
-every module's `after`, `before` and `order` once, the game's rows among them by `game/mods/game-settings`' `LAYOUT`,
-so there is one place that decides. The mod draws the list as it comes.
+every module's `after`, `before` and `order` once, the game's rows among them each by its own declaration's `section`
+(a system mod's `SettingDecl`), so there is one place that decides. The mod draws the list as it comes.
 
 **Translations and tooltips.** The renderer gives every text in the menu's language and moves the generation on when
 the language changes; a hint and a lock's reason come translated with the state.

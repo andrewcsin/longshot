@@ -8,6 +8,5 @@ pub mod service;
 pub use decl::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 pub use options::OptionsFile;
 pub use service::{
-    Keybind, MenuHandle, MenuLayout, MenuRow, NotKeybind, Publish, Published, SettingRow, SettingSwitch, Settings,
-    Source,
+    Keybind, MenuHandle, MenuRow, NotKeybind, Publish, Published, SettingRow, SettingSwitch, Settings, Source,
 };

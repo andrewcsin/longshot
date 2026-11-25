@@ -30,12 +30,11 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # (#1633: the rows the menu's modules describe, gpu/vk/menu/, by their keys)
         for module in (ROOT / "gpu" / "vk" / "menu").glob("*.cpp"):
             rows |= set(re.findall(r'\.key = "([a-z_0-9]+)"', module.read_text(encoding="utf-8")))
-        # (and the system mods' settings the menu draws from the game side, by their keys: the Game settings mod's LAYOUT,
-        # game/mods/game-settings/src/lib.rs, places each)
-        layout = (ROOT / "game" / "mods" / "game-settings" / "src" / "lib.rs").read_text(encoding="utf-8")
-        layout = layout[layout.index("pub const LAYOUT"):]
-        layout = layout[:layout.index("\n];")]
-        rows |= set(re.findall(r'\b(?:screen|gameplay|controls|debug|at)\(\s*"([a-z_0-9-]+)",', layout))
+        # (and the system mods' settings the menu draws from the game side, by their keys: each placed by its own
+        # declaration, game/crates/longshot-game/tests/menu_places.tsv)
+        places = ROOT / "game" / "crates" / "longshot-game" / "tests" / "menu_places.tsv"
+        rows |= {line.split("\t")[0] for line in places.read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")}
         keys = {key for setting in manifest["settings"] for choice in setting["choices"] for key in choice["set"]}
         self.assertTrue(keys)
         # (keys the game reads that are no menu row: Compile shaders, which the preparation reads, vk_draw.cpp compile_all)

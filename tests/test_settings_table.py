@@ -26,7 +26,7 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
 ACTIONS = {"Restart", "Quit"}
-# (the system mods' settings on the four tabs, by their labels: game/mods/game-settings LAYOUT places them)
+# (the system mods' settings on the four tabs, by their labels: each placed by its declaration, menu_places.tsv)
 GAME_ROWS = {"CRT filter", "CRT lines", "Ultrawide menus", "HUD layout", "Hearts and magic horizontal",
              "Hearts and magic vertical", "Hearts and magic size", "Action and item buttons horizontal",
              "Action and item buttons vertical", "Action and item buttons size", "Minimap horizontal", "Minimap vertical",

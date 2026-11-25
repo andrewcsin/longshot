@@ -144,6 +144,9 @@ pub struct SettingSpec {
     /// (system mods only) the `longshot_options.ini` key whose line was this setting before it was a mod's, taken once
     /// as its first value.
     pub legacy_option: Option<String>,
+    /// (system mods only) its row's place in the Insert menu (`"place"`: tab, section, after or before a key, order), as
+    /// a native system mod's declaration gives it; `None` for the mod's own page.
+    pub place: Option<crate::settings::Section>,
 }
 
 impl SettingSpec {
@@ -378,8 +381,47 @@ fn id_ok(s: &str) -> bool {
         && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
+/// A setting's `"place"`: `{"tab": .., "section"?: .., "after"? | "before"?: <key>, "order"?: <integer>}`, each name 1
+/// to 64 bytes with no control character.
+fn place_of(p: &J) -> Result<crate::settings::Section, String> {
+    let Some(o) = p.as_object() else {
+        return Err("an object of \"tab\", \"section\", \"after\", \"before\" and \"order\"".into());
+    };
+    if let Some(k) = o.keys().find(|k| !["tab", "section", "after", "before", "order"].contains(&k.as_str())) {
+        return Err(format!("\"{}\" is not a field of a place", k.chars().take(32).collect::<String>()));
+    }
+    let name = |field: &str| -> Result<Option<String>, String> {
+        match o.get(field) {
+            None => Ok(None),
+            Some(v) => match v.as_str() {
+                Some(s) if text_ok(s, 64) => Ok(Some(s.to_owned())),
+                _ => Err(format!("\"{field}\" is a row's key or a section's id, 1 to 64 bytes")),
+            },
+        }
+    };
+    let Some(tab) = name("tab")? else { return Err("\"tab\" is required".into()) };
+    let (after, before) = (name("after")?, name("before")?);
+    if after.is_some() && before.is_some() {
+        return Err("one of \"after\" and \"before\"".into());
+    }
+    let order = match o.get("order") {
+        None => 0,
+        Some(v) => match v.as_i64().and_then(|n| i32::try_from(n).ok()) {
+            Some(n) => n,
+            None => return Err("\"order\" is a whole number".into()),
+        },
+    };
+    Ok(crate::settings::Section {
+        tab: tab.into(),
+        heading: name("section")?.unwrap_or_default().into(),
+        order,
+        after: after.map(Into::into),
+        before: before.map(Into::into),
+    })
+}
+
 /// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
-/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption`.
+/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption` or a `place`.
 pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     let Some(obj) = x.as_object() else { return Err("an entry that is not an object".into()) };
     let id = match obj.get("id").and_then(J::as_str) {
@@ -449,6 +491,14 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             Some(key.to_owned())
         }
     };
+    let place = match obj.get("place") {
+        None => None,
+        Some(_) if !system => return bad("\"place\" is for Longshot's own built-in mods".into()),
+        Some(p) => match place_of(p) {
+            Ok(p) => Some(p),
+            Err(m) => return bad(format!("\"place\": {m}")),
+        },
+    };
     // (a field of another type's is refused, so a mistyped setting is found here and not by a player)
     let own: [(&str, &[&str]); 6] = [
         ("options", &["choice"]),
@@ -480,6 +530,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         restart,
         default: J::Bool(false),
         legacy_option,
+        place,
     };
     match ty {
         "toggle" => {
@@ -655,6 +706,24 @@ mod tests {
         assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "options": []})).is_err());
         assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"})).is_err());
         assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"}), true).is_ok());
+    }
+
+    #[test]
+    fn a_system_mods_setting_may_say_its_place() {
+        let at = json!({"id": "t", "type": "toggle", "label": "T",
+                        "place": {"tab": "gameplay", "before": "bug_report", "order": 500}});
+        assert!(spec(at.clone()).is_err(), "a player's mod's place is refused");
+        let p = read(&at, true).expect("a system mod's").place.expect("its place");
+        assert_eq!((&*p.tab, &*p.heading, p.order), ("gameplay", "", 500));
+        assert_eq!((p.after, p.before.as_deref()), (None, Some("bug_report")));
+        for bad in [
+            json!({"section": "screen"}),
+            json!({"tab": "graphics", "after": "a", "before": "b"}),
+            json!({"tab": "graphics", "order": 1.5}),
+            json!({"tab": "graphics", "row": 1}),
+        ] {
+            assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "place": bad}), true).is_err());
+        }
         assert!(spec(json!({"id": "s", "type": "slider", "label": "S", "min": 0, "max": 100_000})).is_err());
     }
 

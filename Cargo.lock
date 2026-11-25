@@ -2764,7 +2764,6 @@ dependencies = [
  "sysmod-crt",
  "sysmod-damage",
  "sysmod-fov",
- "sysmod-game-settings",
  "sysmod-heart-containers",
  "sysmod-settings",
  "sysmod-shadows",
@@ -5335,19 +5334,6 @@ dependencies = [
  "host-sys",
  "oot",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sysmod-game-settings"
-version = "0.1.0"
-dependencies = [
- "api",
- "game-sites",
- "guest",
- "host-sys",
- "sysmod-colour-vision",
- "sysmod-crt",
- "sysmod-shadows",
 ]
 
 [[package]]

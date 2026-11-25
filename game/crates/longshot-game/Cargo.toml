@@ -27,7 +27,6 @@ sysmod-colour-vision.workspace = true
 sysmod-crt.workspace = true
 sysmod-damage.workspace = true
 sysmod-fov.workspace = true
-sysmod-game-settings.workspace = true
 sysmod-heart-containers.workspace = true
 sysmod-settings.workspace = true
 sysmod-shadows.workspace = true

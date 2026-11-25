@@ -71,7 +71,6 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("crt", sysmod_crt::ctor),
     ("damage", sysmod_damage::ctor),
     ("fov", sysmod_fov::ctor),
-    ("game-settings", sysmod_game_settings::ctor),
     ("heart-containers", sysmod_heart_containers::ctor),
     ("settings", sysmod_settings::ctor),
     ("shadows", sysmod_shadows::ctor),

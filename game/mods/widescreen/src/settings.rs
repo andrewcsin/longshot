@@ -64,11 +64,11 @@ pub const MOVE_RANGE: (i64, i64) = (-15, 15);
 /// A placement row's size range, percent.
 pub const SIZE_RANGE: (i64, i64) = (75, 125);
 
-/// Where the rows go: the Graphics tab's Screen rows, after Fullscreen monitor, by their order.
+/// Where the rows go: the Graphics tab's Screen section, after Fullscreen monitor, by their order.
 fn graphics(order: i32) -> Section {
     Section {
         tab: Cow::Borrowed("graphics"),
-        heading: Cow::Borrowed(""),
+        heading: Cow::Borrowed("screen"),
         order,
         after: Some(Cow::Borrowed("fullscreen_monitor")),
         before: None,

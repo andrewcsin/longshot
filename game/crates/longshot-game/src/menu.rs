@@ -99,7 +99,7 @@ fn snapshot() -> Arc<Vec<MenuRow>> {
 }
 
 /// The native system mods' rows as their manifests declare them, each with the options file's value (else its
-/// default), laid out as Game settings lays them out: what the menu shows until the settings service publishes.
+/// default), each where its declaration places it: what the menu shows until the settings service publishes.
 fn startup_rows() -> Arc<Vec<MenuRow>> {
     static ROWS: OnceLock<Arc<Vec<MenuRow>>> = OnceLock::new();
     Arc::clone(ROWS.get_or_init(|| {
@@ -141,7 +141,6 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                 r.shown = on.iter().find(|(k, _)| *k == full).is_none_or(|(_, v)| *v);
             }
         }
-        sysmod_game_settings::lay_out(&mut rows);
         Arc::new(rows)
     }))
 }
@@ -384,6 +383,45 @@ pub unsafe extern "C" fn game_setting_hint(key: *const c_char, value: c_int, out
 mod tests {
     use super::*;
     use api::settings::Section;
+
+    /// Every system mod's row keeps the place it had on screen (the Game settings mod's table, gone now that each
+    /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A row of a
+    /// script system mod (Discord's switch) is its `mod.json`'s `legacySwitch`.
+    #[test]
+    fn every_system_mods_row_keeps_its_place() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let places = std::fs::read_to_string(root.join("tests/menu_places.tsv")).expect("menu_places.tsv");
+        let mut native: Vec<(String, api::settings::SettingDecl)> = Vec::new();
+        for (_, ctor) in crate::NATIVE_MODS {
+            let m = ctor();
+            let man = m.manifest();
+            native.extend(man.settings.iter().map(|d| (man.id.to_string(), d.clone())));
+        }
+        let mut n = 0;
+        for line in places.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [key, owner, tab, heading, order, after, before] = f[..] else { panic!("{line}: seven fields") };
+            let want = Section {
+                tab: tab.to_owned().into(),
+                heading: heading.to_owned().into(),
+                order: order.parse().expect("an order"),
+                after: (!after.is_empty()).then(|| after.to_owned().into()),
+                before: (!before.is_empty()).then(|| before.to_owned().into()),
+            };
+            if let Some((id, d)) = native.iter().find(|(_, d)| d.key == key) {
+                assert_eq!(id, owner, "{key}'s owner");
+                assert_eq!(d.section, want, "{key}'s place");
+            } else {
+                let name = owner.strip_prefix("system/").expect("a system mod");
+                let manifest = root.join("../../mods").join(name).join("mod.json");
+                let text = std::fs::read_to_string(&manifest).unwrap_or_else(|_| panic!("{key}: no mod declares it"));
+                let j: serde_json::Value = serde_json::from_str(&text).expect("mod.json");
+                assert_eq!(j["system"]["legacySwitch"].as_str(), Some(key), "{key}: no mod declares it");
+            }
+            n += 1;
+        }
+        assert!(n >= 30, "the places' table read: {n} rows");
+    }
 
     fn row(key: &str, kind: SettingKind, value: SettingValue) -> MenuRow {
         MenuRow {

@@ -1,12 +1,24 @@
 """A resized marked canvas keeps its partial scissor aligned with its projection."""
-from pathlib import Path
+import argparse
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default=None)
+    args = parser.parse_args()
+    cc = parse_compiler(args.cc) if args.cc else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     source = r'''
 #include <assert.h>
 #include <math.h>
@@ -53,8 +65,9 @@ int main(void) {
 '''
     with tempfile.TemporaryDirectory(prefix="window-ui-clip-") as tmp:
         path=Path(tmp); (path/'test.c').write_text(source)
-        subprocess.run(['clang','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT),str(path/'test.c'),'-lm','-o',str(path/'test')],check=True)
-        subprocess.run([str(path/'test')],check=True)
+        exe = path / 'test.exe'
+        subprocess.run(cc + ['-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT),str(path/'test.c'),'-lm','-o',str(exe)],check=True)
+        subprocess.run([str(exe)],check=True)
     print('PASS: partial UI scissors follow both projection axes; whole-picture scissors stay whole')
 
 

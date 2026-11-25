@@ -39,56 +39,46 @@ pub struct Folder {
     pub path: PathBuf,
 }
 
-/// The script system mods' folders of the repository at `root`, sorted by name: each folder with a `mod.json` and no
-/// `Cargo.toml` of `game/mods/`, then of `assets/modding/system/` for the names not seen yet.
+/// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
+/// `mod.json` and no `Cargo.toml`.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
+    let base = paths::SYSTEM_MOD_DIR;
+    let dir = root.join(base);
     let mut out: Vec<Folder> = Vec::new();
-    for base in paths::SYSTEM_MOD_DIRS {
-        let dir = root.join(base);
-        if !dir.is_dir() {
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
+        let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let path = dir.join(&name);
+        if !path.is_dir() || !path.join("mod.json").is_file() || path.join("Cargo.toml").exists() {
             continue;
         }
-        let mut names: Vec<String> = Vec::new();
-        for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
-            let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            names.push(name);
+        if !id_name(&name) {
+            return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
         }
-        names.sort();
-        for name in names {
-            let path = dir.join(&name);
-            if !path.is_dir() || !path.join("mod.json").is_file() || path.join("Cargo.toml").exists() {
-                continue;
-            }
-            if out.iter().any(|f| f.name == name) {
-                continue;
-            }
-            if !id_name(&name) {
-                return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
-            }
-            out.push(Folder { rel: format!("{base}/{name}"), name, path });
-        }
+        out.push(Folder { rel: format!("{base}/{name}"), name, path });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
 /// The folders whose `mod.d.ts` `longshot.d.ts` includes (a library system mod's published declarations), sorted by
-/// name; any folder of the two places (`game/mods/` first), with no `Cargo.toml`.
+/// name; any folder of `game/mods/` with no `Cargo.toml`.
 pub(crate) fn declaration_files(root: &Path) -> Result<Vec<(String, PathBuf)>, SchemaError> {
+    let base = paths::SYSTEM_MOD_DIR;
+    let dir = root.join(base);
     let mut out: Vec<(String, String, PathBuf)> = Vec::new();
-    for base in paths::SYSTEM_MOD_DIRS {
-        let dir = root.join(base);
-        if !dir.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
-            let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let d = dir.join(&name).join("mod.d.ts");
-            if d.is_file() && !dir.join(&name).join("Cargo.toml").exists() && !out.iter().any(|(n, _, _)| *n == name) {
-                out.push((name.clone(), format!("{base}/{name}/mod.d.ts"), d));
-            }
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
+        let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let d = dir.join(&name).join("mod.d.ts");
+        if d.is_file() && !dir.join(&name).join("Cargo.toml").exists() {
+            out.push((name.clone(), format!("{base}/{name}/mod.d.ts"), d));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));

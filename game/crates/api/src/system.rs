@@ -36,7 +36,7 @@ pub const DEPTH_MAX: usize = 8;
 /// A file's bytes, at most.
 pub const FILE_MAX: usize = 4 << 20;
 
-/// One script system mod of the build, as the schema crate generates its entry from `assets/modding/system/<name>/`.
+/// One script system mod of the build, as the schema crate generates its entry from `game/mods/<name>/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemEntry {
     /// Its folder's name: its id is `"system/<name>"`, installed as `<game>/system_mods/<name>`.

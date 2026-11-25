@@ -15,9 +15,8 @@ pub const OUT_REFERENCE: &str = "docs/modding/reference.md";
 pub const OUT_PERMISSIONS: &str = "docs/modding/permissions.md";
 /// The author's guide: hand-written, with blocks the schema fills (`<!-- generated:NAME -->`).
 pub const GUIDE: &str = "docs/modding/scripting.md";
-/// Where the script system mods are, the first one first: a folder of `game/mods/` hides the same name's in
-/// `assets/modding/system/` (they move from the second to the first), and one with a `Cargo.toml` is a native mod.
-pub const SYSTEM_MOD_DIRS: [&str; 2] = ["game/mods", "assets/modding/system"];
+/// Where the system mods are: a folder each, one with a `Cargo.toml` a native mod, else a script one.
+pub const SYSTEM_MOD_DIR: &str = "game/mods";
 
 /// The tool the outputs' first lines say made them.
 pub const GENERATOR: &str = "game/tools/schema-gen";

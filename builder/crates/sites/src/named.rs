@@ -274,7 +274,9 @@ mod tests {
         fails("[[location]]\nfunction = \"f_80001000\"\n", &["#1", "a name of dot-separated words"]);
         fails("[[location]]\nname = \"Bad\"\ndata = 1\n", &["location Bad", "dot-separated"]);
         fails("[[location]]\nname = \"a.b\"\n", &["location a.b", "builds"]);
-        fails("[[location]]\nname = \"a.b\"\nfunction = \"f_80001000\"\ndata = 1\n", &["one of fn"]);
+        let both = format!("[[location]]\nname = \"a.b\"\nbuilds.{} = {{ fn = \"f_80001000\", data = 1 }}\n", &BUILD[..8]);
+        let e = parse_named(&file(&both), "game/sites/sites.toml", BUILD).expect_err("both").to_string();
+        assert!(e.contains("one of fn"), "{e}");
         fails("[[location]]\nname = \"a.b\"\nfunction = \"80001000\"\n", &["f_ and 8 hex digits"]);
         fails("[[location]]\nname = \"a.b\"\ndata = 0\n", &["the datum's guest address"]);
         fails("[[location]]\nname = \"a.b\"\ndata = \"0x10\"\n", &["the datum's guest address"]);

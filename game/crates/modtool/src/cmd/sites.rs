@@ -261,13 +261,12 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
             keys.sort_by_key(|k| !id.starts_with(k.as_str()));
         }
         for k in &keys {
-            if let (Ok(Some((mut merged, _))), Some(e)) = (for_build(row, k), build_entry(row, k)) {
-                if merged.contains_key("signature")
-                    && !["point", "within", "fingerprint"].iter().any(|x| merged.contains_key(*x))
-                {
-                    merged.insert("function".into(), toml::Value::String("f_00000000".into()));
-                    tries.push((Some(e.clone()), merged));
-                }
+            if let (Ok(Some((mut merged, _))), Some(e)) = (for_build(row, k), build_entry(row, k))
+                && merged.contains_key("signature")
+                && !["point", "within", "fingerprint"].iter().any(|x| merged.contains_key(*x))
+            {
+                merged.insert("function".into(), toml::Value::String("f_00000000".into()));
+                tries.push((Some(e.clone()), merged));
             }
         }
         let mut why = Vec::new();
@@ -426,8 +425,8 @@ mod tests {
                 "",
                 &format!("builds.{old_key} = {{ fn = \"f_80000008\", signature = \"aaaa0001 bbbb0002\" }}\n")
             ),
-            // (three: no signature at all)
-            row("three", "", "")
+            // (three: its signature is nowhere in the new code)
+            row("three", "signature = \"dddd0004\"\n", "")
         );
         s.write("mod/sites.toml", &table);
         let dir = s.path().join("mod").to_string_lossy().into_owned();

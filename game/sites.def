@@ -139,7 +139,8 @@ HOS_SITE_ENGINE(physics_floorCarry, "physics.floorCarry", hos_site_floor_carry)
 HOS_SITE_ENGINE(physics_floorCarryOther, "physics.floorCarryOther", hos_site_floor_carry)
 HOS_SITE_ENGINE(physics_floorCarryThird, "physics.floorCarryThird", hos_site_floor_carry)
 
-/* The Voice Language option kept after a restart: game/oot_sites.c over game/oot_voice.c */
+/* The Voice Language option kept after a restart: game/oot_sites.c over game/oot_voice.c; its Rust is the voice-language
+   mod's (game/mods/voice-language/src/hooks.rs), installed by longshot-game at start (NATIVE_ENGINE) */
 HOS_SITE_ENGINE(options_voiceWritten, "options.voiceWritten", hos_site_voice_written)
 
 /* The OptimizeChangeBank thread's allocations tried again when their heap is full, and the rest of a build handed to the

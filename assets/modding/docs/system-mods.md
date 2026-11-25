@@ -379,7 +379,7 @@ Widescreen UI. The game is built with them (each a crate the `longshot-game` lis
 |---|---|
 | `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. Its code entry is `"rust": "<crate>"`, which only the game's build takes: a `mod.json` the game or the launcher reads from a file that names `rust` is refused |
 | `sites.toml` | The hook sites the mod alone handles, in the format of the game's own table ([hooks](../../../docs/dev/reference/hooks.md)), gathered from its folder at the build as a player's mod's `sites.toml` is. A mod that handles only the core's sites (Field of view's `camera.lens`, which serves every mod's camera too) has none |
-| `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers |
+| `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (`NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`): its manifest is `mod.json`, included as the crate is compiled and read once (`api::manifest::native`) |
 | `Cargo.toml` | Its crate |
 

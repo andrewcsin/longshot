@@ -3,21 +3,25 @@
 //!
 //! The game reads `option.sav` after its voice resource has already picked the text language's voices, and that read
 //! is not listed as a write of the option, so a saved Voice Language stood in the Options screen while the voices stayed
-//! the text language's default. `oot::sysmods::voice` explains the game's side.
+//! the text language's default. [`hooks`] explains the game's side.
 //!
-//! The site, `options.voiceWritten`, is an outcome site (`HOS_SITE_OUTCOME` in `game/sites.def`): nothing may set a
-//! handler on it at run time. Its engine callback is the core's, installed at start, and reads the knob
-//! [`oot::sysmods::knobs::VOICE_FOLLOW`]. So this mod has no handler and no setting: while it runs the knob is on, and
-//! its stop sets the knob back to its default (off, the game as shipped) through the undo journal. Turning the mod off
-//! is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the switch is gone.
+//! The site, `options.voiceWritten`, is the mod's own (its `sites.toml`) and an outcome site (`HOS_SITE_OUTCOME` in
+//! `game/sites.def`): nothing may set a handler on it at run time. Its engine callback is the mod's
+//! ([`hooks::ENGINE_CALLBACKS`]), installed by `longshot-game` at start beside the core's, and reads [`FOLLOW`]. So
+//! this mod has no handler and no setting: while it runs [`FOLLOW`] is on, and its stop sets it back off (the game as
+//! shipped) through the undo journal. Turning the mod off is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the
+//! switch is gone.
+
+pub mod hooks;
 
 use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 
 use api::manifest::native;
 
 use api::journal::Live;
 use api::mods::{Manifest, Mod, ModCx, ModError};
-use oot::sysmods::knobs::VOICE_FOLLOW as FOLLOW;
+pub use hooks::FOLLOW;
 
 /// The mod's id.
 pub const ID: &str = "system/voice-language";
@@ -61,10 +65,10 @@ impl Mod for VoiceLanguage {
     }
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        FOLLOW.set(true);
+        FOLLOW.store(true, Ordering::Relaxed);
         cx.journal().live(Live {
-            what: format!("the knob {} (at {})", FOLLOW.name(), FOLLOW.site()),
-            undo: Box::new(|_, _| FOLLOW.reset()),
+            what: "the saved Voice Language followed (at options.voiceWritten)".into(),
+            undo: Box::new(|_, _| FOLLOW.store(false, Ordering::Relaxed)),
         });
         Ok(())
     }
@@ -94,19 +98,19 @@ mod tests {
         let main = MainThread::for_tests();
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
         let id = ModId::new(ID);
-        assert!(!FOLLOW.get(), "the game as shipped before");
+        assert!(!FOLLOW.load(Ordering::Relaxed), "the game as shipped before");
         let mut m = ctor();
         {
             let mut cx = s.cx(&main, &id, Grants::default());
             m.start(&mut cx).expect("it starts");
         }
-        assert!(FOLLOW.get(), "on while it runs");
+        assert!(FOLLOW.load(Ordering::Relaxed), "on while it runs");
         {
             let mut cx = s.cx(&main, &id, Grants::default());
             m.stop(&mut cx);
         }
         s.mod_stopped(&main, &id);
-        assert!(!FOLLOW.get(), "the journal set it back");
+        assert!(!FOLLOW.load(Ordering::Relaxed), "the journal set it back");
     }
 
     #[test]
@@ -115,7 +119,7 @@ mod tests {
         assert_eq!(m.id, ID);
         assert!(m.permissions.is_empty() && m.sites.is_empty() && m.settings.is_empty());
         assert_eq!(m.enabled, api::mods::Enabled::Always);
-        assert_eq!(FOLLOW.site(), "options.voiceWritten");
+        assert_eq!(hooks::ENGINE_CALLBACKS.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["options.voiceWritten"]);
     }
 }
 

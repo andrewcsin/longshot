@@ -62,7 +62,7 @@ camera.followYaw	core
 physics.floorCarry	core
 physics.floorCarryOther	core
 physics.floorCarryThird	core
-options.voiceWritten	core
+options.voiceWritten	system/voice-language
 heap.gpuAlloc	core
 heap.gpuAllocOther	core
 heap.cpuAlloc	core

@@ -11,11 +11,13 @@
 //! Voice Language saved in an earlier session stands in the option (the game's Options screen shows it) while the
 //! voices stay the text language's default: English under English text with Japanese chosen.
 //!
-//! The hook site `options.voiceWritten` is a replace site on the update's one call of f_80a9d1c0. It is an outcome
-//! site, so its engine callback ([`on_options_voice_written`]) is installed by the core at start and reads the knob
-//! [`super::knobs::VOICE_FOLLOW`]. The game's answer always stands; with the knob on it is also yes when the option's
-//! value is not the one it had at the update before: then the game's own branch reads the option and applies it, as
-//! for a write. The first update only notes the value (the default was applied just before).
+//! The hook site `options.voiceWritten` (this mod's `sites.toml`) is a replace site on the update's one call of
+//! f_80a9d1c0. It is an outcome site, so no handler may be set there at run time: its engine callback
+//! ([`on_options_voice_written`], in [`ENGINE_CALLBACKS`]) is installed by `longshot-game` at start, beside the core's,
+//! and reads [`FOLLOW`], which the mod turns on while it runs. The game's answer always stands; with [`FOLLOW`] on it
+//! is also yes when the option's value is not the one it had at the update before: then the game's own branch reads
+//! the option and applies it, as for a write. The first update only notes the value (the default was applied just
+//! before).
 //!
 //! The option is an Enum flag of GameDataMgr, read as the update's own branch reads it (0x80a9cd30): an entry index
 //! past the container's count reads as entry 0, as the game's getter does (#2272's self-review: the C refused it, so
@@ -23,13 +25,19 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use game_sites::SiteCx;
+use game_sites::{SiteCx, SiteFn};
 use guest::GuestCtx;
+use oot::call;
+use oot::flags::{FlagKind, GameData};
+use oot::layout::sysmods::voice as layout;
 
-use super::knobs;
-use crate::call;
-use crate::flags::{FlagKind, GameData};
-use crate::layout::sysmods::voice as layout;
+/// Whether the saved option is followed: on while the mod runs, off (the game's own answer, as shipped) otherwise.
+/// Set on any thread; the site reads it with one relaxed load at each hit, so a change shows at the next.
+pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+
+/// The mod's engine callbacks, by site: installed by `longshot-game` at start (an outcome site takes no handler at
+/// run time), whether the mod runs or not; [`FOLLOW`] says whether it does anything.
+pub const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[("options.voiceWritten", on_options_voice_written)];
 
 /// What the callback keeps between the voice resource's updates (they run one at a time, on the game's module
 /// workers): the option's value at the update before.
@@ -107,11 +115,11 @@ pub fn voice_written(g: &mut GuestCtx<'_>, callee: u64, follow: bool, watch: &Op
     }
 }
 
-/// `options.voiceWritten`'s engine callback, installed by the core at start (an outcome site): the game's function
-/// is the site's callee; the knob [`knobs::VOICE_FOLLOW`] says whether the saved option is followed.
-pub(crate) fn on_options_voice_written(cx: &mut SiteCx<'_, '_>) -> i32 {
+/// `options.voiceWritten`'s engine callback, installed at start (an outcome site): the game's function is the site's
+/// callee; [`FOLLOW`] says whether the saved option is followed.
+pub fn on_options_voice_written(cx: &mut SiteCx<'_, '_>) -> i32 {
     let callee = cx.callee();
-    voice_written(cx.guest(), callee, knobs::VOICE_FOLLOW.get(), &WATCH);
+    voice_written(cx.guest(), callee, FOLLOW.load(Ordering::Relaxed), &WATCH);
     0
 }
 
@@ -127,6 +135,14 @@ mod tests {
         assert_eq!(w.note(1, false), Some(2), "option.sav read: applied");
         assert_eq!(w.note(3, true), None, "the game's own write: its answer stands");
         assert_eq!(w.note(3, false), None);
+    }
+
+    #[test]
+    fn its_engine_site_is_an_outcome_site() {
+        for (site, _) in ENGINE_CALLBACKS {
+            let id = game_sites::SiteId::by_name(site).expect("in game/sites.def");
+            assert!(id.is_outcome(), "{site}: an engine callback alone answers there");
+        }
     }
 
     #[test]

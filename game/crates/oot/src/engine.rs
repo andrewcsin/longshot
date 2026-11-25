@@ -7,9 +7,9 @@
 //! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`.
 //!
 //! Outcome sites (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) can only be
-//! set here, at start: nothing is set there at run time. The system mods' features on outcome sites (Voice
-//! language's `options.voiceWritten`) are installed here too, and read a published value the API sets
-//! ([`crate::sysmods`]), so a mod never owns the site. The system mods' other sites (Field of view, text speed,
+//! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
+//! `options.voiceWritten`, in its own `sites.toml`) has its engine callback in the mod's crate, installed by
+//! `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists them). The system mods' other sites (Field of view, text speed,
 //! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
 //! the API. `camera.lens` has both: the core's callback serves the mods' cameras, and the Field of view mod's handler
 //! hands its row to it while it runs.
@@ -70,7 +70,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
 
 /// The callbacks that live beside the game's features, from each feature's module.
 fn features() -> Vec<EngineCallback> {
-    use crate::{debug, session, sysmods, video};
+    use crate::{debug, session, video};
     let mut v: Vec<EngineCallback> = vec![
         // ---- the opening skip, the save trace (crate::session) ----
         rust("opening.request", session::on_opening_request),
@@ -109,8 +109,6 @@ fn features() -> Vec<EngineCallback> {
         rust("player.speedMoveOther", debug::on_player_speed_move_other),
         rust("player.speedSet", debug::on_player_speed_set),
         rust("player.speedSetComponent", debug::on_player_speed_set_component),
-        // ---- the system mods' outcome sites, over their published knobs (crate::sysmods) ----
-        rust("options.voiceWritten", sysmods::voice::on_options_voice_written),
         // ---- the renderer's features on sites: the host's C ----
         EngineCallback { site: "render.sceneFormat", handler: Handler::C(host_sys::sites::scene_format()) },
         EngineCallback { site: "dynres.fixedPath", handler: Handler::C(host_sys::sites::dynres_fixed_path()) },
@@ -285,6 +283,11 @@ mod tests {
     }
 }
 
+/// The outcome sites a built-in mod owns: their engine callbacks are the mods' (`ENGINE_CALLBACKS` in each mod's
+/// `hooks`), installed by `longshot-game` at start after the core's. `longshot-game`'s tests check that its list
+/// installs exactly these.
+pub const MOD_OUTCOME_SITES: &[&str] = &["options.voiceWritten"];
+
 #[cfg(test)]
 mod coverage {
     use super::*;
@@ -306,6 +309,10 @@ mod coverage {
     fn every_outcome_site_has_its_engine_callback() {
         let installed: Vec<&str> = callbacks().iter().map(|c| c.site).collect();
         for site in SiteId::all().filter(|s| s.is_outcome()) {
+            if MOD_OUTCOME_SITES.contains(&site.name()) {
+                assert!(!installed.contains(&site.name()), "{}: a built-in mod's engine callback", site.name());
+                continue;
+            }
             assert!(installed.contains(&site.name()), "the outcome site {} has no engine callback", site.name());
             assert!(!SYSTEM_MODS.contains(&site.name()), "a system mod cannot own the outcome site {}", site.name());
         }

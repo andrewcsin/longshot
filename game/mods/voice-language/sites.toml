@@ -1,0 +1,18 @@
+# The hook sites the voice-language built-in mod (system/voice-language) owns: their definitions, in game/sites/sites.toml's
+# format (docs/dev/reference/hooks.md). The lifter gathers this file from the mod's folder beside the core's table
+# (builder/crates/sites Tables::definition_files); where each site is in a build is that build's
+# game/sites/<build id>/locations.toml, and its flag and slot a HOS_SITE line of game/sites.def.
+#
+# options.voiceWritten is an outcome site (a replace site on a worker thread, HOS_SITE_OUTCOME): no handler may be set
+# there at run time. Its engine callback is this mod's (src/hooks.rs), installed by longshot-game at start beside the
+# core's (NATIVE_ENGINE), and it reads the mod's switch, on while the mod runs.
+format = 2
+
+# The Voice Language option kept after a restart (issue 430; mods/voice-language).
+[[site]]
+name = "options.voiceWritten"
+doc = "The voice resource asks whether its option was written (bl f_80a9d1c0): the callback makes the call, its answer in x0"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:manager", "w1:u32:hash"]

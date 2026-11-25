@@ -473,15 +473,6 @@ shape = "data"
 thread = "worker"
 args = ["s0:f32:invDt"]
 
-# The Voice Language option kept after a restart (issue 430; mods/voice-language).
-[[site]]
-name = "options.voiceWritten"
-doc = "The voice resource asks whether its option was written (bl f_80a9d1c0): the callback makes the call, its answer in x0"
-at = "replace"
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:manager", "w1:u32:hash"]
-
 # The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; oot::fixes::heap_retry;
 # from TomShafford/Hookshot 55d68e8cd6 and 65c1998222).
 [[site]]

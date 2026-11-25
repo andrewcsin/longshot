@@ -285,7 +285,10 @@ with no frame phase around it to hand anything over. There, a site that changes 
 does the work in its place), is one of two things:
 
 - **an engine feature's**: a `HOS_SITE_ENGINE` line in `game/sites.def`, its callback the core's own, installed at
-  start (`oot::engine::install`); a system mod whose feature sits there sets a rule the callback reads, never the site (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
+  start (`oot::engine::install`), or a built-in mod's in its own crate (Voice language's `options.voiceWritten`, in the
+  mod's `sites.toml`: `longshot-game`'s `NATIVE_ENGINE`, installed right after, whether the mod runs or not, and
+  listed in `oot::engine::MOD_OUTCOME_SITES`); a system mod whose feature sits there sets a value the callback reads,
+  never a handler on the site (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
   retries' replaced calls); or
 - **an inline data rule** (below): the lifter's own code over a host value, no callback at all.
 

@@ -87,6 +87,20 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("widescreen", sysmod_widescreen::ctor),
 ];
 
+/// The built-in mods' engine callbacks on their outcome sites (`oot::engine::MOD_OUTCOME_SITES`): nothing may set a
+/// handler there at run time, so each is installed at start after the core's, whether its mod runs or not, and reads
+/// what the mod sets while it runs.
+pub const NATIVE_ENGINE: &[&[(&str, game_sites::SiteFn)]] = &[sysmod_voice_language::hooks::ENGINE_CALLBACKS];
+
+/// Installs [`NATIVE_ENGINE`]: each callback whose site this build has.
+fn install_native_engine() {
+    for &(site, f) in NATIVE_ENGINE.iter().flat_map(|l| l.iter()) {
+        if let Some(id) = game_sites::SiteId::by_name(site) {
+            game_sites::chain::install_engine(id, game_sites::Handler::Fn(f));
+        }
+    }
+}
+
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, the mods
@@ -110,6 +124,7 @@ pub extern "C" fn game_init() -> c_int {
         return 0;
     }
     oot::engine::install();
+    install_native_engine();
     // (the vslot sites: a thunk in each one's vtable slot, before the guest's first instruction)
     let hooked = game_sites::vslot::install(&host_sys::locations::resolved());
     if !hooked.is_empty() {
@@ -175,5 +190,19 @@ pub unsafe extern "C" fn game_free(p: *mut core::ffi::c_void) {
     if !p.is_null() {
         // SAFETY: the caller's contract: p is a CString this crate turned into a raw pointer (into_raw).
         drop(unsafe { std::ffi::CString::from_raw(p.cast()) });
+    }
+}
+
+#[cfg(test)]
+mod native_engine_tests {
+    use super::NATIVE_ENGINE;
+
+    #[test]
+    fn the_mods_engine_callbacks_are_their_outcome_sites() {
+        let mut ours: Vec<&str> = NATIVE_ENGINE.iter().flat_map(|l| l.iter()).map(|(s, _)| *s).collect();
+        ours.sort_unstable();
+        let mut want = oot::engine::MOD_OUTCOME_SITES.to_vec();
+        want.sort_unstable();
+        assert_eq!(ours, want, "oot::engine::MOD_OUTCOME_SITES");
     }
 }

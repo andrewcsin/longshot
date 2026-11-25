@@ -146,8 +146,10 @@ the table. The lift and its key do not change.
 - **Outcome sites** (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) take no
   handler and no callback at run time: `add` and `set` refuse them with `SiteError::Outcome`. Their engine callback
   alone answers, since nothing would order a run-time answer with the game's other threads.
-- **A system mod on an outcome site** sets a data rule through the API; the site's engine callback, installed at start
-  by the core, applies it. The mod never owns the site, so turning it off is a change of the rule, which is ordered.
+- **A system mod on an outcome site** answers through an engine callback of its own crate (Voice language's
+  `options.voiceWritten`, in the mod's `sites.toml`): `longshot-game` installs it at start after the core's
+  (`NATIVE_ENGINE`), whether the mod runs or not, and it reads a value the mod sets while it runs and puts back when
+  it stops. Turning the mod off is a change of that value, never a change of the chain.
 - **Removing a handler** returns at once; a hook already in the chain on another thread may still run it. The removal
   hands back a `Retired` guard: what the handler uses is let go only once the site's readers have been seen at zero
   after the removal (the grace period), at the next reclaim (the acquire phase).

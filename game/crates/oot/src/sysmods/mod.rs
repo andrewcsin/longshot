@@ -1,4 +1,4 @@
-//! The typed game access the system mods are written with, and the published values (knobs) of their outcome sites.
+//! The typed game access the system mods are written with, where the core shares it.
 //!
 //! The system mods (game/DESIGN.md, "Core and system mods": text speed and size, Field of view, Damage taken, sprint
 //! and walk, widescreen UI, Skip title and autoload, cheats, heart containers, shadows, Voice language, area names,
@@ -10,9 +10,9 @@
 //! A feature's site callbacks that only its mod uses are the mod's own (`game/mods/<name>/src/hooks.rs`, beside its
 //! `sites.toml`). What stays here is what more than one user shares: the guest access the core's callbacks use too
 //! (Field of view's lens, which serves every mod's camera; Damage taken's scale, which heart protection uses), the
-//! widescreen picture `longshot-game` reads, and the one outcome site (`HOS_SITE_OUTCOME` in `game/sites.def`), which
-//! nothing may set at run time: Voice language's `options.voiceWritten`. Its engine callback is here
-//! ([`voice::on_options_voice_written`]), installed by the core at start, and reads a [`knobs`] value the API sets.
+//! widescreen picture `longshot-game` reads. A mod's outcome site (`HOS_SITE_OUTCOME` in `game/sites.def`, which
+//! nothing may set at run time: Voice language's `options.voiceWritten`) has its engine callback in the mod's own
+//! crate, installed by `longshot-game` at start ([`crate::engine::MOD_OUTCOME_SITES`]).
 //!
 //! | Feature | Module |
 //! |---|---|
@@ -21,7 +21,6 @@
 //! | Widescreen UI (`host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`) | [`widescreen`] |
 //! | Cheats (`host/cheats.c`) | [`cheats`] |
 //! | Heart containers (`host/oot_heart_containers.c`) | [`hearts`] |
-//! | Voice language (`host/oot_voice.c`) | [`voice`], [`knobs`] |
 //! | Area names (`host/oot_area_names.c`) | [`area_names`] |
 //! | Discord (what `host/discord_rpc.c` reads from the game) | [`discord`] |
 
@@ -34,8 +33,6 @@ pub mod damage;
 pub mod discord;
 pub mod fov;
 pub mod hearts;
-pub mod knobs;
-pub mod voice;
 pub mod widescreen;
 
 /// Whether an event (a conversation, a cutscene) is running: the event manager has an active event, the field the

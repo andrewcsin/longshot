@@ -16,7 +16,9 @@ Cache loading off skips persistent imports/compaction and new play saves while r
 pcache_saved_now (the warm pass's save, before prepare_run's record) says not saved.
 A driver that keeps only the first pipelines put into a cache (Qualcomm's Adreno driver past 1024.5 MB, issue 1551), two starts
 on one folder: on Qualcomm's driver the second start finds every pipeline the first built (device policy's split, set to this
-model's size), and on another vendor's, one cache as before, it compiles again those the first could not keep.
+model's size), and on another vendor's, one cache as before, it compiles again those the first could not keep. A split folder
+whose part 1 is then deleted or cut short: the parts from it on are removed and the precompile's marker dropped, so the start
+builds what they held again before play.
 
 No Vulkan loader, GPU or game. python -I -B tests/test_pipeline_play_cache.py [--cxx clang++] [--source gpu/vk/vk_draw.cpp]
 """
@@ -36,6 +38,9 @@ CASES += ["load-default", "load-one", "load-default-play-off", "load-off", "load
 # (two starts on one folder: a driver that keeps only the first pipelines of a cache, issue 1551)
 CASES += ["cap", "cap-off"]
 TWICE = {"cap", "cap-off"}
+# (a start of the case cap on the folder, then its part 1 deleted or cut short, then the case: #2496's review)
+CASES += ["part-missing", "part-cut"]
+DAMAGED = {"part-missing": None, "part-cut": b"FA"}
 
 
 def play_block(source):
@@ -123,6 +128,17 @@ def main():
                 env["RX_VK_PCACHE_FETCH_LOCK"] = "1"
             # (each case a fresh process: the switch is read once, the generations are the process's. A case in TWICE is two
             # starts on the same folder)
+            if case in DAMAGED:
+                first = subprocess.run([str(exe), "cap", str(data)], capture_output=True, text=True, timeout=30, env=env)
+                part1 = data / "longshot_vk_pipelines_part_1.bin"
+                if first.returncode or not part1.is_file():
+                    sys.stdout.write(first.stdout + first.stderr)
+                    failed.append(case + " (its first start)")
+                    continue
+                if DAMAGED[case] is None:
+                    part1.unlink()
+                else:
+                    part1.write_bytes(DAMAGED[case])
             for _ in range(2 if case in TWICE else 1):
                 run = subprocess.run([str(exe), case, str(data)], capture_output=True, text=True, timeout=30, env=env)
                 sys.stdout.write(run.stdout)

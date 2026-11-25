@@ -127,7 +127,10 @@ ReadPart pcache_file_read(const std::string& path) {
         for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
         std::fclose(f);
     }
-    if (data.size() < 4 || std::memcmp(data.data(), "FAKE", 4)) { data.clear(); data.incompatible = true; }
+    // (as PipelineCacheFile::read: a file missing, or too short for its header, is no data and not rejected; another driver's
+    // header is rejected)
+    if (data.size() < 4) data.clear();
+    else if (std::memcmp(data.data(), "FAKE", 4)) { data.clear(); data.incompatible = true; }
     return data;
 }
 VkResult vkCreatePipelineCache(int, const VkPipelineCacheCreateInfo* ci, const void*, VkPipelineCache* out) {
@@ -637,6 +640,19 @@ int run(const std::string& name) {
         pipeline_cache_save(true);
         std::printf("%s: start %d compiled %d of 120\n", name.c_str(), second ? 2 : 1, compiles.load());
         CHECK(compiles == (!second ? 120 : name == "cap" ? 0 : 70));
+    } else if (name == "part-missing" || name == "part-cut") {
+        // (longshot, #2496's review) A part that cannot be read while its file or a later part is there: part 1 deleted, or cut
+        // short so that its header cannot be read (no data, not another driver's). The parts from it on are removed, and what
+        // the precompile's marker says was built goes with them (pcache_file_rejected), so the start builds them again before
+        // play rather than in it. test_pipeline_play_cache.py makes the folder with a start of the case cap (the main file
+        // holds pipelines 1-32, parts 1-3 the other 88), then deletes or cuts part 1
+        fake_cap = 50;
+        dev.policy.pcache_split = 160;
+        pcache_init();
+        CHECK(pcache_file_rejected);
+        for (int n = 1; n <= 3; n++) CHECK(!exists(pcache_dir + "longshot_vk_pipelines_part_" + std::to_string(n) + ".bin"));
+        for (uint64_t k = 1; k <= 120; k++) CHECK(make(k) == VK_SUCCESS);
+        CHECK(compiles == 88);   // (the main file's 32 found, the 88 the parts held built again)
     } else if (name == "off" || name == "no-control") {
         if (name == "no-control") dev.vk13.pipelineCreationCacheControl = false;
         pcache = cache_of({});

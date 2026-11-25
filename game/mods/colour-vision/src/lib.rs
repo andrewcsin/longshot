@@ -183,7 +183,7 @@ mod tests {
     fn its_shader_is_in_the_template_and_compiled_from_its_source() {
         let [(glsl, src), (spv, words)] = SHADERS;
         assert_eq!(format!("{glsl}.spv"), spv);
-        let w: Vec<u32> = words.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let w: Vec<u32> = words.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         let info = api::spirv::check(&w).unwrap_or_else(|e| panic!("{glsl}: {e}"));
         let kept = info.source.as_deref().map(|s| s.replace("\r\n", "\n"));
         assert_eq!(kept.as_deref(), Some(String::from_utf8_lossy(src).replace("\r\n", "\n").as_str()));

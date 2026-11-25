@@ -189,7 +189,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
     let objects = third_party_objects(&src, &fs, &cache, jobs, r)?;
     took("time: the third-party objects");
     let pack = fs.join("sources.pack");
-    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), &pack)?;
+    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), None, &pack)?;
     took("time: the pack");
     r.log(format!(
         "pack: {} members, {} files, {} MB, {} MB compressed",
@@ -517,6 +517,7 @@ fn make_pack(
     version: &str,
     objects: &Path,
     renhdrum: Option<&Path>,
+    _game_rust: Option<&Path>,
     pack: &Path,
 ) -> Result<build_driver::sources::Written> {
     use build_driver::sources;
@@ -615,6 +616,37 @@ mod tests {
         assert_eq!(built_already(&d, c, "f", "v"), None, "another commit");
         std::fs::write(d.join(NOTE), note(c, &"0".repeat(64))).unwrap();
         assert_eq!(built_already(&d, c, "f", "v"), None, "the program changed");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_from_source_pack_contains_its_game_rust() {
+        use build_compile::rust::{self, Target};
+        let d = source::tests::scratch("pack-game-rust");
+        let src = d.join("src");
+        let objects = d.join("objects");
+        for rel in ["assets/pipeline_states", "longshot-rs/src", "game/crates/guest", "tools"] {
+            std::fs::create_dir_all(src.join(rel)).unwrap();
+        }
+        std::fs::create_dir_all(&objects).unwrap();
+        std::fs::write(objects.join("set.json"), b"{}").unwrap();
+        std::fs::write(src.join("assets/pipeline_states/fixture.bin.xz"), b"fixture").unwrap();
+        std::fs::write(src.join("Cargo.toml"), b"[workspace]\n").unwrap();
+        std::fs::write(src.join("longshot-rs/Cargo.toml"), b"[package]\n").unwrap();
+        std::fs::write(src.join("game/crates/guest/fixture.rs"), b"fn guest() {}").unwrap();
+
+        let target = if cfg!(windows) { Target::WindowsGnu } else { Target::Linux };
+        let archive = d.join(target.library());
+        std::fs::write(&archive, b"fixture static library").unwrap();
+        let key = rust::source_key(&src).unwrap();
+        std::fs::write(d.join(rust::KEY_FILE), &key).unwrap();
+        let pack = d.join("sources.pack");
+        make_pack(&src, "source-test", &objects, None, Some(&archive), &pack).unwrap();
+
+        let unpacked = build_driver::sources::unpack(&std::fs::read(pack).unwrap(), &d.join("cache")).unwrap();
+        assert_eq!(rust::source_key(&unpacked.dir).unwrap(), key);
+        let archive = rust::prebuilt(&unpacked.dir, target, &key).expect("the archive must match its packed sources");
+        assert_eq!(std::fs::read(archive).unwrap(), b"fixture static library");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

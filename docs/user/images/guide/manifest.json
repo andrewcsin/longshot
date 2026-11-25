@@ -1130,7 +1130,7 @@
       },
       "fixture_files": {
         "scripts/screenshots/capture_menu.py": "8b031d1c1980fb8570900bd233ed17d6f82f6d6da6b7e2a919ca21f80201d02b",
-        "scripts/screenshots/menu.cpp": "a75e41d669dfd339ef16111e73e5ed85ad0bc2ba185e3e256ef3c378d8060077"
+        "scripts/screenshots/menu.cpp": "8c34388108e2ae616ad6503c9f85095fa777bbc20af7d0cff3e0849a73294a6c"
       },
       "capture": {
         "platform": "Linux x86_64 (Ubuntu 24.04 under WSL 2), game-free SDL2 software renderer",

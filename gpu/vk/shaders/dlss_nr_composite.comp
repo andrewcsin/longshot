@@ -5,7 +5,8 @@
 // github.com/Dagherbou/OptiScaler_DLSSNR, GPL-3.0): the picture moves toward the model's by the detail strength (above 1
 // the change in light is raised to a power, so it stays a ratio), the change in light is held to the highlight guard on
 // both sides, and the colour strength blends from the picture's own hue at the model's light to the model's colour (above
-// 1, more chroma in OkLab). That last blend follows RenoDX's DLSS 5 addon (clshortfuse, github.com/clshortfuse/renodx);
+// 1, more chroma in OkLab, in step with the detail strength up to 1, so detail 0 is the upscaler's picture). That last
+// blend follows RenoDX's DLSS 5 addon (clshortfuse, github.com/clshortfuse/renodx);
 // the OkLab constants are Bjorn Ottosson's published ones.
 layout(local_size_x=8, local_size_y=8) in;
 layout(binding=0) uniform sampler2D original;
@@ -69,9 +70,14 @@ void main() {
         float guard = max(pc.guard, 1.0);
         float bounded = clamp(amplified, 1.0 / guard, guard);
         up *= bounded / max(ratio, 1e-6);
-        // (colour strength 0: the picture's own hue at the model's light; 1: the model's colour; above 1, more chroma)
+        // (colour strength 0: the picture's own hue at the model's light; 1: the model's colour; above 1, more chroma,
+        // as much more as the picture takes of the model's: all of it from detail 1, none at detail 0, so that is the
+        // upscaler's picture whatever the colour strength. The Bloodborne port adds it at any detail; from detail 1
+        // the two are the same)
         c = mix(al * bounded, up, min(pc.color, 1.0));
-        if (pc.color > 1.0) c = from_oklab(vec3(1.0, pc.color, pc.color) * to_oklab(max(c, vec3(0))));
+        float boost = pc.detail >= 1.0 ? pc.color
+                                       : 1.0 + max(pc.color - 1.0, 0.0) * max(pc.detail, 0.0);
+        if (boost > 1.0) c = from_oklab(vec3(1.0, boost, boost) * to_oklab(max(c, vec3(0))));
         // Compress chroma toward neutral at constant luminance, rather than clipping channels.
         float yc = dot(c, Y);
         if (yc >= 0 && yc <= 1) {

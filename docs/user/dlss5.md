@@ -35,7 +35,7 @@ the game (Kokiri Forest, an RTX 5090 at 5120x2160 with DLAA). Change a row and t
 |---|---|---|
 | Model resolution | The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy and only its edit is scaled back up | 65% |
 | Detail strength | How far the picture moves toward the model's: 0 the upscaler's alone, 1 the model's, above 1 further still | 1.64 |
-| Colour strength | 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated | 1.26 |
+| Colour strength | 0 the game's own colour with the model's light, 1 the model's colour too, above 1 more saturated (as much as Detail strength takes of the model's picture, up to 1: none at Detail strength 0) | 1.26 |
 | Style | Standard (the strongest), Natural (gentler skin tones), Cinematic (less shine, a film-like look) | Cinematic |
 | Model strengths | Whether the next four rows reach the model. As in OptiScaler and Model defaults: the model's own values. Applied: the rows' values | Applied |
 | Intensity | The model's own strength (NVIDIA's default 1) | 1.62 |
@@ -64,9 +64,11 @@ DLSS 5 is NGX feature 18, made and evaluated through NGX's own API (`gpu/vk/vk_d
 NVIDIA-signed file NGX finds in the folders above. Longshot loads nothing itself and changes nothing in NVIDIA's files.
 The model runs over the upscaler's picture, before the HUD, with the scene's depth and motion at its size. Its answer
 comes back through a composition (`gpu/vk/shaders/dlss_nr_composite.comp`): the detail and colour strengths and the
-highlight guard, as the Bloodborne port composes it. Below 100% model resolution, and with HDR colour (DLAA before the
-bloom, Native HDR), the model sees a proxy and only its edit is laid over the picture. After the upscaler the picture has
-no jitter, so the model keeps its history from frame to frame; it starts again only on a cut or a change of size.
+highlight guard, as the Bloodborne port composes it, except that the extra saturation above colour strength 1 follows
+the detail strength up to 1, so detail strength 0 is the upscaler's picture. Below 100% model resolution, and with HDR
+colour (DLAA before the bloom, Native HDR), the model sees a proxy and only its edit is laid over the picture. After the
+upscaler the picture has no jitter, so the model keeps its history from frame to frame; it starts again only on a cut or
+a change of size.
 
 Feature 18 and the `DLSSNR.*` parameter names are not in NVIDIA's public NGX SDK. They come from HypeZ85's Hookshot
 [pull request 1590](https://github.com/NotRexed/Hookshot/pull/1590) (commit `a1f730de`), which TheDevil brought to Longshot

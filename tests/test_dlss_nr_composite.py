@@ -66,9 +66,13 @@ int main() {
     const vec3 skin(0.40,0.22,0.15), grey(0.2,0.2,0.2), dark(0.001,0.001,0.001);
     // (OkLab there and back)
     assert(near(from_oklab(to_oklab(skin)),skin,1e-7));
-    // detail 0: the upscaler's picture, whatever the model says
-    pc.detail=0;pc.color=1;pc.guard=2;
-    assert(near(compose(skin,vec3(0.9,0.1,0.1)),skin,1e-9));
+    // detail 0: the upscaler's picture, whatever the model says, and whatever the colour strength (above 1 too:
+    // none of the model's picture, so none of its extra chroma)
+    pc.detail=0;pc.guard=2;
+    for (double colour : {0.0,1.0,1.26,2.0}) {
+        pc.color=colour;
+        assert(near(compose(skin,vec3(0.9,0.1,0.1)),skin,1e-9));
+    }
     // detail 1, colour 1, a guard it never reaches: the model's picture
     pc.detail=1;pc.color=1;pc.guard=8;
     const vec3 model(0.45,0.25,0.16);
@@ -100,6 +104,17 @@ int main() {
     assert(std::fabs(light(vivid)-light(model))<2e-2);
     assert(vivid.x>=0 && vivid.y>=0 && vivid.z>=0 && vivid.x<=1 && vivid.y<=1 && vivid.z<=1);
     assert((vivid.x-vivid.z)>(model.x-model.z));
+    // ... in step with the detail strength up to 1: at detail 0.5, half the extra chroma of the halfway picture (1.25
+    // for 1.5); from detail 1, all of it (detail 2, an unchanged pixel: the colour strength's chroma alone, as the
+    // Bloodborne port)
+    pc.detail=0.5;
+    const vec3 halfway=mix(skin,model,0.5);
+    vec3 half_boost=compose(skin,model), lab=to_oklab(halfway);
+    const vec3 want=from_oklab(vec3(lab.x,lab.y*1.25,lab.z*1.25));
+    assert(near(half_boost,want,1e-6));
+    pc.detail=2;
+    lab=to_oklab(skin);
+    assert(near(compose(skin,skin),from_oklab(vec3(lab.x,lab.y*1.5,lab.z*1.5)),1e-6));
     std::puts("blend: PASS");
 }
 '''

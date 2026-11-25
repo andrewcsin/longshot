@@ -97,7 +97,38 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
     }
     assets(m, &shipped, report);
     sites(m, report);
+    declarations(m, report);
     Ok(())
+}
+
+/// A declarations file without its first comment lines (which name the tool that wrote it).
+fn body(text: &str) -> String {
+    text.lines().skip_while(|l| l.starts_with("//")).map(|l| format!("{}\n", l.trim_end())).collect()
+}
+
+/// A library's `mod.d.ts`, when it has one, against what `mod types --lib` makes now: a stale one tells dependents
+/// types the library no longer has.
+fn declarations(m: &ModDir, report: &mut Report) {
+    let file = crate::declarations::FILE;
+    let Ok(have) = std::fs::read_to_string(m.dir.join(file)) else { return };
+    let Ok(man) = &m.manifest else { return };
+    match crate::declarations::of_mod(&m.dir, man) {
+        Ok(Ok(fresh)) if body(&fresh) == body(&have) => {}
+        Ok(Ok(_)) => report.error(
+            "declarations.stale",
+            Some(file),
+            "not what the exports' types say now: run Longshot.exe mod types --lib",
+        ),
+        Ok(Err(problems)) => report.error(
+            "declarations.stale",
+            Some(file),
+            format!(
+                "cannot be made again from the exports ({}): fix them, then run Longshot.exe mod types --lib",
+                problems.join("; ")
+            ),
+        ),
+        Err(e) => report.error("declarations.stale", Some(file), format!("{e}: mod types --lib writes it")),
+    }
 }
 
 /// A module's source, or why the game would not take it.
@@ -375,7 +406,7 @@ mod tests {
     use super::*;
     use crate::cx::OutputMode;
     use crate::lint::test_mod;
-    use crate::testing::FakeBuilder;
+    use crate::testing::{FakeBuilder, Scratch};
 
     /// `check`'s findings of the mod at `dir`, each as `<code> <file>:<line>: <text>`.
     fn check_of(dir: &Path) -> Vec<String> {
@@ -532,6 +563,24 @@ mod tests {
             let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("one document");
             assert_eq!(doc["result"]["types"], "not installed");
         }
+    }
+
+    #[test]
+    fn a_stale_mod_d_ts_is_a_problem() {
+        let s = Scratch::new("check-decl");
+        s.write(
+            "mod.json",
+            r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
+                "entry": "src/main.ts", "game": {"builds": ["*"]}, "exports": ["add"]}"#,
+        );
+        s.write("src/main.ts", "export function add(a: number, b: number): number { return a + b; }\n");
+        let dir = s.path().to_string_lossy().into_owned();
+        let b = FakeBuilder::new("check-decl");
+        assert!(b.run(&["types", &dir, "--lib"]).0.is_ok());
+        assert!(!check_of(s.path()).iter().any(|p| p.contains("declarations.stale")));
+        s.write("src/main.ts", "export function add(a: number, b: number): string { return `${a + b}`; }\n");
+        let found = check_of(s.path());
+        assert!(found.iter().any(|p| p.contains("declarations.stale") && p.contains("mod types --lib")), "{found:?}");
     }
 
     #[test]

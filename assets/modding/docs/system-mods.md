@@ -385,9 +385,10 @@ object: `store` (`"options"`: kept in `longshot_options.ini` under its id, which
 own text) and `hints` (a line of help per choice); and it may be a `"button"`. Each crate's tests check that its
 `mod.json` parses and that the keys its code reads are the manifest's.
 
-`Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id and its `rust`:
-checking the built-in mods with it (the system mods' reader for a script one, `api::manifest::native` for a Rust one)
-is still to do.
+`Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id and its `rust`.
+The built-in mods are checked as the build takes them instead (`modtool`'s `check_built_in`, run over every
+`game/mods/*` by its test `every_built_in_mod_passes`): a script one by the system mods' reader and every rule of
+`mod check`, a Rust one's `mod.json` by `api::manifest::native` and its `sites.toml` as the game's table of sites.
 
 ## Making a system mod
 

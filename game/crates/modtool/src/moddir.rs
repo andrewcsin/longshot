@@ -24,6 +24,12 @@ pub(crate) struct ModDir {
 impl ModDir {
     /// The mod at `dir`: an error when it has no `mod.json` (or it cannot be read), a refused manifest kept as such.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_as(dir, Reader::Player)
+    }
+
+    /// The mod at `dir`, its manifest read by `reader` (the system mods' reader for a built-in script mod of a
+    /// checkout's `game/mods/`).
+    pub fn open_as(dir: &Path, reader: Reader) -> Result<Self> {
         let file = dir.join(MANIFEST);
         let text = match std::fs::read(&file) {
             Ok(t) => t,
@@ -35,7 +41,7 @@ impl ModDir {
             }
             Err(e) => return Err(Error::io(&file, e)),
         };
-        let manifest = api::manifest::parse(&text, Reader::Player);
+        let manifest = api::manifest::parse(&text, reader);
         let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
         let raw = match serde_json::from_slice(body) {
             Ok(serde_json::Value::Object(m)) => Some(m),

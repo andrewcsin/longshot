@@ -131,6 +131,30 @@ fn declarations(m: &ModDir, report: &mut Report) {
     }
 }
 
+/// A built-in mod of a checkout (`game/mods/<name>`), into `report`, as the build takes it: a script one by the system
+/// mods' reader and every rule of [`check`]; a Rust one (its `mod.json` names its crate, `"rust"`) by
+/// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
+pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
+    let file = dir.join(moddir::MANIFEST);
+    let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
+    let rust = serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v.get("rust").is_some());
+    if !rust {
+        return check(&ModDir::open_as(dir, api::manifest::Reader::System)?, report);
+    }
+    if let Err(e) = api::manifest::native::parse(&text) {
+        report.error("manifest", Some(moddir::MANIFEST), e.to_string());
+    }
+    const SITES: &str = "sites.toml";
+    let sites = dir.join(SITES);
+    if sites.is_file() {
+        let text = std::fs::read_to_string(&sites).map_err(|e| Error::io(&sites, e))?;
+        if let Err(e) = sites::parse_definitions(&text, SITES) {
+            report.error("sites", Some(SITES), e.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// A module's source, or why the game would not take it.
 fn source(f: &Shipped) -> Result<String, String> {
     let len = std::fs::metadata(&f.path).map_err(|e| e.to_string())?.len();
@@ -425,6 +449,28 @@ mod tests {
 
     fn has(all: &[String], pieces: &[&str]) -> bool {
         all.iter().any(|l| pieces.iter().all(|p| l.contains(p)))
+    }
+
+    #[test]
+    fn every_built_in_mod_passes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game/mods");
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .expect("game/mods")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|d| d.join("mod.json").is_file())
+            .collect();
+        dirs.sort();
+        assert!(dirs.len() >= 16, "{} built-in mods", dirs.len());
+        let mut failed = Vec::new();
+        for d in &dirs {
+            let mut r = Report::default();
+            check_built_in(d, &mut r).expect("checked");
+            for f in r.findings.iter().filter(|f| f.severity == Severity::Error) {
+                failed.push(format!("{}: {} {}: {}", d.display(), f.code, f.file.as_deref().unwrap_or("-"), f.text));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]

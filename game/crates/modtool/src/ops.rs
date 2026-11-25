@@ -186,6 +186,9 @@ pub struct SearchArgs {
     /// Only this source (its URL, as `sources` lists it).
     #[serde(default)]
     pub source: Option<String>,
+    /// Mods of the unsafe tier too (left out by default).
+    #[serde(default, rename = "unsafe")]
+    pub include_unsafe: bool,
 }
 
 /// `details`' arguments.

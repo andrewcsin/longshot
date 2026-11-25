@@ -561,3 +561,29 @@ fn the_build_reads_code_mods_from_a_cache_and_profile_of_its_own() {
     assert!(!got[0].2, "not taken: its code not accepted");
     assert!(crate::profile::missing_source_mods(w.b.cache.path(), &profile).is_empty());
 }
+
+#[test]
+fn search_leaves_unsafe_mods_out_unless_asked_and_details_say_each_tier() {
+    let w = World::new("tier");
+    let mods = json!([
+        {"id": "a/safe", "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/s.lsmod")]},
+        {"id": "a/code", "releases": [{"version": "1.0.0", "api": 1, "sha256": "2".repeat(64), "size": 1,
+            "permissions": ["exefs"], "replaces_game_files": true, "files": [{"url": "https://cdn.example/c.lsmod"}]}]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let ids = |r: &Value| {
+        r["mods"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let r = w.cli(Op::Search(SearchArgs::default()));
+    assert_eq!(ids(&r), ["a/safe"]);
+    assert_eq!((r["mods"][0]["risk"].as_str(), r["mods"][0]["unsafe"].as_bool()), (Some("low"), Some(false)));
+    let r = w.cli(Op::Search(SearchArgs { include_unsafe: true, ..SearchArgs::default() }));
+    assert_eq!(ids(&r), ["a/code", "a/safe"]);
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/code".into(), source: None }));
+    assert_eq!(
+        (d["risk"].as_str(), d["unsafe"].as_bool(), d["replaces_game_files"].as_bool()),
+        (Some("unsafe"), Some(true), Some(true))
+    );
+    assert_eq!(d["versions"][0]["risk"], "unsafe");
+}

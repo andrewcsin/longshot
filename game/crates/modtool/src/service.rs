@@ -356,6 +356,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         .into_iter()
         .filter(|o| only.as_deref().is_none_or(|u| o.source.spec() == u))
         .filter(|o| a.tags.iter().all(|t| o.m.tags.iter().any(|x| x.eq_ignore_ascii_case(t))))
+        .filter(|o| a.include_unsafe || !sources::newest(&o.m, &o.source).is_some_and(crate::tier::is_unsafe))
         .filter_map(|o| {
             let r = if a.text.trim().is_empty() { 1 } else { relevance(&o.m, &a.text) };
             (r > 0).then_some((r, o))
@@ -390,6 +391,8 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
                 "from_repo": o.source.kind == Kind::Repo,
                 "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256})),
+                "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
+                "replaces_game_files": latest.is_some_and(|r| r.replaces_game_files),
                 "installed": have, "clash": o.clash,
             })
         })
@@ -468,16 +471,21 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             .iter()
             .map(|r| {
                 json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size,
-                   "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease})
+                   "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease,
+                   "risk": crate::tier::of(r).0, "unsafe": crate::tier::is_unsafe(r),
+                   "replaces_game_files": r.replaces_game_files})
             })
             .collect();
     let screenshots: Vec<Value> =
         o.m.screenshots.iter().map(|u| media(env, Some(u))).filter(|v| !v.is_null()).collect();
+    let newest = sources::newest(&o.m, &o.source);
     Ok(json!({
         "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
         "manifest": manifest, "readme": readme, "icon": media(env, o.m.icon.as_deref()), "screenshots": screenshots,
         "source": o.source.spec(), "from_repo": o.source.kind == Kind::Repo, "licences": licences,
         "vendored": vendored, "versions": versions, "clash": o.clash,
+        "risk": newest.map(|r| crate::tier::of(r).0), "unsafe": newest.is_some_and(crate::tier::is_unsafe),
+        "replaces_game_files": newest.is_some_and(|r| r.replaces_game_files),
     }))
 }
 

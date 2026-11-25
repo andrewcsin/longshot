@@ -93,7 +93,8 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             out.result(r);
         }
         Op::Search => {
-            let a = Args::parse("search", args, &[], &["--tag", "--sort", "--page", "--per-page", "--source"])?;
+            let a =
+                Args::parse("search", args, &["--unsafe"], &["--tag", "--sort", "--page", "--per-page", "--source"])?;
             let num = |k: &str| -> Result<u32> {
                 a.value(k).map_or(Ok(0), |v| v.parse().map_err(|_| Error::Usage(format!("mod search: {k} N"))))
             };
@@ -112,6 +113,7 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
                     page: num("--page")?,
                     per_page: num("--per-page")?,
                     source: a.value("--source").map(str::to_owned),
+                    include_unsafe: a.has("--unsafe"),
                 }),
             )?;
             for m in r["mods"].as_array().into_iter().flatten() {

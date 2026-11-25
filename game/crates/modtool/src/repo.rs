@@ -110,6 +110,9 @@ pub struct Release {
     /// A pre-release (a single mod's newest commit when the player follows the branch).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prerelease: bool,
+    /// It replaces game files (it ships a `romfs/`): shown beside its tier.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaces_game_files: bool,
 }
 
 /// A release's files at a git commit.

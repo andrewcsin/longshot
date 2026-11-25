@@ -418,6 +418,7 @@ impl ModBundle {
             sha256: self.sha256.clone(),
             size,
             permissions: self.permissions.clone(),
+            replaces_game_files: self.files.iter().any(|(p, _)| p.starts_with("romfs/")),
             ..Release::default()
         }
     }

@@ -40,6 +40,7 @@ mod scan;
 pub mod service;
 pub mod sources;
 pub mod testing_game;
+pub mod tier;
 mod zip;
 
 use std::ffi::OsString;

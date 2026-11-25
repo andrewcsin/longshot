@@ -21,7 +21,13 @@ level_geo(), upload_astc_gpu() and the recording hooks out of gpu/vk/vk_texture.
     texture_begin_recording();
   - RX_VK_ASTC_CHUNK_MPX=0 disables splitting, negative values fall back to the default bound, RX_VK_ASTC_CHUNK_MPX=4
     splits at 4M texels, and a no-op replay_flush_upload returning false encodes every slice cleanly in a single
-    submission.
+    submission;
+  - the two-step route (RX_VK_ASTC_BC_SPLIT, dev.policy.astc_bc_split): every decode into bc3_texels within its bound, every
+    encode after a barrier that follows the decodes it reads, no decode writing bc3_texels before a barrier after the encodes
+    that read it, a batch's copy only after the encodes of its decodes, no submission ending with texels decoded and not
+    encoded; a texture's levels as one batch (barrier, seven decodes, barrier, seven encodes, barrier, copy, barrier); the
+    terrain array's (level, layer)s each decoded, encoded and copied once, in order, within the chunk bound; a failed upload
+    with texels not yet encoded leaves a barrier before the next upload's decode.
 
 python -I -B tests/test_astc_upload_chunking.py [--cxx g++]
 """
@@ -174,12 +180,13 @@ struct {
     } props;
     struct {
         bool bc_copy_per_layer = false;
+        uint32_t astc_bc_split = 0;
     } policy;
 } dev;
 
-static VkPipeline_T pipe_astc_obj{1}, pipe_conv0_obj{4}, pipe_conv1_obj{5};
+static VkPipeline_T pipe_astc_obj{1}, pipe_conv0_obj{4}, pipe_conv1_obj{5}, pipe_tdec_obj{6}, pipe_tenc0_obj{7}, pipe_tenc1_obj{8};
 static VkPipelineLayout_T layout_astc_obj{1}, layout_conv_obj{3};
-static VkBuffer_T bc3_out_obj{20}, staging_buf_obj{21};
+static VkBuffer_T bc3_out_obj{20}, staging_buf_obj{21}, bc3_texels_obj{22};
 static VmaAllocation_T staging_alloc_obj{30};
 
 static VkPipeline astc_pipe = &pipe_astc_obj;
@@ -189,6 +196,13 @@ static VkBuffer bc3_out = &bc3_out_obj;
 /* BC3_OUT_SIZE */
 static bool bc3_out_fails = false;
 static bool bc3_out_ready() { return !bc3_out_fails; }
+// (the two-step route: its pipelines as bc_ready makes them on a run that asks, its texel buffer)
+static constexpr uint32_t kBcDim = 2048;
+static VkPipeline split_dec_pipe = &pipe_tdec_obj, split_enc_pipe[2] = {&pipe_tenc0_obj, &pipe_tenc1_obj};
+static VkBuffer bc3_texels = &bc3_texels_obj;
+/* BC3_TEXELS_SIZE */
+static bool bc3_texels_ready() { return true; }
+/* SPLIT_ROUTE */
 static std::atomic<int64_t> step_ns[8];
 static int64_t step_now() { return 0; }
 
@@ -212,7 +226,10 @@ static VkCommandBuffer active_cb = VK_NULL_HANDLE;
 static VkPipeline bound_pipe = VK_NULL_HANDLE;
 static VkImageView bound_astc_view = VK_NULL_HANDLE;
 static astc_convert::Push last_conv{};
+static astc_convert::TexelsPush last_tp{};
 static uint64_t pending_conv = 0;   // (converted layers not yet copied)
+static uint64_t pending_texels = 0;   // (layers decoded into bc3_texels and not yet encoded)
+static bool texels_unbarriered = false, encodes_unbarriered = false;   // (a decode, an encode, since the last barrier)
 static uint64_t conv_layers_total = 0;
 static uint32_t flushes = 0;
 static bool noop_flush = false;
@@ -238,6 +255,7 @@ static void full_barrier(VkCommandBuffer cmd) {
     last_barrier_cmd = cmd;
     cur_submit.barriers++;
     events.push_back('B');
+    texels_unbarriered = encodes_unbarriered = false;
 }
 static void descriptors_disturbed() {}
 static void memory_table_begin() {}
@@ -278,11 +296,19 @@ static void vkCmdPushDescriptorSetKHR(VkCommandBuffer cmd, int, VkPipelineLayout
     }
     if ((bound_pipe == conv_pipe[0] || bound_pipe == conv_pipe[1]) && (count < 2 || writes[1].pBufferInfo->buffer != bc3_out))
         fail("the converter's output is not bc3_out");
+    if (bound_pipe == split_dec_pipe && (count < 2 || writes[1].pBufferInfo->buffer != bc3_texels))
+        fail("the two steps' decode does not write bc3_texels");
+    if ((bound_pipe == split_enc_pipe[0] || bound_pipe == split_enc_pipe[1]) &&
+        (count < 2 || writes[0].pBufferInfo->buffer != bc3_texels || writes[1].pBufferInfo->buffer != bc3_out))
+        fail("the two steps' encode does not read bc3_texels into bc3_out");
 }
 /* PUSH_STRUCTS */
 static void vkCmdPushConstants(VkCommandBuffer cmd, VkPipelineLayout layout, int, uint32_t, uint32_t size, const void* p) {
     if (cmd != active_cb) fail("vkCmdPushConstants on inactive command buffer");
-    if (layout == conv_layout) {
+    if (layout == conv_layout && (bound_pipe == split_enc_pipe[0] || bound_pipe == split_enc_pipe[1])) {
+        if (size != sizeof(astc_convert::TexelsPush)) fail("the two steps' encode's push constants are not astc_convert::TexelsPush");
+        else last_tp = *static_cast<const astc_convert::TexelsPush*>(p);
+    } else if (layout == conv_layout) {
         if (size != sizeof(astc_convert::Push)) fail("the converter's push constants are not astc_convert::Push");
         else last_conv = *static_cast<const astc_convert::Push*>(p);
     }
@@ -294,6 +320,33 @@ static void vkCmdDispatch(VkCommandBuffer cmd, uint32_t, uint32_t, uint32_t gz) 
     if (cmd != active_cb) fail("vkCmdDispatch on inactive command buffer");
     if (cur_submit.barriers == 0) fail("command recorded without prior barrier (stale last_barrier_cmd?)");
     const bool conv = bound_pipe == conv_pipe[0] || bound_pipe == conv_pipe[1];
+    const bool tdec = bound_pipe == split_dec_pipe, tenc = bound_pipe == split_enc_pipe[0] || bound_pipe == split_enc_pipe[1];
+    if (tdec || tenc) {
+        cur_submit.dispatches++;
+        if (tdec) {
+            // (the two steps' decode: the level's texels into bc3_texels at out_offset words; no encode may still read them)
+            events.push_back('T');
+            if (encodes_unbarriered) fail("a decode writes bc3_texels with no barrier after the encodes that read it");
+            if ((uint64_t)last_conv.out_offset + (uint64_t)last_conv.width * last_conv.height * gz > kBc3TexelsWords)
+                fail("a decode writes past bc3_texels");
+            cur_submit.decoded_texels += (uint64_t)last_conv.width * last_conv.height * gz;
+            pending_texels += gz;
+            texels_unbarriered = true;
+        } else {
+            events.push_back('E');
+            if (texels_unbarriered) fail("an encode reads bc3_texels with no barrier after the decodes that wrote them");
+            if ((uint64_t)last_tp.out_offset + (uint64_t)((last_tp.width + 3) / 4) * ((last_tp.height + 3) / 4) * gz > kBc3OutBlocks)
+                fail("an encode writes past bc3_out");
+            if (gz > pending_texels) fail("an encode of layers no decode wrote");
+            pending_texels -= std::min<uint64_t>(gz, pending_texels);
+            conv_offsets.push_back(last_tp.out_offset);
+            pending_conv += gz;
+            conv_layers_total += gz;
+            encodes_unbarriered = true;
+        }
+        last_barrier_cmd = VK_NULL_HANDLE;
+        return;
+    }
     if (bound_pipe != astc_pipe && !conv) {
         fail("vkCmdDispatch without compute pipeline bound on current command buffer");
         return;
@@ -347,6 +400,7 @@ static void vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer buf, VkImage ds
         layers += c[i].imageSubresource.layerCount;
     }
     if (layers != pending_conv) fail("a batch's copy does not hold exactly the layers converted since the last copy");
+    if (pending_texels) fail("a batch's copy before the encodes of texels decoded for it");
     pending_conv = 0;
     copy_offsets.push_back(offsets);
     last_barrier_cmd = VK_NULL_HANDLE;
@@ -362,6 +416,7 @@ bool replay_flush_upload(VkCommandBuffer cur) {
     if (cur != active_cb) fail("replay_flush_upload handed stale command buffer");
     if (!up_used) fail("replay_flush_upload called with up_used == false");
     if (pending_conv) fail("a submission ends with converted blocks whose copy is in the next (invariant 6)");
+    if (pending_texels) fail("a submission ends with decoded texels whose encode is in the next");
     flushes++;
     if (noop_flush) return false;
     full_barrier(cur);
@@ -403,7 +458,9 @@ static void reset_spy() {
     errors.clear();
     flushes = 0;
     noop_flush = false;
-    pending_conv = 0, conv_layers_total = 0;
+    pending_conv = 0, conv_layers_total = 0, pending_texels = 0;
+    texels_unbarriered = encodes_unbarriered = false;
+    dev.policy.astc_bc_split = 0;
     conv_offsets.clear(); copy_offsets.clear(); events.clear();
     staging_calls = fail_staging_at = 0;
 }
@@ -442,6 +499,49 @@ static bool verify_all_slices(const std::vector<Texture*>& texs) {
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string mode = argv[1];
+
+    if (mode == "two_steps_levels" || mode == "two_steps_failure") {
+        // (the two-step route, RX_VK_ASTC_BC_SPLIT=1)
+        reset_spy();
+        dev.policy.astc_bc_split = 1;
+        if (bc3_split_route() != 1) fail("the two-step route not taken with its pipelines made");
+        Texture tex = make_tex(41, 64, 64, 7, 1, true);
+        begin_rec(1);
+        active_tex = &tex;
+        if (mode == "two_steps_failure") {
+            // (a repacked level's staging refused after two levels were decoded: their texels are in bc3_texels, not encoded; the
+            // next upload's first decode must come after a barrier)
+            dev.props.limits.minStorageBufferOffsetAlignment = 1024;
+            fail_staging_at = 2;
+            if (upload_astc_gpu(tex, 0, nullptr)) fail("late staging failure was accepted");
+            if (events != std::vector<char>{'B', 'T', 'T', 'B'}) fail("wrong dispatch or barrier sequence before staging failure (two steps)");
+            fail_staging_at = 0;
+            dev.props.limits.minStorageBufferOffsetAlignment = 256;
+            Texture next = make_tex(42, 64, 64, 7, 1, true);
+            active_tex = &next;
+            pending_texels = 0;   // (the failed upload's texels are never encoded)
+            if (!upload_astc_gpu(next, 0, nullptr)) fail("next texture failed (two steps)");
+            if (events.size() < 5 || events[3] != 'B' || events[4] != 'T')
+                fail("bc3_texels was written again without ordering after a failed upload");
+        } else {
+            if (!upload_astc_gpu(tex, 0, nullptr)) fail("level upload failed (two steps)");
+            verify_all_slices({&tex});
+            // (one batch: the first barrier, seven decodes, a barrier, seven encodes, a barrier, one copy of seven regions, a barrier)
+            const std::vector<char> want{'B', 'T', 'T', 'T', 'T', 'T', 'T', 'T', 'B', 'E', 'E', 'E', 'E', 'E', 'E', 'E', 'B', 'P', 'B'};
+            if (events != want) fail("not one batch for the texture's levels (two steps)");
+            if (copy_offsets.size() != 1 || copy_offsets[0].size() != 7) fail("wrong copy grouping (two steps)");
+            uint64_t offset = 0;
+            for (unsigned l = 0; l < 7 && copy_offsets.size() == 1 && copy_offsets[0].size() == 7; ++l) {
+                if (copy_offsets[0][l] != offset) fail("wrong BC output range (two steps)");
+                if (l >= conv_offsets.size() || conv_offsets[l] * 16ull != copy_offsets[0][l]) fail("encode offset differs from copy");
+                const uint32_t dim = std::max(1u, 64u >> l);
+                offset += ((dim + 3) / 4) * ((dim + 3) / 4) * 16;
+            }
+        }
+        end_rec();
+        for (const auto& e : errors) std::fprintf(stderr, "ERROR: %s\n", e.c_str());
+        return errors.empty() ? 0 : 1;
+    }
 
     if (mode == "levels" || mode == "levels_split" || mode == "failure") {
         reset_spy();
@@ -496,9 +596,10 @@ int main(int argc, char** argv) {
 
     if (mode == "terrain_bc3_default" || mode == "terrain_rgba8_default" ||
         mode == "terrain_bc3_off" || mode == "terrain_bc3_4mpx" || mode == "terrain_bc3_neg" ||
-        mode == "terrain_bc3_noop_flush" || mode == "terrain_bc3_per_layer") {
+        mode == "terrain_bc3_noop_flush" || mode == "terrain_bc3_per_layer" || mode == "terrain_bc3_two_steps") {
         reset_spy();
         if (mode == "terrain_bc3_noop_flush") noop_flush = true;
+        if (mode == "terrain_bc3_two_steps") dev.policy.astc_bc_split = 1;
         dev.policy.bc_copy_per_layer = mode == "terrain_bc3_per_layer";
         const bool bc = mode != "terrain_rgba8_default";
         Texture tex = make_tex(1, 1365, 1365, 11, 90, bc);
@@ -510,17 +611,19 @@ int main(int argc, char** argv) {
         verify_all_slices({&tex});
         if (bc && conv_layers_total != 990) fail("the converter did not take every (level, layer) once");
         if (pending_conv) fail("converted blocks left without their copy at the end");
+        if (pending_texels) fail("decoded texels left without their encode at the end");
 
-        uint32_t max_disp = 0, total_disp = 0;
+        uint32_t max_disp = 0, total_disp = 0, total_barriers = 0;
         uint64_t max_texels = 0;
         for (const SubmitRec& s : submits) {
             max_disp = std::max(max_disp, s.dispatches);
             total_disp += s.dispatches;
+            total_barriers += s.barriers;
             max_texels = std::max(max_texels, s.decoded_texels);
         }
-        std::printf("mode=%s flushes=%u submits=%zu total_dispatches=%u max_dispatches=%u max_texels=%llu copies=%zu errors=%zu\n",
+        std::printf("mode=%s flushes=%u submits=%zu total_dispatches=%u max_dispatches=%u max_texels=%llu copies=%zu barriers=%u errors=%zu\n",
                     mode.c_str(), flushes, submits.size(), total_disp, max_disp,
-                    (unsigned long long)max_texels, copy_offsets.size(), errors.size());
+                    (unsigned long long)max_texels, copy_offsets.size(), total_barriers, errors.size());
         for (const std::string& e : errors) std::fprintf(stderr, "ERROR: %s\n", e.c_str());
         return errors.empty() ? 0 : 1;
     }
@@ -605,9 +708,14 @@ def build_fixture(cxx, temp):
     size = [line for line in tex.splitlines() if line.startswith("constexpr uint64_t kBc3OutBytes = ")]
     if len(size) != 1:
         raise SystemExit("FAIL: bc3_out's size is not one constexpr line in vk_texture.cpp")
+    texels_size = [line for line in tex.splitlines() if line.startswith("constexpr uint64_t kBc3TexelsBytes = ")]
+    if len(texels_size) != 1:
+        raise SystemExit("FAIL: bc3_texels' size is not one constexpr line in vk_texture.cpp")
 
     src_text = (FIXTURE
                 .replace("/* BC3_OUT_SIZE */", size[0])
+                .replace("/* BC3_TEXELS_SIZE */", "static " + texels_size[0])
+                .replace("/* SPLIT_ROUTE */", "static " + block(tex, "uint32_t bc3_split_route() {"))
                 .replace("/* STAGING_STRUCT */", staging_struct)
                 .replace("/* PUSH_STRUCTS */", push_structs)
                 .replace("/* UPLOAD_STATE */", upload_state)
@@ -709,7 +817,19 @@ def main():
         need(int(kv_4m["flushes"]) > flushes * 2 and int(kv_4m["max_texels"]) <= 6_000_000,
              "RX_VK_ASTC_CHUNK_MPX=4 must split at ~4M texels", line_4m)
 
-        # 6. A no-op replay_flush_upload returning false (no recording's upload buffer to flush).
+        # 6. The two-step route (RX_VK_ASTC_BC_SPLIT=1): a texture's levels as one batch; a failed upload's barrier; the terrain array
+        # every (level, layer) decoded, encoded and copied once in order, within the chunk bound, its barriers a few a bc3_texels
+        # fill (a run at level 0 is two layers: 3.7 M of the buffer's 4.2 M texels) where the two passes made about 630
+        run_case(exe, "two_steps_levels", "0")
+        run_case(exe, "two_steps_failure", "0")
+        kv_two, line_two = run_case(exe, "terrain_bc3_two_steps", None)
+        print(line_two)
+        need(int(kv_two["flushes"]) == flushes and int(kv_two["max_texels"]) <= 17_000_000,
+             "the two steps changed the chunk flushes or the bound", line_two)
+        need(int(kv_two["barriers"]) <= 300 and int(kv_two["total_dispatches"]) <= 400,
+             "the two steps' barriers or dispatches are not bounded by bc3_texels' fills", line_two)
+
+        # 7. A no-op replay_flush_upload returning false (no recording's upload buffer to flush).
         kv_noop, line_noop = run_case(exe, "terrain_bc3_noop_flush", None)
         print(line_noop)
         need(int(kv_noop["flushes"]) >= 10 and int(kv_noop["submits"]) == 1 and int(kv_noop["total_dispatches"]) == total_disp,

@@ -17,6 +17,15 @@
 // every BC3 level and layer byte-equal to the converter dispatched alone on that level's blocks, and decoded (the format's
 // definition) within 20 dB of texdecode as a sanity floor; the copied BC3 region byte-equal to the image encoder dispatched alone
 // on the source's region, the rest of the level as it was; zero validation and synchronization errors.
+// All of it three times, once a BC3 route (dev.policy.astc_bc_split, RX_VK_ASTC_BC_SPLIT): 0 the one-pass converter; 1 the two steps
+// (the decoder storing texels in bc3_texels, made 160 KB here so a run fills it mid-level and the 250 x 180 levels take the converter
+// inside a two-step upload), every BC3 level byte-equal to the converter alone as above; 2 the two steps with the cheaper encode half,
+// its levels byte-equal to that encode half run alone on texdecode's decode.
+//
+// --bench (no validation): the same upload_astc_gpu, the renderer's sizes (bc3_out 16 MB... as cut, and the chunk bound of the run's
+// RX_VK_ASTC_CHUNK_MPX, 16 M texels unset), times each route on synthetic BC3 textures of astcenc's vector blocks: GPU timestamps at
+// the start and end of every submission the upload makes (chunk flushes included), the median of --reps uploads, the routes taken in
+// turn. Prints one table. Not a check: a measurement for the GPU it runs on.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 
@@ -51,6 +60,9 @@
 #include "host_shaders/astc_bc3_comp_spv.h"
 #include "host_shaders/astc_decoder_comp_spv.h"
 #include "host_shaders/bc3_encoder_comp_spv.h"
+#include "host_shaders/astc_texels_comp_spv.h"
+#include "host_shaders/bc3_texels_comp_spv.h"
+#include "host_shaders/bc3_texels_fast_comp_spv.h"
 #include "texdecode/texdecode.h"
 
 #define CHECK(x)                                                                                                      \
@@ -74,7 +86,8 @@
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkCreateCommandPool) X(vkDestroyCommandPool)                   \
     X(vkAllocateCommandBuffers) X(vkResetCommandBuffer) X(vkBeginCommandBuffer) X(vkEndCommandBuffer)                   \
     X(vkCmdBindPipeline) X(vkCmdPushConstants) X(vkCmdPipelineBarrier) X(vkCreateFence) X(vkDestroyFence)               \
-    X(vkResetFences) X(vkQueueSubmit) X(vkWaitForFences) X(vkDeviceWaitIdle)
+    X(vkResetFences) X(vkQueueSubmit) X(vkWaitForFences) X(vkDeviceWaitIdle) X(vkCreateQueryPool) X(vkDestroyQueryPool)       \
+    X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 #define DECLARE_VK(n) PFN_##n n = nullptr;
 VK_FUNCS(DECLARE_VK)
 #undef DECLARE_VK
@@ -87,10 +100,11 @@ PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR = nullptr;
 namespace mkwvk {
 thread_local uint64_t work_epoch = 0;
 thread_local bool other_work_since_barrier = true;
+uint64_t dispatches_recorded = 0;   // (--bench's count)
 inline void note_work() { work_epoch++; }
 inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }
 }  // namespace mkwvk
-#define vkCmdDispatch(...) (::mkwvk::note_other_work(), pfn_vkCmdDispatch(__VA_ARGS__))
+#define vkCmdDispatch(...) (::mkwvk::note_other_work(), ++::mkwvk::dispatches_recorded, pfn_vkCmdDispatch(__VA_ARGS__))
 #define vkCmdCopyBufferToImage(...) (::mkwvk::note_other_work(), pfn_vkCmdCopyBufferToImage(__VA_ARGS__))
 #define vkCmdCopyImageToBuffer(...) (::mkwvk::note_other_work(), pfn_vkCmdCopyImageToBuffer(__VA_ARGS__))
 #define vkCmdPipelineBarrier2(...) (::mkwvk::note_work(), pfn_vkCmdPipelineBarrier2(__VA_ARGS__))
@@ -106,7 +120,7 @@ uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties& props, uint32_
         if ((bits & (1u << i)) && (props.memoryTypes[i].propertyFlags & want) == want) return i;
     return UINT32_MAX;
 }
-struct Policy { bool bc_copy_per_layer = false; };
+struct Policy { bool bc_copy_per_layer = false; uint32_t astc_bc_split = 0; };
 struct Features { VkBool32 textureCompressionBC = VK_FALSE; };
 struct {
     VkDevice device = VK_NULL_HANDLE;
@@ -274,20 +288,35 @@ VkCommandBuffer up = VK_NULL_HANDLE, side = VK_NULL_HANDLE;   // (the recording'
 VkFence fence = VK_NULL_HANDLE;
 uint64_t recording = 0;
 int flushes = 0;
+// (--bench: timestamps around each submission of the upload command buffer, its GPU time and the wall time of submit to fence summed)
+VkQueryPool timer = VK_NULL_HANDLE;
+double timer_ns = 0, gpu_ns = 0, wall_ns = 0;
 
 void begin(VkCommandBuffer c) {
     CHECK(vkResetCommandBuffer(c, 0) == VK_SUCCESS);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     CHECK(vkBeginCommandBuffer(c, &bi) == VK_SUCCESS);
+    if (timer && c == up) {
+        vkCmdResetQueryPool(c, timer, 0, 2);
+        vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timer, 0);
+    }
 }
 void submit_wait(VkCommandBuffer c) {
+    if (timer && c == up) vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timer, 1);
     CHECK(vkEndCommandBuffer(c) == VK_SUCCESS);
     CHECK(vkResetFences(dev.device, 1, &fence) == VK_SUCCESS);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1, si.pCommandBuffers = &c;
+    const auto t0 = std::chrono::steady_clock::now();
     CHECK(vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS);
     CHECK(vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 120000000000ull) == VK_SUCCESS);
+    if (timer && c == up) {
+        wall_ns += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+        uint64_t ts[2] = {};
+        CHECK(vkGetQueryPoolResults(dev.device, timer, 0, 2, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS);
+        gpu_ns += (double)(ts[1] - ts[0]) * timer_ns;
+    }
 }
 namespace mkwvk {
 /// vk_replay.cpp's: the upload command buffer so far submitted and waited for, then begun again in place (the same handle)
@@ -309,7 +338,7 @@ void recording_submit() {
     submit_wait(up);
 }
 
-int open_device(const char* want) {
+int open_device(const char* want, bool validate = true, uint64_t arena_bytes = 64ull << 20) {
 #ifdef _WIN32
     HMODULE lib = LoadLibraryW(L"vulkan-1.dll");
     loader = lib;
@@ -331,7 +360,7 @@ int open_device(const char* want) {
     std::vector<VkLayerProperties> layers(nl);
     CHECK(vkEnumerateInstanceLayerProperties(&nl, layers.data()) == VK_SUCCESS);
     bool validation = false;
-    for (const auto& l : layers) validation = validation || !std::strcmp(l.layerName, layer);
+    for (const auto& l : layers) validation = validation || (validate && !std::strcmp(l.layerName, layer));
     std::vector<const char*> exts;
     bool debug_utils = false, features_ext = false, settings_ext = false;
     if (validation) {
@@ -461,7 +490,7 @@ int open_device(const char* want) {
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     CHECK(vkCreateFence(dev.device, &fci, nullptr, &fence) == VK_SUCCESS);
     void* map = nullptr;
-    arena_size = 64ull << 20;
+    arena_size = arena_bytes;
     VmaAllocation none = nullptr;
     CHECK(create_buffer(arena_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, arena, none, &map));
     arena_map = static_cast<uint8_t*>(map);
@@ -697,10 +726,46 @@ double bc3_psnr(const std::vector<uint8_t>& blocks, const std::vector<uint8_t>& 
     return sse <= 0 ? 99.0 : 10 * std::log10(255.0 * 255.0 * (double)n / sse);
 }
 
+/// The two-step route's cheaper encode half (RX_VK_ASTC_BC_SPLIT=2) dispatched alone on texdecode's decode of a level (every layer),
+/// packed in a buffer as the two steps' decode stores it: the blocks that route must give a level it takes in two steps
+std::vector<uint8_t> fast_alone(const Texture& t, uint32_t level) {
+    const uint32_t w = std::max(1u, t.width >> level), h = std::max(1u, t.height >> level), cols = (w + 3) / 4, rows = (h + 3) / 4;
+    const std::vector<uint8_t> texels = reference(t, level);   // (R, G, B, A bytes: the words R | G << 8 | B << 16 | A << 24)
+    VkBuffer in{}, out{};
+    void *imap = nullptr, *omap = nullptr;
+    VmaAllocation none = nullptr;
+    const size_t blocks = (size_t)cols * rows * t.layers;
+    CHECK(create_buffer(texels.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, in, none, &imap));
+    CHECK(create_buffer(blocks * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, out, none, &omap));
+    std::memcpy(imap, texels.data(), texels.size());
+    begin(side);
+    vkCmdBindPipeline(side, VK_PIPELINE_BIND_POINT_COMPUTE, split_enc_pipe[1]);
+    VkDescriptorBufferInfo bi[2] = {{in, 0, VK_WHOLE_SIZE}, {out, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet wr[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    for (int i = 0; i < 2; i++)
+        wr[i].dstBinding = (uint32_t)i, wr[i].descriptorCount = 1, wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        wr[i].pBufferInfo = &bi[i];
+    vkCmdPushDescriptorSetKHR(side, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 2, wr);
+    const astc_convert::TexelsPush pc{0, w, h, 0};
+    vkCmdPushConstants(side, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdDispatch(side, (cols + 7) / 8, (rows + 7) / 8, t.layers);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(side, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    submit_wait(side);
+    std::vector<uint8_t> result(static_cast<uint8_t*>(omap), static_cast<uint8_t*>(omap) + blocks * 16);
+    vkDestroyBuffer(dev.device, in, nullptr);
+    vkDestroyBuffer(dev.device, out, nullptr);
+    return result;
+}
+
 int problems = 0;
 #define EXPECT(cond, ...) do { if (!(cond)) { if (problems++ < 12) { std::printf("MISMATCH: " __VA_ARGS__); std::printf("\n"); } } } while (0)
+uint32_t route = 0;   // (the BC3 route the uploads take, dev.policy.astc_bc_split)
 
-/// Every level of a texture as the expected content: RGBA8 equal to texdecode; BC3 equal to the converter alone, and near texdecode
+/// Every level of a texture as the expected content: RGBA8 equal to texdecode; BC3 equal to the converter alone (routes 0 and 1: the
+/// two steps with the converter's encode half give its very blocks), or, for a level route 2 takes in two steps, to its cheaper
+/// encode half alone; and near texdecode
 uint64_t check_texture(const char* name, Texture& t) {
     uint64_t compared = 0;
     for (uint32_t l = 0; l < t.levels; l++) {
@@ -709,7 +774,9 @@ uint64_t check_texture(const char* name, Texture& t) {
         if (!t.bc) {
             EXPECT(got == want, "%s level %u (%ux%u x%u): RGBA8 not equal to texdecode", name, l, w, h, t.layers);
         } else {
-            EXPECT(got == converter_alone(t, l), "%s level %u (%ux%u x%u): BC3 not the converter's blocks for it", name, l, w, h, t.layers);
+            const bool fast = route == 2 && (uint64_t)w * h <= kBc3TexelsWords;   // (a level the two steps' buffer holds a layer of)
+            EXPECT(got == (fast ? fast_alone(t, l) : converter_alone(t, l)), "%s level %u (%ux%u x%u): BC3 not %s's blocks for it",
+                   name, l, w, h, t.layers, fast ? "the cheaper encode half" : "the converter");
             const double db = bc3_psnr(got, want, w, h, t.layers);
             EXPECT(db >= 20.0, "%s level %u: BC3 %.2f dB from texdecode's decode", name, l, db);
         }
@@ -762,131 +829,263 @@ int hazard_selftest(const char* device) {
     return seen ? 0 : 1;
 }
 
+void destroy_texture(Texture& t) {
+    for (auto& [key, view] : t.views) vkDestroyImageView(dev.device, view, nullptr);
+    t.views.clear();
+    vkDestroyImage(dev.device, t.image, nullptr);
+    vkFreeMemory(dev.device, t.memory, nullptr);
+    guest.erase(t.gpu);
+    t.image = VK_NULL_HANDLE, t.memory = VK_NULL_HANDLE;
+}
+
 int run(const char* device) {
     const int opened = open_device(device);
     if (opened) return opened == 2 ? 0 : 1;
-    CHECK(astc_ready() && bc_ready());
+    dev.policy.astc_bc_split = 1;   // (bc_ready makes the two-step route's pipelines too; each pass below picks its route)
+    CHECK(astc_ready() && bc_ready() && bc3_split_route() == 1);
     dev.props.limits.minStorageBufferOffsetAlignment = std::max<VkDeviceSize>(dev.props.limits.minStorageBufferOffsetAlignment, 16);
     const VkDeviceSize alignment = dev.props.limits.minStorageBufferOffsetAlignment;
-    uint64_t texels = 0;
-    int textures = 0;
+    static const char* const kRoute[3] = {"one pass", "two steps", "two steps, cheaper encode half"};
+    for (route = 0; route < 3; route++) {
+        dev.policy.astc_bc_split = route;
+        CHECK(bc3_split_route() == route);
+        const int problems_before = problems, flushes_0 = flushes;
+        uint64_t texels = 0;
+        int textures = 0;
+        char name[96];
+        const auto named = [&](const char* what) { std::snprintf(name, sizeof name, "%s (%s)", what, kRoute[route]); return name; };
 
-    // 1. one recording: BC3 5x5 (small tile class) and 8x6 sRGB (large), RGBA8 5x5; chunks cross (RX_VK_ASTC_CHUNK_MPX=1) and the
-    // 128 KB output buffer fills mid-level (the 5x5's first level is 2,835 blocks a layer, 6 layers)
-    Texture a = make_texture(5, 5, 250, 180, 6, true, false, 1);
-    Texture b = make_texture(8, 6, 333, 77, 3, true, true, 2);
-    Texture c = make_texture(5, 5, 250, 180, 6, false, false, 3);
-    Texture src = make_texture(4, 4, 100, 100, 2, false, false, 4);
-    Texture dst = make_texture(4, 4, 100, 100, 2, true, false, 5);
-    recording_begin();
-    for (Texture* t : {&a, &b, &c, &src, &dst}) CHECK(upload_astc_gpu(*t, t->L.layer_size * t->layers, nullptr) || !(std::printf("%s\n", astc_fail), 1));
-    recording_submit();
-    const int flushes_1 = flushes;
-    EXPECT(flushes_1 >= 1, "the uploads crossed no chunk flush (%d)", flushes_1);
-    for (auto [n, t] : std::initializer_list<std::pair<const char*, Texture*>>{{"BC3 5x5", &a}, {"BC3 8x6 sRGB", &b}, {"RGBA8 5x5", &c},
-                                                                                {"RGBA8 4x4 source", &src}, {"BC3 4x4 destination", &dst}})
-        texels += check_texture(n, *t), textures++;
+        // 1. one recording: BC3 5x5 (small tile class) and 8x6 sRGB (large), RGBA8 5x5; chunks cross (RX_VK_ASTC_CHUNK_MPX=1) and the
+        // 128 KB output buffer fills mid-level (the 5x5's first level is 2,835 blocks a layer, 6 layers); in two steps the 160 KB
+        // texel buffer fills too (a layer of the 8x6's first level, 25,641 texels, a run), and the 5x5's first level (45,000 texels
+        // a layer) takes the converter
+        Texture a = make_texture(5, 5, 250, 180, 6, true, false, 1);
+        Texture b = make_texture(8, 6, 333, 77, 3, true, true, 2);
+        Texture c = make_texture(5, 5, 250, 180, 6, false, false, 3);
+        Texture src = make_texture(4, 4, 100, 100, 2, false, false, 4);
+        Texture dst = make_texture(4, 4, 100, 100, 2, true, false, 5);
+        recording_begin();
+        for (Texture* t : {&a, &b, &c, &src, &dst}) CHECK(upload_astc_gpu(*t, t->L.layer_size * t->layers, nullptr) || !(std::printf("%s\n", astc_fail), 1));
+        recording_submit();
+        EXPECT(flushes > flushes_0, "the uploads crossed no chunk flush (%s)", kRoute[route]);
+        EXPECT(route == 0 || bc3_texels_have, "the two steps did not make their texel buffer");
+        for (auto [n, t] : std::initializer_list<std::pair<const char*, Texture*>>{{"BC3 5x5", &a}, {"BC3 8x6 sRGB", &b}, {"RGBA8 5x5", &c},
+                                                                                    {"RGBA8 4x4 source", &src}, {"BC3 4x4 destination", &dst}})
+            texels += check_texture(named(n), *t), textures++;
 
-    // 2. a copy from the decoded texture into the BC3 one (texture_copy_into_bc, on another command buffer, as vk_xfer.cpp's copy):
-    // a region inside level 0, both layers; and one reaching level 1's odd edge (50 x 50: 2 x 2 texels at 48, 48), the AMD per-layer
-    // regions on for it
-    const std::vector<uint8_t> before0 = read_level(dst, 0), before1 = read_level(dst, 1);
-    VkBuffer spare{};
-    VmaAllocation none = nullptr;
-    CHECK(create_buffer(4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, spare, none, nullptr));
-    begin(side);
-    texture_begin_recording(up, ++recording);   // (the recording's state, as the replay starts one)
-    {   // (bc3_out read earlier in the same command buffer, as a batch's copy reads it: the copy-in's encoder must come after)
-        PFN_vkCmdCopyBuffer copy = reinterpret_cast<PFN_vkCmdCopyBuffer>(vkGetDeviceProcAddr(dev.device, "vkCmdCopyBuffer"));
-        const VkBufferCopy r{0, 0, 4096};
-        copy(side, bc3_out, spare, 1, &r);
-        note_other_work();
+        // 2. a copy from the decoded texture into the BC3 one (texture_copy_into_bc, on another command buffer, as vk_xfer.cpp's copy):
+        // a region inside level 0, both layers; and one reaching level 1's odd edge (50 x 50: 2 x 2 texels at 48, 48), the AMD per-layer
+        // regions on for it. The image encoder's, whatever the route: once
+        if (route == 0) {
+            const std::vector<uint8_t> before0 = read_level(dst, 0), before1 = read_level(dst, 1);
+            VkBuffer spare{};
+            VmaAllocation none = nullptr;
+            CHECK(create_buffer(4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, spare, none, nullptr));
+            begin(side);
+            texture_begin_recording(up, ++recording);   // (the recording's state, as the replay starts one)
+            {   // (bc3_out read earlier in the same command buffer, as a batch's copy reads it: the copy-in's encoder must come after)
+                PFN_vkCmdCopyBuffer copy = reinterpret_cast<PFN_vkCmdCopyBuffer>(vkGetDeviceProcAddr(dev.device, "vkCmdCopyBuffer"));
+                const VkBufferCopy r{0, 0, 4096};
+                copy(side, bc3_out, spare, 1, &r);
+                note_other_work();
+            }
+            CHECK(texture_copy_into_bc(side, &src, 0, 0, 12, 20, &dst, 0, 0, 8, 4, 40, 24, 2));
+            dev.policy.bc_copy_per_layer = true;
+            CHECK(texture_copy_into_bc(side, &src, 1, 0, 30, 6, &dst, 1, 0, 48, 48, 2, 2, 2));
+            dev.policy.bc_copy_per_layer = false;
+            CHECK(!texture_copy_into_bc(side, &src, 0, 0, 0, 0, &dst, 0, 0, 2, 0, 8, 8, 2));   // (a destination not on a block: refused)
+            CHECK(!texture_copy_into_bc(side, &src, 0, 0, 0, 0, &dst, 0, 0, 0, 0, 6, 8, 2));   // (part of a block, not at the edge: refused)
+            submit_wait(side);
+            for (uint32_t l = 0; l < 2; l++) {
+                const std::vector<uint8_t> after = read_level(dst, l), before = l ? before1 : before0;
+                const std::vector<uint8_t> want = l ? encoder_alone(src, 1, 0, 30, 6, 2, 2, 2) : encoder_alone(src, 0, 0, 12, 20, 40, 24, 2);
+                const uint32_t w = std::max(1u, dst.width >> l), h = std::max(1u, dst.height >> l), cols = (w + 3) / 4, rows = (h + 3) / 4;
+                const uint32_t x0 = l ? 12 : 2, y0 = l ? 12 : 1, rw = l ? 1 : 10, rh = l ? 1 : 6;   // (the region in blocks)
+                uint64_t in_region = 0, other = 0;
+                for (uint32_t z = 0; z < 2; z++)
+                    for (uint32_t by = 0; by < rows; by++)
+                        for (uint32_t bx = 0; bx < cols; bx++) {
+                            const size_t at = (((size_t)z * rows + by) * cols + bx) * 16;
+                            const bool in = bx >= x0 && bx < x0 + rw && by >= y0 && by < y0 + rh;
+                            const uint8_t* expect = in ? &want[(((size_t)z * rh + (by - y0)) * rw + (bx - x0)) * 16] : &before[at];
+                            (in ? in_region : other) += std::memcmp(&after[at], expect, 16) != 0;
+                        }
+                EXPECT(!in_region && !other, "copy into BC3 level %u: %llu region blocks not the image encoder's, %llu others changed", l,
+                       (unsigned long long)in_region, (unsigned long long)other);
+            }
+        }
+
+        // 3. the AMD per-layer regions for whole uploads; storage offsets that need a repack (alignment 1024 > the levels' 512-byte
+        // steps); then a failed upload (the repack's staging refused after the first level's dispatch) and the next texture, in one
+        // recording: synchronization validation sees whether the failure left the output buffer's writes unordered
+        dev.policy.bc_copy_per_layer = true;
+        dev.props.limits.minStorageBufferOffsetAlignment = std::max<VkDeviceSize>(alignment, 1024);
+        Texture d = make_texture(5, 5, 250, 180, 6, true, false, 1);   // (a's blocks: the same content through other copies)
+        Texture e = make_texture(6, 6, 90, 70, 3, true, false, 6);
+        Texture f = make_texture(6, 6, 90, 70, 3, true, false, 7);
+        recording_begin();
+        CHECK(upload_astc_gpu(d, d.L.layer_size * d.layers, nullptr));
+        recording_submit();
+        // (a recording of its own, too small for a chunk flush between the two: e's pending writes and f's first ones share a command buffer)
+        const int flushes_3 = flushes;
+        recording_begin();
+        fail_at = staging_calls + 2;   // (e's second slice: its first repacked level, after its level 0 was dispatched)
+        const bool failed = !upload_astc_gpu(e, e.L.layer_size * e.layers, nullptr);
+        fail_at = 0;
+        EXPECT(failed && astc_fail && std::strstr(astc_fail, "staging"), "the refused staging did not fail the upload (%s)", astc_fail ? astc_fail : "none");
+        CHECK(upload_astc_gpu(f, f.L.layer_size * f.layers, nullptr));
+        recording_submit();
+        EXPECT(flushes == flushes_3, "a chunk flush fell between the failed upload and the next (the failure case proves nothing then)");
+        dev.policy.bc_copy_per_layer = false;
+        dev.props.limits.minStorageBufferOffsetAlignment = alignment;
+        EXPECT(read_level(d, 0) == read_level(a, 0) && read_level(d, 3) == read_level(a, 3), "per-layer copies made other blocks than one region");
+        texels += check_texture(named("BC3 5x5, per-layer copies, repacked"), d), textures++;
+        texels += check_texture(named("BC3 6x6 after a failed upload"), f), textures++;
+        vkDeviceWaitIdle(dev.device);
+        for (Texture* t : {&a, &b, &c, &src, &dst, &d, &e, &f}) destroy_texture(*t);
+        if (problems == problems_before)
+            std::printf("PASS: upload_astc_gpu, BC3 %s: %d textures, %llu texels, BC3 equal to %s alone and RGBA8 to texdecode, %d chunk "
+                        "flushes; a failed upload with blocks not yet copied, then the next texture right\n", kRoute[route], textures,
+                        (unsigned long long)texels, route == 2 ? "the cheaper encode half (levels in two steps) or the converter" : "the converter",
+                        flushes - flushes_0);
     }
-    CHECK(texture_copy_into_bc(side, &src, 0, 0, 12, 20, &dst, 0, 0, 8, 4, 40, 24, 2));
-    dev.policy.bc_copy_per_layer = true;
-    CHECK(texture_copy_into_bc(side, &src, 1, 0, 30, 6, &dst, 1, 0, 48, 48, 2, 2, 2));
-    dev.policy.bc_copy_per_layer = false;
-    CHECK(!texture_copy_into_bc(side, &src, 0, 0, 0, 0, &dst, 0, 0, 2, 0, 8, 8, 2));   // (a destination not on a block: refused)
-    CHECK(!texture_copy_into_bc(side, &src, 0, 0, 0, 0, &dst, 0, 0, 0, 0, 6, 8, 2));   // (part of a block, not at the edge: refused)
-    submit_wait(side);
-    for (uint32_t l = 0; l < 2; l++) {
-        const std::vector<uint8_t> after = read_level(dst, l), before = l ? before1 : before0;
-        const std::vector<uint8_t> want = l ? encoder_alone(src, 1, 0, 30, 6, 2, 2, 2) : encoder_alone(src, 0, 0, 12, 20, 40, 24, 2);
-        const uint32_t w = std::max(1u, dst.width >> l), h = std::max(1u, dst.height >> l), cols = (w + 3) / 4, rows = (h + 3) / 4;
-        const uint32_t x0 = l ? 12 : 2, y0 = l ? 12 : 1, rw = l ? 1 : 10, rh = l ? 1 : 6;   // (the region in blocks)
-        uint64_t in_region = 0, other = 0;
-        for (uint32_t z = 0; z < 2; z++)
-            for (uint32_t by = 0; by < rows; by++)
-                for (uint32_t bx = 0; bx < cols; bx++) {
-                    const size_t at = (((size_t)z * rows + by) * cols + bx) * 16;
-                    const bool in = bx >= x0 && bx < x0 + rw && by >= y0 && by < y0 + rh;
-                    const uint8_t* expect = in ? &want[(((size_t)z * rh + (by - y0)) * rw + (bx - x0)) * 16] : &before[at];
-                    (in ? in_region : other) += std::memcmp(&after[at], expect, 16) != 0;
-                }
-        EXPECT(!in_region && !other, "copy into BC3 level %u: %llu region blocks not the image encoder's, %llu others changed", l,
-               (unsigned long long)in_region, (unsigned long long)other);
-    }
-
-    // 3. the AMD per-layer regions for whole uploads; storage offsets that need a repack (alignment 1024 > the levels' 512-byte
-    // steps); then a failed upload (the repack's staging refused after the first level's dispatch) and the next texture, in one
-    // recording: synchronization validation sees whether the failure left the output buffer's writes unordered
-    dev.policy.bc_copy_per_layer = true;
-    dev.props.limits.minStorageBufferOffsetAlignment = std::max<VkDeviceSize>(alignment, 1024);
-    Texture d = make_texture(5, 5, 250, 180, 6, true, false, 1);   // (a's blocks: the same content through other copies)
-    Texture e = make_texture(6, 6, 90, 70, 3, true, false, 6);
-    Texture f = make_texture(6, 6, 90, 70, 3, true, false, 7);
-    recording_begin();
-    CHECK(upload_astc_gpu(d, d.L.layer_size * d.layers, nullptr));
-    recording_submit();
-    // (a recording of its own, too small for a chunk flush between the two: e's pending writes and f's first ones share a command buffer)
-    const int flushes_3 = flushes;
-    recording_begin();
-    fail_at = staging_calls + 2;   // (e's second slice: its first repacked level, after its level 0 was dispatched)
-    const bool failed = !upload_astc_gpu(e, e.L.layer_size * e.layers, nullptr);
-    fail_at = 0;
-    EXPECT(failed && astc_fail && std::strstr(astc_fail, "staging"), "the refused staging did not fail the upload (%s)", astc_fail ? astc_fail : "none");
-    CHECK(upload_astc_gpu(f, f.L.layer_size * f.layers, nullptr));
-    recording_submit();
-    EXPECT(flushes == flushes_3, "a chunk flush fell between the failed upload and the next (the failure case proves nothing then)");
-    dev.policy.bc_copy_per_layer = false;
-    dev.props.limits.minStorageBufferOffsetAlignment = alignment;
-    EXPECT(read_level(d, 0) == read_level(a, 0) && read_level(d, 3) == read_level(a, 3), "per-layer copies made other blocks than one region");
-    texels += check_texture("BC3 5x5, per-layer copies, repacked", d), textures++;
-    texels += check_texture("BC3 6x6 after a failed upload", f), textures++;
 
     vkDeviceWaitIdle(dev.device);
     if (validation_errors.load()) std::printf("FAIL: %d validation or synchronization error(s)\n", validation_errors.load());
     if (problems) std::printf("FAIL: %d mismatch(es)\n", problems);
     if (validation_errors.load() || problems) return 1;
-    std::printf("PASS: upload_astc_gpu ran on the GPU: %d textures, %llu texels, BC3 equal to the converter alone and RGBA8 to texdecode, "
-                "%d chunk flushes\n", textures, (unsigned long long)texels, flushes);
     std::printf("PASS: texture_copy_into_bc wrote the image encoder's blocks into the region and nothing else, per-layer regions too\n");
-    std::printf("PASS: after a failed upload with blocks not yet copied the next texture came out right, synchronization validation clean\n");
+    std::printf("PASS: the three BC3 routes ran with synchronization validation clean\n");
+    return 0;
+}
+
+/// --bench: each BC3 route's GPU time on synthetic textures of the vector blocks (the uploads as the renderer records them), one table
+int bench(const char* device, uint32_t reps, uint32_t terrain_layers, const std::vector<std::pair<uint32_t, uint32_t>>& footprints, bool quick) {
+    struct Shape { uint32_t w, h, layers; };
+    std::vector<Shape> shapes = {{1365, 1365, terrain_layers}, {2048, 2048, 1}, {1024, 1024, 1}, {512, 512, 1}};
+    if (quick) shapes = {{1365, 1365, 2}, {256, 256, 1}};
+    // (the staging arena: the biggest texture's blocks, every layer, each layer's tail aligned)
+    uint64_t arena = 64ull << 20;
+    for (const Shape& sh : shapes)
+        for (auto [bw, bh] : footprints) {
+            uint64_t layer = 0;
+            for (uint32_t l = 0; (std::max(sh.w, sh.h) >> l) > 0; l++) {
+                const uint32_t lw = std::max(1u, sh.w >> l), lh = std::max(1u, sh.h >> l);
+                layer += texdecode::block_linear_size(16, (lw + bw - 1) / bw, (lh + bh - 1) / bh, 1, 2, 0);
+            }
+            arena = std::max<uint64_t>(arena, ((layer + 4095) & ~4095ull) * sh.layers + (16ull << 20));
+        }
+    const int opened = open_device(device, false, arena);
+    if (opened) return opened == 2 ? 0 : 1;
+    dev.policy.astc_bc_split = 1;
+    CHECK(astc_ready() && bc_ready() && bc3_split_route() == 1);
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_TIMESTAMP, qi.queryCount = 2;
+    const bool stamps = dev.props.limits.timestampComputeAndGraphics && dev.props.limits.timestampPeriod > 0;
+    if (stamps) CHECK(vkCreateQueryPool(dev.device, &qi, nullptr, &timer) == VK_SUCCESS);
+    timer_ns = dev.props.limits.timestampPeriod;
+    std::printf("BC3 routes (RX_VK_ASTC_BC_SPLIT) on %s: ms of %s a texture's upload, median of %u (chunk flushes at %llu M texels "
+                "included); wall ms, submit to fence, in ()\n", dev.props.deviceName, stamps ? "GPU time (timestamps)" : "wall time",
+                reps, (unsigned long long)(astc_chunk_texels() / 1000000));
+    std::printf("  =0 one pass (the converter), =1 two steps (decoder, then the same encode half), =2 two steps with the cheaper encode half\n");
+    std::printf("%-17s %-5s %16s %16s %16s %6s %6s %11s %11s %s\n", "texture", "fp", "=0 one pass", "=1 two steps", "=2 cheaper",
+                "=1/=0", "=2/=0", "dispatches", "barriers", "=1 same as =0");
+    for (const Shape& sh : shapes)
+        for (auto [bw, bh] : footprints) {
+            Texture t = make_texture(bw, bh, sh.w, sh.h, sh.layers, true, false, bw * 16 + bh);
+            const uint64_t total = t.L.layer_size * t.layers;
+            std::vector<double> gpu[3], wall[3];
+            uint64_t disp[3] = {}, bars[3] = {};
+            const auto once = [&](uint32_t r) {
+                route = r, dev.policy.astc_bc_split = r;
+                gpu_ns = wall_ns = 0;
+                const uint64_t d0 = dispatches_recorded;
+                const int64_t b0 = st_barriers_made.load();
+                recording_begin();
+                if (!upload_astc_gpu(t, total, nullptr)) {
+                    std::printf("FAIL: upload_astc_gpu (route %u): %s\n", r, astc_fail ? astc_fail : "?");
+                    std::exit(1);
+                }
+                recording_submit();
+                disp[r] = dispatches_recorded - d0, bars[r] = (uint64_t)(st_barriers_made.load() - b0);
+            };
+            // (a warm-up a route; and whether the two steps give the one pass's blocks, on a middle level)
+            const uint32_t mid = std::min(2u, t.levels - 1);
+            once(0);
+            const std::vector<uint8_t> one = read_level(t, mid);
+            once(1);
+            const bool same = read_level(t, mid) == one;
+            once(2);
+            for (uint32_t rep = 0; rep < reps; rep++)
+                for (uint32_t k = 0; k < 3; k++) {
+                    const uint32_t r = (rep + k) % 3;   // (the routes in turn, each first in a third of the rounds)
+                    once(r);
+                    gpu[r].push_back(stamps ? gpu_ns / 1e6 : wall_ns / 1e6), wall[r].push_back(wall_ns / 1e6);
+                }
+            const auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+            double m[3], w[3];
+            for (int r = 0; r < 3; r++) m[r] = median(gpu[r]), w[r] = median(wall[r]);
+            char shape[32], fp[8], cell[3][32], dc[24], bc[24];
+            std::snprintf(shape, sizeof shape, "%ux%ux%u L%u", sh.w, sh.h, sh.layers, t.levels);
+            std::snprintf(fp, sizeof fp, "%ux%u", bw, bh);
+            for (int r = 0; r < 3; r++) std::snprintf(cell[r], sizeof cell[r], "%.2f (%.1f)", m[r], w[r]);
+            std::snprintf(dc, sizeof dc, "%llu/%llu", (unsigned long long)disp[0], (unsigned long long)disp[1]);
+            std::snprintf(bc, sizeof bc, "%llu/%llu", (unsigned long long)bars[0], (unsigned long long)bars[1]);
+            std::printf("%-17s %-5s %16s %16s %16s %6.2f %6.2f %11s %11s %s\n", shape, fp, cell[0], cell[1], cell[2], m[1] / m[0], m[2] / m[0],
+                        dc, bc, same ? "yes" : "NO");
+            std::fflush(stdout);
+            vkDeviceWaitIdle(dev.device);
+            destroy_texture(t);
+        }
+    if (timer) vkDestroyQueryPool(dev.device, timer, nullptr), timer = VK_NULL_HANDLE;
+    std::printf("BENCH done (a measurement on this GPU; correctness is the fixture's: run it without --bench)\n");
     return 0;
 }
 
 int main(int argc, char** argv) {
     const char* vectors_path = nullptr;
     const char* device = nullptr;
-    bool gpu = false, selftest = false;
+    bool gpu = false, selftest = false, bench_mode = false, quick = false;
+    uint32_t reps = 7, layers = 90;
+    std::vector<std::pair<uint32_t, uint32_t>> footprints = {{4, 4}, {5, 5}, {6, 6}, {8, 8}};
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--hazard-selftest")) selftest = true;
         else if (!std::strcmp(argv[i], "--device") && i + 1 < argc) gpu = true, device = argv[++i];
         else if (!std::strcmp(argv[i], "--gpu")) gpu = true;
-        else vectors_path = argv[i];
+        else if (!std::strcmp(argv[i], "--bench")) bench_mode = gpu = true;
+        else if (!std::strcmp(argv[i], "--quick")) quick = true;
+        else if (!std::strcmp(argv[i], "--reps") && i + 1 < argc) reps = (uint32_t)std::max(1, std::atoi(argv[++i]));
+        else if (!std::strcmp(argv[i], "--layers") && i + 1 < argc) layers = (uint32_t)std::max(1, std::atoi(argv[++i]));
+        else if (!std::strcmp(argv[i], "--footprints") && i + 1 < argc) {
+            footprints.clear();
+            for (const char* f = argv[++i]; *f;) {
+                unsigned bw = 0, bh = 0;
+                int used = 0;
+                if (std::sscanf(f, "%ux%u%n", &bw, &bh, &used) != 2 || !astc_convert::tile_of(bw, bh).gx)
+                    return std::fprintf(stderr, "bad --footprints (e.g. 4x4,5x5,6x6,8x8)\n"), 2;
+                footprints.push_back({bw, bh});
+                f += used;
+                if (*f == ',') f++;
+            }
+        } else vectors_path = argv[i];
     }
-    if (!vectors_path) return std::fprintf(stderr, "usage: %s vectors.vec [--gpu | --device NAME]\n", argv[0]), 2;
+    if (!vectors_path)
+        return std::fprintf(stderr, "usage: %s vectors.vec [--gpu | --device NAME] [--bench [--reps N] [--layers N] [--footprints 4x4,...] [--quick]]\n", argv[0]), 2;
     load_vectors(vectors_path);
     CHECK(vectors.size() > 1000);
-    // (the chunk bound: a million texels, so the uploads cross flushes; read once, before the first upload)
+    // (the checks' chunk bound: a million texels, so the uploads cross flushes; read once, before the first upload. The bench keeps
+    // the run's own, the renderer's 16 M texels unset)
+    if (!bench_mode) {
 #ifdef _WIN32
-    _putenv_s("RX_VK_ASTC_CHUNK_MPX", "1");
+        _putenv_s("RX_VK_ASTC_CHUNK_MPX", "1");
 #else
-    setenv("RX_VK_ASTC_CHUNK_MPX", "1", 1);
+        setenv("RX_VK_ASTC_CHUNK_MPX", "1", 1);
 #endif
+    }
     if (!gpu) {
         std::printf("PASS: the upload path compiles against the fixture (%zu vector blocks); GPU execution not requested\n", vectors.size());
         return 0;
     }
+    if (bench_mode) return bench(device, reps, layers, footprints, quick);
     return selftest ? hazard_selftest(device) : run(device);
 }

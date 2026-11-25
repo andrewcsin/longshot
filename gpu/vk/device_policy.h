@@ -253,7 +253,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
-    mesh_fallback_strict_fmul, bc_copy_per_layer,
+    mesh_fallback_strict_fmul, bc_copy_per_layer, astc_bc_split,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -477,6 +477,15 @@ struct DevicePolicy {
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
     // (vk_draw.cpp pcache_load_off), step 4
     bool pcache_small_pc = false;
+    // How big ASTC textures become BC3, for measuring on integrated GPUs: 0 on every PC, the one-pass converter (the decoder
+    // built with ASTC_TO_BC3: a workgroup decodes a tile into shared memory and encodes it). 1: two steps, the decoder as it is
+    // storing a run's texels in a buffer, then the converter's encode half on them (the same BC3 blocks); 2: the same with
+    // the cheaper encode half (no least-squares pass, no box: within the fixture's floors, not measured on the game's
+    // textures). On a Radeon 860M (AMD's Windows driver) the converter took 1.5 to 2.9 times the two passes' GPU time it
+    // replaced; on Raphael's 2-CU graphics (RADV) the one-pass converter was 1.7 times the two steps (2048 x 2048, 5x5). The
+    // two steps' scratch (16 MB) is made only on a run that asks for them. RX_VK_ASTC_BC_SPLIT=<0-2>. Read (vk_texture.cpp
+    // bc3_split_route)
+    uint32_t astc_bc_split = 0;
 
     // ---- sizes ----
     // The hardware half of the smaller top levels (policy_rule::small_vram_textures); the site adds Minimum's settings.
@@ -636,6 +645,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.readback_late_newest = f.handheld();
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
+    p.astc_bc_split = 0;   // (the one-pass converter everywhere until a measurement says otherwise)
 
     // sizes
     p.small_vram_textures = small_vram_textures(allowed, integrated, f.ram);
@@ -748,6 +758,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     if (number(Sw::cap_spare_max, "RX_VK_CAP_SPARE_MB", 0, 1048576, n)) p.cap_spare_max = n ? n << 20 : ~0ull;   // (0: no limit)
     if (number(Sw::staging_keep, "RX_VK_STAGING_KEEP_MB", 0, 1048576, n)) p.staging_keep = n << 20;
     if (number(Sw::workers, "RX_VK_WORKERS", 1, 16, n)) p.workers = (unsigned)n;
+    if (number(Sw::astc_bc_split, "RX_VK_ASTC_BC_SPLIT", 0, 2, n)) p.astc_bc_split = (uint32_t)n;
 }
 
 /// The translation's three fixes' switches over them (RX_VK_FETCH_BOUNDS, RX_VK_NAN_BITS, RX_VK_GATHER_OFFSET), read once
@@ -862,6 +873,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("readback_late_newest", p.readback_late_newest);
         l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
+        l.add(" astc_bc_split=%u%s", (unsigned)p.astc_bc_split, p.set(Sw::astc_bc_split) ? "*" : "");
         line(l.text);
     }
     {

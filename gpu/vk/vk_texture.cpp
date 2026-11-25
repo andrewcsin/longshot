@@ -63,6 +63,9 @@
 #include "host_shaders/astc_decoder_comp_spv.h"
 #include "host_shaders/astc_bc3_comp_spv.h"   // (the one-pass ASTC to BC3 converter: astc_decoder.comp built with ASTC_TO_BC3)
 #include "host_shaders/bc3_encoder_comp_spv.h"   // (its encode half on an RGBA8 image region: texture_copy_into_bc)
+#include "host_shaders/astc_texels_comp_spv.h"   // (RX_VK_ASTC_BC_SPLIT's two steps: the decoder storing texels in a buffer,
+#include "host_shaders/bc3_texels_comp_spv.h"    //  the encode half reading them,
+#include "host_shaders/bc3_texels_fast_comp_spv.h"   //  or the cheaper encode half)
 #include "astc_convert.h"
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
@@ -877,6 +880,18 @@ VkBuffer bc3_out = VK_NULL_HANDLE;
 VmaAllocation bc3_out_alloc = nullptr;
 std::mutex bc3_out_mu;
 std::atomic<bool> bc3_out_have{false};
+/// (RX_VK_ASTC_BC_SPLIT, dev.policy.astc_bc_split: off on every PC, for measuring on integrated GPUs) The two-step route: the ASTC
+/// decoder built with ASTC_TO_TEXELS (the decoder's own 8 x 8 workgroup and 4 KB of shared memory) stores each run's texels in
+/// bc3_texels, then bc3_encoder.comp built with BC3_FROM_TEXELS (or the cheaper encode half, =2) encodes them into bc3_out: two light
+/// shaders where the converter is one heavy one (RADV on Raphael's graphics: the converter 168-240 VGPRs, 11-15 KB of shared memory,
+/// 4-6 waves a SIMD; the decoder 80, 4 KB, 12; the encode half 128, none, 8). Its pipelines are made by bc_ready() and its 16 MB
+/// buffer by the first upload, only on a run that asks for the route; the batch is the converter's, with a barrier, the runs'
+/// encoders and a barrier each time bc3_texels fills (a whole level of 2048 x 2048, the largest BC3 level, fits it)
+VkPipeline split_dec_pipe = VK_NULL_HANDLE, split_enc_pipe[2] = {};   // ([0] the converter's encode half, [1] the cheaper one)
+constexpr uint64_t kBc3TexelsBytes = 4ull * kBcDim * kBcDim, kBc3TexelsWords = kBc3TexelsBytes / 4;
+VkBuffer bc3_texels = VK_NULL_HANDLE;
+VmaAllocation bc3_texels_alloc = nullptr;
+std::atomic<bool> bc3_texels_have{false};
 
 bool bc_ready() {
     static int state = 0;
@@ -943,8 +958,37 @@ bool bc_ready() {
         return false;
     }
     state = 1;
+    if (dev.policy.astc_bc_split) {
+        // (the two-step route: the converter's layout serves both steps, two storage buffers and push constants that cover theirs;
+        // refused, the converter stays, said)
+        const auto dec = BUILTIN_SPV(ASTC_TEXELS_COMP_SPV);
+        const auto full = BUILTIN_SPV(BC3_TEXELS_COMP_SPV);
+        const auto fast = BUILTIN_SPV(BC3_TEXELS_FAST_COMP_SPV);
+        VkResult s = make_pipe(dec.code, dec.size, conv_layout, nullptr, split_dec_pipe);
+        if (s == VK_SUCCESS) s = make_pipe(full.code, full.size, conv_layout, nullptr, split_enc_pipe[0]);
+        if (s == VK_SUCCESS) s = make_pipe(fast.code, fast.size, conv_layout, nullptr, split_enc_pipe[1]);
+        if (s != VK_SUCCESS) {
+            for (VkPipeline* pipe : {&split_dec_pipe, &split_enc_pipe[0], &split_enc_pipe[1]}) {
+                if (*pipe) vkDestroyPipeline(dev.device, *pipe, nullptr);
+                *pipe = VK_NULL_HANDLE;
+            }
+            logf("vk: the two-step ASTC to BC3 route's pipelines were not made (%d): the one-pass converter instead", (int)s);
+        } else {
+            logf("vk: big ASTC textures are kept as BC3, converted on the GPU in two steps (RX_VK_ASTC_BC_SPLIT=%u: the decoder into a "
+                 "texel buffer, then %s)", (unsigned)dev.policy.astc_bc_split,
+                 dev.policy.astc_bc_split == 1 ? "the converter's encode half: the same blocks" : "the cheaper encode half");
+            return true;
+        }
+    }
     logf("vk: big ASTC textures are kept as BC3, converted on the GPU in one pass (ASTC as RGBA8 or RX_VK_ASTC_RGBA8=1: as RGBA8)");
     return true;
+}
+
+/// The BC3 route's step count by the policy (RX_VK_ASTC_BC_SPLIT): 0 the one-pass converter, 1 the two steps with the converter's encode
+/// half, 2 with the cheaper one; 0 also when the two steps' pipelines were not made. After bc_ready()
+uint32_t bc3_split_route() {
+    const uint32_t r = dev.policy.astc_bc_split;
+    return r >= 1 && r <= 2 && split_dec_pipe && split_enc_pipe[r - 1] ? r : 0;
 }
 
 /// bc3_out, made when first needed and kept (invariant 18: in VRAM, or in system memory when the VRAM is full; false: neither,
@@ -962,6 +1006,26 @@ bool bc3_out_ready() {
         if (told++ < 4) logf("vk: VRAM full: the BC3 converter's output buffer (16 MB) in system memory");
     }
     bc3_out_have.store(true, std::memory_order_release);
+    return true;
+}
+
+/// bc3_texels, the two-step route's texels (16 MB: a 2048 x 2048 level), made when that route first needs it and kept, as bc3_out (in
+/// VRAM, else in system memory; false: neither, and the upload takes the one-pass converter)
+bool bc3_texels_ready() {
+    if (bc3_texels_have.load(std::memory_order_acquire)) return true;
+    std::lock_guard lk(bc3_out_mu);
+    if (bc3_texels_have.load(std::memory_order_relaxed)) return true;
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (!create_device_buffer(kBc3TexelsBytes, usage, bc3_texels, bc3_texels_alloc, true)) {
+        if (!create_buffer(kBc3TexelsBytes, usage, false, bc3_texels, bc3_texels_alloc, nullptr, true)) {
+            static std::atomic<int> told{0};
+            if (told++ < 4) logf("vk: no memory for the two-step BC3 route's texel buffer (16 MB): the one-pass converter instead");
+            return false;
+        }
+        static std::atomic<int> told{0};
+        if (told++ < 4) logf("vk: VRAM full: the two-step BC3 route's texel buffer (16 MB) in system memory");
+    }
+    bc3_texels_have.store(true, std::memory_order_release);
     return true;
 }
 
@@ -1220,7 +1284,38 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         astc_fail = "an ASTC footprint the converter has no tile for";
         return false;
     }
+    // (RX_VK_ASTC_BC_SPLIT: the two steps. A run's decode stores its texels in bc3_texels from `texels_at` (words) and leaves its
+    // encode pending; the pending encodes are recorded between two barriers (split_flush) when bc3_texels would overflow and before
+    // the batch's copy, so a batch's copy, and a submission, always holds the encodes of the decodes before it)
+    uint32_t split = tex.bc ? bc3_split_route() : 0;
+    if (split && !bc3_texels_ready()) split = 0;
+    struct SplitRun {
+        uint64_t texels_at, blocks_at;
+        uint32_t w, h, n;
+    };
+    std::vector<SplitRun> split_runs;
+    uint64_t texels_at = 0;
+    const auto split_flush = [&] {
+        if (split_runs.empty()) return;
+        full_barrier(cmd);   // (the decodes' texels before their encoders read them)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, split_enc_pipe[split - 1]);
+        VkDescriptorBufferInfo bufs[2] = {{bc3_texels, 0, VK_WHOLE_SIZE}, {bc3_out, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        for (uint32_t i = 0; i < 2; i++)
+            w[i].dstBinding = i, w[i].descriptorCount = 1, w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bufs[i];
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 2, w);
+        descriptors_disturbed();
+        for (const SplitRun& r : split_runs) {
+            const astc_convert::TexelsPush tp{(uint32_t)r.texels_at, r.w, r.h, (uint32_t)r.blocks_at};
+            vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof tp, &tp);
+            vkCmdDispatch(cmd, ((r.w + 3) / 4 + 7) / 8, ((r.h + 3) / 4 + 7) / 8, r.n);
+        }
+        full_barrier(cmd);   // (bc3_texels written again only after its encoders read it)
+        split_runs.clear();
+        texels_at = 0;
+    };
     const auto batch_flush = [&] {
+        split_flush();
         bc3_copy(cmd, tex.image, batch);
         batch_at = 0;
     };
@@ -1255,8 +1350,13 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
         const uint64_t level_blocks = (uint64_t)((iw + 3) / 4) * ((ih + 3) / 4);
         const uint64_t level_texels = std::max<uint64_t>(1, (uint64_t)g.w * g.h);
-        const uint32_t bc_run = (uint32_t)std::min<uint64_t>(std::max<uint64_t>(1, kBc3OutBlocks / level_blocks),
-                                                             chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull);
+        // (the two steps: a run also no more layers than bc3_texels holds; a level it cannot hold at all, none in the renderer as BC3
+        // levels are at most kBcDim square, takes the converter)
+        const uint64_t layer_words = (uint64_t)iw * ih;
+        const bool split_level = split && layer_words <= kBc3TexelsWords;
+        const uint32_t bc_run = (uint32_t)std::min<uint64_t>({std::max<uint64_t>(1, kBc3OutBlocks / level_blocks),
+                                                              chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull,
+                                                              split_level ? kBc3TexelsWords / layer_words : ~0ull});
         AstcPush pc{};
         pc.block_dims[0] = tex.block_w;
         pc.block_dims[1] = tex.block_h;
@@ -1322,13 +1422,16 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 // dispatch is ordered after the last batch's copy by that copy's closing barrier, or by the first barrier of a
                 // command buffer re-begun by a flush (invariants 4, 6); pipeline and descriptors bound for each (invariant 7))
                 if (batch_at + level_blocks * n > kBc3OutBlocks) batch_flush();
+                if (split_level && texels_at + layer_words * n > kBc3TexelsWords) split_flush();
                 astc_convert::Push cp{};
                 std::memcpy(&cp, &pc, sizeof pc);   // (the decoder's eleven words first, as the shader's block has them)
                 static_assert(sizeof pc == 11 * sizeof(uint32_t) && offsetof(astc_convert::Push, width) == sizeof pc);
                 cp.width = iw, cp.height = ih, cp.tile_w = tile.gx, cp.tile_h = tile.gy;
-                cp.out_offset = (uint32_t)batch_at, cp.mode = astc_convert::kBc3;
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_pipe[tile.cap == astc_convert::kTileSmall ? 0 : 1]);
-                VkDescriptorBufferInfo ob{bc3_out, 0, VK_WHOLE_SIZE};
+                cp.out_offset = (uint32_t)(split_level ? texels_at : batch_at), cp.mode = astc_convert::kBc3;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                  split_level ? split_dec_pipe : conv_pipe[tile.cap == astc_convert::kTileSmall ? 0 : 1]);
+                // (the two steps' decode writes bc3_texels at texels_at, its encode is left pending; the converter writes bc3_out)
+                VkDescriptorBufferInfo ob{split_level ? bc3_texels : bc3_out, 0, VK_WHOLE_SIZE};
                 VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
                 w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 w[0].pBufferInfo = &bi;
@@ -1337,7 +1440,13 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 2, w);
                 descriptors_disturbed();   // (as the encoder's pass did: the draw path pushes its own again)
                 vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof cp, &cp);
-                vkCmdDispatch(cmd, (g.tw + tile.gx - 1) / tile.gx, (g.th + tile.gy - 1) / tile.gy, n);
+                if (split_level) {
+                    vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);   // (the decoder's grid: an ASTC block an invocation)
+                    split_runs.push_back({texels_at, batch_at, iw, ih, n});
+                    texels_at += layer_words * n;
+                } else {
+                    vkCmdDispatch(cmd, (g.tw + tile.gx - 1) / tile.gx, (g.th + tile.gy - 1) / tile.gy, n);
+                }
                 bc3_regions(batch, batch_at, iw, ih, level, layers[k0], n, 0, 0);
                 batch_at += level_blocks * n;
             } else {

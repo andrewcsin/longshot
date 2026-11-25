@@ -16,7 +16,6 @@ figure's type. No tag dumps, keys or game files are used.
 """
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -25,6 +24,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from compiler_command import parse_compiler
 from srccut import block
 
 FIXTURE = r"""
@@ -99,7 +99,7 @@ int main(void) {
 
 class NfcModelInfoFields(unittest.TestCase):
     def test_each_field_lands_where_the_sdk_puts_it(self):
-        compiler = shlex.split(os.environ.get("CC", ""))
+        compiler = parse_compiler(os.environ.get("CC", ""))
         if not compiler:
             found = shutil.which("gcc") or shutil.which("clang")
             if not found:

@@ -10,7 +10,6 @@ unmounted states must all stay correct. No tag dumps, keys or game files are use
 """
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from compiler_command import parse_compiler
 from srccut import block
 
 FIXTURE = r"""
@@ -99,7 +99,7 @@ int main(void) {
 
 class NfcModelInfo(unittest.TestCase):
     def test_model_number_and_output_contract(self):
-        compiler = shlex.split(os.environ.get("CC", ""))
+        compiler = parse_compiler(os.environ.get("CC", ""))
         if not compiler:
             found = shutil.which("gcc") or shutil.which("clang")
             if not found:

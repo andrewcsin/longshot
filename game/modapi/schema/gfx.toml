@@ -109,6 +109,18 @@ called; nothing tells when it changes, so a mod that follows it reads it in its 
 returns = { type = "RendererState", doc = "Its state." }
 
 [[function]]
+name = "setReShadeSplit"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = """The player's ReShade preset's before/after on the live frame, as an output effect's `setSplit`: with a share \
+of the width (0 to 1), the picture is shown without the preset left of that line and with it right of it; null shows \
+the preset over the whole picture again (the default, and when the mod stops). Costs nothing more than the preset: \
+only the right part is copied back. Nothing shows while no preset is on. An ArgumentError outside 0 to 1."""
+ts = "setReShadeSplit(split: number | null): void"
+params = [{ name = "split", type = "value", doc = "The line, a share of the width from the left; null: none." }]
+
+[[function]]
 name = "model"
 since = "0.1"
 permission = "gfx.world"

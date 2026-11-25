@@ -139,6 +139,9 @@ enum { HOS_OPT_MEMORY_TIER = 3998 };
    (Native HDR: present_native_pq), bit 2 the Insert menu open. Its tier is HOS_OPT_MEMORY_TIER's */
 enum { HOS_OPT_RENDER_STATE = 3997 };
 enum { HOS_RENDER_HDR = 1, HOS_RENDER_NATIVE_HDR = 2, HOS_RENDER_MENU_OPEN = 4 };
+/* (longshot) not a row: rx_option_set(HOS_OPT_RESHADE_SPLIT, v) sets the ReShade preset's before/after line, v ten-thousandths
+   of the width from the left (0 to 10000; -1 none), for longshot/gfx's gfx.setReShadeSplit (reshade::set_split) */
+enum { HOS_OPT_RESHADE_SPLIT = 3996 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

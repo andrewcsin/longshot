@@ -287,6 +287,11 @@ impl ModGfx<'_, '_> {
         self.api.services.effect_release(self.api.id, effect);
     }
 
+    /// `gfx.setReShadeSplit(split)`: the before/after line over the player's ReShade preset, a share of the width.
+    pub fn set_reshade_split(&mut self, split: Option<f64>) -> ApiResult<()> {
+        self.api.services.reshade_split_set(self.api.id, split)
+    }
+
     /// `gfx.renderer()`: the renderer's state now.
     #[must_use]
     pub fn renderer(&self) -> RendererState {

@@ -196,6 +196,8 @@ pub(crate) struct GfxService {
     world_dirty: bool,
     world_published: bool,
     pub(crate) roots: BTreeMap<ModId, std::path::PathBuf>,
+    /// The mod whose ReShade before/after line is set (`gfx.setReShadeSplit`).
+    reshade_split: Option<ModId>,
 }
 
 impl Default for GfxService {
@@ -208,6 +210,7 @@ impl Default for GfxService {
             world_dirty: false,
             world_published: false,
             roots: BTreeMap::new(),
+            reshade_split: None,
         }
     }
 }
@@ -834,6 +837,14 @@ impl GfxApi for Services {
     fn renderer(&self, _cx: &mut CallCx<'_>) -> ApiResult<RendererState> {
         Ok(self.renderer_state())
     }
+
+    fn set_re_shade_split(&self, cx: &mut CallCx<'_>, split: &Json) -> ApiResult<()> {
+        let split = match split.to_value()? {
+            serde_json::Value::Null => None,
+            v => Some(v.as_f64().ok_or_else(|| ApiError::argument("split is a share of the width, 0 to 1, or null"))?),
+        };
+        self.reshade_split_set(cx.mod_id, split)
+    }
 }
 
 impl Services {
@@ -1092,6 +1103,34 @@ impl Services {
             g.dirty = true;
         }
         Ok(())
+    }
+
+    /// The ReShade preset's before/after line (`gfx.setReShadeSplit`): the last mod to set it holds it, and its stop
+    /// clears it (`reshade_split_drop`).
+    pub fn reshade_split_set(&self, id: &ModId, split: Option<f64>) -> ApiResult<()> {
+        let split = match split {
+            None => None,
+            Some(v) if (0.0..=1.0).contains(&v) => Some(v as f32),
+            Some(v) => {
+                return Err(ApiError::argument(format!("split is a share of the width, 0 to 1 (or null), given {v}")));
+            }
+        };
+        self.gfx.borrow_mut().reshade_split = split.map(|_| id.clone());
+        if let Some(p) = self.hosts().post {
+            p.reshade_split(split);
+        }
+        Ok(())
+    }
+
+    /// A stopping mod's ReShade line goes with it.
+    pub fn reshade_split_drop(&self, id: &ModId) {
+        let held = self.gfx.borrow().reshade_split.as_ref() == Some(id);
+        if held {
+            self.gfx.borrow_mut().reshade_split = None;
+            if let Some(p) = self.hosts().post {
+                p.reshade_split(None);
+            }
+        }
     }
 
     /// What the renderer last did with a mod's effect (`Effect.info`).

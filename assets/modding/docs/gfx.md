@@ -209,6 +209,10 @@ them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuM
 format, inputs, params, fills }`, `fills` the params the renderer would fill), `hdr`, `nitsFormat`, `order`, `when` and
 `split`.
 
+`gfx.setReShadeSplit(split)` draws the same before/after line over the player's ReShade preset (the Insert menu's
+ReShade row): without the preset left of the line, with it right of it; `null` removes it, as the mod's stop does. It
+costs nothing more than the preset (only the right part is copied back) and shows nothing while no preset is on.
+
 ## For contributors
 
 The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.rs`: the list, its checks), published

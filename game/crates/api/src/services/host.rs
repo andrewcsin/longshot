@@ -345,6 +345,8 @@ pub trait PostSink: Send + Sync {
     fn renderer(&self) -> RendererFacts {
         RendererFacts::default()
     }
+    /// The ReShade preset's before/after line, a share of the width (`None`: none): `gfx.setReShadeSplit`.
+    fn reshade_split(&self, _split: Option<f32>) {}
 }
 
 /// One shape of the world layer, as the renderer draws it.

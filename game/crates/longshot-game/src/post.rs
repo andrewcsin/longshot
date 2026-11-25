@@ -311,6 +311,18 @@ impl PostSink for Sink {
     fn renderer(&self) -> RendererFacts {
         facts(host_sys::options::renderer(RENDER_STATE_OPTION, 0), host_sys::options::renderer(MEMORY_TIER_OPTION, 0))
     }
+
+    fn reshade_split(&self, split: Option<f32>) {
+        host_sys::options::set_renderer(RESHADE_SPLIT_OPTION, reshade_split_value(split));
+    }
+}
+
+/// `HOS_OPT_RESHADE_SPLIT` (gpu/vk/vk_api.h): the ReShade preset's before/after line, in ten-thousandths of the width.
+const RESHADE_SPLIT_OPTION: i32 = 3996;
+
+/// The line as `HOS_OPT_RESHADE_SPLIT` takes it: 0 to 10000, -1 for none.
+fn reshade_split_value(split: Option<f32>) -> i32 {
+    split.map_or(-1, |s| (s.clamp(0.0, 1.0) * 10000.0).round() as i32)
 }
 
 /// `HOS_OPT_RENDER_STATE` (gpu/vk/vk_api.h): the renderer's state's bits, `HOS_RENDER_*`.

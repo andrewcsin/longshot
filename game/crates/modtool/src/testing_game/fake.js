@@ -1032,6 +1032,7 @@
             call("gfxRenderer", state);
             return this;
           },
+          get reshadeSplit() { return call("gfxReshadeSplit"); },
           info(id) {
             const e = effects().find((x) => x.id === id);
             return e ? { at: e.at, enabled: e.enabled, state: e.state, reason: e.reason, gpuMs: e.gpuMs } : null;

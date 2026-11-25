@@ -100,6 +100,8 @@ impl FakeWorld {
 pub struct FakePost {
     reports: Mutex<std::collections::HashMap<u64, PassReport>>,
     renderer: Mutex<RendererFacts>,
+    /// The ReShade before/after line last set (`gfx.setReShadeSplit`; `game.gfx.reshadeSplit`).
+    reshade_split: Mutex<Option<f32>>,
 }
 
 impl PostSink for FakePost {
@@ -115,6 +117,17 @@ impl PostSink for FakePost {
 
     fn renderer(&self) -> RendererFacts {
         *self.renderer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reshade_split(&self, split: Option<f32>) {
+        *self.reshade_split.lock().unwrap_or_else(PoisonError::into_inner) = split;
+    }
+}
+
+impl FakePost {
+    /// The ReShade before/after line the renderer was last given (`null`: none).
+    pub fn reshade_split_now(&self) -> Option<f32> {
+        *self.reshade_split.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

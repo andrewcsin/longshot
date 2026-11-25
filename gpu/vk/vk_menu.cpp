@@ -76,6 +76,7 @@
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "menu/reshade.h"
+#include "reshade/fx_runtime.h"   // (reshade::set_split: HOS_OPT_RESHADE_SPLIT)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
@@ -6289,6 +6290,10 @@ void menu_option_set(int id, int value) {
     }
     if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)
         vibration_status_cache.store(value, std::memory_order_relaxed);
+        return;
+    }
+    if (id == HOS_OPT_RESHADE_SPLIT) {   // (a mod's before/after line over the ReShade preset: gfx.setReShadeSplit)
+        reshade::set_split(value < 0 || value > 10000 ? -1.0f : float(value) / 10000.0f);
         return;
     }
     if (id == HOS_OPT_OPTIONS_SAVE) {   // (the game side changed a line of its own in the file: written again with it)

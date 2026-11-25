@@ -362,6 +362,7 @@ impl Services {
         self.items_gone(id);
         self.actors_gone(id);
         self.world_gone(main, id);
+        self.reshade_split_drop(id);
         self.memory_gone(id);
         self.hooks_gone(id);
         self.audio_gone(main, id);

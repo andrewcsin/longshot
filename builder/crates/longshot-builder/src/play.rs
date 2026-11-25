@@ -343,6 +343,8 @@ impl Host for Player<'_> {
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
+            // (the mod store: the profile's mods from sources, read through their records; the sandbox reads it)
+            .env(play::MOD_STORE_VAR, build_driver::layout::cache_root(build_driver::env_os).join("mods"))
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         // (the shader caches in the builder's cache, shared by every build of this translator on this driver)
         if let Some(dir) =

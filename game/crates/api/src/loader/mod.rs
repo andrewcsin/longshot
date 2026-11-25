@@ -570,9 +570,15 @@ struct Native {
     instance: Option<Box<dyn Mod>>,
 }
 
+/// Who writes the profile's switches and order instead of the loader ([`Loader::set_list_sink`]): given each entry the
+/// profile had, `(id, on)` in the new order; `true` when it took them.
+pub type ListSink = Box<dyn Fn(&[(String, bool)]) -> bool + Send + Sync>;
+
 /// The loader.
 pub struct Loader {
     cfg: LoaderConfig,
+    /// The profile's writer when not the loader (the builder's `set_mods`, over its channel).
+    list_sink: Option<ListSink>,
     found: Vec<Found>,
     rows: Vec<Row>,
     natives: Vec<Native>,
@@ -692,6 +698,12 @@ impl Loader {
         }
     }
 
+    /// The profile's switches and order written by `sink` from now on, not by the loader (the builder's `set_mods`, when
+    /// the game has a channel to it): the profile is the builder's to write while it holds it.
+    pub fn set_list_sink(&mut self, sink: ListSink) {
+        self.list_sink = Some(sink);
+    }
+
     /// A loader with nothing found yet.
     #[must_use]
     pub fn new(cfg: LoaderConfig) -> Self {
@@ -700,6 +712,7 @@ impl Loader {
         let list = ModsList::default();
         Loader {
             cfg,
+            list_sink: None,
             found: Vec::new(),
             rows: Vec::new(),
             natives,
@@ -835,6 +848,9 @@ impl Loader {
         }
         if !self.cfg.safe_start {
             self.find_player_mods();
+        }
+        if !self.cfg.safe_start {
+            self.find_pins();
         }
         let player_mods = !self.rows.is_empty();
         self.scan_systems(player_mods);
@@ -1525,6 +1541,42 @@ impl Loader {
         }
     }
 
+    /// The profile's mods from sources (docs/dev/reference/mod-store.md): each entry of the list with a `"version"` and
+    /// a `"hash"` and no `"path"`, read from the builder's mod store (`HOS_MOD_STORE`) through its record
+    /// ([`crate::store_disk`]: the disk the game is given lays the store over the files), at the folder
+    /// [`crate::store_disk::pin_dir`] names. A pin the store does not hold whole with that content hash is said and
+    /// left out: the builder fetches it again at Play. A manual mod (`"path"`, in the profile's `mods/`) is the
+    /// folders' scan's.
+    fn find_pins(&mut self) {
+        let Some(store) = (self.cfg.switch)(crate::store_disk::SWITCH).filter(|s| !s.is_empty()) else { return };
+        let store = PathBuf::from(store);
+        let path = self.cfg.list_path.clone();
+        let Ok(text) = self.cfg.disk.read(&path, list::LIST_MAX - 1) else { return };
+        let Ok(list) = ModsList::parse_as(&text, SwitchKey::of_path(&path)) else { return };
+        let mut n = 0usize;
+        for e in &list.mods {
+            let (Some(Some(version)), Some(Some(hash))) = (e.string("version"), e.string("hash")) else { continue };
+            if e.raw("path").is_some() || self.rows.iter().any(|r| r.id == e.id) {
+                continue;
+            }
+            let dir = crate::store_disk::pin_dir(&store, &e.id, &version, &hash);
+            if self.cfg.disk.kind(&dir.join("mod.json")) != Some(EntryKind::File) {
+                log(&format!("mods: {} {version}: not in the mod store as the profile pins it: left out", e.id));
+                continue;
+            }
+            let id = self.read_found(&dir, &e.id, false);
+            if id != e.id {
+                log(&format!("mods: {} {version}: the store's version is another mod ({id}): left out", e.id));
+                continue;
+            }
+            self.rows.push(Row::new(id, dir, RowKind::Manifest { package: false }, false));
+            n += 1;
+        }
+        if n > 0 {
+            log(&format!("mods: {n} mods from the mod store {}", store.display()));
+        }
+    }
+
     /// A folder in an `exefs_patches` folder (any case) holding `.ips` or `.pchtxt` files: Atmosphere's patch sets.
     fn patch_set(&self, dir: &Path) -> bool {
         let parent = dir.parent().and_then(Path::file_name).and_then(|n| n.to_str());
@@ -1957,6 +2009,19 @@ impl Loader {
         for m in &mut out {
             if let Some((_, g)) = self.granted_now.iter().find(|(id, _)| *id == m.id) {
                 m.set_raw("granted", g.clone());
+            }
+        }
+        if let Some(sink) = &self.list_sink {
+            // (the builder writes the profile under its edit lock: the entries it has, the tab's switches and order.
+            // A mod the profile does not name, and a grant, are not the builder's to take from the game)
+            let mods: Vec<(String, bool)> =
+                out.iter().filter(|m| old.iter().any(|o| o.id == m.id)).map(|m| (m.id.clone(), m.enabled)).collect();
+            if sink(&mods) {
+                self.list.mods = out;
+                self.sync_tab();
+                self.list_bad = false;
+                self.unsaved = false;
+                return true;
             }
         }
         self.list.mods = out;
@@ -3507,7 +3572,7 @@ fn add_tree(
             }
             EntryKind::File => {
                 let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
-                b.add(&key, &host, &path, size, mtime, false, layer);
+                b.add(&key, &disk.host_path(&host), &path, size, mtime, false, layer);
                 n += 1;
             }
             EntryKind::Other => {}
@@ -3541,7 +3606,7 @@ fn add_members(
                 layer,
                 archive: archive.to_owned(),
                 member: sub,
-                host: dir.join(&name),
+                host: disk.host_path(&dir.join(&name)),
             }),
             EntryKind::Other => {}
         }
@@ -3569,7 +3634,7 @@ fn add_patches(
         match e.kind {
             EntryKind::Dir => add_patches(disk, &dir.join(&name), &sub, layer, depth + 1, out),
             EntryKind::File if name.to_ascii_lowercase().ends_with(".json") => {
-                out.push(content::merge::PatchFile { layer, name: sub, host: dir.join(&name) });
+                out.push(content::merge::PatchFile { layer, name: sub, host: disk.host_path(&dir.join(&name)) });
             }
             _ => {}
         }

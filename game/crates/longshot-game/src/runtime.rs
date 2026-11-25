@@ -260,7 +260,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     let groups = hosts.audio.as_ref().is_some_and(|a| a.groups_known());
     let no_mods = switch_on("HOS_NO_MODS");
     LoaderConfig {
-        disk: Arc::new(api::disk::OsDisk),
+        disk: disk(),
         packages: Arc::new(crate::packages::ArchivePackages),
         options: crate::options::options(),
         game_dir: game_dir.to_path_buf(),
@@ -296,6 +296,17 @@ fn chosen() -> Option<profiles::Run> {
     CHOSEN.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// The files the mods are read from: the system's, with the builder's mod store laid over them when the builder that
+/// started the game names it (`HOS_MOD_STORE`: a profile's mods from sources, read through their records,
+/// `api::store_disk`).
+fn disk() -> Arc<dyn api::disk::Disk> {
+    let os: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
+    match paths::switch(api::store_disk::SWITCH).filter(|s| !s.is_empty()) {
+        Some(store) => Arc::new(api::store_disk::StoreDisk::new(os, Path::new(&store))),
+        None => os,
+    }
+}
+
 /// The one per-save store's root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
 /// host's `hos_saves_root`, not the user folder): `<saves>/modstore`, so it follows the saves; `None` otherwise (the
 /// user folder's). The saves folder is the one the run started with: a mod's separate saves keep their game saves in
@@ -316,7 +327,7 @@ fn services_config() -> ServicesConfig {
     let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
     let switches = system_table();
     ServicesConfig {
-        disk: Arc::new(api::disk::OsDisk),
+        disk: disk(),
         storage_root: user.join("modstore"),
         save_storage_root: save_storage_root(),
         save_profile: chosen().and_then(|r| r.profile.folder),

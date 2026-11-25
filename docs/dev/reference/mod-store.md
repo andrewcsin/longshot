@@ -149,10 +149,21 @@ the same reason). A record that cannot be read is removed (it names no blob anyo
 put's temporary files go after a day. With `dry_run` nothing changes and the report says what would go:
 `{removed: [{id, version, hash}], in_grace: [...], blobs: [sha256], freed}`, `freed` the blobs' bytes.
 
+## The game's reads
+
+The builder starts the game with `HOS_MOD_STORE=<cache>/mods`. The game lays the store over its files
+([`api::store_disk`](../../../game/crates/api/src/store_disk.rs)): a profile entry `{"id", "version", "hash"}` is read
+at `<store>/@pin/<hex id>/<hex version>/<hash>/`, a folder in no disk, through `Store::check_pin` and the record's
+`RecordFiles` (`read` for the loader and the scripts, `disk_path` for the RomFS layers, which serve the blob itself).
+A pin the store does not hold whole with that content hash is no folder: the loader says so and leaves it out (the
+builder fetches it again at Play). The trust hash the loader computes over those files is the record's content hash.
+Manual mods are found in the profile's `mods/` (`HOS_MODS`) by the folders' scan, as before.
+
 ## The game's sandbox
 
-The game reads sources' mods from the store, so the sandbox's rules must add, read only: `<cache>/mods/blobs/` and
-`<cache>/mods/versions/` (Linux: Landlock read; Windows: the AppContainer's read ACL on both folders). Nothing in the
+The game reads sources' mods from the store, so the sandbox's rules add, read only: `<cache>/mods/blobs/` and
+`<cache>/mods/versions/` (Linux: Landlock read, `host/sandbox_linux.c` `mod_store_dirs`; Windows: the AppContainer's
+read ACL on both folders, `host/sandbox_win_plan.h`'s `mod_store`), when `HOS_MOD_STORE` names them. Nothing in the
 store is written by the game: installs, touches and the collection are the builder's. A manual mod is read in the
 profile's `mods/`, which the rules must also give read only (if the profile's folder is not already readable); a
 manual `.lsmod` read through `disk_path` unpacks into the game folder's `modcache/`, which the rules already write.

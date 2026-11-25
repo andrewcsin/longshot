@@ -118,6 +118,7 @@ dependencies = [
  "guest",
  "host-sys",
  "lewton",
+ "mod-store",
  "mods-stamp",
  "oot",
  "profile-mods",

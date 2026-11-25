@@ -34,6 +34,7 @@ pub mod services;
 pub mod settings;
 pub mod spirv;
 pub mod storage;
+pub mod store_disk;
 pub mod system;
 pub mod textures;
 pub mod value;

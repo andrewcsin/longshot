@@ -46,6 +46,9 @@ pub const SETTINGS: &str = launcher_profile::SETTINGS;
 pub const MODS: &str = launcher_profile::MODS;
 /// The variable the game is given its profile in (absolute).
 pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
+/// The game's switch naming the mod store (`<cache>/mods`, docs/dev/reference/mod-store.md): the loader reads a
+/// profile's mods from sources through their records there, the sandbox reads its `blobs/` and `versions/`.
+pub const MOD_STORE_VAR: &str = "HOS_MOD_STORE";
 /// The variable a dev run gives the game its extra mod folders in (`longshot-builder mod run`, [`crate::modhook`]): the
 /// folders joined by the OS's path separator (`:`, `;` on Windows), each a mod's folder to link in beside the profile's
 /// mods. The Mod API's game side reads it (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).

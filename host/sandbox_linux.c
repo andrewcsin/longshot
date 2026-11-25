@@ -425,6 +425,19 @@ static void diagnostic_dirs(SbxInput *in) {
     }
 }
 
+/* The builder's mod store (HOS_MOD_STORE, <cache>/mods: docs/dev/reference/mod-store.md), read only: its blobs/ and
+   versions/, a profile's mods from sources read through their records. Nothing else of the cache; the store is written by
+   the builder alone */
+static void mod_store_dirs(SbxInput *in) {
+    const char *store = whole(env("HOS_MOD_STORE"), NULL);
+    if (!store) return;
+    static const char *const subs[] = {"blobs", "versions"};
+    for (size_t i = 0; i < sizeof subs / sizeof *subs; i++) {
+        const char *dir = keep("%s/%s", store, subs[i]);
+        if (is_dir(dir) && sbx_folder_narrow(dir, in->home)) add_to(in->read_only, SBX_LIST_MAX, dir);
+    }
+}
+
 /* RX_VK_DLSS_DIR: read only when it is a folder of DLSS's runtime (a libnvidia-ngx-dlss.so in it), never a wider one */
 static void dlss_dir(SbxInput *in) {
     const char *dir = whole(env("RX_VK_DLSS_DIR"), NULL);
@@ -842,6 +855,7 @@ int hos_sandbox_start(int argc, char **argv) {
     add_to(in.writable, SBX_LIST_MAX, whole(env("LONGSHOT_NFC_DIR"), NULL));
     in.control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));
     dlss_dir(&in);
+    mod_store_dirs(&in);
     diagnostic_dirs(&in);
     /* a private /tmp of the game's own, as TMPDIR (set before any thread: setenv is not safe with others running) */
     char tmp[64];

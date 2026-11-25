@@ -278,6 +278,42 @@ fn the_mods_tab_writes_a_profiles_mods() {
     assert_eq!(l.cfg.mods_dir().as_deref(), Some(Path::new("/p/mods")));
 }
 
+/// With a channel to the builder, the tab's switches and order go to it (`set_mods`): the entries the profile has, in
+/// the tab's order, and the loader writes nothing.
+#[test]
+fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/trees/romfs/y.bin", "y");
+    let profile =
+        "{\"v\": 1, \"mods\": [{\"id\": \"local/trees\", \"on\": true}, {\"id\": \"local/grass\", \"on\": true}]}";
+    disk.put("/p/profile.json", profile);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, Vec::new());
+    cfg.mods_dir = "/p/mods".into();
+    cfg.list_path = "/p/profile.json".into();
+    cfg.own_list = true;
+    let mut l = Loader::new(cfg);
+    type Sent = Vec<Vec<(String, bool)>>;
+    let sent: Arc<std::sync::Mutex<Sent>> = Arc::default();
+    let s = Arc::clone(&sent);
+    l.set_list_sink(Box::new(move |m| {
+        s.lock().unwrap().push(m.to_vec());
+        true
+    }));
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
+    let mut scripts = Scripts::default();
+    l.frame(&main, &mut services, &mut scripts);
+    assert_eq!(
+        sent.lock().unwrap().last().cloned(),
+        Some(vec![("local/trees".to_owned(), false), ("local/grass".to_owned(), true)])
+    );
+    assert_eq!(disk.text("/p/profile.json").unwrap(), profile, "the builder writes the profile");
+    assert!(!l.tab().snapshot(false).unsaved);
+}
+
 /// `mods.json`'s older `"cheats"` reach the cheats mod at the start (each key once, its last switch; a value that is
 /// no switch left out), and the list keeps them as they are.
 #[test]

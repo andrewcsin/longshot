@@ -85,6 +85,11 @@ pub trait Disk: Send + Sync {
         let _ = path;
         None
     }
+    /// The file on the disk that holds `path`'s bytes, for a reader that opens it itself (the RomFS layers): `path`,
+    /// but a blob of the mod store for a pin's file (`crate::store_disk`). Never written to.
+    fn host_path(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
     /// The file written whole and moved over the old one, so a crash never leaves half of it: `true` written.
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool;
     /// The file written in place (an existing one overwritten and cut to the new length, else made): for a file the

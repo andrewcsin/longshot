@@ -30,6 +30,7 @@
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
+#include "vk_headset.h"
 #include "vk_menu.h"
 #include "vk_present_rect.h"
 #include "vk_gprof.h"
@@ -940,7 +941,7 @@ bool fsr_given = false;
 int framegen_capped(int framegen, int dlss_most) {
     return framegen >= 2 && dlss_most > 0 ? std::min(framegen, dlss_most + 1) : framegen;
 }
-int framegen_now() { return framegen_capped(opts.framegen, dlss_fg_most()); }
+int framegen_now() { return headset::on() ? 0 : framegen_capped(opts.framegen, dlss_fg_most()); }
 
 FgMaker framegen_maker() {
     // (none recorded for half a second: Frame generation off, or the window's presents without it)
@@ -963,7 +964,7 @@ bool framegen_wanted(int menu_value, int allow) {
 
 bool framegen_on() {
     static const int allow = !getenv("RX_VK_FRAMEGEN") || atoi(getenv("RX_VK_FRAMEGEN")) != 0;
-    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed;
+    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed && !headset::on();
 }
 
 void framegen_idle(bool recorded) {

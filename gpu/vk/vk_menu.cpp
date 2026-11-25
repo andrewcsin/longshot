@@ -57,6 +57,7 @@
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
 #include "vk_xess.h"
+#include "vk_headset.h"
 #include "vk_temporal.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_reflex.h"
@@ -162,7 +163,8 @@ const char* hn_hdr(int v, int variant) {
         "The picture stays SDR: HDR is off for this display in Windows' display settings.",
         ("The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the "
          "driver with a clean install, then restart the PC (longshot.magicbean.dev/help)."),
-        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?"};
+        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?",
+        "The picture stays SDR: the headset is on."};
     const int reasons = hdr_sdr_count - 1;   // (every HdrSdrWhy but hdr_sdr_none)
     static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
     if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
@@ -3026,7 +3028,7 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
 }
 
 // (the switches read once, at the first present: they are for the whole run, and each present asked twice)
-int menu_vsync() { static const int run = env_on("RX_VK_FIFO") ? 1 : env_on("RX_VK_IMMEDIATE") ? 2 : 0; return run ? run : opts.vsync; }
+int menu_vsync() { static const int run = env_on("RX_VK_FIFO") ? 1 : env_on("RX_VK_IMMEDIATE") ? 2 : 0; return run ? run : !opts.vsync && headset::on() ? 2 : opts.vsync; }
 /// (longshot) The Threaded rendering row, resolved once for the run (threaded_rendering.h): the row as the options file had it
 /// at the start (menu_init, asked here too: a reader can come before the device is picked), the physical cores among the
 /// logical processors the process may run on (usable_cores: its affinity mask, a core's SMT siblings counted once; the

@@ -73,11 +73,19 @@ static inline __m128 flush_ps(__m128 v) {
     __m128i sign = _mm_and_si128(u, _mm_set1_epi32((int)0x80000000u));
     return _mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(sub, u), _mm_and_si128(sub, sign)));
 }
-static inline __m128i tiny_mask(__m128 v) {
+[[maybe_unused]] static inline __m128i tiny_mask(__m128 v) {   /* (the SSE4.1 builds test it a cheaper way) */
     __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
     return _mm_and_si128(_mm_cmpgt_epi32(a, _mm_setzero_si128()),
                          _mm_cmplt_epi32(a, _mm_set1_epi32(0x00800001)));
 }
+#if !defined(__SSE4_1__)
+/* nonzero and below 2^-63 in magnitude (in_r_u's lower bound) */
+static inline __m128i small_mask(__m128 v) {
+    __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
+    return _mm_and_si128(_mm_cmpgt_epi32(a, _mm_setzero_si128()),
+                         _mm_cmplt_epi32(a, _mm_set1_epi32(0x20000000)));
+}
+#endif
 template <int FZ>
 static inline __m128i xyz_bad_mask(__m128 v) {
     __m128i nan = _mm_castps_si128(_mm_cmpunord_ps(v, v));
@@ -491,11 +499,39 @@ static int fast_batch(const Prep &pr, const ClothCapBatches *b, uint32_t bi, con
             return 0;
         __m128 hit = _mm_cmplt_ps(sc, zero);
         int hm = _mm_movemask_ps(hit);
+#if defined(__SSE4_1__)
+        __m128i wkey = _mm_set1_epi32(-1);   /* (tiny_mask's test, cheaper: the least of (bits doubled less 2), unsigned: a zero
+                                                wraps to the top, a tiny value is at most 0xfffffe) */
+        auto kw = [&](__m128 v) {
+            if constexpr (FZ)
+                wkey = _mm_min_epu32(wkey, _mm_sub_epi32(_mm_add_epi32(_mm_castps_si128(v), _mm_castps_si128(v)), _mm_set1_epi32(2)));
+        };
+#else
         __m128i wtiny = _mm_setzero_si128();
         auto kw = [&](__m128 v) {
             if constexpr (FZ) wtiny = _mm_or_si128(wtiny, tiny_mask(v));
         };
+#endif
         kw(tw); kw(Cw); kw(dw);
+        /* (FZ: x, y, z from the contact on. A value that can be tiny is a product with a factor below 2^-63 or a sum of
+           two values below 2^-102; each such value's first use is a sum checked here to be zero or at least 2^-63 (S, the
+           two partial sums of dS, P', X, rd, the two of dn, T), which either catches it (it, or the sum, is below) or
+           leaves it no effect (a tiny addend is under half an ulp of the other, which the Arm adds a zero to)) */
+#if defined(__SSE4_1__)
+        __m128i xkey = _mm_set1_epi32(-1);   /* (the least of (bits doubled less 2): a zero wraps to the top) */
+        auto kx = [&](__m128 a, __m128 b, __m128 c) {
+            if constexpr (FZ) {
+                const __m128i two = _mm_set1_epi32(2);
+                auto key = [&](__m128 v) { return _mm_sub_epi32(_mm_add_epi32(_mm_castps_si128(v), _mm_castps_si128(v)), two); };
+                xkey = _mm_min_epu32(xkey, _mm_min_epu32(_mm_min_epu32(key(a), key(b)), key(c)));
+            }
+        };
+#else
+        __m128i xsmall = _mm_setzero_si128();
+        auto kx = [&](__m128 a, __m128 b, __m128 c) {
+            if constexpr (FZ) xsmall = _mm_or_si128(xsmall, _mm_or_si128(_mm_or_si128(small_mask(a), small_mask(b)), small_mask(c)));
+        };
+#endif
         if (!hm) continue;
         __m128 q0 = ld_ps(b->prev + 16u * ix[base + 0]);
         __m128 q1 = ld_ps(b->prev + 16u * ix[base + 1]);
@@ -517,16 +553,19 @@ static int fast_batch(const Prep &pr, const ClothCapBatches *b, uint32_t bi, con
         __m128 mx = _mm_mul_ps(nx, pSx), my = _mm_mul_ps(ny, pSy), mz = _mm_mul_ps(nz, pSz);
         __m128 mxy = _mm_add_ps(mx, my);
         __m128 dS = _mm_add_ps(mxy, mz);
+        kx(Sx, Sy, Sz); kx(mxy, dS, dS);
         __m128 spv = _mm_sub_ps(Rv, dS);
         __m128 nsx = _mm_mul_ps(nx, spv), nsy = _mm_mul_ps(ny, spv), nsz = _mm_mul_ps(nz, spv), nsw = _mm_mul_ps(nw, spv);
         kw(nsw);
         __m128 Ppx = _mm_add_ps(px, nsx), Ppy = _mm_add_ps(py, nsy), Ppz = _mm_add_ps(pz, nsz), Ppw = _mm_add_ps(pw, nsw);
         kw(Ppw);
+        kx(Ppx, Ppy, Ppz);
         __m128 ux = _mm_sub_ps(Sx, cx), uy = _mm_sub_ps(Sy, cy), uz = _mm_sub_ps(Sz, cz);
         __m128 Xa = _mm_mul_ps(wy, uz), Xb = _mm_mul_ps(uy, wz);
         __m128 Ya = _mm_mul_ps(wz, ux), Yb = _mm_mul_ps(uz, wx);
         __m128 Za = _mm_mul_ps(wx, uy), Zb = _mm_mul_ps(ux, wy);
         __m128 X = _mm_sub_ps(Xa, Xb), Y = _mm_sub_ps(Ya, Yb), Z = _mm_sub_ps(Za, Zb);
+        kx(X, Y, Z);
         __m128 Vx = _mm_add_ps(vx, X), Vy = _mm_add_ps(vy, Y), Vz = _mm_add_ps(vz, Z), Vw = _mm_add_ps(vw, zero);
         kw(Vw);
         __m128 pqx = _mm_sub_ps(Ppx, qx), pqy = _mm_sub_ps(Ppy, qy), pqz = _mm_sub_ps(Ppz, qz), pqw = _mm_sub_ps(Ppw, qw);
@@ -534,17 +573,24 @@ static int fast_batch(const Prep &pr, const ClothCapBatches *b, uint32_t bi, con
         kw(pqw); kw(vdw);
         __m128 rdx = _mm_sub_ps(pqx, vdx), rdy = _mm_sub_ps(pqy, vdy), rdz = _mm_sub_ps(pqz, vdz), rdw = _mm_sub_ps(pqw, vdw);
         kw(rdw);
+        kx(rdx, rdy, rdz);
         __m128 m2x = _mm_mul_ps(nx, rdx), m2y = _mm_mul_ps(ny, rdy), m2z = _mm_mul_ps(nz, rdz);
         __m128 m2xy = _mm_add_ps(m2x, m2y);
         __m128 dn = _mm_add_ps(m2xy, m2z);
+        kx(m2xy, dn, dn);
         __m128 ndx = _mm_mul_ps(nx, dn), ndy = _mm_mul_ps(ny, dn), ndz = _mm_mul_ps(nz, dn), ndw = _mm_mul_ps(nw, dn);
         kw(ndw);
         __m128 Tx = _mm_sub_ps(rdx, ndx), Ty = _mm_sub_ps(rdy, ndy), Tz = _mm_sub_ps(rdz, ndz), Tw = _mm_sub_ps(rdw, ndw);
         kw(Tw);
+        kx(Tx, Ty, Tz);
         __m128 tfx = _mm_mul_ps(Tx, fv), tfy = _mm_mul_ps(Ty, fv), tfz = _mm_mul_ps(Tz, fv), tfw = _mm_mul_ps(Tw, fv);
         kw(tfw);
         if constexpr (FZ) {
-            if (_mm_movemask_epi8(_mm_and_si128(wtiny, _mm_castps_si128(hit)))) return 0;
+#if defined(__SSE4_1__)
+            const __m128i xsmall = _mm_cmpeq_epi32(_mm_min_epu32(xkey, _mm_set1_epi32(0x3ffffffc)), xkey);
+            const __m128i wtiny = _mm_cmpeq_epi32(_mm_min_epu32(wkey, _mm_set1_epi32(0x00fffffe)), wkey);
+#endif
+            if (_mm_movemask_epi8(_mm_and_si128(_mm_or_si128(wtiny, xsmall), _mm_castps_si128(hit)))) return 0;
         }
         alignas(16) float xs[4], ys[4], zs[4], ws[4];
         alignas(16) float qxs[4], qys[4], qzs[4], qws[4];

@@ -5,7 +5,9 @@ loop of the particles left over, and check mode's cloth.capsuleRecordsEnd and cl
 - The kernel (cloth_capsule_batches, cloth_capsule_singles), its vector paths and its lane-by-lane path
   (CAP_FORCE_SLOW), on random batches and particles left over (the game's cloth around a capsule; lane 3 plain, the
   game's (the default NaN, normal and huge values), garbage or, under FZ with frictions up to 3, small normals (the fast
-  paths must leave a particle whose lane-3 values become tiny to the lane-by-lane path); odd values anywhere; FZ on and
+  paths must leave a particle whose lane-3 values become tiny to the lane-by-lane path); and, under FZ, particles on the
+  surface of an axis-aligned capsule with a coordinate of exactly zero and their push on that axis tiny (the batch path
+  must leave such a lane in contact to the lane-by-lane path); odd values anywhere; FZ on and
   off): the same bytes stored, the same batches and particles done, the same contacts. Against a plain model written
   here (IEEE float operations in the routine's operand order, the first two contacting lanes of a group sharing one
   previous-position store) on the plain trials. By hand: the pair's store (Q of the second lane left as it was, Q' of
@@ -86,7 +88,7 @@ enum { NP = 96, NREC = 4 };
 static uint8_t pos[16 * NP], prev[16 * NP], pd[16 * NP], recs[32 * NREC], rad[64 * NREC], fric[64 * NREC], tidx[32];
 static ClothCapsule K;
 static float A[3], B[3];
-static int wm, plain;
+static int wm, plain, zcls;
 
 /* ---- the plain model (IEEE float, the routine's operand order) --------------------------------------------------------- */
 static float frsqrte(float x) { return bf(kc::frsqrte_bits(fb(x))); }
@@ -218,6 +220,34 @@ static void make(int odd) {
         memcpy(recs + 32 * i, ix, 32);
     }
     for (int i = 0; i < 16; i++) { const uint16_t x = (uint16_t)(64 + (rnd() % 32)); memcpy(tidx + 2 * i, &x, 2); }
+    if (zcls) {
+        /* x, y, z values tiny under FZ: the capsule along axis a, its ends' coordinate on axis i a small value T (2^-63 ..
+           2^-30); half the particles exactly on its surface (offset from the axis along b alone, by D = 2^k, the radius |D|)
+           with coordinate i exactly zero, the particles' radius R = 2^-63 .. 2^-20: the push on axis i, n_i R, is tiny */
+        const int ax = (int)(rnd() % 3), bx = (ax + 1 + (int)(rnd() % 2)) % 3, ix = 3 - ax - bx;
+        const float T = (rnd() % 2 ? -1.0f : 1.0f) * ldexpf(1.0f, -30 - (int)(rnd() % 34));
+        const float D = (rnd() % 2 ? -1.0f : 1.0f) * ldexpf(1.0f, 1 + (int)(rnd() % 20)), R = ldexpf(1.0f, -20 - (int)(rnd() % 44));
+        A[ax] = (float)((int)(rnd() % 16) - 8) * 0.25f, B[ax] = A[ax] + (rnd() % 2 ? -1.0f : 1.0f) * ldexpf(1.0f, (int)(rnd() % 4) - 1);
+        A[bx] = B[bx] = (float)((int)(rnd() % 16) - 8) * 0.25f, A[ix] = B[ix] = T;
+        vset(K.a, A[0], A[1], A[2], 0), vset(K.b, B[0], B[1], B[2], 0);
+        K.radius = fb(fabsf(D)), K.inv_len2 = fb(1.0f / ((B[ax] - A[ax]) * (B[ax] - A[ax]))), K.fz = 1, K.lin_vel[3] = 0;
+        for (int p = 0; p < NP; p++) {
+            uint32_t P[4], Q[4];
+            memcpy(P, pos + 16 * p, 16), memcpy(Q, prev + 16 * p, 16);
+            if (rnd() % 2) {
+                float y[3];
+                y[ax] = A[ax] + (B[ax] - A[ax]) * 0.5f, y[bx] = A[bx] + D, y[ix] = 0.0f;
+                for (int i = 0; i < 3; i++) P[i] = fb(y[i]), Q[i] = fb(y[i] + (rnd() % 3 ? (unit() - 0.5f) * 0.02f : 0.0f));
+                if (rnd() % 4 == 0) Q[ix] = 0;
+            } else if (rnd() % 2) {
+                P[ix] = 0;
+            }
+            P[3] = Q[3] = fb(1.0f);
+            memcpy(pos + 16 * p, P, 16), memcpy(prev + 16 * p, Q, 16);
+            memcpy(pd + 16 * p + 8, &R, 4);
+        }
+        for (int i = 0; i < 16 * NREC; i++) memcpy(rad + 4 * i, &R, 4);
+    }
     if (odd)
         for (int k = 0, n = 1 + (int)(rnd() % 4); k < n; k++) {
             const uint32_t v = ODD[rnd() % 14];
@@ -248,7 +278,7 @@ int main(int argc, char **argv) {
     const int trials = argc > 1 ? atoi(argv[1]) : 1000;
     long rec_done = 0, tail_done = 0, contacts = 0, plain_checked = 0;
     for (trial = 0; trial < trials; trial++) {
-        plain = trial % 3 == 0;
+        plain = trial % 3 == 0, zcls = !plain && trial % 5 == 2;
         make(!plain && trial % 4 == 1);
         static uint8_t mp[16 * NP], mq[16 * NP];
         memcpy(mp, pos, sizeof mp), memcpy(mq, prev, sizeof mq);
@@ -270,7 +300,7 @@ int main(int argc, char **argv) {
         }
     }
     /* by hand: the pair's one store; the left-over particles' -0; NaNs in lane 3; repeated indices stop a batch before any store */
-    trial = -1;
+    trial = -1, zcls = 0;
     plain = 1, make(0);
     {
         /* a batch whose group 0 has lanes 0 and 1 in contact, the rest far: particles on the axis's middle */

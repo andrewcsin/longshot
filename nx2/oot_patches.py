@@ -1485,10 +1485,11 @@ GPU_ALLOC_DECL = "void hos_oot_gpu_alloc(Ctx *A64_NOESC c, A64Fn game);\n"
 HEAP_ALLOC_SITES = ((0x80456910, "recomp_load64(c, c->x[31] + 56)"), (0x80456da4, "recomp_load64(c, c->x[31] + 56)"))
 HEAP_ALLOC_OLD = "{ uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
 HEAP_ALLOC_NEW = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2], _ho = %s;   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
-                  "  if (hos_oot_heap_refuse(c, _hh, _ho, %#xULL)) c->x[0] = 0;\n"
+                  "  if (hos_oot_heap_test_enabled && hos_oot_heap_refuse(c, _hh, _ho, %#xULL)) c->x[0] = 0;\n"
                   "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
                   "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL, _ho); }\n")
-HEAP_ALLOC_DECL = ("int hos_oot_heap_refuse(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr);\n"
+HEAP_ALLOC_DECL = ("extern int hos_oot_heap_test_enabled;\n"
+                   "int hos_oot_heap_refuse(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr);\n"
                    "void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, uint64_t holder);\n")
 # What f_804566e0 reaches through f_8044cb30 and f_8044db80, each handing the holder down as its last argument:
 # f_8044f420's 0x238-byte object for each entry of its list (0x8044f66c; the holder is x21), cleared at once (issue 2437:

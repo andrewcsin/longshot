@@ -53,9 +53,9 @@
    buffers (its +136 and +184) through f_8021dea0 too, and f_8021d2e0 f_80443000's buffer and 0x310-byte object
    (0x8021d3b8, 0x8021d41c). The other blocks of a build handed to a parent were not followed to their frees. With bit 1
    of its flags f_8044f420 hands the objects it replaces to a release list instead (f_835b3190, 0x80450240), whose own
-   release was not read. Every block moved to a parent is counted per call site, and the totals are logged every 16
-   moves after the first 60 log lines (a growing total over a session would be a leak); a build handed to a parent is
-   logged with that parent's free size, every 16th after those lines.
+   release was not read. Every block moved to a parent is counted per call site, and the cumulative totals are logged
+   every 16 moves after the first 60 log lines; these counts do not track frees. A build handed to a parent is logged
+   with that parent's free size, every 16th after those lines; other users of that heap affect that free size too.
 
    The GPU part is ported from TomShafford/Hookshot 55d68e8cd6 and 65c1998222 (GPL-3.0, a Hookshot fork), by TomShafford;
    its waits before the parents are left out (its own log showed they did not help).
@@ -84,14 +84,18 @@
 enum { HEAP_NAME = 0x20, HEAP_START = 0x28, HEAP_SIZE = 0x30, HEAP_PARENT = 0x38, VT_TRY_ALLOC = 0x30, VT_FREE_SIZE = 0x80 };
 
 static int retry_on(void) {
-    static int on = -1;
-    if (on < 0) on = env_on_or("HOS_GPU_ALLOC_RETRY", 1);
-    return on;
+    return env_on_or("HOS_GPU_ALLOC_RETRY", 1);
 }
 static int rest_on(void) {
-    static int on = -1;
-    if (on < 0) on = env_on_or("HOS_GPU_ALLOC_REST", 1);
-    return on;
+    return env_on_or("HOS_GPU_ALLOC_REST", 1);
+}
+/* Set before game threads start, after the environment file has been read. */
+int hos_oot_heap_test_enabled;
+void hos_oot_heap_test_init(void) {
+    const char *fail = getenv("HOS_GPU_ALLOC_TEST_FAIL"), *fill = getenv("HOS_GPU_ALLOC_TEST_FILL");
+    const char *second = fail ? strchr(fail, ',') : NULL, *third = second ? strchr(second + 1, ',') : NULL;
+    hos_oot_heap_test_enabled = (fill && atol(fill) > 0) || (fail && atol(fail) > 0) ||
+                                (second && atol(second + 1) > 0) || (third && atol(third + 1) > 0);
 }
 /* HOS_GPU_ALLOC_TEST_FAIL: 1 while this kind's first n allocations are refused (kind 0 the GPU memory, 1 the two CPU
    buffers, 2 the other CPU allocations) */
@@ -253,7 +257,7 @@ void hos_oot_gpu_alloc(Ctx *c, A64Fn game) {
    a run), so readable() is not asked of it: the game has just read the heap through it ---- */
 /* The block from the nearest parent with room (0: none had); *in the heap it came from */
 static uint64_t in_parents(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, const char *what, int say,
-                           uint64_t *in) {
+                           uint64_t whole, int handover, uint64_t *in) {
     char where[160];
     uint64_t h = heap, got = 0;
     for (int up = 0; up < 8 && readable(h) && !got; up++) {
@@ -261,7 +265,11 @@ static uint64_t in_parents(Ctx *c, uint64_t heap, uint64_t size, uint64_t align,
         if (!readable(parent) || parent == h) break;
         h = parent;
         const uint64_t f = free_size(c, h), fn = heap_method(c, h, VT_TRY_ALLOC);
-        if ((f != ~0ULL && f < size + 0x2000) || !fn || !a64_lookup(fn)) continue;
+        if (!fn || !a64_lookup(fn)) continue;
+        if (handover) {
+            /* Reserve the model-sized remainder as well as this allocation and the margin. */
+            if (f == ~0ULL || f < size || f - size < 0x2000 || f - size - 0x2000 < whole) continue;
+        } else if (f != ~0ULL && (f < size || f - size < 0x2000)) continue;
         got = guest_call(c, fn, h, size, align, lr);
         if (say) {
             describe(c, h, where, sizeof where);
@@ -284,7 +292,7 @@ static void test_fill(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr) {
     static unsigned filled_n;
     if (__atomic_load_n(&left, __ATOMIC_ACQUIRE) < 0) {
         while (__sync_lock_test_and_set(&lock, 1)) {}
-        if (left < 0) {
+        if (__atomic_load_n(&left, __ATOMIC_RELAXED) < 0) {
             const char *e = getenv("HOS_GPU_ALLOC_TEST_FILL"), *comma = e ? strchr(e, ',') : NULL;
             const long n = e ? atol(e) : 0;
             at = (comma ? strtoull(comma + 1, NULL, 16) : 0x8044f66cULL) + 4;
@@ -292,7 +300,7 @@ static void test_fill(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr) {
         }
         __sync_lock_release(&lock);
     }
-    if (left <= 0 || lr != at || !holder || !readable(heap) || rest.holder == holder) return;
+    if (__atomic_load_n(&left, __ATOMIC_ACQUIRE) <= 0 || lr != at || !holder || !readable(heap) || rest.holder == holder) return;
     if (recomp_load64(c, holder + 8) != heap || recomp_load64(c, heap + HEAP_SIZE) > (4ULL << 20)) return;
     const uint64_t fn = heap_method(c, heap, VT_TRY_ALLOC);
     if (!fn || !a64_lookup(fn)) return;
@@ -300,7 +308,10 @@ static void test_fill(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr) {
     while (__sync_lock_test_and_set(&lock, 1)) {}
     for (unsigned k = 0; k < 64 && k < filled_n; k++)
         if (filled[k] == heap) mine = 0;
-    if (mine && left > 0) left--, filled[filled_n++ % 64] = heap;
+    if (mine && __atomic_load_n(&left, __ATOMIC_RELAXED) > 0) {
+        __atomic_fetch_sub(&left, 1, __ATOMIC_RELAXED);
+        filled[filled_n++ % 64] = heap;
+    }
     else mine = 0;
     __sync_lock_release(&lock);
     if (!mine) return;
@@ -334,26 +345,23 @@ void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, ui
         hos_log("oot: %s, %#llx bytes from %s, failed (lr %#llx)", what, (unsigned long long)size, where,
                 (unsigned long long)lr);
     }
+    const int handover = rest_on() && holder && readable(heap) && recomp_load64(c, holder + 8) == heap;
+    const uint64_t own = handover && rest.holder == holder && rest.in == heap ? rest.own : heap;
+    const uint64_t whole = handover ? recomp_load64(c, own + HEAP_SIZE) : 0;
     uint64_t in;
-    const uint64_t got = in_parents(c, heap, size, align, lr, what, say, &in);
+    const uint64_t got = in_parents(c, heap, size, align, lr, what, say, whole, handover, &in);
     if (got && site >= 0) count_moved(1 + site, size, say);
-    if (got && rest_on() && holder && readable(heap) && recomp_load64(c, holder + 8) == heap) {
-        const uint64_t f = free_size(c, in), whole = recomp_load64(c, heap + HEAP_SIZE);
-        if (f != ~0ULL && f < whole + 0x2000) {
-            if (say) hos_log("oot: %s: the rest of the build stays with its full heap (that parent has %llu KB)", what,
-                             (unsigned long long)(f >> 10));
-        } else {
-            /* (a parent that ran out in its turn hands the build on: the build's own heap stays the one to put back) */
-            if (rest.holder != holder || rest.in != heap) rest.own = heap, rest.gpu = 0;
-            recomp_store64(c, holder + 8, in);
-            if (recomp_load64(c, holder + 16) == heap) recomp_store64(c, holder + 16, in), rest.gpu = 1;
-            rest.holder = holder, rest.in = in;
-            const long n = __atomic_add_fetch(&rest_n, 1, __ATOMIC_RELAXED);
-            if (say || n % 16 == 0) {   /* (the parent's free size with it: a leak would show there over a session) */
-                describe(c, in, where, sizeof where);
-                hos_log("oot: %s: the rest of the build takes its memory%s from %s (%ld builds so far)", what,
-                        rest.gpu ? ", the GPU's too," : "", where, n);
-            }
+    if (got && handover) {
+        /* (a parent that ran out in its turn hands the build on: the build's own heap stays the one to put back) */
+        if (rest.holder != holder || rest.in != heap) rest.own = heap, rest.gpu = 0;
+        recomp_store64(c, holder + 8, in);
+        if (recomp_load64(c, holder + 16) == heap) recomp_store64(c, holder + 16, in), rest.gpu = 1;
+        rest.holder = holder, rest.in = in;
+        const long n = __atomic_add_fetch(&rest_n, 1, __ATOMIC_RELAXED);
+        if (say || n % 16 == 0) {
+            describe(c, in, where, sizeof where);
+            hos_log("oot: %s: the rest of the build takes its memory%s from %s (%ld builds so far)", what,
+                    rest.gpu ? ", the GPU's too," : "", where, n);
         }
     }
     c->x[0] = got;

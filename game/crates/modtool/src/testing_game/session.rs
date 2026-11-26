@@ -108,6 +108,9 @@ pub struct Game {
     /// Every voice the mod started (`game.audio.plays`), and the voices seen so far.
     pub plays: Vec<serde_json::Value>,
     pub voices_seen: BTreeSet<u64>,
+    /// The tested mod's script CPU time in each frame since it started, ns (`game.scriptTime`): the runtime's own
+    /// count, as the real game's budgets read it (its callbacks', its UI flush's and its collector's).
+    pub script_ns: Vec<i64>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
     /// The game restarted (`game.fresh()`): the mod's runtime is stopped and its start made anew before the next step.
@@ -337,6 +340,7 @@ impl Session {
             memory,
             plays: Vec::new(),
             voices_seen: BTreeSet::new(),
+            script_ns: Vec::new(),
             disk: Arc::clone(&disk),
             restart_wanted: false,
             reload_wanted: None,
@@ -854,6 +858,13 @@ impl Session {
             g.camera.build();
         }
         self.audio_frame(n);
+        {
+            // (the tested mod's time this frame, as its runtime counted it)
+            let id = ModId::new(self.game.borrow().id.as_str());
+            if let Some(st) = self.scripts.stats(&id) {
+                self.game.borrow_mut().script_ns.push(st.frame_ns);
+            }
+        }
         self.reap();
         self.step("frame", &serde_json::json!({ "frame": n }).to_string());
     }

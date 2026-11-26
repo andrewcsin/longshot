@@ -7,6 +7,7 @@
 
 import rows from "./menu_rows.json" with { type: "json" };
 import { BIND, DIALOG, bindValue } from "../src/view.ts";
+import log from "longshot/log";
 
 type Decl = { page: string; kind: string; key: string; label: string; opens: string; [k: string]: unknown };
 type Game = any;
@@ -103,6 +104,16 @@ async function press(game: Game, key: string) {
 const shows = (game: Game, text: string | RegExp): boolean => page(game).some((n) => n.kind === "Text"
   && (typeof text === "string" ? n.text === text : text.test(n.text)));
 
+/** The script's CPU ceilings (ms, the runtime's own count): a frame of the open menu with a row that changed, and the
+ *  frame a tab or page is switched to (its rows read whole and drawn whole). The game's budget is 5 ms a callback. */
+const STEADY_MS = 1;
+const SWITCH_MS = 3;
+
+/** The most script CPU (ms) in the frames since `from` (an index of game.scriptTime's frames). */
+function mostSince(game: Game, from: number): number {
+  return Math.max(0, ...(game.scriptTime.frames as number[]).slice(from));
+}
+
 export default {
   "parity: every tab draws its rows and headings in the menu's order, each with its label": async (game: Game, assert: Assert) => {
     const decls = menuDecls();
@@ -128,6 +139,54 @@ export default {
           assert.equal(n.props.label, d.label, `${d.key}'s label`);
       }
     }
+  },
+
+  "cost: the Graphics tab's full rows, read again and redrawn, and each tab and page switched to, stay under the ceilings":
+  async (game: Game, assert: Assert) => {
+    const decls = menuDecls();
+    await started(game, decls);
+    await showTab(game, 0);
+    await game.frames(5);
+    // (steady: the shown tab's rows read again each frame (REREAD_S each), one row changed each time, drawn again)
+    const toggle = decls.find((d) => d.page === "graphics" && d.kind === "toggle");
+    assert.ok(toggle, "the Graphics tab has a toggle");
+    const steadyFrom = game.scriptTime.frames.length;
+    for (let i = 0; i < 20; i++) {
+      game.menu.setRow(toggle!.key, { value: i % 2 });
+      await game.frames(1, { dt: REREAD_S });
+    }
+    const steady = mostSince(game, steadyFrom);
+    // (each tab switched to, then each page a link opens: its rows read whole and drawn whole in a frame)
+    const tabs = decls.filter((d) => d.kind === "tab");
+    const switches: string[] = [];
+    let switchMost = 0;
+    for (const [i, tab] of tabs.entries()) {
+      const from = game.scriptTime.frames.length;
+      await showTab(game, i);
+      await game.frames(2);
+      const ms = mostSince(game, from);
+      switches.push(`${tab.key} ${ms.toFixed(2)}`);
+      switchMost = Math.max(switchMost, ms);
+    }
+    for (const link of decls.filter((d) => d.kind === "link")) {
+      const tab = tabs.findIndex((t) => t.key === link.page);
+      if (tab < 0)
+        continue;
+      await showTab(game, tab);
+      const from = game.scriptTime.frames.length;
+      await press(game, link.key);
+      await game.frames(2);
+      const ms = mostSince(game, from);
+      switches.push(`${link.opens} ${ms.toFixed(2)}`);
+      switchMost = Math.max(switchMost, ms);
+      game.ui.activate(game.ui.find({ focusKey: "@back" }));
+      await game.frames(2);
+    }
+    // (in the test's log, for the job's: the numbers whatever the outcome)
+    log.info(`menu cost: steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
+      + `ms (ceiling ${SWITCH_MS})`);
+    assert.ok(steady < STEADY_MS, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${STEADY_MS} ms`);
+    assert.ok(switchMost < SWITCH_MS, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${SWITCH_MS} ms`);
   },
 
   "parity: every page a link opens draws its rows under Back, and Back comes up again": async (game: Game, assert: Assert) => {

@@ -800,6 +800,9 @@ declare module "longshot/testing" {
     /** Every text showText gave the game, and what the filters made of it ("" when one cancelled). */
     readonly texts: readonly { readonly frame: number; readonly file: string; readonly label: string; readonly text: string;
       readonly shown: string }[];
+    /** The tested mod's script CPU in each frame since it started (ms, oldest first), as its runtime counts it for the
+     *  budgets: its callbacks', its UI flush's and its collector's. On this PC's CPU: a ceiling on it is a cost check. */
+    readonly scriptTime: { readonly frames: readonly number[]; readonly maxMs: number };
     /** Another mod holds a claim (null: no one). */
     claimHeldBy(claim: string, modId: string | null): this;
     /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over

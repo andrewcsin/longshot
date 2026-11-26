@@ -925,6 +925,9 @@
       hasFeature(name) { return call("hasFeature", name); },
       showText(text) { call("showText", text); return self(); },
       get texts() { return call("texts"); },
+      /** The tested mod's script CPU each frame since it started, as its runtime counts it for the budgets:
+       *  { frames: [ms, ...] (oldest first), maxMs } */
+      get scriptTime() { return call("scriptTime"); },
       allowTextShown() { call("allowTextShown"); return self(); },
       setGamePaused(on) { call("setGamePaused", !!on); return self(); },
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },

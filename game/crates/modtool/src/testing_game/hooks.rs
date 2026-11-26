@@ -717,6 +717,13 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetText" => super::menu::set_text(a),
         "menuAsked" => Ok(super::menu::asked()),
         "menuReads" => Ok(super::menu::reads()),
+        "scriptTime" => {
+            // (the tested mod's script CPU each frame, ms, oldest first; the most of them)
+            #[allow(clippy::cast_precision_loss)] // (a frame's ns: far below 2^52)
+            let ms: Vec<f64> = g.script_ns.iter().map(|&n| n as f64 / 1e6).collect();
+            let max = ms.iter().copied().fold(0.0, f64::max);
+            Ok(json!({ "frames": ms, "maxMs": max }))
+        }
         "menuHold" => {
             host_sys::fake::settings::hold(a.as_bool().unwrap_or(false));
             Ok(J::Null)

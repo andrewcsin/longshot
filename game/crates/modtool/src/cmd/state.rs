@@ -250,18 +250,29 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
     let snapshot = st.loader.tab().snapshot(false);
     let trust = trust_of(&st);
     let order = order_ids(&st);
+    // (no game folder for the next start: Longshot's own mods come with its first build)
+    let unbuilt = !st.places.game_dir.is_dir();
     let mut mods = Vec::new();
     for r in st.loader.rows() {
         let tab = snapshot.rows.iter().find(|t| t.id == r.id);
         let mut v = row_json(&st, r, tab, trust.as_ref(), &order);
-        let entry = entries.iter().find(|e| e["id"] == r.id.as_str());
+        if unbuilt && r.system {
+            not_built(&mut v);
+        }
+        mods.push(v);
+    }
+    if unbuilt {
+        mods.extend(unbuilt_script_mods(&st, entries));
+    }
+    for v in &mut mods {
+        let entry = entries.iter().find(|e| e["id"] == v["id"]);
         v["in_profile"] = entry.is_some().into();
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
-        mods.push(v);
     }
-    for e in entries.iter().filter(|e| !st.loader.rows().iter().any(|r| e["id"] == r.id.as_str())) {
+    let listed: Vec<Value> = mods.iter().map(|v| v["id"].clone()).collect();
+    for e in entries.iter().filter(|e| !listed.contains(&e["id"])) {
         let mut v = json!({
             "id": e["id"], "name": e["name"], "version": e["version"],
             "kind": if e["path"].is_string() { "manual" } else { "source" },
@@ -279,6 +290,45 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         st.loader.skipped().iter().map(|(path, why)| json!({"path": format!("mods/{path}"), "why": why})).collect();
     json!({"format": FORMAT, "game": st.places.json(), "list": list_json(&st, snapshot.list_bad), "skipped": skipped,
            "mods": mods})
+}
+
+/// Why a system mod is `not-built`.
+const NOT_BUILT_WHY: &str =
+    "not built yet: Longshot's own mods come with the game's build, made from your game files at the next Play";
+
+/// A system mod's entry of `installed` said `not-built`: the game folder its next start reads is not there, so nothing
+/// of it loads until the game is built.
+fn not_built(v: &mut Value) {
+    v["state"] = "not-built".into();
+    v["why"] = NOT_BUILT_WHY.into();
+    v["load_order"] = Value::Null;
+}
+
+/// The build's script system mods ([`api::system::table`]) the loader did not find, as `installed` entries
+/// `not-built`: their folders come with the game folder's build. `on` is the profile's switch (`entries`), else the
+/// mod's default; their manifests are read only from the build's folders (`null` here).
+fn unbuilt_script_mods(st: &ModsState, entries: &[Value]) -> Vec<Value> {
+    api::system::table()
+        .mods
+        .iter()
+        .map(|e| (format!("system/{}", e.name), e))
+        .filter(|(id, _)| !st.loader.rows().iter().any(|r| r.id == *id))
+        .map(|(id, e)| {
+            let on = e.required
+                || entries.iter().find(|x| x["id"] == id.as_str()).and_then(|x| x["on"].as_bool()).unwrap_or(e.on);
+            let mut v = json!({
+                "id": id, "name": e.name, "version": null, "kind": "system", "system": true, "native": false,
+                "required": e.required, "on": on, "live": false, "folder": null, "manifest": null,
+                "manifest_problem": null, "code_hash": null,
+                "trust": {"accepted": true, "asks": false, "unsafe": {"required": [], "granted": [], "missing": []}},
+                "warning": null,
+                "build": {"code": "system", "held": null, "needs_build": false, "exefs": null, "modules": []},
+                "content": {"romfs_files": 0, "romfs_more": false, "cheats": 0, "exefs_patches": 0, "modules": 0},
+            });
+            not_built(&mut v);
+            v
+        })
+        .collect()
 }
 
 /// The list's own state: `{state, path, old_lists}`. `state`: `profile` (the profile's `profile.json`, the one list the
@@ -403,8 +453,21 @@ pub(crate) fn resolve_cmd(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
 /// `mod build-state`: `{format, game, rebuild, mods}`, what the game folder's last build put in against what the
 /// profile's mods have now. `rebuild`: the mods that are on whose code waits for a build (the Mods tab's Restart to
 /// apply). `mods`: each mod with code or ExeFS patches of its own, `{id, on, ...}` with `installed`'s `build` fields.
+///
+/// A profile that names no game files yet has no build to compare with: refused, `no_game`.
 pub(crate) fn build_state(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let st = mods_state::read(cx);
+    if !st.places.game_named {
+        let profile = st.places.profile.as_deref().map_or_else(String::new, |p| format!(" {}", p.display()));
+        return Err(OpError::new(
+            "no_game",
+            format!(
+                "Longshot isn't set up yet: the profile{profile} names no game files, so nothing is built for it. Set \
+                 it up with your launcher, or play once with --game <your .nup file or dump folder>"
+            ),
+        )
+        .into());
+    }
     let rebuild = st.loader.rebuild_needed();
     let mut mods = Vec::new();
     for r in st.loader.rows() {

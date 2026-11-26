@@ -602,6 +602,26 @@ fn split_mod_args(args: &[String]) -> std::result::Result<ModArgs, String> {
     Ok(m)
 }
 
+/// `args` as [`mod_cmd`]'s line when they are `mod` after nothing but the builder's own flags (`--profile`, `--output`,
+/// `--cache`, each with its value, before or after `mod`): those flags, then what follows `mod`. `None` for any other
+/// line (`--profile` first and no `mod` is a play).
+fn mod_line(args: &[String]) -> Option<Vec<String>> {
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if arg == "mod" {
+            let mut line = args[..i].to_vec();
+            line.extend_from_slice(&args[i + 1..]);
+            return Some(line);
+        }
+        let (name, inline) = arg.split_once('=').map_or((arg.as_str(), false), |(n, _)| (n, true));
+        if !matches!(name, "--profile" | "--output" | "--cache") {
+            return None;
+        }
+        i += if inline { 1 } else { 2 };
+    }
+    None
+}
+
 /// `mod` (`args`: what follows it) for the program at `exe`: the builder's flags read, a [`BuilderCx`] made, and `hook`
 /// (`build_driver::modhook::run`) called with the rest. Its exit status.
 fn mod_cmd(
@@ -998,6 +1018,10 @@ fn main() -> ExitCode {
     if let Some(done) = release::swap::tidy(&exe) {
         eprintln!("longshot-builder: {done}");
     }
+    // (the builder's flags before `mod` too, as docs/modding/tools.md writes the line: the mod tools, never a play)
+    if let Some(line) = mod_line(&args) {
+        return mod_cmd(&exe, &line, &build_driver::modhook::run);
+    }
     if let Some(game_args) = play::wanted(&exe, &args) {
         let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried::SOURCES);
@@ -1006,7 +1030,6 @@ fn main() -> ExitCode {
     }
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
-        Some("mod") => return mod_cmd(&exe, &args[1..], &build_driver::modhook::run),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("self-update") => {
@@ -1272,6 +1295,22 @@ mod tests {
         assert_eq!(m("--output text").rest, rest(""));
         assert!(split_mod_args(&["--profile".into()]).is_err(), "a value is needed");
         assert!(split_mod_args(&["--output".into(), "xml".into()]).is_err());
+    }
+
+    #[test]
+    fn mod_takes_the_builders_flags_before_mod_too() {
+        let line = |s: &str| mod_line(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        let v = |s: &str| Some(s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        assert_eq!(line("mod installed"), v("installed"));
+        assert_eq!(
+            line("--profile /p --cache /c --output json mod tags"),
+            v("--profile /p --cache /c --output json tags")
+        );
+        assert_eq!(line("--output=json --profile mod mod source list"), v("--output=json --profile mod source list"));
+        assert_eq!(line("--profile /p"), None, "a play");
+        assert_eq!(line("--profile /p --game g.nup mod"), None, "a play's own flag: not the mod tools");
+        assert_eq!(line("build --profile /p"), None);
+        assert_eq!(line(""), None);
     }
 
     #[test]

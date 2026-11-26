@@ -38,7 +38,7 @@ fn fixture(name: &str) -> (Scratch, FakeBuilder) {
     s.write("version/builds/default/longshot_mods.txt", "off old\n");
     s.write(
         "profile/profile.json",
-        r#"{"v": 1, "mods": [
+        r#"{"v": 1, "game": "game.nup", "mods": [
              {"id": "me/good", "path": "mods/good", "on": true},
              {"id": "me/lib", "path": "mods/lib", "on": true},
              {"id": "local/bad", "path": "mods/bad", "on": true},
@@ -334,4 +334,72 @@ fn the_installed_operation_is_the_same_document() {
     let op = b.with(|cx| crate::cmd::install::perform(cx, crate::ops::Op::Installed(Default::default()))).unwrap();
     assert_eq!(op["format"], 1);
     assert_eq!(op["mods"], cli["mods"]);
+}
+
+/// A profile not set up yet: its `profile.json` names no game files, and the version folder has no build.
+fn not_set_up(name: &str) -> (Scratch, FakeBuilder) {
+    let s = Scratch::new(name);
+    s.write("profile/profile.json", r#"{"v": 1, "name": "Test", "mods": []}"#);
+    s.write("profile/mods/local~demo/romfs/a.txt", "x");
+    std::fs::create_dir_all(s.path().join("version")).unwrap();
+    let mut b = FakeBuilder::new(name);
+    b.profile_dir = Some(s.path().join("profile"));
+    b.version_dir = Some(s.path().join("version"));
+    b.output = OutputMode::Json;
+    (s, b)
+}
+
+#[test]
+fn installed_on_a_profile_with_no_game_lists_the_built_in_mods_as_not_built() {
+    let (_s, b) = not_set_up("state-no-game");
+    let r = result(&b, &["installed"]);
+    assert_eq!(r["format"], 1);
+    assert_eq!(r["game"], Value::Null, "the profile names no game files");
+    let system: Vec<&Value> = r["mods"].as_array().unwrap().iter().filter(|m| m["system"] == true).collect();
+    for e in api::system::table().mods.iter() {
+        let id = format!("system/{}", e.name);
+        assert!(system.iter().any(|m| m["id"] == id.as_str()), "{id} is listed from the build's table");
+    }
+    for (name, _, _) in api::system::native_ok() {
+        let id = format!("system/{name}");
+        assert!(system.iter().any(|m| m["id"] == id.as_str() && m["native"] == true), "{id}");
+    }
+    assert!(!system.is_empty());
+    for m in system {
+        assert_eq!(m["kind"], "system");
+        assert_eq!(m["state"], "not-built", "{m}");
+        assert!(m["why"].as_str().is_some_and(|w| w.starts_with("not built yet")), "{m}");
+        assert_eq!(m["load_order"], Value::Null);
+        assert_eq!(m["in_profile"], false);
+    }
+    assert_eq!(by_id(&r, "local/local~demo")["kind"], "files");
+}
+
+#[test]
+fn resolve_on_a_profile_with_no_game_answers_for_its_mods() {
+    let (_s, b) = not_set_up("state-no-game-resolve");
+    let r = result(&b, &["resolve"]);
+    assert_eq!(r["game"], Value::Null);
+    assert!(r["order"].is_array() && r["off"].is_array() && r["needs"].is_object(), "{r}");
+    let r = result(&b, &["resolve", "--on", "local/local~demo"]);
+    assert_eq!(r["switched"], json!([{"id": "local/local~demo", "on": true}]));
+}
+
+#[test]
+fn build_state_on_a_profile_with_no_game_says_so() {
+    let (_s, b) = not_set_up("state-no-game-build");
+    let (e, text) = b.run(&["build-state"]);
+    assert!(matches!(&e, Err(crate::Error::Op(o)) if o.code == "no_game"), "{e:?}");
+    let doc: Value = serde_json::from_str(text.trim()).expect("one JSON document");
+    assert_eq!(doc["ok"], false);
+    assert_eq!(doc["error"]["code"], "no_game", "{doc}");
+    assert!(doc["error"]["text"].as_str().is_some_and(|t| t.contains("names no game files")), "{doc}");
+}
+
+#[test]
+fn the_other_read_only_commands_need_no_game() {
+    let (_s, b) = not_set_up("state-no-game-other");
+    for args in [&["source", "list"][..], &["tags"], &["emulators"]] {
+        let _ = result(&b, args);
+    }
 }

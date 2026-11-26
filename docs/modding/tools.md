@@ -11,7 +11,10 @@ Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [o
 ```
 
 - `--profile DIR` is the launcher profile a command works on (`run`, `install`, `installed`, `add`...); the builder's
-  default profile otherwise.
+  default profile otherwise. The builder's flags go before `mod` or right after it, never after the command. The
+  commands that only read (`installed`, `resolve`, `source list`, `search`, `tags`, `emulators`...)
+  answer for a profile not set up yet, one whose `profile.json` names no game files: a launcher shows mods and sources
+  before the player has chosen the game ([What the game will do](#what-the-game-will-do)).
 - `--cache DIR` is the builder's cache, where the mod store and the sources' listings are ([the mod
   store](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/mod-store.md)).
 - `--output json` prints one JSON document and nothing else on stdout, for a launcher or an agent:
@@ -505,7 +508,13 @@ for one). What the game knows only while it runs is not decided: the API feature
 build (`game.builds`), and its release when the version folder has no `longshot_version.txt`.
 
 Each result is a document with `"format": 1`; within a format, keys are only ever added. `game` is `{"profile",
-"version_dir", "folder", "stamp", "built"}`.
+"version_dir", "folder", "stamp", "built"}`, or `null` while the profile is not set up: its `profile.json` names no game
+files yet (no `"game"`). The commands answer all the same, for what they can without the game: `installed` lists the
+profile's mods and Longshot's built-in ones, `resolve` the load order of those. While no game folder is built for the
+profile's next start, each built-in mod (from the build's own table: no folder of the game is read) is `installed`'s
+state `not-built` ("not built yet": it comes with the game's build at the next Play), with no `load_order`; a built-in
+script mod's `version` and `manifest` are then `null`. Only `build-state` needs the game: on a profile not set up it
+fails with the code `no_game` (exit status 1).
 
 - `installed`: `{"format", "game", "list", "skipped", "mods": [...]}` (the mod operations' `installed` too: the
   game's Mods tab, `serve` and the command line read the same document), `mods` in the list's order (the system mods
@@ -521,7 +530,7 @@ Each result is a document with `"format": 1`; within a format, keys are only eve
     its `cheats/` files, a mod of the emulators' layout).
   - `kind`: `system`, `dev`, `files` (the emulators' layout), `source` (from the store) or `manual` (the profile's
     `mods/`). `state`: `off`, `broken`, `not-loaded`, `held`, `loads` (its files alone), `starts` (its script), or
-    `missing` (an entry whose files are not there). `why`: the Mods tab's reason. `load_order`: its place among the
+    `missing` (an entry whose files are not there) or `not-built` (a built-in mod, while the game is not built). `why`: the Mods tab's reason. `load_order`: its place among the
     mods that load (from 0), else `null`.
   - `manifest`: the game's reading of its `mod.json`, every default filled in: `{"id", "name", "version", "author",
     "licence", "runtime", "entry", "content", "api", "builds", "permissions": {"required", "optional"}, "net", "ipc",

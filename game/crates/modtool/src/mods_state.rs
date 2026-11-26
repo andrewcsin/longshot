@@ -44,6 +44,9 @@ pub(crate) struct Places {
     pub(crate) stamp: Option<String>,
     /// The game folder of the stamp is there: a build was made for the profile's code mods as they are now.
     pub(crate) built: bool,
+    /// The profile names its game files (its `profile.json`'s `"game"`), or there is no profile: `false` for a profile
+    /// not set up yet, which nothing has been built for.
+    pub(crate) game_named: bool,
     /// The builder's mod store (`<cache>/mods`).
     pub(crate) store: PathBuf,
     /// The options file the game reads (the profile's `settings.ini`, else the game folder's
@@ -66,19 +69,25 @@ impl Places {
             Some(p) => p.join(profile_mods::SETTINGS),
             None => game_dir.join("longshot_options.ini"),
         };
+        let game_named = profile.as_deref().is_none_or(names_game);
         Places {
             profile,
             version_dir: cx.version_dir.clone(),
             game_dir,
             stamp,
             built,
+            game_named,
             store: mod_store::Store::in_cache(&cx.cache_dir).root().to_path_buf(),
             options,
         }
     }
 
-    /// What a command says of them: `{profile, version_dir, folder, stamp, built}`.
+    /// What a command says of them: `{profile, version_dir, folder, stamp, built}`, or `null` when the profile names
+    /// no game files yet ([`Places::game_named`]).
     pub(crate) fn json(&self) -> serde_json::Value {
+        if !self.game_named {
+            return serde_json::Value::Null;
+        }
         let s = |p: &Path| p.to_string_lossy().into_owned();
         serde_json::json!({
             "profile": self.profile.as_deref().map(s),
@@ -88,6 +97,15 @@ impl Places {
             "built": self.built,
         })
     }
+}
+
+/// Whether the profile at `dir` names its game files: its `profile.json` reads and has a `"game"` (a launcher's Easy
+/// Setup, or a play with `--game`, writes it).
+fn names_game(dir: &Path) -> bool {
+    launcher_profile::Profile::read(&dir.join(launcher_profile::FILE))
+        .ok()
+        .and_then(|p| p.game())
+        .is_some_and(|g| !g.is_empty())
 }
 
 /// A profile's mods as the game's next start makes them.

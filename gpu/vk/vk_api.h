@@ -154,6 +154,12 @@ enum { HOS_OPT_MEMORY_TIER = 3998 };
    (Native HDR: present_native_pq), bit 2 the Insert menu open. Its tier is HOS_OPT_MEMORY_TIER's */
 enum { HOS_OPT_RENDER_STATE = 3997 };
 enum { HOS_RENDER_HDR = 1, HOS_RENDER_NATIVE_HDR = 2, HOS_RENDER_MENU_OPEN = 4 };
+/* (longshot) not a row: rx_option(HOS_OPT_UPSCALER, 0) answers the vendor's upscaler that runs now, one of HOS_UPSCALER_*
+   (DLAA is DLSS's, FSR 3.1 and FSR 4 are FSR; the game's own network and Off are NONE), for longshot/settings-host's
+   state().upscaler: the About page's trademark line. A renderer older than it answers 0, NONE. The existing option
+   callback: no new member */
+enum { HOS_OPT_UPSCALER = 3995 };
+enum { HOS_UPSCALER_NONE = 0, HOS_UPSCALER_DLSS = 1, HOS_UPSCALER_FSR = 2, HOS_UPSCALER_XESS = 3 };
 /* (longshot) not a row: rx_option_set(HOS_OPT_RESHADE_SPLIT, v) sets the ReShade preset's before/after line, v ten-thousandths
    of the width from the left (0 to 10000; -1 none), for longshot/gfx's gfx.setReShadeSplit (reshade::set_split) */
 enum { HOS_OPT_RESHADE_SPLIT = 3996 };

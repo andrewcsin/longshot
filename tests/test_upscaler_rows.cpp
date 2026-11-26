@@ -257,6 +257,13 @@ int main() {
         using ur::FSR4_AA;
         CHECK("engines", ur::engine(DLAA) == DLSS && ur::engine(FSR4_AA) == FSR4 && ur::engine(DLSS) == DLSS &&
                              ur::engine(FSR3) == FSR3 && ur::engine(GAME) == GAME);
+        // (the vendor's upscaler, what the About page's trademark line goes by: HOS_OPT_UPSCALER)
+        CHECK("families", ur::family(DLSS) == ur::FAMILY_DLSS && ur::family(DLAA) == ur::FAMILY_DLSS &&
+                              ur::family(FSR3) == ur::FAMILY_FSR && ur::family(FSR4) == ur::FAMILY_FSR &&
+                              ur::family(FSR4_AA) == ur::FAMILY_FSR && ur::family(ur::XESS) == ur::FAMILY_XESS &&
+                              ur::family(ur::XESS_AA) == ur::FAMILY_XESS && ur::family(GAME) == ur::FAMILY_NONE &&
+                              ur::family(ur::OFF) == ur::FAMILY_NONE && ur::family(-1) == ur::FAMILY_NONE &&
+                              ur::family(ur::kUpscalers) == ur::FAMILY_NONE);
         CHECK("natives", ur::native_of(DLSS) == DLAA && ur::native_of(FSR4) == FSR4_AA && ur::native_of(GAME) < 0 &&
                              ur::native_of(FSR3) < 0);
         const unsigned all = ur::bit(GAME) | ur::dlss_bits(true) | ur::bit(FSR3) | ur::fsr4_bits(true);

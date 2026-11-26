@@ -31,7 +31,7 @@ import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue,
   questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.ts";
 import type { Asking, View } from "./view.ts";
 import { tr, trRefresh } from "./tr.ts";
-import { CREDITS, MARKS, vendorOf } from "./credits.ts";
+import { CREDITS, MARKS } from "./credits.ts";
 
 const st = styles({
   /** The page: the hosted body whole, its Tabs filling it. */
@@ -412,17 +412,15 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
 
 /** The About page's id, a page of the menu mod's own (the Debug tab's last line opens it). */
 const ABOUT = "@about";
-/** The renderer's Upscaler row: its text names the upscaler in use, whose vendor's mark the About page shows. */
-const UPSCALER_ROW = "dlss";
 
 /** About: the version is the banner's; the third-party parts Longshot ships, each with its licence, and the vendor's mark
  *  of the upscaler in use (NVIDIA DLSS, AMD FSR, Intel XeSS), only while it is. */
 function AboutPage() {
-  const vendor = vendorOf(host.raw.rows([UPSCALER_ROW])[0]?.text ?? "");
+  const { upscaler } = host.state();   // (the renderer's, by its id: never its row's text)
   return (
     <>
-      {MARKS.filter((m) => m.vendor === vendor).map((m) => (
-        <Section key={m.vendor} title={tr("Upscaler")}>
+      {MARKS.filter((m) => m.upscaler === upscaler).map((m) => (
+        <Section key={m.upscaler} title={tr("Upscaler")}>
           <Text>{m.line}</Text>
         </Section>
       ))}

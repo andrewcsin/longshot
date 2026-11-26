@@ -57,6 +57,50 @@ pub mod dialog {
 /// game's (`MKWVK_TEXT_LANG_CODE`): what the mods' translations are looked up in (`longshot/i18n`).
 pub const LANG_CODE: i32 = 0x7FFF_0010;
 
+/// `rx_option(HOS_OPT_UPSCALER)` (gpu/vk/vk_api.h): the vendor's upscaler that runs now, [`Upscaler`].
+pub const UPSCALER_OPTION: i32 = 3995;
+
+/// The vendor's upscaler the renderer runs now (`HOS_UPSCALER_*`), for what names it: the About page's trademark line.
+/// DLAA is [`Upscaler::Dlss`]'s, FSR 3.1 and FSR 4 are [`Upscaler::Fsr`]; the game's own network and Off are none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upscaler {
+    /// NVIDIA DLSS (and DLAA).
+    Dlss,
+    /// AMD FSR (3.1 and 4).
+    Fsr,
+    /// Intel XeSS.
+    Xess,
+}
+
+impl Upscaler {
+    /// From `HOS_UPSCALER_*`; `None` for none (0) or a number this side does not know (a newer renderer's).
+    #[must_use]
+    pub fn from_c(v: i32) -> Option<Self> {
+        match v {
+            1 => Some(Self::Dlss),
+            2 => Some(Self::Fsr),
+            3 => Some(Self::Xess),
+            _ => None,
+        }
+    }
+
+    /// Its id as the mods read it (`longshot/settings-host`'s `SettingsHostUpscaler`).
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dlss => "dlss",
+            Self::Fsr => "fsr",
+            Self::Xess => "xess",
+        }
+    }
+}
+
+/// The vendor's upscaler that runs now; `None` for none, no renderer, or one older than [`UPSCALER_OPTION`].
+#[must_use]
+pub fn upscaler() -> Option<Upscaler> {
+    Upscaler::from_c(crate::options::renderer(UPSCALER_OPTION, 0))
+}
+
 impl Kind {
     /// From `MKWVK_SETTING_*`; `None` for a number this side does not know (a newer renderer's).
     #[must_use]
@@ -478,6 +522,19 @@ mod tests {
         assert_eq!(set("nothing", 2), 0);
         assert!(!press("vsync"));
         assert_eq!(crate::fake::settings::asked(), vec!["set vsync 2".to_owned()]);
+    }
+
+    #[test]
+    fn the_upscaler_is_the_renderers_option_by_its_number() {
+        crate::fake::reset();
+        assert_eq!(upscaler(), None, "no renderer: none");
+        for (n, want) in
+            [(0, None), (1, Some(Upscaler::Dlss)), (2, Some(Upscaler::Fsr)), (3, Some(Upscaler::Xess)), (4, None)]
+        {
+            crate::fake::set_renderer_option(UPSCALER_OPTION, n);
+            assert_eq!(upscaler(), want, "HOS_UPSCALER {n}");
+        }
+        assert_eq!([Upscaler::Dlss, Upscaler::Fsr, Upscaler::Xess].map(Upscaler::id), ["dlss", "fsr", "xess"]);
     }
 
     #[test]

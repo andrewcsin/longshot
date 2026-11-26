@@ -207,6 +207,7 @@ int menu_transition_autosave();
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known
 int menu_memory_tier();
+int menu_upscaler_family();   // (the vendor's upscaler that runs now, HOS_UPSCALER_*: HOS_OPT_UPSCALER)
 int menu_vibration_status_option();   // (longshot) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)
 void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the FPS counter shows)
 /// The game's picture's size (the Output resolution, its crop) and the window's, at each present: the Window scaling filter

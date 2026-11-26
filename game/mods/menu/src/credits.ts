@@ -1,6 +1,8 @@
 // The About page's credits: the third-party parts Longshot ships, one a folder of third_party/ (each folder's
 // PROVENANCE.md says where it comes from and its licence; tests/test_menu_credits.py keeps the two the same). Tracy is
 // left out: only developer builds have it.
+import type { SettingsHostUpscaler } from "longshot/settings-host";
+
 export interface Credit {
   /** Its folder in third_party/. */
   readonly folder: string;
@@ -30,27 +32,14 @@ export const CREDITS: readonly Credit[] = [
   { folder: "zstd", name: "zstd", licence: "BSD-3-Clause", url: "https://github.com/facebook/zstd" },
 ];
 
-/** The vendors' marks the About page shows, each while its upscaler is the one in use. */
+/** The vendors' marks the About page shows, each while its upscaler is the one in use (`settingsHost.state().upscaler`). */
 export interface Mark {
-  readonly vendor: "nvidia" | "amd" | "intel";
+  readonly upscaler: SettingsHostUpscaler;
   readonly line: string;
 }
 
 export const MARKS: readonly Mark[] = [
-  { vendor: "nvidia", line: "NVIDIA DLSS. NVIDIA, the NVIDIA logo and DLSS are trademarks of NVIDIA Corporation." },
-  { vendor: "amd", line: "AMD FidelityFX Super Resolution (FSR). AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc." },
-  { vendor: "intel", line: "Intel XeSS. Intel and XeSS are trademarks of Intel Corporation." },
+  { upscaler: "dlss", line: "NVIDIA DLSS. NVIDIA, the NVIDIA logo and DLSS are trademarks of NVIDIA Corporation." },
+  { upscaler: "fsr", line: "AMD FidelityFX Super Resolution (FSR). AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc." },
+  { upscaler: "xess", line: "Intel XeSS. Intel and XeSS are trademarks of Intel Corporation." },
 ];
-
-/** The vendor of the upscaler in use, from the Upscaler row's text (the renderer's, in English: "NVIDIA DLSS",
- *  "AMD FSR 3.1", "Intel XeSS"...), null for another (off, TAA, the game's own). */
-export function vendorOf(upscalerText: string): Mark["vendor"] | null {
-  const t = upscalerText.toLowerCase();
-  if (t.includes("dlss") || t.includes("dlaa"))
-    return "nvidia";
-  if (t.includes("fsr"))
-    return "amd";
-  if (t.includes("xess"))
-    return "intel";
-  return null;
-}

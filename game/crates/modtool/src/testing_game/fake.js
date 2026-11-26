@@ -687,6 +687,8 @@
       /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
       setLang(code) { call("menuSetText", { key: "menu_language", value: 0x7FFF0010, text: String(code) }); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },
+      /** The vendor's upscaler the renderer runs: "dlss", "fsr", "xess" or null (none) */
+      upscaler(id) { call("menuUpscaler", id ?? null); return menu; },
       get asked() { return call("menuAsked"); },
       /** How often the mod read the renderer's settings: { decls, rows, texts } */
       get reads() { return call("menuReads"); },

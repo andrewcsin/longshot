@@ -725,6 +725,18 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             host_sys::fake::set_renderer_option(1, i32::from(a.as_bool().unwrap_or(true)));
             Ok(J::Null)
         }
+        "menuUpscaler" => {
+            // (HOS_UPSCALER_*, as host_sys::renderer_settings::Upscaler reads them)
+            let n = match a.as_str() {
+                _ if a.is_null() => 0,
+                Some("dlss") => 1,
+                Some("fsr") => 2,
+                Some("xess") => 3,
+                _ => return Err("menu.upscaler: \"dlss\", \"fsr\", \"xess\" or null".into()),
+            };
+            host_sys::fake::set_renderer_option(host_sys::renderer_settings::UPSCALER_OPTION, n);
+            Ok(J::Null)
+        }
         "modsTabPut" => super::menu::put(a),
         "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {

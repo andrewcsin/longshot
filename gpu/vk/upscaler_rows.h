@@ -149,6 +149,19 @@ inline int step_upscaler(int v, int dir, bool dlss_ok) { return step_upscaler(v,
 inline int engine(int upscaler) {
     return upscaler == DLAA ? DLSS : upscaler == FSR4_AA ? FSR4 : upscaler == XESS_AA ? XESS : upscaler;
 }
+/// The vendor's upscaler an Upscaler value runs, for what names it (the About page's trademark line: the renderer's
+/// HOS_OPT_UPSCALER, vk_api.h's HOS_UPSCALER_*, the same numbers): NVIDIA DLSS (DLAA too), AMD FSR (3.1 and 4), Intel XeSS,
+/// or none (the game's own network, Off, a value out of range)
+enum { FAMILY_NONE = 0, FAMILY_DLSS = 1, FAMILY_FSR = 2, FAMILY_XESS = 3 };
+inline int family(int upscaler) {
+    switch (engine(upscaler)) {
+    case DLSS: return FAMILY_DLSS;
+    case FSR3:
+    case FSR4: return FAMILY_FSR;
+    case XESS: return FAMILY_XESS;
+    default: return FAMILY_NONE;
+    }
+}
 /// An engine's Native (its anti-aliasing at full size), or -1 where it has none (the game's own, FSR 3.1)
 inline int native_of(int engine) { return engine == DLSS ? DLAA : engine == FSR4 ? FSR4_AA : engine == XESS ? XESS_AA : -1; }
 

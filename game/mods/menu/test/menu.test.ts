@@ -286,14 +286,23 @@ export default {
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "", lo: 0, hi: 8 },
     ]);
-    game.menu.setRow("dlss", { value: 3, text: "AMD FSR 3.1" });
+    // (the renderer's upscaler by its id: the Upscaler row's text, in any language or wording, says nothing)
+    game.menu.setRow("dlss", { value: 3, text: "NVIDIA DLSS? no: a row's text the mark must not be read from" });
+    game.menu.upscaler("fsr");
     await game.frames(2);
     await press(game, "@about");
     assert.ok(shows(game, "Credits"), "the credits");
     assert.ok(shows(game, "QuickJS-ng: MIT. https://github.com/quickjs-ng/quickjs"), "a part with its licence");
     assert.ok(shows(game, /^AMD FidelityFX Super Resolution/), "FSR's mark");
     assert.ok(!shows(game, /^NVIDIA DLSS\./), "no other vendor's");
-    game.menu.setRow("dlss", { value: 6, text: "Off (no upscaling)" });
+    for (const [id, mark] of [["dlss", /^NVIDIA DLSS\./], ["xess", /^Intel XeSS\./]] as const) {
+      game.menu.upscaler(id);
+      await press(game, "@back");
+      await press(game, "@about");
+      assert.ok(shows(game, mark), id + "'s mark");
+      assert.ok(!shows(game, /^AMD FidelityFX/), "not FSR's while " + id + " runs");
+    }
+    game.menu.upscaler(null);
     await press(game, "@back");
     await press(game, "@about");
     assert.ok(!shows(game, "Upscaler"), "no upscaler: no mark");

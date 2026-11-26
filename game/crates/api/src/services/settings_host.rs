@@ -255,6 +255,7 @@ impl SettingsHostApi for Services {
         Json::from_value(&json!({
             "channel": why.is_none(), "why": why, "ops": ops, "generation": rs::generation(),
             "menuOpen": host_sys::options::renderer(MENU_OPEN, 0) != 0,
+            "upscaler": rs::upscaler().map(rs::Upscaler::id),
         }))
     }
 

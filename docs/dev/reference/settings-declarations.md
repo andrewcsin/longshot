@@ -113,7 +113,7 @@ events reach only the permission's holders.
 
 - **`longshot/settings-host`** (`api::services::settings_host`, over `host_sys::renderer_settings`): `decls()`,
   `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
-  `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation and whether the menu is open;
+  `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About page's trademark line goes by it, never by the Upscaler row's text);
   `changed` fires when either moves. `decls()` never waits on the renderer (its lock, the list's first build): the
   list is read on a thread of its own, `{ ready: false }` with no declaration until it is, and `changed` fires once
   it is (the menu says Loading meanwhile). Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `closed`.

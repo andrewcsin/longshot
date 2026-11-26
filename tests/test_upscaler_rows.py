@@ -77,6 +77,11 @@ def main():
     for (value, hook), call in uses.items():
         if call not in rows.get(value, {}).get(hook, ""):
             raise SystemExit("the %s row's %s() does not use %s (upscaler_rows.h)" % (value, hook, call))
+    # (the renderer answers HOS_OPT_UPSCALER with upscaler_rows.h's family of the upscaler that runs, vk_api.h's numbers)
+    replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    if "if (id == HOS_OPT_UPSCALER) return menu_upscaler_family();" not in replay or \
+            "return ur::family(upscaler());" not in function(menu, "int menu_upscaler_family() {"):
+        raise SystemExit("vk_replay.cpp: HOS_OPT_UPSCALER is not answered with ur::family(upscaler())")
     if "module_locked(value)" not in function(menu, "bool row_fixed("):
         raise SystemExit("row_fixed does not ask a module's row's own locked() (module_locked)")
     if "rows[i].setting->shown()" not in function(menu, "bool row_shown(int i) {"):

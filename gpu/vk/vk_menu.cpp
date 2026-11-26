@@ -3115,6 +3115,11 @@ int menu_memory_tier() {
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
     return auto_choice.tier;
 }
+int menu_upscaler_family() {
+    static_assert(ur::FAMILY_NONE == HOS_UPSCALER_NONE && ur::FAMILY_DLSS == HOS_UPSCALER_DLSS &&
+                  ur::FAMILY_FSR == HOS_UPSCALER_FSR && ur::FAMILY_XESS == HOS_UPSCALER_XESS, "upscaler_rows.h family: vk_api.h's numbers");
+    return ur::family(upscaler());
+}
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }

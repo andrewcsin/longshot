@@ -130,7 +130,7 @@ void end_pass(VkCommandBuffer) {}
 // (the temporal upscaler, off here: upscale_stub offers it the frame first, vk_draw.cpp temporal_rejected_network)
 bool temporal_wanted() { return false; }
 bool temporal_off() { return false; }
-bool scene_tonemap_on() { return psycho; }
+bool scene_rgba16f() { return psycho; }
 namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off here too)
 // (the mods' World roots' depth test: wanted only in the world-depth case, given the pass's scene and picture)
 bool world_depth = false;

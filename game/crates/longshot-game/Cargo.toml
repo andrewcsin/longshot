@@ -30,6 +30,7 @@ sysmod-controls.workspace = true
 sysmod-developer.workspace = true
 sysmod-gameplay.workspace = true
 sysmod-graphics.workspace = true
+sysmod-hdr.workspace = true
 sysmod-interface.workspace = true
 sysmod-shadows.workspace = true
 sysmod-prompts.workspace = true

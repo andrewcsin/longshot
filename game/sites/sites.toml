@@ -259,7 +259,7 @@ signature_offset = 0xb4
 signature = "b942fa88 11000508 b902fa88 14000000/fc000000"   # (ldr w8, [x20, #0x2f8]; add w8, w8, #1; str w8, [x20, #0x2f8]; b *)
 builds.e0f3ccfa = { fn = "f_83b7c710", offset = 0xb8 }
 
-# Scene format (host/nn_vi.c hos_scene_rgba16f, the Insert menu's HDR set to Native with the PsychoV35 tone mapper).
+# Scene format (host/nn_vi.c hos_scene_rgba16f: a mod asks for it, the hdr system mod with Native HDR and PsychoV35).
 [[site]]
 name = "render.sceneFormat"
 engine = "hos_site_scene_format"
@@ -268,7 +268,7 @@ at = "replace"
 shape = "data"
 thread = "worker"
 args = ["w9:u32:format"]
-# e0f3ccfa: Scene format (host/nn_vi.c hos_scene_rgba16f, the Insert menu's HDR set to Native with the PsychoV35 tone mapper).
+# e0f3ccfa: Scene format (host/nn_vi.c hos_scene_rgba16f: a mod asks for it, the hdr system mod with Native HDR and PsychoV35).
 # f_80672260 picks the format of the scene buffer the game tone maps into (main+0x652340: RGBA16F, 44, under two of its
 # flags, else R11G11B10F, 26: csel w9, w10, w9, ne) and makes the buffer again when the one it has differs (+440).
 # R11G11B10F has no sign and 6 bits of mantissa, so the native HDR banded; with the switch on both choices are RGBA16F

@@ -55,7 +55,7 @@ def main():
     assert 'const auto spv = rgba ? BUILTIN_SPV(TAAU_UPSCALE_RGBA_COMP_SPV) : BUILTIN_SPV(TAAU_UPSCALE_COMP_SPV);' in draw
     assert 'mi.codeSize = spv.size, mi.pCode = spv.code;' in draw
     assert 'vec3 c = s * s;' in shader.read_text(encoding='utf-8')
-    print('PsychoV35 TAAU: both compiled storage types, generated hashes and format/history selection pass')
+    print('RGBA16F scene, TAAU: both compiled storage types, generated hashes and format/history selection pass')
 
 
 if __name__ == '__main__':

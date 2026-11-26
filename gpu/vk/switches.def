@@ -673,7 +673,6 @@ SW(RX_VK_PROF_ALL, diag, bool, "off: one draw in eight is timed", "Times every p
 SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases.")
 SW(RX_VK_PROGRAM_CACHE_ZSTD, attempt, bool, "off", "Stores program cache records zstd-compressed in a separate file (longshot_programs.zst.bin).")
 SW(RX_VK_PROTECT_BARE, attempt, bool, "off", "1 keeps the GPU's version of pages a shader writes through a bare table pointer when the CPU also wrote them.")
-SW(RX_VK_PSYCHOV35_DLSS, kill, bool, "on: compatible engines take Native PsychoV35's RGBA16F scene", "=0 disables the Native PsychoV35 HDR route for the upscalers, for troubleshooting.")
 SW(RX_VK_PTR_DIAG, diag, bool, "off: no lines", "Logs a line for each program whose global memory accesses are not all plain constant buffer pointers.")
 SW(RX_VK_PUSH_ALL, kill, bool, "off: only changed bindings are pushed", "Pushes every descriptor binding at every draw, as before.")
 SW(RX_VK_QUICK_MS, attempt, string, "required (0: off)", "Milliseconds per frame for quick pipeline builds on each recording thread, or required to enable them only for draws that must wait.")
@@ -989,3 +988,4 @@ GONE(RX_VK_WB_REPORTS, "2026-11-16", "it does nothing: CPU-owned report words ar
 GONE(RX_VK_ZERO_HOLES, "2026-11-16", "it does nothing: the all-zero check always skips the guest memfd's holes (Linux)")
 GONE(RX_VK_ZERO_UPLOAD, "2026-11-16", "it does nothing: all-zero textures of 32 MB or more are always cleared on the GPU")
 GONE(LONGSHOT_STARTED_BY, "2026-11-24", "nothing: a game the builder started has its channel (LONGSHOT_BUILDER_CHANNEL), and that is what stops it handing over to the builder")
+GONE(RX_VK_PSYCHOV35_DLSS, "2026-11-26", "nothing: the tone mapper is the hdr system mod's (game/mods/hdr), and the upscalers take the RGBA16F scene whenever the scene buffer is one")

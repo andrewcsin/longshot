@@ -3050,6 +3050,7 @@ dependencies = [
  "sysmod-developer",
  "sysmod-gameplay",
  "sysmod-graphics",
+ "sysmod-hdr",
  "sysmod-interface",
  "sysmod-prompts",
  "sysmod-shadows",
@@ -5949,6 +5950,15 @@ name = "sysmod-graphics"
 version = "0.1.0"
 dependencies = [
  "api",
+]
+
+[[package]]
+name = "sysmod-hdr"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "host-sys",
+ "oot",
 ]
 
 [[package]]

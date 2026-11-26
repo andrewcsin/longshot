@@ -10,7 +10,14 @@ use host_sys::render as host;
 
 use crate::layout::render as layout;
 
-/// `render.sceneFormat` (in place of `mov w9, #0x1a`): RGBA16F in place of R11G11B10F while Native HDR asks for it.
+/// A mod asks for the scene buffer in RGBA16F, or no more (the hdr system mod, for its tone map's range): the host takes
+/// it with Native HDR alone, and `render.sceneFormat` picks it from then on.
+pub fn want_scene_rgba16f(on: bool) {
+    host::want_scene_rgba16f(on);
+}
+
+/// `render.sceneFormat` (in place of `mov w9, #0x1a`): RGBA16F in place of R11G11B10F while a mod asks for it with
+/// Native HDR.
 pub fn on_scene_format(cx: &mut SiteCx<'_, '_>) -> i32 {
     scene_format(cx.guest(), host::scene_rgba16f());
     0

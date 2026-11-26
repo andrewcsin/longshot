@@ -28,8 +28,6 @@ struct Options {
     int hdr_white = 200;  // HDR paper white, nits (the picture's white)
     int hdr_peak = 1000;  // HDR peak brightness, nits (its brightest highlights)
     int hdr_contrast = 100;   // HDR contrast in percent around mid grey, as RenoDX grades it; 100 none (vk_framegen.cpp framegen_hdr)
-    int hdr_tonemap = 0;  // (longshot) the scene's tone mapper with Native HDR: 0 the game's (Vanilla), 1 PsychoV35, as RenoDX's zelda-oot-oz
-                          // (ir_opt/scene_tonemap_pass.h; vk_shader.cpp scene_tonemap_for)
     int fps_cap = 0;      // (longshot) Frame rate cap: 0 60 (the console's), 90, 120, 144, 165, 240, 6 Uncapped (host/nn_vi.c: frame_rate_cap= at the start, then HOS_OPT_FPS_CAP in play)
     int resolution = 0;   // the 3D's (Render resolution): 0 Auto (the game's dynamic resolution), else a share of the output,
                           // 1..6 = 100%, 75%, 67%, 50%, 58%, 33% (upscaler_rows.h; the hook sites dynres.*, render.fixedScale*)
@@ -185,8 +183,9 @@ void menu_host_ask(uint32_t w, uint32_t h);
 /// (longshot) MkwVkRenderer.control_state (version 69): what is up, a JSON object into out, its length
 int menu_control_state(char* out, size_t cap);
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
-/// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
-bool scene_tonemap_on();
+/// (longshot) The scene buffer is RGBA16F now, not the game's R11G11B10F: a mod asked for it with Native HDR (the host's
+/// hos_scene_rgba16f, the hook site render.sceneFormat; MkwVkHost.scene_rgba16f, version 73). The upscalers take it then
+bool scene_rgba16f();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)

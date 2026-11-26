@@ -335,11 +335,11 @@ impl ModGfx<'_, '_> {
         a.services.program_pipeline(a.main, a.id, options)
     }
 
-    /// `gfx.programs.replaceFragment(program, shader)` over the shaders in `files` (`gfx.replace`).
-    pub fn replace_fragment(&mut self, program: &str, shader: &str, files: &[(&str, &[u8])]) -> ApiResult<Handle> {
-        self.api.require("gfx.replace")?;
+    /// `gfx.programs.patchCurve(options)` (`gfx.curve`), the curve as operations ([`super::curve::CurveBuilder`]).
+    pub fn patch_curve(&mut self, patch: &super::gfx_programs::CurvePatch) -> ApiResult<Handle> {
+        self.api.require("gfx.curve")?;
         let a = &mut *self.api;
-        a.services.program_fragment(a.main, a.id, program, shader, ShaderFiles::Given(files))
+        a.services.program_curve(a.main, a.id, patch)
     }
 
     /// `gfx.programs.scaleConstant(program, options)` (`gfx.constants`).

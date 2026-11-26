@@ -755,9 +755,21 @@ The game side keeps the hooks (`api::services::gfx_programs`) and publishes them
    (`uniform_range`, as the Grass distance row's), only where it is positive and finite. An *after-draw* effect is a
    screen effect at `GAME_PASS_AFTER_DRAW` with its program (`GamePass.program`): at the end of each of that program's
    draws, the pass is ended and `fx_run_after` runs it on the draw's first colour target (level 0, layer 0), with the
-   effects' own images (`img[2]`) and budget. A *fragment* hook is taken and checked, but not applied yet: the
-   replacement would have to key the program caches (`vk_shader.cpp` is part of their stamp), so `replaceFragment` is
-   absent on the game side until it is.
+   effects' own images (`img[2]`) and budget. A *curve* hook (`GAME_HOOK_CURVE`, `patchCurve`) names no program: it
+   brings a tone map fit's constants, the luminance weights that tell its channels apart and a curve of float
+   operations (`GAME_CURVE_*`, checked again here: each operand made before it, of its type). A fragment stage keeps
+   the words its code holds at any byte (`program_hooks::Words`, a 4096-bit set); a program whose code holds every one
+   of a curve's constants takes that curve (`curve_for`), the curve's hash in its key, so only those programs are
+   translated again and every other keeps its key and its cache entry. The translation runs
+   `ir_opt/curve_pass.h`, which finds the fit's shape in the IR (the scene times a constant-buffer exposure, the fit's
+   FMA, the channels by their weights, target 0 under a peak of the exposure's bank) and emits the curve there, or
+   leaves the program as it is and logs why. A change of the curves (the table's `curves_hash`) drops the programs
+   picked before it. The renderer knows no fit and no curve: the hdr system mod's PsychoV35 is one
+   (`game/mods/hdr`).
+5. **The scene buffer's format is the host's.** A mod asks for the RGBA16F scene (`oot::render::want_scene_rgba16f`);
+   the host takes it with Native HDR alone (`hos_scene_rgba16f`, the site `render.sceneFormat`), and the renderer asks
+   the host (`MkwVkHost.scene_rgba16f`, version 73) where the upscalers decide which scene they take
+   (`vk_menu.h scene_rgba16f`).
 
 ## The world layer
 

@@ -10056,10 +10056,10 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
 static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture* src, const nvn_tex* in, Texture* dst,
                                       const nvn_tex* out);
 
-/// (the FPS counter's footer, upscale_route.h) The gameplay upscale's formats: the scene's B10G11R11, or with the scene tone
-/// map the PsychoV35 RGBA16F
+/// (the FPS counter's footer, upscale_route.h) The gameplay upscale's formats: the scene's B10G11R11, or the RGBA16F the
+/// scene buffer is while a mod asks for it (vk_menu.h scene_rgba16f)
 static bool route_scene_format(VkFormat f) {
-    return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (f == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on());
+    return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (f == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f());
 }
 /// What a path recorded into the picture, if it is the gameplay upscale's: one of its networks by key, or an upscale of the
 /// 3D scene (its size, upscale_route::note_scene) into a larger picture of the same format. Only while the footer wants it
@@ -10154,7 +10154,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     // full-size pass). Match the observed base-level 2D case only; other fallbacks keep their existing blit.
     const bool gameplay_taau = key == 0xfd029a317a9a4b94ull;
     const bool gameplay_full = key == 0x9dc98871eb7fc101ull;
-    if (gameplay_taau && scene_tonemap_on() &&
+    if (gameplay_taau && scene_rgba16f() &&
         (src->format == VK_FORMAT_R16G16B16A16_SFLOAT || dst->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
         if (src->format != VK_FORMAT_R16G16B16A16_SFLOAT || dst->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
             in.d.format != NVN_FORMAT_RGB9E5F || out.d.format != NVN_FORMAT_R11G11B10F ||
@@ -10176,14 +10176,14 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                                                           &output_format, VK_FORMAT_R16G16B16A16_SFLOAT);
             if (input_view && output_view && input_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
                 output_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-                typed_upscale(cmd, input_view, output_view, dst, 0, key, "PsychoV35 TAAU fallback", true)) {
+                typed_upscale(cmd, input_view, output_view, dst, 0, key, "RGBA16F scene TAAU fallback", true)) {
                 full_barrier(cmd);
                 texture_written(dst);
                 route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME, true);
                 return true;
             }
         }
-        return false; // Do not blit perceptually encoded PsychoV35 input into a linear output.
+        return false; // Do not blit the perceptually encoded RGBA16F scene into a linear output.
     }
     if (in.d.format == NVN_FORMAT_RGB9E5F && out.d.format == NVN_FORMAT_R11G11B10F &&
         src->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && dst->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
@@ -10282,7 +10282,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
                           Texture* out, uint32_t level, uint64_t key, const char* keys, bool temporal) {
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !input_view || !output_view || !out) return false;
     const bool rgba = out->format == VK_FORMAT_R16G16B16A16_SFLOAT;
-    if (out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(rgba && temporal && scene_tonemap_on())) return false;
+    if (out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(rgba && temporal && scene_rgba16f())) return false;
     struct Pipeline {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -10629,7 +10629,7 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
     if (!out) return false;
     VkImageView input_view = dw().imgs[0].imageView, output_view = dw().imgs[ntex].imageView;
-    if (out->format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on()) {
+    if (out->format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f()) {
         const uint32_t input_handle = handle_of(s, st, st.info.texture_descriptors[0], 0);
         Texture* input = nullptr;
         if (!input_handle) return false;

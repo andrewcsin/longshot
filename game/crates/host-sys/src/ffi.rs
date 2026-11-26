@@ -548,8 +548,10 @@ unsafe extern "C" {
 // The renderer's state the core's callbacks on the rendering sites read and write (`host/nn_vi.c`, `game_host.h`): set
 // from the Insert menu's rows at each present, read there; `volatile` C ints the game side reads and writes atomically.
 unsafe extern "C" {
-    /// Native HDR with the PsychoV35 tone mapper: the scene buffer RGBA16F (`render.sceneFormat`).
+    /// The scene buffer RGBA16F (`render.sceneFormat`): a mod asked for it and HDR is Native.
     pub static hos_scene_rgba16f: AtomicI32;
+    /// A mod asks for the RGBA16F scene (the hdr system mod's tone mapper): the game side writes it.
+    pub static hos_scene_rgba16f_wanted: AtomicI32;
     /// The fixed resolution path held by the host (`dynres.fixedPath`, `render.fixedScale*`).
     pub static hos_fixed_resolution: AtomicI32;
     /// The dynamic path's frames so far (`dynres.dynamicFrame` counts them; the host holds the fixed path from 30).

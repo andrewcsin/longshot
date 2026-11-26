@@ -18,6 +18,11 @@ hud_minimap_scale	system/widescreen	graphics	screen	69	fullscreen_monitor
 reset_hud_placement	system/widescreen	graphics	screen	70	fullscreen_monitor	
 shadow_resolution	system/shadows	graphics	detail	0	grass_distance	
 shadow_steady_fit	system/shadows	graphics	detail	10	shadow_resolution	
+hdr	system/hdr	graphics	hdr	10		
+hdr_paper_white	system/hdr	graphics	hdr	20		
+hdr_peak_brightness	system/hdr	graphics	hdr	30		
+hdr_contrast	system/hdr	graphics	hdr	40		
+hdr_tone_mapper	system/hdr	graphics	hdr	50		
 colour_vision	system/colour-vision	graphics	accessibility	0		
 field_of_view	system/fov	gameplay		310		bug_report
 text_speed	system/text	gameplay		320		bug_report

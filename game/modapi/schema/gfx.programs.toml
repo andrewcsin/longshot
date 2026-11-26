@@ -10,10 +10,11 @@ name = "gfx.programs"
 since = "0.1"
 doc = """Hooks on the game's own graphics programs, each named by its program key (16 hex digits, as the renderer's log \
 and dumps give it: `"1a7482c0ec9991ea"`): whether one was drawn lately (`watch`, `seen`), an effect of the mod's run on \
-a program's colour target after each of its draws (`afterDraw`), a depth bias on its draws (`overridePipeline`), its \
-fragment shader replaced (`replaceFragment`), and one word of its uniform buffers scaled as it is uploaded \
-(`scaleConstant`). Each is its own permission. A hook lives until it is released or the mod stops; nothing is applied \
-to a program no draw uses. A mod has at most 64 hooks, the mods 256 together."""
+a program's colour target after each of its draws (`afterDraw`), a depth bias on its draws (`overridePipeline`), one \
+word of its uniform buffers scaled as it is uploaded (`scaleConstant`), and a curve of the mod's in place of a tone map \
+fit's, in every program of the fit's shape (`patchCurve`, matched by what the program's code holds, not by key). Each \
+is its own permission. A hook lives until it is released or the mod stops; nothing is applied to a program no draw \
+uses. A mod has at most 64 hooks, the mods 256 together."""
 ts_types = """
 /** A draw's targets, for a pipeline hook by shape: each field left out matches any. */
 export interface TargetShape {
@@ -39,6 +40,24 @@ export interface PipelineOverride {
   readonly depthBias: { readonly constant?: number; readonly slope?: number; readonly clamp?: number };
   /** The bias in place of the game's (`true`), not added to it (the default). */
   readonly replace?: boolean;
+}
+/** One operation of a curve: its name, then its operands, each a value (0 to 4 the inputs: the scene's red, green and
+ *  blue before the exposure, the exposure, the peak; operation `i` is value `5 + i`). `["imm", x]` is the constant `x`.
+ *  `gt`, `lt`, `eq` and `and` make bools, which `and` and `select`'s first operand take. */
+export type CurveOp =
+  | readonly ["imm", number]
+  | readonly ["neg" | "abs" | "sqrt" | "log2" | "exp2", number]
+  | readonly ["add" | "sub" | "mul" | "div" | "min" | "max" | "gt" | "lt" | "eq" | "and", number, number]
+  | readonly ["fma" | "select", number, number, number];
+/** What `gfx.programs.patchCurve` takes. */
+export interface CurvePatch {
+  /** The constants each program it takes holds in its code, 2 to 16; the first two are each channel's fit's
+   *  multiply-add, `x * find[0] + find[1]`, of the scene times the exposure. */
+  readonly find: readonly number[];
+  /** The luminance weights each channel's fit meets first after it: red, green, blue (three different numbers). */
+  readonly weights: readonly [number, number, number];
+  /** The curve, at most 4096 operations: its last three are the colour written (red, green, blue). */
+  readonly curve: readonly CurveOp[];
 }
 /** What `gfx.programs.scaleConstant` takes. */
 export interface ConstantScale {
@@ -109,18 +128,19 @@ returns = { type = "ProgramHook", doc = "The hook, live until it is released or 
 throws = ["LimitError"]
 
 [[function]]
-name = "replaceFragment"
+name = "patchCurve"
 since = "0.1"
-permission = "gfx.replace"
+permission = "gfx.curve"
 contexts = ["mod"]
-doc = """Replaces the program's fragment shader with one of the mod's, a `.glsl` of its folder compiled as an effect's is \
-(a system mod's comes compiled in the build) but not held to the effects' template: it takes the program's own inputs, \
-as the renderer's translation lays them out. One replacement a program (the first made). Absent (`has()` false) until \
-the renderer applies it."""
-params = [
-  { name = "program", type = "string", doc = "The program's key, 16 hex digits." },
-  { name = "shader", type = "string", doc = "The GLSL file, relative to the mod's folder." },
-]
+doc = """Puts the mod's curve in place of a tone map fit in every fragment program of the fit's shape, from the next \
+frame on: a program whose code holds each of `options.find`, which writes its first colour target as a fit, per \
+channel, of the scene times an exposure (a uniform buffer word), each channel's fit a multiply-add by `find[0]` and \
+`find[1]` told apart by the luminance weight (`options.weights`) it meets first, under a peak of the same buffer. That \
+colour becomes the curve's (`options.curve`) of the scene before the exposure, the exposure and the peak (at least 1). \
+A program not of the shape is left as it is. The renderer knows neither the fit nor the curve: both are the mod's. An \
+ArgumentError for a curve that uses a value before it is made, or of the wrong type."""
+ts = "patchCurve(options: CurvePatch): ProgramHook"
+params = [{ name = "options", type = "value", doc = "`{ find, weights, curve }`." }]
 returns = { type = "ProgramHook", doc = "The hook, live until it is released or the mod stops." }
 throws = ["LimitError"]
 

@@ -1,15 +1,14 @@
 //! `gfx.programs` (#2434 step 0): a mod's hooks on the game's own graphics programs, each by the program's key (16
 //! hex digits, the renderer's log's), each its own permission: a watch (`watch`, `seen`: `gfx.seen`), an effect after
 //! a program's draws (`afterDraw`: `gfx.afterdraw` and `gfx.shader`; an [`Effect`](super::gfx) of the gfx service's,
-//! at [`EffectPoint::AfterDraw`]), a depth bias (`overridePipeline`: `gfx.pipeline`), a fragment shader replaced
-//! (`replaceFragment`: `gfx.replace`) and a uniform-buffer word scaled (`scaleConstant`: `gfx.constants`).
+//! at [`EffectPoint::AfterDraw`]), a depth bias (`overridePipeline`: `gfx.pipeline`), a curve in place of a tone map
+//! fit's in the programs of its shape (`patchCurve`: `gfx.curve`; matched by content, not by key) and a uniform-buffer
+//! word scaled (`scaleConstant`: `gfx.constants`).
 //!
 //! The hooks are kept here and published whole to the renderer through [`ProgramSink`] (`longshot-game::programs`)
 //! at the frame's end when any changed; the renderer reports the watched programs back once a present. The renderer
 //! knows a program by its key alone: what a key draws is the mod's to know (a system mod's feature). Each hook is a
 //! live effect in the journal: a stopped mod's are taken off.
-
-use std::sync::Arc;
 
 use game_sites::MainThread;
 
@@ -20,6 +19,7 @@ use crate::journal::LiveKey;
 use crate::value::{Handle, Json};
 
 use super::Services;
+use super::curve::{self, CurveOp};
 use super::gfx::ShaderFiles;
 use super::host::{PipelineMatch, ProgramHook, ProgramHookKind, TargetShape};
 use super::slots::Slots;
@@ -160,6 +160,60 @@ pub fn pipeline_of(v: &serde_json::Value) -> ApiResult<ProgramHookKind> {
     })
 }
 
+/// A curve patch (`patchCurve`'s options, or a system mod's): what programs it takes and the curve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvePatch {
+    /// The constants each program it takes holds in its code, 2 to 16; the first two each channel's fit's multiply-add
+    /// (`x * find[0] + find[1]`).
+    pub find: Vec<f32>,
+    /// The luminance weights each channel's fit meets first after it: red, green, blue (three different numbers).
+    pub weights: [f32; 3],
+    /// The curve ([`curve::CurveBuilder`]).
+    pub ops: Vec<CurveOp>,
+}
+
+/// A patch checked, as a hook.
+pub fn curve_hook(p: &CurvePatch) -> ApiResult<ProgramHookKind> {
+    if !(curve::FIND_MIN..=curve::FIND_MAX).contains(&p.find.len()) || p.find.iter().any(|f| !f.is_finite()) {
+        return Err(ApiError::argument(format!(
+            "options.find is {} to {} finite numbers",
+            curve::FIND_MIN,
+            curve::FIND_MAX
+        )));
+    }
+    let [r, g, b] = p.weights;
+    if !(r.is_finite() && g.is_finite() && b.is_finite()) || r == g || g == b || r == b {
+        return Err(ApiError::argument("options.weights is three different finite numbers: red, green, blue"));
+    }
+    curve::check(&p.ops).map_err(|e| ApiError::argument(format!("options.curve: {e}")))?;
+    Ok(ProgramHookKind::Curve { find: p.find.as_slice().into(), weights: p.weights, ops: curve::encode(&p.ops).into() })
+}
+
+/// `patchCurve`'s options as a patch.
+pub fn curve_of(v: &serde_json::Value) -> ApiResult<CurvePatch> {
+    let o = object(v, "options", &["find", "weights", "curve"])?;
+    let floats = |key: &str, max: usize| -> ApiResult<Vec<f32>> {
+        let list = o.get(key).and_then(serde_json::Value::as_array);
+        let list = list
+            .filter(|l| l.len() <= max)
+            .ok_or_else(|| ApiError::argument(format!("options.{key} is a list of numbers")))?;
+        list.iter()
+            .map(|n| {
+                n.as_f64()
+                    .filter(|n| n.is_finite())
+                    .map(|n| n as f32)
+                    .ok_or_else(|| ApiError::argument(format!("options.{key} is a list of finite numbers")))
+            })
+            .collect()
+    };
+    let find = floats("find", curve::FIND_MAX)?;
+    let w = floats("weights", 3)?;
+    let weights: [f32; 3] =
+        w.try_into().map_err(|_| ApiError::argument("options.weights is three numbers: red, green, blue"))?;
+    let ops = curve::of_json(o.get("curve").unwrap_or(&serde_json::Value::Null))?;
+    Ok(CurvePatch { find, weights, ops })
+}
+
 /// `scaleConstant`'s options as a hook.
 pub fn constant_of(program: u64, v: &serde_json::Value) -> ApiResult<ProgramHookKind> {
     let o = object(v, "options", &["buffer", "word", "factor", "reciprocal"])?;
@@ -285,33 +339,11 @@ impl Services {
         self.program_hook_add(main, id, kind, "a pipeline hook".into())
     }
 
-    /// `gfx.programs.replaceFragment`.
-    pub fn program_fragment(
-        &self,
-        main: &MainThread,
-        id: &ModId,
-        program: &str,
-        shader: &str,
-        files: ShaderFiles<'_>,
-    ) -> ApiResult<Handle> {
+    /// `gfx.programs.patchCurve`.
+    pub fn program_curve(&self, main: &MainThread, id: &ModId, patch: &CurvePatch) -> ApiResult<Handle> {
         self.sink_ok()?;
-        let program = program_key(program)?;
-        let spirv: Arc<[u32]> = self.shader_words(id, shader, files)?;
-        let taken = self
-            .programs
-            .borrow()
-            .hooks
-            .iter()
-            .any(|(_, _, k)| matches!(k.kind, ProgramHookKind::Fragment { program: p, .. } if p == program));
-        if taken {
-            return Err(ApiError::argument(format!("program {program:016x}'s fragment shader is replaced already")));
-        }
-        self.program_hook_add(
-            main,
-            id,
-            ProgramHookKind::Fragment { program, spirv },
-            format!("program {program:016x}'s fragment shader replaced"),
-        )
+        let kind = curve_hook(patch)?;
+        self.program_hook_add(main, id, kind, format!("a curve patch of {} operations", patch.ops.len()))
     }
 
     /// `gfx.programs.scaleConstant`.
@@ -395,9 +427,10 @@ impl GfxProgramsApi for Services {
         self.program_pipeline(main, cx.mod_id, &o)
     }
 
-    fn replace_fragment(&self, cx: &mut CallCx<'_>, program: &str, shader: &str) -> ApiResult<Handle> {
+    fn patch_curve(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
         let main = cx.main()?;
-        self.program_fragment(main, cx.mod_id, program, shader, ShaderFiles::Folder)
+        let patch = curve_of(&options.to_value()?)?;
+        self.program_curve(main, cx.mod_id, &patch)
     }
 
     fn scale_constant(&self, cx: &mut CallCx<'_>, program: &str, options: &Json) -> ApiResult<Handle> {
@@ -431,6 +464,25 @@ mod tests {
             ["", "1a7482c0ec9991e", "1a7482c0ec9991ea0", "0x7482c0ec9991ea", "1a7482c0ec9991eg", "+a7482c0ec9991ea"]
         {
             assert!(program_key(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_curve_patch_is_read_and_checked() {
+        let o = json!({ "find": [2.51, 0.03, 2.43], "weights": [0.3, 0.59, 0.11],
+                        "curve": [["imm", 2], ["mul", 0, 5], ["mul", 1, 5], ["mul", 2, 5]] });
+        let p = curve_of(&o).unwrap();
+        assert_eq!(p.find, vec![2.51, 0.03, 2.43]);
+        let ProgramHookKind::Curve { find, weights, ops } = curve_hook(&p).unwrap() else { panic!("not a curve") };
+        assert_eq!((find.len(), weights, ops.len()), (3, [0.3, 0.59, 0.11], 16));
+        for bad in [
+            json!({ "find": [2.51], "weights": [0.3, 0.59, 0.11], "curve": [["imm", 1], ["imm", 1], ["imm", 1]] }),
+            json!({ "find": [2.51, 0.03], "weights": [0.3, 0.3, 0.11], "curve": [["imm", 1], ["imm", 1], ["imm", 1]] }),
+            json!({ "find": [2.51, 0.03], "weights": [0.3, 0.59], "curve": [["imm", 1], ["imm", 1], ["imm", 1]] }),
+            json!({ "find": [2.51, 0.03], "weights": [0.3, 0.59, 0.11], "curve": [["imm", 1]] }),
+            json!({ "find": [2.51, 0.03], "weights": [0.3, 0.59, 0.11], "curve": [], "extra": 1 }),
+        ] {
+            assert!(curve_of(&bad).and_then(|p| curve_hook(&p)).is_err(), "{bad}");
         }
     }
 

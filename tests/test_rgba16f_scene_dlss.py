@@ -1,7 +1,6 @@
 """Compile the actual scene gate and exercise HDR/mode/format transitions without a game."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -38,7 +37,7 @@ def main():
     draw = (ROOT / 'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
     gate = function(chain, 'bool temporal_scene_format(')
     pair = function(chain, 'bool temporal_colour_pair(')
-    switch = re.search(r'    if \(s\.psycho_last != psycho \|\| s\.history_input != in->format\) \{.*?\n    \}', chain, re.S).group()
+    switch = re.search(r'    if \(s\.rgba_last != rgba_scene \|\| s\.history_input != in->format\) \{.*?\n    \}', chain, re.S).group()
     fixture = r'''
 #include <cassert>
 #include <cstdlib>
@@ -51,7 +50,7 @@ constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122, VK_FORMAT_R16G16B16A16_SFLO
 int mode=ur::DLSS;
 bool tone=false;
 int temporal_mode() { return mode; }
-bool scene_tonemap_on() { return tone; }
+bool scene_rgba16f() { return tone; }
 bool temporal_off() { return mode==ur::OFF; }
 int env_switch(const char* n) { const char* e=std::getenv(n); return e && *e ? std::atoi(e) : -1; }
 unsigned logs=0;
@@ -60,45 +59,44 @@ std::string engine_name;
 void logf(const char*, const char* engine, const char* value, unsigned, unsigned, unsigned) { ++logs; engine_name=engine; route=value; }
 /* GATE */
 /* PAIR */
-struct S { bool psycho_last=false; unsigned history_input=122; unsigned long long last_frame=30; };
-void transition(S& s, bool psycho, unsigned format=122) {
+struct S { bool rgba_last=false; unsigned history_input=122; unsigned long long last_frame=30; };
+void transition(S& s, bool rgba_scene, unsigned format=122) {
   struct { unsigned scene_format=97; } cam;
   struct T { unsigned format=122; } ti, to;
   ti.format=format;
   to.format=format;
   T *in=&ti, *out=&to;
-  const bool rgba=psycho && format==97;
+  const bool rgba=rgba_scene && format==97;
 /* SWITCH */
 }
-int main(int argc, char**) {
-  const bool enabled=argc>1;
+int main() {
   for (mode=0; mode<ur::kUpscalers; ++mode) {
     for (int t=0;t<2;++t) {
       tone=t;
       for (int f=0;f<256;++f) {
-        const bool psycho_mode=mode==ur::OFF || (enabled && ur::takes_psychov35(mode));
-        const bool expected=f==122 || (tone && psycho_mode && f==97);
+        const bool rgba_mode=mode==ur::OFF || ur::takes_rgba16f_scene(mode);
+        const bool expected=f==122 || (tone && rgba_mode && f==97);
         assert(temporal_scene_format(f)==expected);
         for (int output=0;output<256;++output) {
           const bool correct=(f==122 && output==122) ||
-              (tone && psycho_mode && f==97 && output==97);
+              (tone && rgba_mode && f==97 && output==97);
           assert(temporal_colour_pair(f,output)==correct);
         }
       }
     }
   }
   // Only the HDR engines take linear input. Off accepts RGBA separately, decoding the network input itself.
-  assert(ur::takes_psychov35(ur::DLSS) && ur::takes_psychov35(ur::DLAA) && ur::takes_psychov35(ur::FSR4) &&
-         ur::takes_psychov35(ur::FSR4_AA) && ur::takes_psychov35(ur::FSR3));
-  assert(!ur::takes_psychov35(ur::GAME) && !ur::takes_psychov35(ur::OFF));
+  assert(ur::takes_rgba16f_scene(ur::DLSS) && ur::takes_rgba16f_scene(ur::DLAA) && ur::takes_rgba16f_scene(ur::FSR4) &&
+         ur::takes_rgba16f_scene(ur::FSR4_AA) && ur::takes_rgba16f_scene(ur::FSR3));
+  assert(!ur::takes_rgba16f_scene(ur::GAME) && !ur::takes_rgba16f_scene(ur::OFF));
   S s;
-  s.history_input=0; // First Vanilla evaluation resets history without a Psycho/HDR log.
+  s.history_input=0; // The first evaluation of the game's scene resets history without an RGBA16F log.
   transition(s,false); assert(s.last_frame==0 && logs==0);
   s.last_frame=30;
   transition(s,false); assert(s.last_frame==30);
-  transition(s,true); assert(s.last_frame==0 && s.psycho_last && logs==1 && route=="packed");
+  transition(s,true); assert(s.last_frame==0 && s.rgba_last && logs==1 && route=="packed");
   s.last_frame=60; transition(s,true); assert(s.last_frame==60);
-  transition(s,false); assert(s.last_frame==0 && !s.psycho_last);
+  transition(s,false); assert(s.last_frame==0 && !s.rgba_last);
   s.last_frame=80; transition(s,true,97); assert(s.last_frame==0 && s.history_input==97);
   assert(route=="RGBA16F linear");
   s.last_frame=90; transition(s,true,97); assert(s.last_frame==90);
@@ -118,9 +116,9 @@ int main(int argc, char**) {
     assert '!temporal_scene_format(cam.scene_format)' in upscale
     assert '!temporal_scene_format(in->format)' in upscale
     assert '!temporal_colour_pair(in->format, out->format)' in upscale
-    assert 'psycho && (!engine.e->hdr || !engine.e->hdr())' in upscale
-    assert 'ur::takes_psychov35(mode)' in upscale and 'ur::takes_psychov35(temporal_mode())' in gate
-    assert upscale.index('PsychoV35 waits') < upscale.index('engine.e->evaluate(cmd, f)')
+    assert 'rgba_scene && (!engine.e->hdr || !engine.e->hdr())' in upscale
+    assert 'ur::takes_rgba16f_scene(mode)' in upscale and 'ur::takes_rgba16f_scene(temporal_mode())' in gate
+    assert upscale.index('the RGBA16F scene waits') < upscale.index('engine.e->evaluate(cmd, f)')
     assert 'prep_hdr_data{16384.0f, VK_TRUE}' in chain
     assert 'out_hdr_square = VK_FALSE' in chain
     assert 'const VkPipeline prep_pipe = pre ? s.prep_lin : hdr ? s.prep_hdr : s.prep;' in upscale
@@ -162,17 +160,12 @@ int main(int argc, char**) {
         if opcode==25: formats.append(words[i+8])
         i+=count
     assert 2 in formats and 8 not in formats, formats  # Rgba16f, never packed R11fG11fB10f.
-    with tempfile.TemporaryDirectory(prefix='psychov35-dlss-') as folder:
+    with tempfile.TemporaryDirectory(prefix='rgba16f-scene-dlss-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([a.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT), str(cpp), '-o', str(exe)], check=True)
-        for value in (None, '', '0', '1', '2'):
-            env = os.environ.copy()
-            env.pop('RX_VK_PSYCHOV35_DLSS', None)
-            if value is not None:
-                env['RX_VK_PSYCHOV35_DLSS'] = value
-            subprocess.run([str(exe), *(['enabled'] if value!='0' else [])], env=env, check=True)
-    print('PsychoV35 DLSS and FSR 4: 3,670,016 input/output combinations, scene gate, history and RGBA SPIR-V checks passed')
+        subprocess.run([str(exe)], check=True)
+    print('RGBA16F scene, DLSS and FSR 4: 3,670,016 input/output combinations, scene gate, history and RGBA SPIR-V checks passed')
 
 if __name__ == '__main__':
     main()

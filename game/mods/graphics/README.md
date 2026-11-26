@@ -2,7 +2,7 @@
 
 A system mod, always on and required: the declarations of the engine's graphics settings (#2434).
 
-The renderer's picture settings: the Quality preset, output and upscaling, the screen, HDR, detail, post-processing, frame generation and latency, and the GPU.
+The renderer's picture settings: the Quality preset, output and upscaling, the screen, detail, post-processing, frame generation and latency, and the GPU.
 
 ## Settings and keys
 
@@ -16,3 +16,5 @@ continue with (`"choicesFrom"`), how its line is written (`"codec"`, `"first"`) 
 
 A Rust system mod with no code and no permission. Its settings' effects are the renderer's and the host's, which read
 the generated snapshot (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.json`).
+
+The HDR settings are the hdr system mod's (`game/mods/hdr`), with the same keys.

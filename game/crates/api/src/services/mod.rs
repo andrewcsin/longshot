@@ -42,6 +42,7 @@ pub mod audio;
 pub mod audio_mix;
 pub mod camera;
 pub mod content;
+pub mod curve;
 mod dev;
 pub mod features;
 pub mod files;

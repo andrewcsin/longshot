@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x512c61f2d3f5a254;
+pub const LAYOUT: u64 = 0x1d0d372525e6c8f9;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -90,11 +90,6 @@ pub struct LsSettings {
     pub amd_anti_lag_2: i32,
     pub gpu_device: i32,
     pub gpu_device_id: [u8; 128],
-    pub hdr: i32,
-    pub hdr_paper_white: i32,
-    pub hdr_peak_brightness: i32,
-    pub hdr_contrast: i32,
-    pub hdr_tone_mapper: i32,
     pub ultrawide: i32,
     pub output_res_w: i32,
     pub output_res_h: i32,
@@ -145,7 +140,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 119] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 114] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -214,11 +209,6 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 119] = [
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
     ("gpu_device", "gpu", &["renderer"], true),
-    ("hdr", "int", &["renderer"], false),
-    ("hdr_paper_white", "int", &["renderer"], false),
-    ("hdr_peak_brightness", "int", &["renderer"], false),
-    ("hdr_contrast", "int", &["renderer"], false),
-    ("hdr_tone_mapper", "int", &["renderer"], false),
     ("ultrawide", "aspect", &["renderer", "host"], true),
     ("output_res", "size", &["renderer", "host"], true),
     ("handheld_profile", "int", &["renderer", "host"], true),
@@ -348,11 +338,6 @@ impl LsSettings {
             amd_anti_lag_2: 0,
             gpu_device: 0,
             gpu_device_id: [0; 128],
-            hdr: 0,
-            hdr_paper_white: 0,
-            hdr_peak_brightness: 0,
-            hdr_contrast: 0,
-            hdr_tone_mapper: 0,
             ultrawide: 0,
             output_res_w: 0,
             output_res_h: 0,
@@ -475,11 +460,6 @@ impl LsSettings {
             "nvidia_reflex" => self.nvidia_reflex = v,
             "amd_anti-lag_2" => self.amd_anti_lag_2 = v,
             "gpu_device" => self.gpu_device = v,
-            "hdr" => self.hdr = v,
-            "hdr_paper_white" => self.hdr_paper_white = v,
-            "hdr_peak_brightness" => self.hdr_peak_brightness = v,
-            "hdr_contrast" => self.hdr_contrast = v,
-            "hdr_tone_mapper" => self.hdr_tone_mapper = v,
             "ultrawide" => self.ultrawide = v,
             "handheld_profile" => self.handheld_profile = v,
             "quality_preset" => self.quality_preset = v,
@@ -602,11 +582,6 @@ impl LsSettings {
             "nvidia_reflex" => self.nvidia_reflex,
             "amd_anti-lag_2" => self.amd_anti_lag_2,
             "gpu_device" => self.gpu_device,
-            "hdr" => self.hdr,
-            "hdr_paper_white" => self.hdr_paper_white,
-            "hdr_peak_brightness" => self.hdr_peak_brightness,
-            "hdr_contrast" => self.hdr_contrast,
-            "hdr_tone_mapper" => self.hdr_tone_mapper,
             "ultrawide" => self.ultrawide,
             "handheld_profile" => self.handheld_profile,
             "quality_preset" => self.quality_preset,

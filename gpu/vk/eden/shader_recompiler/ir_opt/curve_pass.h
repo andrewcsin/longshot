@@ -1,28 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot) The scene's tone map as PsychoV35 (psychov35.h), in the game's scene mapping programs: HDR set to Native and its
-// Tone mapper row on (vk_shader.cpp). After RenoDX's zelda-oot-oz mod (github.com/clshortfuse/renodx, MIT), which replaces
-// the same programs' fit at their decompiled source; here they are found in the IR, and nothing of the game's code is kept.
+// (longshot) A mod's curve in place of a fragment program's per-channel tone map fit (the CURVE program hooks,
+// gpu/vk/program_hooks.h; vk_shader.cpp). The renderer knows no curve and no program: the hook brings the fit's two FMA
+// constants, the luminance weights that tell its channels apart and the curve, a list of float operations; this pass
+// finds the shape in the IR and emits the curve there.
 //
-// What a scene mapping program does at its end, per channel: the scene (bloom added) times the exposure, a constant buffer
-// word, optionally times a shared power-of-two exposure adjustment; that through the game's Narkowicz fit, saturated; the
-// channels' luminance (0.2989, 0.5866, 0.1144) for its native HDR expansion; the colour written to target 0 under the peak, a word of the same bank. The pass finds each piece, and
-// replaces only target 0's colour: PsychoV35 of the scene before the exposure, the exposure its midgray, the game's peak.
+// The shape, per channel: the scene (whatever it is made of) times an exposure, a constant buffer word, optionally times
+// a shared exp2 adjustment; that through a fit whose first FMA is x * fit_a + fit_b; each channel's fit meeting its
+// luminance weight first; the colour written to target 0 under a peak, a word of the exposure's bank. Only target 0's
+// colour is replaced: the curve of the scene before the exposure, the exposure and the peak (at least 1).
 
 #pragma once
 
 #include <array>
 #include <bit>
+#include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/program.h"
-#include "shader_recompiler/ir_opt/psychov35.h"
 
 namespace Shader::Optimization {
 
-namespace scene_tonemap_detail {
+/// The curve as a pass takes it (game/game.h's GAME_CURVE_* operations, 4 words each, checked by program_hooks.h
+/// curve_ops_refuse before they come here)
+struct CurveSpec {
+    float fit_a = 0, fit_b = 0;
+    float weights[3]{};
+    const uint32_t* ops = nullptr;
+    uint32_t count = 0;
+};
+/// GAME_CURVE_* (vk_shader.cpp asserts they are game.h's)
+enum CurveOp : uint32_t {
+    kCurveImm = 1, kCurveAdd, kCurveSub, kCurveMul, kCurveFma, kCurveDiv, kCurveNeg, kCurveAbs, kCurveMin, kCurveMax,
+    kCurveSqrt, kCurveLog2, kCurveExp2, kCurveSelect, kCurveGt, kCurveLt, kCurveEq, kCurveAnd
+};
+constexpr uint32_t kCurveInputs = 5;
+
+namespace curve_detail {
 
 inline bool ImmBits(const IR::Value& v, u32& bits) {
     if (!v.IsImmediate()) return false;
@@ -66,35 +82,48 @@ inline bool MadeOf(const IR::Value& value, const IR::Inst* to) {
     return false;
 }
 
-struct IrOps {
-    IR::IREmitter& ir;
-    using F = IR::F32;
-    using B = IR::U1;
-    F Imm(float v) { return ir.Imm32(v); }
-    F Add(F a, F b) { return ir.FPAdd(a, b); }
-    F Sub(F a, F b) { return ir.FPAdd(a, ir.FPNeg(b)); }
-    F Mul(F a, F b) { return ir.FPMul(a, b); }
-    F Fma(F a, F b, F c) { return ir.FPFma(a, b, c); }
-    F Div(F a, F b) { return ir.FPMul(a, F{ir.FPRecip(b)}); }
-    F Neg(F a) { return ir.FPNeg(a); }
-    F Abs(F a) { return ir.FPAbs(a); }
-    F Min(F a, F b) { return ir.FPMin(a, b); }
-    F Max(F a, F b) { return ir.FPMax(a, b); }
-    F Sqrt(F a) { return ir.FPSqrt(a); }
-    F Log2(F a) { return ir.FPLog2(a); }
-    F Exp2(F a) { return ir.FPExp2(a); }
-    F Select(B c, F a, F b) { return F{ir.Select(c, a, b)}; }
-    B Gt(F a, F b) { return ir.FPGreaterThan(a, b); }
-    B Lt(F a, F b) { return ir.FPLessThan(a, b); }
-    B Eq(F a, F b) { return ir.FPEqual(a, b); }
-    B And(B a, B b) { return ir.LogicalAnd(a, b); }
-};
+/// The curve's operations emitted at ir over inputs (the scene's three channels, the exposure, the peak): the colour
+inline std::array<IR::F32, 3> EmitCurve(IR::IREmitter& ir, const CurveSpec& c, const std::array<IR::F32, 5>& in) {
+    std::vector<IR::Value> v(in.begin(), in.end());
+    v.reserve(kCurveInputs + c.count);
+    const auto f = [&](uint32_t i) { return IR::F32{v[i]}; };
+    const auto b = [&](uint32_t i) { return IR::U1{v[i]}; };
+    for (uint32_t i = 0; i < c.count; i++) {
+        const uint32_t* o = c.ops + 4 * i;
+        IR::Value r;
+        switch (o[0]) {
+        case kCurveImm: r = ir.Imm32(std::bit_cast<float>(o[1])); break;
+        case kCurveAdd: r = ir.FPAdd(f(o[1]), f(o[2])); break;
+        case kCurveSub: r = ir.FPAdd(f(o[1]), ir.FPNeg(f(o[2]))); break;
+        case kCurveMul: r = ir.FPMul(f(o[1]), f(o[2])); break;
+        case kCurveFma: r = ir.FPFma(f(o[1]), f(o[2]), f(o[3])); break;
+        case kCurveDiv: r = ir.FPMul(f(o[1]), IR::F32{ir.FPRecip(f(o[2]))}); break;
+        case kCurveNeg: r = ir.FPNeg(f(o[1])); break;
+        case kCurveAbs: r = ir.FPAbs(f(o[1])); break;
+        case kCurveMin: r = ir.FPMin(f(o[1]), f(o[2])); break;
+        case kCurveMax: r = ir.FPMax(f(o[1]), f(o[2])); break;
+        case kCurveSqrt: r = ir.FPSqrt(f(o[1])); break;
+        case kCurveLog2: r = ir.FPLog2(f(o[1])); break;
+        case kCurveExp2: r = ir.FPExp2(f(o[1])); break;
+        case kCurveSelect: r = ir.Select(b(o[1]), f(o[2]), f(o[3])); break;
+        case kCurveGt: r = ir.FPGreaterThan(f(o[1]), f(o[2])); break;
+        case kCurveLt: r = ir.FPLessThan(f(o[1]), f(o[2])); break;
+        case kCurveEq: r = ir.FPEqual(f(o[1]), f(o[2])); break;
+        case kCurveAnd: r = ir.LogicalAnd(b(o[1]), b(o[2])); break;
+        default: r = ir.Imm32(0.0f); break;   // (refused before: never)
+        }
+        v.push_back(r);
+    }
+    const size_t n = v.size();
+    return {f(uint32_t(n - 3)), f(uint32_t(n - 2)), f(uint32_t(n - 1))};
+}
 
-} // namespace scene_tonemap_detail
+} // namespace curve_detail
 
-/// PsychoV35 for target 0's colour of a scene mapping program; nullptr when made, else why this program is not one
-inline const char* SceneToneMapPass(IR::Program& program) {
-    using namespace scene_tonemap_detail;
+/// The curve c for target 0's colour of a program of the fit's shape; nullptr when made, else why this program is not one
+inline const char* CurvePass(IR::Program& program, const CurveSpec& spec) {
+    using namespace curve_detail;
+    if (!spec.ops || spec.count < 3) return "no curve";
     if (program.stage != Stage::Fragment) return "not a fragment program";
     std::unordered_map<const IR::Inst*, std::vector<IR::Inst*>> users;
     std::vector<IR::Inst*> fits;
@@ -104,7 +133,7 @@ inline const char* SceneToneMapPass(IR::Program& program) {
         for (IR::Inst& inst : block->Instructions()) {
             for (size_t i = 0; i < inst.NumArgs(); i++)
                 if (!inst.Arg(i).IsImmediate()) users[inst.Arg(i).InstRecursive()].push_back(&inst);
-            if (inst.GetOpcode() == IR::Opcode::FPFma32 && IsImm(inst.Arg(1), 2.51f) && IsImm(inst.Arg(2), 0.03f) &&
+            if (inst.GetOpcode() == IR::Opcode::FPFma32 && IsImm(inst.Arg(1), spec.fit_a) && IsImm(inst.Arg(2), spec.fit_b) &&
                 !inst.Arg(0).IsImmediate()) {
                 fits.push_back(&inst);
             }
@@ -124,8 +153,7 @@ inline const char* SceneToneMapPass(IR::Program& program) {
     if (write_blocks[1] != block || write_blocks[2] != block) return "target 0's colour written apart";
 
     // each fit's channel: the luminance weight it meets first after it
-    static constexpr float kWeights[3] = {0.29890000820159912109375f, 0.586600005626678466796875f,
-                                          0.1143999993801116943359375f};
+    const float* const kWeights = spec.weights;
     std::array<IR::Inst*, 3> by_channel{};
     for (IR::Inst* fit : fits) {
         int channel = -1;
@@ -212,11 +240,10 @@ inline const char* SceneToneMapPass(IR::Program& program) {
         if (&inst == writes[0] || &inst == writes[1] || &inst == writes[2]) last = &inst;
     auto& list{block->Instructions()};
     IR::IREmitter ir{*block, list.iterator_to(*last)};
-    IrOps ops{ir};
     if (adapted) gain = ir.FPMul(gain, IR::F32{adaptation});
-    // (a peak under the paper white, or none: the game's SDR range)
+    // (a peak under the paper white, or none: the SDR range)
     const IR::F32 safe_peak{ir.FPMax(peak, ir.Imm32(1.0f))};
-    const auto out = PsychoV35::SceneToneMap(ops, scene, gain, safe_peak);
+    const auto out = EmitCurve(ir, spec, {scene[0], scene[1], scene[2], gain, safe_peak});
     for (int c = 0; c < 3; c++) {
         if (writes[c] != last) {
             list.erase(list.iterator_to(*writes[c]));

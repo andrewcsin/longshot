@@ -26,6 +26,19 @@ GameProgramHook hook(uint32_t kind, uint64_t program) {
     return h;
 }
 
+// (a curve that writes the scene times the exposure: 5 the exposure's copy, 6 to 8 the colour)
+const uint32_t kIdentity[4][4] = {{GAME_CURVE_ADD, 3, 3, 0}, {GAME_CURVE_MUL, 0, 3, 0}, {GAME_CURVE_MUL, 1, 3, 0},
+                                  {GAME_CURVE_MUL, 2, 3, 0}};
+
+GameProgramHook curve(const float* find, uint32_t finds, const uint32_t* ops, uint32_t n) {
+    GameProgramHook h = hook(GAME_HOOK_CURVE, 0);
+    h.id = 77;
+    h.curve_find = find, h.curve_find_count = finds;
+    h.curve_weights[0] = 0.3f, h.curve_weights[1] = 0.6f, h.curve_weights[2] = 0.1f;
+    h.curve_ops = ops, h.curve_op_count = n;
+    return h;
+}
+
 GameProgramHook constant(uint64_t program, uint32_t buffer, uint32_t word, float factor, int32_t power) {
     GameProgramHook h = hook(GAME_HOOK_CONSTANT, program);
     h.buffer = buffer, h.word = word, h.factor = factor, h.power = power;
@@ -78,9 +91,17 @@ void two_hooks_on_a_word_both_apply_in_order() {
 void bad_hooks_are_refused_with_a_reason() {
     GameProgramHook nan_bias = hook(GAME_HOOK_PIPELINE, 9);
     nan_bias.bias_constant = NAN;
-    const uint32_t not_spirv[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    GameProgramHook frag = hook(GAME_HOOK_FRAGMENT, 9);
-    frag.spirv = not_spirv, frag.spirv_words = 8;
+    const float find[2] = {2.5f, 0.5f};
+    // (curves: a value used before it is made, a bool where a float goes, an operation not known, a bool colour)
+    const uint32_t early[3][4] = {{GAME_CURVE_ADD, 0, 6, 0}, {GAME_CURVE_IMM, 0, 0, 0}, {GAME_CURVE_IMM, 0, 0, 0}};
+    const uint32_t typed[3][4] = {{GAME_CURVE_GT, 0, 1, 0}, {GAME_CURVE_ADD, 5, 0, 0}, {GAME_CURVE_IMM, 0, 0, 0}};
+    const uint32_t unknown[3][4] = {{99, 0, 0, 0}, {GAME_CURVE_IMM, 0, 0, 0}, {GAME_CURVE_IMM, 0, 0, 0}};
+    const uint32_t bool_out[3][4] = {{GAME_CURVE_IMM, 0, 0, 0}, {GAME_CURVE_IMM, 0, 0, 0}, {GAME_CURVE_LT, 0, 1, 0}};
+    const auto bad_curve = [&](const uint32_t (*ops)[4], uint32_t n, uint32_t finds = 2, float w1 = 0.6f) {
+        GameProgramHook h = curve(&find[0], finds, &ops[0][0], n);
+        h.curve_weights[1] = w1;
+        return h;
+    };
     const std::vector<GameProgramHook> bad = {
         hook(GAME_HOOK_WATCH, 0),             // no program
         constant(9, 2, 0, 2.0f, 1),           // a driver bank, not a uniform buffer
@@ -90,7 +111,10 @@ void bad_hooks_are_refused_with_a_reason() {
         constant(9, 3, 0, 1e9f, 1),           // factor out of range
         constant(9, 3, 0, 2.0f, 2),           // power neither 1 nor -1
         nan_bias,
-        frag,                                 // no SPIR-V header
+        bad_curve(early, 3), bad_curve(typed, 3), bad_curve(unknown, 3), bad_curve(bool_out, 3),
+        bad_curve(early, 2),                  // fewer than three operations
+        bad_curve(kIdentity, 4, 1),           // one constant to find
+        bad_curve(kIdentity, 4, 2, 0.3f),     // two channels' weights the same
         hook(99, 9),                          // unknown kind
     };
     for (const GameProgramHook& h : bad) assert(program_hooks::refuse(h) != nullptr);
@@ -145,18 +169,31 @@ void shapes_match_field_by_field() {
     assert(!program_hooks::shape_matches(s, {0, true, 768, 768}) && program_hooks::shape_matches(s, {0, true, 769, 769}));
 }
 
-void one_fragment_replacement_a_program() {
-    std::vector<uint32_t> a = {0x07230203u, 0x10000, 0, 1, 0}, b = {0x07230203u, 0x10000, 0, 2, 0};
-    GameProgramHook first = hook(GAME_HOOK_FRAGMENT, 5), second = hook(GAME_HOOK_FRAGMENT, 5);
-    first.spirv = a.data(), first.spirv_words = (uint32_t)a.size();
-    second.spirv = b.data(), second.spirv_words = (uint32_t)b.size();
-    const auto t = table({first, second});
-    const program_hooks::Fragment* f = t->fragment(5);
-    assert(f && f->words == a && f->id == first.id);
-    assert(!t->fragment(6));
-    assert(t->refused.size() == 1);
-    a[3] = 99;   // (a copy: the game side's list may go)
-    assert(f->words[3] == 1);
+void a_curve_takes_the_programs_that_hold_its_constants() {
+    const float find[3] = {2.5f, 0.5f, 7.25f};
+    const auto t = table({curve(find, 3, &kIdentity[0][0], 4)});
+    assert(t->curves.size() == 1 && t->refused.empty() && t->curves_hash != 0);
+    const auto& c = *t->curves[0];
+    assert(c.find.size() == 3 && c.ops.size() == 16 && c.id == 77 && c.weights[1] == 0.6f);
+    // (the code's words at any byte: a program that holds all three, one that lacks one)
+    std::vector<uint8_t> code(64, 0);
+    std::memcpy(&code[3], &find[0], 4), std::memcpy(&code[21], &find[1], 4), std::memcpy(&code[40], &find[2], 4);
+    assert(t->curve_for(program_hooks::Words::of(code.data(), code.size())) == t->curves[0]);
+    std::memset(&code[40], 0, 4);
+    assert(!t->curve_for(program_hooks::Words::of(code.data(), code.size())));
+    assert(!t->curve_for(program_hooks::Words{}));
+    // (a copy: the game side's list may go)
+    std::vector<uint32_t> ops(&kIdentity[0][0], &kIdentity[0][0] + 16);
+    const auto u = table({curve(find, 3, ops.data(), 4)});
+    ops[1] = 2;
+    assert(u->curves[0]->ops[1] == 3);
+    // (the hash: the same curve the same in another list, another curve another; no curve none)
+    assert(u->curves[0]->hash == c.hash && u->curves_hash == t->curves_hash);
+    const uint32_t other[4][4] = {{GAME_CURVE_ADD, 3, 3, 0}, {GAME_CURVE_MUL, 0, 3, 0}, {GAME_CURVE_MUL, 1, 3, 0},
+                                  {GAME_CURVE_MUL, 2, 4, 0}};
+    const auto v = table({curve(find, 3, &other[0][0], 4)});
+    assert(v->curves[0]->hash != c.hash && v->curves_hash != t->curves_hash);
+    assert(table({})->curves_hash == 0);
 }
 
 void seen_counts_presents_and_carries_over() {
@@ -187,7 +224,7 @@ int main() {
     watched_programs_are_sorted_once();
     depth_bias_by_program_and_by_shape();
     shapes_match_field_by_field();
-    one_fragment_replacement_a_program();
+    a_curve_takes_the_programs_that_hold_its_constants();
     seen_counts_presents_and_carries_over();
     return 0;
 }

@@ -182,6 +182,9 @@ MENU_MODULE(game) {
         s.hint = [key](int v, int variant) -> const char* {
             if (variant > 0) return nullptr;   // (one line a value: its own)
             const MkwVkHost* side = game_side();
+            // (the HDR row: why HDR on stays SDR, which only the device knows, before the game's own)
+            if (!strcmp(key, "hdr"))
+                if (const char* why = hdr_sdr_hint(v, variant)) return why;
             if (!side || !side->game_setting_hint) return nullptr;
             // (a few at once, each thread its own: the menu's drawing and the control bridge's thread both ask)
             static thread_local std::string said[4];

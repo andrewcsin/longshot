@@ -146,23 +146,24 @@ areas can pass the driver's allowance and stutter; Quality or Balanced is safer 
 frames) shows the video memory in use against the allowance, with DLSS's images, jitter and actor motion appended while
 it draws, and `vk: over the driver's video-memory allowance` says when the game passed it.
 
-### Native HDR and PsychoV35
+### The RGBA16F scene
 
-With Native HDR and the PsychoV35 tone mapper, the network's input and output are RGBA16F instead of packed B10G11R11.
-DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, and FSR 3.1 on the chain take that scene (`takes_psychov35`).
-`RX_VK_PSYCHOV35_DLSS=0` turns this off. FSR 3.1 interpolation's admission of the RGBA16F scene uses the same policy
-(`upscaler_rows::psychov35_compatibility`, read once).
+While the scene buffer is RGBA16F (a mod asks for it with Native HDR: the hdr system mod with its PsychoV35 tone mapper;
+`vk_menu.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
+DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, and FSR 3.1 on the chain take that scene
+(`takes_rgba16f_scene`), and so does FSR 3.1 interpolation's admission. (`RX_VK_PSYCHOV35_DLSS` is gone: the route is
+the scene's format, nothing else.)
 
 - The network's colour is perceptual even when stored as RGBA16F. The prep pass still decodes it to linear light. The
   typed RGBA16F output pass writes the engine's linear result without encoding it again.
-- The route waits until the engine's HDR feature or context exists (`PsychoV35 waits for the native HDR ... context`).
+- The route waits until the engine's HDR feature or context exists (`the RGBA16F scene waits for the native HDR ... context`).
   `RX_VK_FSR4_HDR=0` and `RX_VK_XESS_HDR=0` keep those engines on their LDR contexts.
 - FSR 3.1's legacy path (`RX_VK_FSR3_CHAIN=0`) does not take RGBA16F. The TAAU stand-in and Off accept the matching
   RGBA16F pair on their own paths, without the switch.
-- The log names the route: `vk: PsychoV35 <engine>: RGBA16F linear route; scene format ..., network input 97, output 97`.
+- The log names the route: `vk: RGBA16F scene <engine>: RGBA16F linear route; scene format ..., network input 97, output 97`.
 
 The RGBA16F output shader header is generated:
-`python -I -B tests/test_psychov35_dlss.py --write --glslang glslang --cxx clang++`.
+`python -I -B tests/test_rgba16f_scene_dlss.py --write --glslang glslang --cxx clang++`.
 
 ## Temporal history
 
@@ -173,7 +174,7 @@ The chain starts a new history (`reset`) in the same frame when any of these hol
   (`dlss_math::reprojection`). Without a valid reprojection, the old picture has no mapping to the new camera;
 - a different engine draws (the previous engine is released);
 - the engine made its feature or context again (`prepare` returned 2);
-- the scene's format, the PsychoV35 route, or DLAA's before/after-bloom position changed;
+- the scene's format, the RGBA16F scene's route, or DLAA's before/after-bloom position changed;
 - the previous evaluation failed with `retry` set.
 
 Valid consecutive camera motion keeps history. There is no camera-cut heuristic beyond these.
@@ -307,7 +308,6 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 | `RX_VK_UPSCALE_LOD_BIAS=0`, `RX_VK_DLSS_LOD_OFFSET=<steps>` | No upscaler texture bias, or DLSS's offset ([texture LOD bias](#texture-lod-bias)) |
 | `RX_VK_FSR4_HDR=0`, `RX_VK_XESS_HDR=0` | FSR 4 and XeSS on their LDR contexts with native HDR |
 | `RX_VK_REFLEX_LOG=1` | NVIDIA Reflex's latency timings in the log every 300 frames while Reflex is on |
-| `RX_VK_PSYCHOV35_DLSS=0` | Turn off the PsychoV35 RGBA16F route |
 | `RX_VK_FRAMEGEN=0`, `RX_VK_FRAMEGEN_MULT` | Frame generation off, or a multiplier for one run |
 | `RX_VK_DLSS_FG`, `RX_VK_FSR_FG` | Force or forbid DLSS-G or FSR 3.1 interpolation |
 | `RX_VK_FSR_FG_HUDLESS=0`, `RX_VK_FSR_FG_HUD_LAYER=0`, `RX_VK_FSR_FG_HUD=0` | A/B the HUD handling |
@@ -321,7 +321,7 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 | `tests/test_temporal_history.py` | Reprojection, reset rules and every engine's reset assignment |
 | `tests/test_temporal_jitter.py` | Jitter publication, freshness and the host's per-frame cache |
 | `tests/test_dlss_feature_size.py` | DLSS creation size, input range and reuse |
-| `tests/test_psychov35_*.py` | The RGBA16F route per engine, the default and its opt-out |
+| `tests/test_rgba16f_scene_*.py` | The RGBA16F scene's route per engine |
 | `tests/test_fsr_image_retirement.py`, `tests/test_fsr_uniform_ownership.py` | FSR image retirement and constant ownership |
 | `tests/test_framegen_resources.py` | Frame generation setup failures and resize |
 | `tests/test_fsr3fi_hud_*.py`, `tests/test_fsr3fi_hudless_colour.py` | The HUD copy, mark and HUD-less source |

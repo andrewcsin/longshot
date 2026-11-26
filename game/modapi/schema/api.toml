@@ -619,12 +619,12 @@ since = "0.1"
 # numbers checked; at worst the picture is wrong (shadow acne, missing shadows) until the mod stops.
 
 [[permission]]
-name = "gfx.replace"
-risk = "high"
-told = "Can replace the game's own graphics shaders with its own"
+name = "gfx.curve"
+risk = "low"
+told = "Can change the colours of the game's picture (its tone map)"
 since = "0.1"
-# (gfx.programs.replaceFragment.) High: the mod's fragment shader, not held to the effects' template, runs in place of a
-# program of the game's with that program's inputs (its textures and buffers), so with more than the picture to read.
+# (gfx.programs.patchCurve.) Low: float operations over one program's colour, its scene, exposure and peak, checked
+# (each operand made before it, of its type); it reads nothing else and writes only that colour.
 
 [[permission]]
 name = "gfx.constants"

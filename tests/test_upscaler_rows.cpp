@@ -173,7 +173,7 @@ int main() {
         CHECK("is_xess", ur::is_xess(XESS) && ur::is_xess(XESS_AA) && !ur::is_xess(OFF) && !ur::is_xess(ur::FSR4) &&
                              !ur::is_fsr4(XESS) && !ur::is_dlss(XESS_AA));
         CHECK("xess scales", ur::full_scale(XESS_AA) && !ur::full_scale(XESS) && ur::scales_by_mode(XESS) &&
-                                 !ur::scales_by_mode(XESS_AA) && ur::takes_psychov35(XESS) && ur::takes_psychov35(XESS_AA));
+                                 !ur::scales_by_mode(XESS_AA) && ur::takes_rgba16f_scene(XESS) && ur::takes_rgba16f_scene(XESS_AA));
         CHECK("xess engine", ur::engine(XESS_AA) == XESS && ur::engine(XESS) == XESS && ur::native_of(XESS) == XESS_AA &&
                                  !ur::render_fixed(XESS_AA) && ur::resolution_fixed(XESS_AA));
         CHECK("xess by engine", ur::step_engine(ur::FSR4, 1, every) == XESS && ur::step_engine(XESS, 1, every) == OFF &&

@@ -56,7 +56,7 @@ int rx_option(int id, int fallback) {
 alignas(8) unsigned char guest[0x4000];
 #define GP(address) (guest + (address))
 volatile uint64_t hos_res_module;
-volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f;
+volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f, hos_scene_rgba16f_wanted;
 volatile uint32_t hos_fixed_scale_bits;
 // (game/game.h: the movie player's last update, and the game's part of each present, the cap it was handed)
 int64_t movie_seen_ns;

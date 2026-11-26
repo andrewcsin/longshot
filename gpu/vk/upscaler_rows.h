@@ -8,10 +8,6 @@
 
 namespace mkwvk::upscaler_rows {
 
-/// RX_VK_PSYCHOV35_DLSS as parsed by env_switch (-1 when unset/empty): compatible Native HDR paths run by default.
-/// Explicit zero opts out; the tone mapper, engine support and format guards still decide admission.
-inline bool psychov35_compatibility(int setting) { return setting != 0; }
-
 /// The Upscaler row (opts.dlss, RX_VK_DLSS): the game's own network, NVIDIA DLSS, NVIDIA DLAA, AMD FSR 3.1 (built from AMD's
 /// shader sources: gpu/vk/vk_fsr3.cpp), AMD FSR 4 and its native anti-aliasing (AMD's library, a build with FSR 4:
 /// gpu/vk/vk_fsr4.cpp), and Off: no upscaler at all, the game's network left out too and its input stretched to the output
@@ -31,10 +27,10 @@ inline unsigned xess_bits(bool xess_ok) { return xess_ok ? bit(XESS) | bit(XESS_
 inline bool is_dlss(int upscaler) { return upscaler == DLSS || upscaler == DLAA; }
 inline bool is_fsr4(int upscaler) { return upscaler == FSR4 || upscaler == FSR4_AA; }
 inline bool is_xess(int upscaler) { return upscaler == XESS || upscaler == XESS_AA; }
-/// The engines that take Native PsychoV35's RGBA16F scene unless RX_VK_PSYCHOV35_DLSS=0 (vk_temporal.cpp temporal_scene_format):
+/// The engines that take the RGBA16F scene (vk_temporal.cpp temporal_scene_format):
 /// those the frame chain gives linear light in HDR: DLSS / DLAA, FSR 4 / its native AA, XeSS / its Native AA and FSR 3.1 on the
 /// shared chain. FSR 3.1's legacy own-input route is not a chain mode; the game's network and Off are separate paths.
-inline bool takes_psychov35(int upscaler) { return is_dlss(upscaler) || is_fsr4(upscaler) || is_xess(upscaler) || upscaler == FSR3; }
+inline bool takes_rgba16f_scene(int upscaler) { return is_dlss(upscaler) || is_fsr4(upscaler) || is_xess(upscaler) || upscaler == FSR3; }
 /// The 3D drawn at full size, the upscaler anti-aliasing alone (DLAA, FSR 4's native AA, XeSS's Native AA): the Render
 /// resolution row does not apply
 inline bool full_scale(int upscaler) { return upscaler == DLAA || upscaler == FSR4_AA || upscaler == XESS_AA; }

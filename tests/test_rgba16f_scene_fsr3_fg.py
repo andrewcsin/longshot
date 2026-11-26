@@ -36,10 +36,10 @@ def main():
     pair_cases = ''
     if 'bool colour_pair(' in inputs:
         pair_cases = '''
- fg=1;tone=true;assert(colour_pair(97,97)==enabled);assert(colour_pair(122,122));
+ fg=1;tone=true;assert(colour_pair(97,97));assert(colour_pair(122,122));
  assert(!colour_pair(97,122) && !colour_pair(122,97) && !colour_pair(44,44));
  tone=false;assert(!colour_pair(97,97));tone=true;fg=0;assert(!colour_pair(97,97));
- fg=1;for(int multiplier:{0,1,3,8}){opts.framegen=multiplier;assert(colour_pair(97,97)==enabled);}
+ fg=1;for(int multiplier:{0,1,3,8}){opts.framegen=multiplier;assert(colour_pair(97,97));}
 '''
     if 'void colour_constants(' in fi:
         color = '\n'.join(block(fi, s)+';' for s in ['struct Constants {', 'struct OfConstants {'])
@@ -104,7 +104,7 @@ constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOA
 struct Texture{int format=122;};
 bool tone=false,enabled=false;unsigned fg=0;uint64_t frame=10;
 struct {int framegen=2;} opts;
-bool scene_tonemap_on(){return tone;}
+bool scene_rgba16f(){return tone;}
 int env_switch(const char*){return enabled?1:0;}
 bool fsr3_wanted(){return false;}
 namespace fsr3fi {unsigned frames_wanted(){return fg;}}
@@ -124,17 +124,16 @@ int main(int argc,char**){
  for(int t=0;t<2;++t)for(unsigned wanted:{0u,1u})for(int format:{122,VK_FORMAT_R16G16B16A16_SFLOAT,44}){
   tone=t;fg=wanted;state.cam={};Texture source;source.format=format;
   note_scene_draw(&source,1280,720,&depth,1,0x230);
-  assert(state.cam.valid==(wanted && (format==122 || (format==97 && tone && enabled))));
+  assert(state.cam.valid==(wanted && (format==122 || (format==97 && tone))));
  }
  /* PAIR_CASES */
  color_cases();
 }
 '''.replace('/* CAMERA */', camera).replace('/* HELPERS */', helpers).replace('/* COLOR */', color).replace('/* PAIR_CASES */', pair_cases)
-    with tempfile.TemporaryDirectory(prefix='psycho-fsr3-fg-') as folder:
+    with tempfile.TemporaryDirectory(prefix='rgba16f-scene-fsr3-fg-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([a.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT), str(cpp), '-o', str(exe)], check=True)
-        subprocess.run([str(exe), 'enabled'], check=True)
         subprocess.run([str(exe)], check=True)
     if 'void colour_constants(' in fi:
         generate = block(fi, 'uint32_t generate(')

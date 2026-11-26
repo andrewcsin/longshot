@@ -56,7 +56,7 @@ int mode=ur::OFF, enabled=-1;
 bool tone=true, pipelines=true, rgba_pipeline=true;
 int temporal_mode() { return mode==ur::OFF ? ur::GAME : mode; }
 bool temporal_off() { return mode==ur::OFF; }
-bool scene_tonemap_on() { return tone; }
+bool scene_rgba16f() { return tone; }
 int env_switch(const char*) { return enabled; }
 // (the FPS counter footer's record, upscale_route.h: nobody reads it here, so nothing is published for it)
 namespace upscale_route { enum class Route { Network, StandIn, Blit, Engine, Stretch }; }
@@ -92,11 +92,9 @@ bool run(Texture& in,Texture& out,bool known=true,uint32_t level=0) {
 }
 int main() {
  Texture in{97,1000,600},out{97,1000,600};
- // 100% must bypass the network, even with the DLSS opt-in unset or explicitly disabled.
- for(int flag : {-1,0,1}) {
-   enabled=flag; assert(run(in,out)); assert(bound_pipe==22 && bound_layout==21);
- }
- assert(creates==1 && groups_x==125 && groups_y==75 && disturbed==3);
+ // 100% must bypass the network.
+ assert(run(in,out)); assert(bound_pipe==22 && bound_layout==21);
+ assert(creates==1 && groups_x==125 && groups_y==75 && disturbed==1);
  // Spatial scaling, including a mip output; shape-detected networks require the same frame's scene.
  out.width=1500;out.height=900;state.cam={true,10,1000,600};
  assert(run(in,out,false)); assert(groups_x==188 && groups_y==113);
@@ -128,13 +126,13 @@ int main() {
     production = '\n'.join(function(source, signature) for signature in signatures)
     assert 'if (mode == ur::GAME) return temporal_off() && stretch(' in function(source, 'bool temporal_upscale(')
     fixture = fixture.replace('/* PRODUCTION */', production)
-    with tempfile.TemporaryDirectory(prefix='psycho-off-') as folder:
+    with tempfile.TemporaryDirectory(prefix='rgba16f-scene-off-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([args.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-I'+str(args.root), str(cpp), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-    print('PsychoV35 Off: native/scaled dispatch, decoding pipeline, format/camera guards and failure recovery passed')
+    print('RGBA16F scene, Off: native/scaled dispatch, decoding pipeline, format/camera guards and failure recovery passed')
 
 
 if __name__ == '__main__':

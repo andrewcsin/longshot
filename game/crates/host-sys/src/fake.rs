@@ -619,6 +619,8 @@ pub(crate) fn switch(name: &str) -> Option<String> {
 pub struct Render {
     /// `hos_scene_rgba16f`.
     pub scene_rgba16f: bool,
+    /// `hos_scene_rgba16f_wanted`.
+    pub scene_rgba16f_wanted: bool,
     /// `hos_fixed_resolution`.
     pub fixed_resolution: bool,
     /// `hos_fixed_scale_bits` (1.0 at start, as the host's).
@@ -633,6 +635,7 @@ impl Default for Render {
     fn default() -> Self {
         Render {
             scene_rgba16f: false,
+            scene_rgba16f_wanted: false,
             fixed_resolution: false,
             fixed_scale_bits: 0x3f80_0000,
             dynamic_frames: 0,

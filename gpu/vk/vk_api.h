@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 72   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 73   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -47,7 +47,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   settings_apply, and what the renderer alone knows, capabilities and renderer_status,
                                   last: game/settings_abi.h, game/settings_caps.h; 72: the mods' program hooks,
                                   game_program_hooks and game_programs_seen, last, GamePass.program and
-                                  GAME_PASS_AFTER_DRAW: game/game.h) */
+                                  GAME_PASS_AFTER_DRAW: game/game.h; 73: scene_rgba16f, last, the scene buffer as
+                                  the host picks it, and the program hooks' CURVE in FRAGMENT's place) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -80,8 +81,8 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
 enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 /* (49 and 50 were Walk mode and Walk speed, 97 the Sprint row: the sprint-walk system mod's settings now (game/mods/sprint-walk),
    which keep the numbers only as their legacy ids, for input recordings made before. Not reused) */
-/* (longshot) the Insert menu's HDR set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite): whether
-   the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
+/* (longshot) the HDR setting set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite; the renderer
+   answers from the HDR values it is given): whether the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
 enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE };   /* (43 and 44 are the game's: game/options.h) */
 /* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' movement-follow yaw, host/mouse_native.c: 0 stock, 1 disabled) */
 enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
@@ -90,10 +91,8 @@ enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 enum { HOS_OPT_CAMERA_SPEED = 48 };
 /* (HOS_OPT_PROMPTS, 46: the Button prompts row, host/prompts.c: 0 Auto, else HOS_PROMPT_* + 1; a change shows at once) */
 enum { HOS_OPT_PROMPTS = 46 };
-/* (HOS_OPT_HDR_TONEMAP, 47: HDR set to Native with its Tone mapper row on PsychoV35, vk_menu.cpp scene_tonemap_on; host/nn_vi.c
-   makes the scene buffer RGBA16F only then, so Native HDR with the row on Vanilla keeps the game's R11G11B10F and the
-   temporal upscalers, which take only that scene) */
-enum { HOS_OPT_HDR_TONEMAP = 47 };
+/* (47 was HOS_OPT_HDR_TONEMAP, the renderer's Tone mapper row: the hdr system mod's setting now (game/mods/hdr), which asks
+   for the RGBA16F scene itself, MkwVkHost.scene_rgba16f. Not reused) */
 /* (HOS_OPT_FPS_CAP, 53: the Game frame rate cap row, host/nn_vi.c fps_refresh reads it at each present: 0 the console's 60, then
    90, 120, 144, 165, 240, 6 Uncapped; a change applies in play) */
 enum { HOS_OPT_FPS_CAP = 53 };
@@ -613,6 +612,10 @@ typedef struct MkwVkHost {
        presents) */
     const GameProgramHookList *(*game_program_hooks)(void);
     void (*game_programs_seen)(const uint64_t *programs, const int64_t *ago, uint32_t n);
+    /* (version 73, longshot) whether the scene buffer is RGBA16F now, not the game's R11G11B10F (host/nn_vi.c
+       hos_scene_rgba16f, the hook site render.sceneFormat): a mod asks for it, and the host takes it with Native HDR
+       alone (HOS_OPT_HDR_NATIVE). The upscalers take that scene then. Any thread */
+    int (*scene_rgba16f)(void);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

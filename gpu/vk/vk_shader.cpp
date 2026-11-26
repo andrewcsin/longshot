@@ -36,7 +36,8 @@
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"
-#include "shader_recompiler/ir_opt/scene_tonemap_pass.h"
+#include "shader_recompiler/ir_opt/curve_pass.h"
+#include "vk_program_hooks.h"   // (longshot: the mods' CURVE hooks, program_hooks_now)
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -139,9 +140,9 @@ struct Code {
     // 31:16; +0x5f the output topology, 1 points, 3 triangles)
     uint32_t mesh_threads = 0, payload_bytes = 0, max_vertices = 0, max_primitives = 0, topology = 0;
     bool header_only = false;       // a graphics header and no code (NVN2's per-primitive output map of a mesh program)
-    // (longshot) a fragment stage with the game's tone map fit's five constants in its code: a scene mapping program, which
-    // PsychoV35 may take (scene_tonemap_for)
-    bool scene_fit = false;
+    // (longshot) a fragment stage: the words its code holds, for the mods' CURVE hooks' constants (curve_for)
+    bool has_words = false;
+    program_hooks::Words words;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
@@ -232,15 +233,7 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t k
     std::memcpy(&st, ctl + 0x56, 2);
     c.key = key;
     c.stage = st;
-    if (st == 1) {
-        static constexpr float kFit[] = {2.51f, 0.03f, 2.43f, 0.59f, 0.14f};
-        c.scene_fit = true;
-        for (const float f : kFit) {
-            uint8_t bits[4];
-            std::memcpy(bits, &f, 4);
-            c.scene_fit = c.scene_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
-        }
-    }
+    if (st == 1) c.words = program_hooks::Words::of(area.data(), area.size()), c.has_words = true;
     if (st == 6 || st == 7) {
         uint32_t w58, w60;
         std::memcpy(&w58, ctl + 0x58, 4), std::memcpy(&w60, ctl + 0x60, 4);
@@ -1262,13 +1255,21 @@ void written_types(const Code* fs, const uint8_t color_types[8], uint8_t out[8])
     for (int i = 0; i < 8; i++) out[i] = fs && header_of(*fs).ps.HasOutputComponents(i) ? color_types[i] : 0;
 }
 /// A vertex and fragment program's key: their code, and the vertex input and colour output types that change what they translate to
-/// (longshot) Whether this fragment stage's program is to have PsychoV35 for its scene tone map (scene_tonemap_pass.h): a scene
-/// mapping program while the Tone mapper row asks for it. Its own key, so the row's change translates only these programs
-bool scene_tonemap_for(const Code* fs) { return fs && fs->scene_fit && scene_tonemap_on(); }
+/// (longshot) The mods' CURVE hook this fragment stage's program may take (program_hooks.h, ir_opt/curve_pass.h), or null:
+/// its code holds the hook's constants. In its key, so a hook's change translates only the programs it may take, and
+/// every other program keeps its key and its cache
+static_assert(Shader::Optimization::kCurveImm == GAME_CURVE_IMM && Shader::Optimization::kCurveSelect == GAME_CURVE_SELECT &&
+                  Shader::Optimization::kCurveAnd == GAME_CURVE_AND && Shader::Optimization::kCurveInputs == GAME_CURVE_INPUTS,
+              "ir_opt/curve_pass.h's operations are game/game.h's");
+std::shared_ptr<const program_hooks::Curve> curve_for(const Code* fs) {
+    if (!fs || !fs->has_words) return nullptr;
+    const program_hooks::Table* t = program_hooks_now();
+    return t && !t->curves.empty() ? t->curve_for(fs->words) : nullptr;
+}
 uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], const uint8_t color_types[8],
-                      bool tonemap = false) {
+                      const program_hooks::Curve* curve = nullptr) {
     uint64_t key = vs.key ^ (fs ? fs->key * 31 : 0);
-    if (tonemap) key = hash_bytes("psychov35", 9, key);
+    if (curve) key = hash_bytes(&curve->hash, sizeof curve->hash, hash_bytes("curve", 5, key));
     for (int i = 0; i < 16; i++) {
         const auto used = header_of(vs).vtg.InputGeneric((size_t)i);
         const bool read = used[0] || used[1] || used[2] || used[3];
@@ -1743,12 +1744,17 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             if (fs) {
                 frt.previous_stage_stores = vs->program.info.stores;
                 for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
-                if (p.scene_tonemap) {   // (the HDR tone mapper row: PsychoV35; before the NaN guard, which then guards it)
-                    const char* why = Shader::Optimization::SceneToneMapPass(fs->program);
+                if (p.curve && p.curve->find.size() >= 2) {   // (a mod's CURVE hook; before the NaN guard, which then guards it)
+                    const program_hooks::Curve& c = *p.curve;
+                    Shader::Optimization::CurveSpec spec;
+                    spec.fit_a = c.find[0], spec.fit_b = c.find[1];
+                    std::memcpy(spec.weights, c.weights, sizeof spec.weights);
+                    spec.ops = c.ops.data(), spec.count = (uint32_t)(c.ops.size() / 4);
+                    const char* why = Shader::Optimization::CurvePass(fs->program, spec);
                     static std::atomic<int> told{0};
                     if (told++ < 64)
-                        logf("vk: program %016llx: scene tone map %s%s", (unsigned long long)p.key, why ? "left as the game's: " : "PsychoV35",
-                             why ? why : "");
+                        logf("vk: program %016llx: curve hook %016llx %s%s", (unsigned long long)p.key, (unsigned long long)c.id,
+                             why ? "not applied: " : "applied", why ? why : "");
                 }
                 if (Shader::Backend::SPIRV::frag_nan_guard) {   // (RX_VK_NAN_GUARD=0: off, vk_coopmat.cpp coopmat_init)
                     uint32_t float_targets = 0;
@@ -2217,11 +2223,12 @@ thread_local ProgFast prog_fast[2];
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]) {
     if (!s.has_prog) return nullptr;
     if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types);
-    {   // (the HDR tone mapper changed: the picks before it name the other variant of the scene mapping programs)
-        static thread_local int tonemap_seen = -1;
-        const int tonemap_now = scene_tonemap_on() ? 1 : 0;
-        if (tonemap_now != tonemap_seen) {
-            tonemap_seen = tonemap_now;
+    {   // (the mods' CURVE hooks changed: the picks before it name the other variant of the programs they take)
+        static thread_local uint64_t curves_seen = 0;
+        const program_hooks::Table* hooks = program_hooks_now();
+        const uint64_t curves_now = hooks ? hooks->curves_hash : 0;
+        if (curves_now != curves_seen) {
+            curves_seen = curves_now;
             picks.clear();
             prog_fast[0].on = prog_fast[1].on = false;
         }
@@ -2307,8 +2314,8 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
         if (logged++ < 40) log_program_stages(s, "dropped stages");
     }
     // the variants of these stages, for these vertex input types and colour output types
-    const bool tonemap = !compute && scene_tonemap_for(stage_code[1].get());
-    const uint64_t key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, tonemap);
+    auto curve = compute ? nullptr : curve_for(stage_code[1].get());
+    const uint64_t key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, curve.get());
     auto& variants = programs[key];
     program_cache_load(key, variants);
     const uint64_t codes[4] = {stage_code[compute ? 5 : 0]->key, !compute && stage_code[1] ? stage_code[1]->key : 0, 0, 0};
@@ -2324,7 +2331,7 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     auto p = std::make_unique<Program>();
     p->key = key;
     p->compute = compute;
-    p->scene_tonemap = tonemap;
+    p->curve = std::move(curve);
     std::memcpy(p->codes, codes, sizeof codes);
     Program* raw = p.get();
     variants.push_back(std::move(p));
@@ -2744,9 +2751,9 @@ static const Program* seed_variant_made(const uint64_t code[3], bool mesh, const
     blank->nvattr = 16;
     std::memcpy(blank->vattr, attributes, sizeof blank->vattr);
     auto p = std::make_unique<Program>();
-    p->scene_tonemap = !mesh && scene_tonemap_for(fs);
+    if (!mesh) p->curve = curve_for(fs);
     p->key = mesh ? mesh_key(by_stage[6] ? &code_of[6] : nullptr, code_of[7], fs, nullptr, color_types)
-                  : graphics_key(code_of[0], fs, attributes, color_types, p->scene_tonemap);
+                  : graphics_key(code_of[0], fs, attributes, color_types, p->curve.get());
     if (mesh && !dev.mesh_shader && !dev.mesh_fallback) return nullptr;
     p->fallback = mesh && dev.uses_mesh_fallback(by_stage[6] != nullptr);
     p->mesh = mesh && !p->fallback;
@@ -2872,15 +2879,7 @@ Code read_code_head(const nvn_stage_data& sd) {
     std::memcpy(&st, ctl + 0x56, 2);
     c.key = code_key(ctl, area.data(), end);
     c.stage = st;
-    if (st == 1) {   // (as parse_code: a scene mapping program's fragment stage)
-        static constexpr float kFit[] = {2.51f, 0.03f, 2.43f, 0.59f, 0.14f};
-        c.scene_fit = true;
-        for (const float f : kFit) {
-            uint8_t bits[4];
-            std::memcpy(bits, &f, 4);
-            c.scene_fit = c.scene_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
-        }
-    }
+    if (st == 1) c.words = program_hooks::Words::of(area.data(), area.size()), c.has_words = true;   // (as parse_code)
     const bool graphics = st != 5;
     if (graphics) std::memcpy(c.sph, area.data(), std::min<size_t>(sizeof c.sph, area.size()));
     c.header_only = graphics && len <= kAmpereHeader + 16;
@@ -2936,8 +2935,8 @@ uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const ui
     if (st.compute) return st.compute->key;
     if (st.mesh) return mesh_key(st.task, *st.mesh, st.fs, st.prim, color_types);
     if (!st.vs) return 0;
-    const bool tonemap = scene_tonemap_for(st.fs);
-    return graphics_key(*st.vs, st.fs, vattr, color_types, tonemap);
+    const auto curve = curve_for(st.fs);
+    return graphics_key(*st.vs, st.fs, vattr, color_types, curve.get());
 }
 void program_created_forget(uint64_t serial) {
     std::lock_guard lk(created_mu);

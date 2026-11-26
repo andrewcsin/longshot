@@ -74,7 +74,7 @@ typedef struct LsRendererStatus {
     uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (menu_memory_tier) */
     uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (menu_auto_tune) */
     uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
-    uint8_t hdr_native;       /* the game's scene tone mapped for HDR now (scene_tonemap_on) */
+    uint8_t hdr_native;       /* the game's own HDR presented now: HDR Native on an HDR10 swapchain */
     uint8_t vibration;        /* what plays the controller used last (menu_vibration_status_option) */
     uint8_t menu_open;
     uint8_t reserved;

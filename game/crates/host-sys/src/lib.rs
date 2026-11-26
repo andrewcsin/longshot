@@ -834,7 +834,7 @@ pub mod render {
     #[cfg(not(feature = "fake"))]
     use core::sync::atomic::Ordering::Relaxed;
 
-    /// Native HDR with the PsychoV35 tone mapper: the scene buffer is to be RGBA16F (`hos_scene_rgba16f`).
+    /// The scene buffer is to be RGBA16F (`hos_scene_rgba16f`): a mod asked for it and HDR is Native.
     #[must_use]
     pub fn scene_rgba16f() -> bool {
         #[cfg(not(feature = "fake"))]
@@ -845,6 +845,34 @@ pub mod render {
         #[cfg(feature = "fake")]
         {
             crate::fake::render().scene_rgba16f
+        }
+    }
+
+    /// A mod asks for the RGBA16F scene, or no more (`hos_scene_rgba16f_wanted`): the host takes it with Native HDR
+    /// alone, at its next present (`scene_rgba16f`).
+    pub fn want_scene_rgba16f(on: bool) {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic store to the host's word (a volatile int only the game side writes).
+            unsafe { crate::ffi::hos_scene_rgba16f_wanted.store(i32::from(on), Relaxed) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::with_render(|r| r.scene_rgba16f_wanted = on);
+        }
+    }
+
+    /// Whether a mod asks for the RGBA16F scene (`hos_scene_rgba16f_wanted`).
+    #[must_use]
+    pub fn scene_rgba16f_wanted() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic read of the word.
+            unsafe { crate::ffi::hos_scene_rgba16f_wanted.load(Relaxed) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::render().scene_rgba16f_wanted
         }
     }
 

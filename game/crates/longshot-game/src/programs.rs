@@ -13,7 +13,7 @@ use api::services::host::{PipelineMatch, ProgramHook, ProgramHookKind, ProgramSi
 /// `GAME_HOOK_*` of `game.h`.
 const WATCH: u32 = 1;
 const PIPELINE: u32 = 2;
-const FRAGMENT: u32 = 3;
+const CURVE: u32 = 3;
 const CONSTANT: u32 = 4;
 /// `GAME_HOOK_ANY`.
 const ANY: u32 = u32::MAX;
@@ -44,8 +44,11 @@ pub struct GameProgramHook {
     bias_slope: f32,
     bias_clamp: f32,
     bias_replace: u32,
-    spirv: *const u32,
-    spirv_words: u32,
+    curve_find: *const f32,
+    curve_find_count: u32,
+    curve_weights: [f32; 3],
+    curve_ops: *const u32,
+    curve_op_count: u32,
     buffer: u32,
     word: u32,
     factor: f32,
@@ -91,8 +94,11 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
         bias_slope: 0.0,
         bias_clamp: 0.0,
         bias_replace: 0,
-        spirv: core::ptr::null(),
-        spirv_words: 0,
+        curve_find: core::ptr::null(),
+        curve_find_count: 0,
+        curve_weights: [0.0; 3],
+        curve_ops: core::ptr::null(),
+        curve_op_count: 0,
         buffer: 0,
         word: 0,
         factor: 1.0,
@@ -119,10 +125,14 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
             (e.bias_constant, e.bias_slope, e.bias_clamp, e.bias_replace) =
                 (*constant, *slope, *clamp, u32::from(*replace));
         }
-        ProgramHookKind::Fragment { program, spirv } => {
-            (e.kind, e.program) = (FRAGMENT, *program);
-            e.spirv = spirv.as_ptr();
-            e.spirv_words = u32::try_from(spirv.len()).unwrap_or(0);
+        ProgramHookKind::Curve { find, weights, ops } => {
+            e.kind = CURVE;
+            e.curve_find = find.as_ptr();
+            e.curve_find_count = u32::try_from(find.len()).unwrap_or(0);
+            e.curve_weights = *weights;
+            e.curve_ops = ops.as_ptr();
+            // (4 words an operation; a count the list cannot hold is no curve, which the renderer refuses)
+            e.curve_op_count = u32::try_from(ops.len() / 4).unwrap_or(0);
         }
         ProgramHookKind::Constant { program, buffer, word, factor, power } => {
             (e.kind, e.program, e.buffer, e.word, e.factor, e.power) =
@@ -215,7 +225,8 @@ mod tests {
 
     #[test]
     fn each_kind_is_its_entry() {
-        let spirv: Arc<[u32]> = vec![0x0723_0203, 1, 2, 3, 4].into();
+        let find: Arc<[f32]> = vec![2.5, 0.5].into();
+        let ops: Arc<[u32]> = vec![1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0].into();
         let p = make(
             3,
             &[
@@ -236,7 +247,10 @@ mod tests {
                         replace: true,
                     },
                 ),
-                hook(3, ProgramHookKind::Fragment { program: 8, spirv: Arc::clone(&spirv) }),
+                hook(
+                    3,
+                    ProgramHookKind::Curve { find: Arc::clone(&find), weights: [0.3, 0.6, 0.1], ops: Arc::clone(&ops) },
+                ),
                 hook(4, ProgramHookKind::Constant { program: 9, buffer: 3, word: 46, factor: 2.0, power: -1 }),
             ],
         );
@@ -250,7 +264,8 @@ mod tests {
             (PIPELINE, 1, 0, 1, ANY)
         );
         assert_eq!((e[1].shape.max_side, e[1].bias_constant, e[1].bias_replace), (768, 5.0, 1));
-        assert_eq!((e[2].kind, e[2].program, e[2].spirv_words, e[2].spirv), (FRAGMENT, 8, 5, spirv.as_ptr()));
+        assert_eq!((e[2].kind, e[2].curve_find, e[2].curve_find_count), (CURVE, find.as_ptr(), 2));
+        assert_eq!((e[2].curve_weights, e[2].curve_ops, e[2].curve_op_count), ([0.3, 0.6, 0.1], ops.as_ptr(), 3));
         assert_eq!((e[3].kind, e[3].buffer, e[3].word, e[3].factor, e[3].power), (CONSTANT, 3, 46, 2.0, -1));
     }
 

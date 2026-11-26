@@ -1,7 +1,7 @@
 // (longshot) The mods' program hooks (game/game.h's GameProgramHookList, MkwVkHost version 72; gfx.programs on the game
 // side), taken into the renderer's own copy and matched against the draws. Game-free and Vulkan-free: the renderer knows
 // a program only by its key, and nothing of what it draws; the mod that names a key does (a system mod's feature: the
-// grass's reach, the shadows' bias, a tone map's replacement). gpu/vk/vk_program_hooks.cpp keeps the current table
+// grass's reach, the shadows' bias, a tone map's curve). gpu/vk/vk_program_hooks.cpp keeps the current table
 // (refreshed once a present when the list's generation moved) and reports the watched programs; vk_draw.cpp asks it at
 // each draw. tests/program_hooks_test.cpp runs the matching and the patch. The rules:
 // docs/dev/reference/architecture.md#program-hooks
@@ -58,13 +58,96 @@ struct Constant {
     int32_t power = 1;
 };
 
-struct Fragment {
-    uint64_t id = 0, program = 0;
-    std::vector<uint32_t> words;
+/// The 32-bit words a program's code holds, at any byte, as a set that may say yes wrongly but never no wrongly (a CURVE
+/// hook's find constants are looked for in it: a wrong yes costs that program only its own key and a pass that leaves it
+/// as it is)
+struct Words {
+    uint64_t bits[64]{};
+    static uint32_t mix(uint32_t w, uint32_t k) {
+        uint32_t h = (w ^ k) * 0x9e3779b1u;
+        return (h ^ (h >> 15)) & 4095u;
+    }
+    void add(uint32_t w) {
+        const uint32_t a = mix(w, 0), b = mix(w, 0x85ebca6bu);
+        bits[a >> 6] |= 1ull << (a & 63), bits[b >> 6] |= 1ull << (b & 63);
+    }
+    bool has(uint32_t w) const {
+        const uint32_t a = mix(w, 0), b = mix(w, 0x85ebca6bu);
+        return (bits[a >> 6] >> (a & 63) & 1) && (bits[b >> 6] >> (b & 63) & 1);
+    }
+    /// The words of n bytes at p, at every byte
+    static Words of(const uint8_t* p, size_t n) {
+        Words s;
+        for (size_t i = 0; i + 4 <= n; i++) {
+            uint32_t w;
+            std::memcpy(&w, p + i, 4);
+            s.add(w);
+        }
+        return s;
+    }
 };
 
-/// The largest fragment shader a hook may bring, in words (as a screen effect's: fx_list.h's cap)
-constexpr uint32_t kFragmentWords = 1u << 20;
+/// A CURVE hook: what a program must hold and how its channels are told apart, and the curve that replaces its colour
+struct Curve {
+    uint64_t id = 0;
+    std::vector<float> find;   // (find[0] and find[1]: each channel's fit's FMA)
+    float weights[3]{};
+    std::vector<uint32_t> ops;   // (GAME_CURVE_*, 4 words each)
+    uint64_t hash = 0;           // (of find, weights and ops: in the key of every program it takes)
+    /// Whether code holding words may be one this curve takes
+    bool may_take(const Words& words) const {
+        for (const float f : find) {
+            uint32_t w;
+            std::memcpy(&w, &f, 4);
+            if (!words.has(w)) return false;
+        }
+        return true;
+    }
+};
+
+/// A CURVE hook's limits: its find constants (2 to 16), and its operations
+constexpr uint32_t kCurveFindMax = 16, kCurveOpsMax = 4096;
+
+/// Whether CURVE operation op is a comparison or a logical one (a bool, not a float)
+inline bool curve_op_bool(uint32_t op) { return op == GAME_CURVE_GT || op == GAME_CURVE_LT || op == GAME_CURVE_EQ || op == GAME_CURVE_AND; }
+/// How many operands CURVE operation op takes (0: no such operation; IMM's one is its float)
+inline int curve_op_args(uint32_t op) {
+    switch (op) {
+    case GAME_CURVE_IMM: case GAME_CURVE_NEG: case GAME_CURVE_ABS: case GAME_CURVE_SQRT: case GAME_CURVE_LOG2:
+    case GAME_CURVE_EXP2: return 1;
+    case GAME_CURVE_ADD: case GAME_CURVE_SUB: case GAME_CURVE_MUL: case GAME_CURVE_DIV: case GAME_CURVE_MIN:
+    case GAME_CURVE_MAX: case GAME_CURVE_GT: case GAME_CURVE_LT: case GAME_CURVE_EQ: case GAME_CURVE_AND: return 2;
+    case GAME_CURVE_FMA: case GAME_CURVE_SELECT: return 3;
+    default: return 0;
+    }
+}
+/// Why the n operations at ops are not a curve (null: they are): each operand an earlier value of the type it takes, the
+/// last three floats
+inline const char* curve_ops_refuse(const uint32_t* ops, uint32_t n) {
+    if (!ops || n < 3) return "its curve has fewer than three operations";
+    if (n > kCurveOpsMax) return "its curve has too many operations";
+    std::vector<bool> is_bool(GAME_CURVE_INPUTS + n, false);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t* o = ops + 4 * i;
+        const int args = curve_op_args(o[0]);
+        if (!args) return "its curve has an operation the renderer does not know";
+        if (o[0] == GAME_CURVE_IMM) {
+            float f;
+            std::memcpy(&f, &o[1], 4);
+            if (!std::isfinite(f)) return "its curve has a constant that is not a number";
+        } else {
+            for (int a = 0; a < args; a++) {
+                if (o[1 + a] >= GAME_CURVE_INPUTS + i) return "its curve uses a value before it is made";
+                const bool want_bool = o[0] == GAME_CURVE_AND || (o[0] == GAME_CURVE_SELECT && a == 0);
+                if (is_bool[o[1 + a]] != want_bool) return "its curve uses a value of the wrong type";
+            }
+        }
+        is_bool[GAME_CURVE_INPUTS + i] = curve_op_bool(o[0]);
+    }
+    for (uint32_t i = n - 3; i < n; i++)
+        if (is_bool[GAME_CURVE_INPUTS + i]) return "its curve's colour is not three floats";
+    return nullptr;
+}
 /// A constant hook's factor, at most this far from 1 either way (a finite reach the GPU's floats keep)
 constexpr float kFactorMax = 1024.0f;
 
@@ -75,10 +158,11 @@ struct Table {
     std::vector<uint64_t> watched;   // (sorted, no repeats)
     std::vector<Pipeline> pipelines;
     std::vector<Constant> constants;   // (sorted by program, then buffer, then word)
-    std::vector<Fragment> fragments;
+    std::vector<std::shared_ptr<const Curve>> curves;   // (shared: a program being translated keeps its own)
+    uint64_t curves_hash = 0;   // (of every curve's: 0 none; a change drops the programs picked before it)
     std::vector<const char*> refused;   // (a reason for each hook left out, for the log)
 
-    bool empty() const { return watched.empty() && pipelines.empty() && constants.empty() && fragments.empty(); }
+    bool empty() const { return watched.empty() && pipelines.empty() && constants.empty() && curves.empty(); }
 
     bool is_watched(uint64_t key) const { return std::binary_search(watched.begin(), watched.end(), key); }
 
@@ -126,13 +210,20 @@ struct Table {
         return n;
     }
 
-    /// The fragment shader to run in place of program key's, or null
-    const Fragment* fragment(uint64_t key) const {
-        for (const Fragment& f : fragments)
-            if (f.program == key) return &f;
+    /// The curve that may take a fragment program whose code holds words (the first in the list's order), or null
+    std::shared_ptr<const Curve> curve_for(const Words& words) const {
+        for (const auto& c : curves)
+            if (c->may_take(words)) return c;
         return nullptr;
     }
 };
+
+/// FNV-1a over n bytes, on from h
+inline uint64_t hash_on(const void* p, size_t n, uint64_t h) {
+    const auto* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h;
+}
 
 /// Why hook h is left out (null: it is taken)
 inline const char* refuse(const GameProgramHook& h) {
@@ -144,12 +235,17 @@ inline const char* refuse(const GameProgramHook& h) {
         if (!std::isfinite(h.bias_constant) || !std::isfinite(h.bias_slope) || !std::isfinite(h.bias_clamp))
             return "its depth bias is not a number";
         return nullptr;
-    case GAME_HOOK_FRAGMENT:
-        if (!h.program) return "it names no program";
-        if (!h.spirv || h.spirv_words < 5) return "it has no SPIR-V";
-        if (h.spirv_words > kFragmentWords) return "its SPIR-V is larger than a shader may be";
-        if (h.spirv[0] != 0x07230203u) return "its SPIR-V has no SPIR-V header";
-        return nullptr;
+    case GAME_HOOK_CURVE:
+        if (!h.curve_find || h.curve_find_count < 2 || h.curve_find_count > kCurveFindMax)
+            return "its curve has not 2 to 16 constants to find";
+        for (uint32_t i = 0; i < h.curve_find_count; i++)
+            if (!std::isfinite(h.curve_find[i])) return "its curve has a constant to find that is not a number";
+        for (const float w : h.curve_weights)
+            if (!std::isfinite(w)) return "its curve's channel weights are not numbers";
+        if (h.curve_weights[0] == h.curve_weights[1] || h.curve_weights[1] == h.curve_weights[2] ||
+            h.curve_weights[0] == h.curve_weights[2])
+            return "its curve's channel weights do not tell the channels apart";
+        return curve_ops_refuse(h.curve_ops, h.curve_op_count);
     case GAME_HOOK_CONSTANT:
         if (!h.program) return "it names no program";
         if (h.buffer < 3 || h.buffer >= 3 + 16) return "its buffer is not one of the program's uniform buffers (3 to 18)";
@@ -179,15 +275,19 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             t->pipelines.push_back({h.by_shape != 0, h.by_shape ? 0 : h.program, h.shape, h.bias_constant, h.bias_slope,
                                     h.bias_clamp, h.bias_replace != 0});
             break;
-        case GAME_HOOK_FRAGMENT: {
-            if (t->fragment(h.program)) {   // (one replacement a program: the first in the list's order)
-                t->refused.push_back("another hook replaces the same program's fragment shader");
-                break;
-            }
-            Fragment f;
-            f.id = h.id, f.program = h.program;
-            f.words.assign(h.spirv, h.spirv + h.spirv_words);
-            t->fragments.push_back(std::move(f));
+        case GAME_HOOK_CURVE: {
+            auto c = std::make_shared<Curve>();
+            c->id = h.id;
+            c->find.assign(h.curve_find, h.curve_find + h.curve_find_count);
+            std::memcpy(c->weights, h.curve_weights, sizeof c->weights);
+            c->ops.assign(h.curve_ops, h.curve_ops + 4 * size_t(h.curve_op_count));
+            uint64_t k = 0xcbf29ce484222325ull;
+            k = hash_on(c->find.data(), c->find.size() * 4, k);
+            k = hash_on(c->weights, sizeof c->weights, k);
+            k = hash_on(c->ops.data(), c->ops.size() * 4, k);
+            c->hash = k ? k : 1;
+            t->curves_hash = hash_on(&c->hash, 8, t->curves_hash ? t->curves_hash : 0xcbf29ce484222325ull);
+            t->curves.push_back(std::move(c));
             break;
         }
         case GAME_HOOK_CONSTANT: t->constants.push_back({h.program, h.buffer, h.word, h.factor, h.power}); break;

@@ -34,8 +34,8 @@
 //    bloom row on (off by default; RX_VK_DLSS_PRE_BLOOM over it for a run).
 // Anything unexpected (no camera this frame, other sizes, the engine not there or failing) leaves the network to run, the
 // reason in the log when it changes.
-// Unless RX_VK_PSYCHOV35_DLSS=0, also takes Native PsychoV35's RGBA16F input/output with the supported HDR engines
-// (upscaler_rows.h takes_psychov35: the engines given linear light in an HDR context). The network's perceptual
+// Also takes the RGBA16F scene's input/output (a mod's, vk_menu.h scene_rgba16f) with the supported HDR engines
+// (upscaler_rows.h takes_rgba16f_scene: the engines given linear light in an HDR context). The network's perceptual
 // encoding is unchanged: the HDR prep still squares it to linear, and a typed RGBA16F output pass writes it back as is.
 //
 // The Insert menu's Upscaler row (opts.dlss, upscaler_rows.h) chooses the engine; RX_VK_DLSS=1 / 2 (DLSS, DLAA) or
@@ -237,7 +237,7 @@ struct State {
     VkPipelineLayout stretch_rgba_layout = VK_NULL_HANDLE;
     VkPipeline stretch_rgba = VK_NULL_HANDLE;
     VkSampler point = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    bool psycho_last = false; // A tone mapper or input encoding change discards temporal history.
+    bool rgba_last = false; // A scene format or input encoding change discards temporal history.
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
     SceneDepth reshade_depth; // The upscale consumes the camera before the post-processing pass can use its depth.
@@ -955,9 +955,8 @@ void temporal_later(std::function<void()> f) { later(std::move(f)); }
 
 bool temporal_scene_format(VkFormat format) {
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
-    static const bool enabled = ur::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
-    return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on() &&
-           (temporal_off() || (enabled && ur::takes_psychov35(temporal_mode())));
+    return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() &&
+           (temporal_off() || ur::takes_rgba16f_scene(temporal_mode()));
 }
 
 bool temporal_colour_pair(VkFormat input, VkFormat output) {
@@ -1564,8 +1563,8 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     if (!cam.valid || texture_frame_no() - cam.frame > 1) return no("no scene camera this frame");
     if (!temporal_scene_format(cam.scene_format) || !temporal_scene_format(in->format))
         return no("unexpected scene colour format");
-    // (before the bloom the scene is linear light whatever the tone mapper: PsychoV35's route is the network's)
-    const bool psycho = !pre && scene_tonemap_on() && ur::takes_psychov35(mode) &&
+    // (before the bloom the scene is linear light whatever its format: the RGBA16F scene's route is the network's)
+    const bool rgba_scene = !pre && scene_rgba16f() && ur::takes_rgba16f_scene(mode) &&
                         temporal_scene_format(VK_FORMAT_R16G16B16A16_SFLOAT);
     if (cam.depth_gen != texture_destroy_generation()) return no("the scene depth may be gone");
     const uint32_t rw = in->width, rh = in->height;
@@ -1631,25 +1630,25 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         return no(why ? why : "it could not be made");
     }
     if (ready == 0) return no(why ? why : "not this frame");
-    if (psycho && (!engine.e->hdr || !engine.e->hdr()))
-        return fail(ur::is_fsr4(mode)   ? "PsychoV35 waits for the native HDR FSR 4 context"
-                    : ur::is_xess(mode) ? "PsychoV35 waits for the native HDR XeSS context"
-                    : mode == ur::FSR3  ? "PsychoV35 waits for the native HDR FSR 3.1 path"
-                                        : "PsychoV35 waits for the native HDR DLSS feature");
+    if (rgba_scene && (!engine.e->hdr || !engine.e->hdr()))
+        return fail(ur::is_fsr4(mode)   ? "the RGBA16F scene waits for the native HDR FSR 4 context"
+                    : ur::is_xess(mode) ? "the RGBA16F scene waits for the native HDR XeSS context"
+                    : mode == ur::FSR3  ? "the RGBA16F scene waits for the native HDR FSR 3.1 path"
+                                        : "the RGBA16F scene waits for the native HDR DLSS feature");
     // (longshot) the scene before its tone map goes past 1 at every highlight: only a feature made for HDR colour takes it
     // (vk_dlss.cpp prepare, temporal_hdr_input)
     if (pre && (!engine.e->hdr || !engine.e->hdr())) return no("its feature is not made for HDR colour");
-    // (the pair of formats: the PsychoV35 network's RGBA16F, or the scene's own RGBA16F before the bloom (PsychoV35's too),
+    // (the pair of formats: the RGBA16F scene's network RGBA16F, or the scene's own RGBA16F before the bloom,
     // written back by the typed output pass)
     const bool rgba = pre ? in->format == VK_FORMAT_R16G16B16A16_SFLOAT
-                          : psycho && in->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                          : rgba_scene && in->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
                                 out->format == VK_FORMAT_R16G16B16A16_SFLOAT;
-    if (s.psycho_last != psycho || s.history_input != in->format) {
-        if (psycho || s.psycho_last || s.history_input == VK_FORMAT_R16G16B16A16_SFLOAT)
-            logf("vk: PsychoV35 %s: %s route; scene format %u, network input %u, output %u",
+    if (s.rgba_last != rgba_scene || s.history_input != in->format) {
+        if (rgba_scene || s.rgba_last || s.history_input == VK_FORMAT_R16G16B16A16_SFLOAT)
+            logf("vk: RGBA16F scene %s: %s route; scene format %u, network input %u, output %u",
                  ur::is_fsr4(mode) ? "FSR 4" : ur::is_xess(mode) ? "XeSS" : mode == ur::FSR3 ? "FSR 3.1" : "DLSS",
                  rgba ? "RGBA16F linear" : "packed", (unsigned)cam.scene_format, (unsigned)in->format, (unsigned)out->format);
-        s.psycho_last = psycho;
+        s.rgba_last = rgba_scene;
         s.history_input = in->format;
         s.last_frame = 0;
     }

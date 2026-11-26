@@ -518,6 +518,9 @@ int hos_text_area(float out[4]) {
 }
 /* (version 66) text for the system's clipboard, copied: the window's thread writes it (hos_clipboard_take) */
 static char *clipboard_next;
+/* (version 73) the scene buffer as the host picks it (host/nn_vi.c realtime_step) */
+extern volatile int hos_scene_rgba16f;   /* (host/nn_vi.c) */
+static int host_scene_rgba16f(void) { return hos_scene_rgba16f; }
 static void host_clipboard_put(const char *utf8, size_t len) {
     if (!utf8 || !len || len > (1u << 20)) return;
     char *c = (char *)malloc(len + 1);
@@ -620,6 +623,7 @@ static const MkwVkHost vk_host = {
     game_engine_text,                     /* (version 65, longshot: the engine's own texts, game/game.h) */
     host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI's input method and clipboard) */
     game_program_hooks, game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
+    host_scene_rgba16f,                       /* (version 73, longshot: the scene buffer RGBA16F, host/nn_vi.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

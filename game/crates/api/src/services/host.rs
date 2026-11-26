@@ -487,12 +487,15 @@ pub enum ProgramHookKind {
         /// In place of the game's.
         replace: bool,
     },
-    /// The program's fragment shader replaced (`gfx.programs.replaceFragment`).
-    Fragment {
-        /// Its key.
-        program: u64,
-        /// The replacement's SPIR-V.
-        spirv: Arc<[u32]>,
+    /// A curve in place of a tone map fit's, in every fragment program of the fit's shape whose code holds the `find`
+    /// constants (`gfx.programs.patchCurve`; [`super::curve`]).
+    Curve {
+        /// The constants each program it takes holds; the first two each channel's fit's multiply-add.
+        find: Arc<[f32]>,
+        /// The luminance weights that tell the channels apart: red, green, blue.
+        weights: [f32; 3],
+        /// The curve, `game.h`'s words (4 an operation, [`super::curve::encode`]).
+        ops: Arc<[u32]>,
     },
     /// One float word of a uniform buffer of the program scaled where positive, by `factor` (`power` 1) or its
     /// reciprocal (-1), as it is uploaded (`gfx.programs.scaleConstant`).
@@ -718,8 +721,7 @@ pub struct Drawn {
     pub world: bool,
     /// The renderer draws the world layer's models (`game_world_models`): `gfx.model` and `gfx.world.model`.
     pub models: bool,
-    /// The renderer applies the program hooks (`game_program_hooks`, `game_programs_seen`): `gfx.programs`, its
-    /// `replaceFragment` aside (absent until the renderer applies a fragment hook).
+    /// The renderer applies the program hooks (`game_program_hooks`, `game_programs_seen`): `gfx.programs`.
     pub programs: bool,
 }
 

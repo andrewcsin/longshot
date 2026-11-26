@@ -216,8 +216,8 @@ frame. A mod has at most 64 hooks.
 | `watch(program)`, `seen(program, presents)` | `gfx.seen` (low) | whether a watched program was drawn or dispatched in the last `presents` presents (1 to 600) |
 | `afterDraw(program, { shader, params? })` | `gfx.afterdraw` (medium), and `gfx.shader` | an effect (as `gfx.effect`'s, the same template) run on the program's first colour target after each of its draws; an `Effect`, at `afterDraw` |
 | `overridePipeline({ program \| target, depthBias, replace? })` | `gfx.pipeline` (low) | a depth bias on a program's draws, or on every draw into targets of a shape (`{ colors, depth, square, minSide, maxSide }`), added to the game's or in its place |
-| `replaceFragment(program, shader)` | `gfx.replace` (high) | the program's fragment shader replaced by the mod's (not held to the template: it takes the program's own inputs). Absent (`has()` false) until the renderer applies it |
 | `scaleConstant(program, { buffer, word, factor, reciprocal? })` | `gfx.constants` (low) | one float word of the program's uniform buffer `c<buffer>` (3 to 18) multiplied by `factor` (divided with `reciprocal`) where it is positive, in the copy the GPU reads; `ProgramHook.setFactor` changes it |
+| `patchCurve({ find, weights, curve })` | `gfx.curve` (low) | a curve of the mod's in place of a tone map fit, in every fragment program of the fit's shape whose code holds each of `find` (matched by content, not by key; below) |
 
 ```ts
 import gfx from "longshot/gfx";
@@ -225,6 +225,15 @@ import gfx from "longshot/gfx";
 const radius = gfx.programs.scaleConstant("383a566958350efe", { buffer: 3, word: 75, factor: 4 });
 radius.setFactor(2);
 ```
+
+A **curve patch** finds the programs that tone map with a fit: each channel of the scene times an exposure (a uniform
+buffer word) through a fit whose first multiply-add is `x * find[0] + find[1]`, the channels told apart by the
+luminance weight each meets first (`weights`, red, green, blue), and the colour written to the first target under a
+peak of the same buffer. The renderer replaces that colour with the curve's: a list of operations (`["fma", a, b, c]`,
+`["imm", 0.5]` ..., at most 4096), each operand a value: 0 to 4 the scene's red, green and blue before the exposure, the
+exposure and the peak (at least 1), operation `i` value `5 + i`, its last three the colour. A program not of the shape
+is left as it is, and the log says why. The hdr system mod's PsychoV35 is one (`game/mods/hdr`, its Rust builds the
+list with `api::services::curve::CurveBuilder`).
 
 An `afterDraw` effect is drawn only on a target that is one plain 2D image in B10G11R11 or RGBA16F the renderer can
 store into; on another, `info()` says why it is not drawn. A system mod (Rust) has the same calls on `ModApi::gfx()`.
@@ -269,7 +278,7 @@ a 75% and a 50% Render resolution), with [sepia-photo](examples/sepia-photo) and
    interpolation, made frames carry the effect and the HUD stays still.
 3. **The cost on each upscaler**: `info().gpuMs` and the frame time with and without the effect, at 1080p and 4K output,
    and that the copies add well under a millisecond; with no effect, a frame time inside the 2% band against `main`.
-4. **`beforeUpscale` where it is refused** (50%) says `unsupported` and draws nothing wrong; with native HDR (PsychoV35),
+4. **`beforeUpscale` where it is refused** (50%) says `unsupported` and draws nothing wrong; with the RGBA16F scene (Native HDR with PsychoV35),
    both points on the RGBA16F picture.
 5. **The Mods tab**: the mod's page lists the effect with its state and GPU time; its switch turns it off and on at once,
    and `info().state` follows.

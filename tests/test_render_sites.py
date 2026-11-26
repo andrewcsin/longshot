@@ -55,15 +55,17 @@ class RenderSitesTests(unittest.TestCase):
     def test_the_host_sets_the_switches_at_each_present(self):
         vi = read("host/nn_vi.c")
         step = block(vi, "static void realtime_step(")
-        self.assertIn("hos_scene_rgba16f = rx_option(HOS_OPT_HDR_TONEMAP, 0) != 0;", step,
-                      "the switch is not set from the tone mapper row at each present (off without the renderer's menu)")
+        self.assertIn("hos_scene_rgba16f = hos_scene_rgba16f_wanted && rx_option(HOS_OPT_HDR_NATIVE, 0) != 0;", step,
+                      "the scene's RGBA16F is not taken at each present from a mod's ask and Native HDR alone")
         self.assertIn("volatile int hos_scene_rgba16f = 0;", vi, "host/nn_vi.c does not define hos_scene_rgba16f, off at start")
+        self.assertIn("volatile int hos_scene_rgba16f_wanted = 0;", vi, "no mod asks for the RGBA16F scene at start")
         self.assertIn("volatile uint32_t hos_fixed_scale_bits = 0x3f800000;", vi, "the fixed scale is not 1.0 at start")
-        replay = read("gpu/vk/vk_replay.cpp")
-        self.assertIn("if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();", replay,
-                      "the renderer does not answer the tone mapper's option with scene_tonemap_on (Native HDR on Vanilla "
-                      "must keep R11G11B10F)")
-        self.assertIn("enum { HOS_OPT_HDR_TONEMAP = 47 };", read("gpu/vk/vk_api.h"), "HOS_OPT_HDR_TONEMAP is not option 47")
+        # (the renderer asks the host for the scene's format, MkwVkHost.scene_rgba16f; the tone mapper is no option of its)
+        self.assertIn("static int host_scene_rgba16f(void) { return hos_scene_rgba16f; }", read("host/rx_backend.c"))
+        self.assertIn("host->scene_rgba16f && host->scene_rgba16f() != 0", read("gpu/vk/vk_menu.cpp"))
+        self.assertNotIn("HOS_OPT_HDR_TONEMAP", read("gpu/vk/vk_api.h") + read("gpu/vk/vk_replay.cpp") + vi)
+        # (a mod asks through the core's render module: the hdr system mod)
+        self.assertIn("pub fn want_scene_rgba16f(on: bool)", read("game/crates/oot/src/render.rs"))
 
 
 if __name__ == "__main__":

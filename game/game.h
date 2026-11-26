@@ -402,7 +402,16 @@ const GameWorldModelList *game_world_models(void);
    the game's, named by its program key (the 16 hex digits the renderer's log and dumps give a program). The renderer
    knows nothing of what a program draws: the mod that names it does. gpu/vk/program_hooks.h takes the list (game-free),
    docs/dev/reference/architecture.md#program-hooks has the rules */
-enum { GAME_HOOK_WATCH = 1, GAME_HOOK_PIPELINE = 2, GAME_HOOK_FRAGMENT = 3, GAME_HOOK_CONSTANT = 4 };
+enum { GAME_HOOK_WATCH = 1, GAME_HOOK_PIPELINE = 2, GAME_HOOK_CURVE = 3, GAME_HOOK_CONSTANT = 4 };
+/* A CURVE hook's operations (curve_ops, 4 words each: the operation, then its operands as values; IMM's first operand a
+   float's bits). Values 0 to 4 are the curve's inputs (the scene's red, green and blue before the exposure, the exposure,
+   the peak); operation i is value 5 + i. Its last three are the colour written (red, green, blue), floats */
+enum {
+    GAME_CURVE_IMM = 1, GAME_CURVE_ADD, GAME_CURVE_SUB, GAME_CURVE_MUL, GAME_CURVE_FMA, GAME_CURVE_DIV, GAME_CURVE_NEG,
+    GAME_CURVE_ABS, GAME_CURVE_MIN, GAME_CURVE_MAX, GAME_CURVE_SQRT, GAME_CURVE_LOG2, GAME_CURVE_EXP2, GAME_CURVE_SELECT,
+    GAME_CURVE_GT, GAME_CURVE_LT, GAME_CURVE_EQ, GAME_CURVE_AND
+};
+#define GAME_CURVE_INPUTS 5u
 #define GAME_HOOK_ANY 0xFFFFFFFFu
 /* A draw's targets, for a PIPELINE hook by shape: each field GAME_HOOK_ANY or what it must be */
 typedef struct {
@@ -415,15 +424,21 @@ typedef struct {
     uint64_t id;                 /* stable while the hook lives */
     uint32_t kind;               /* GAME_HOOK_* */
     uint32_t by_shape;           /* PIPELINE: matched by shape (program unused), else by program */
-    uint64_t program;            /* the program key (every kind but a PIPELINE hook by shape) */
+    uint64_t program;            /* the program key (WATCH, CONSTANT, a PIPELINE hook by program) */
     GameTargetShape shape;       /* PIPELINE by shape */
     /* PIPELINE: the depth bias (units, slope, clamp: Vulkan's constant, slope and clamp factors), added to the game's
        (bias_replace 0) or in its place (1) */
     float bias_constant, bias_slope, bias_clamp;
     uint32_t bias_replace;
-    /* FRAGMENT: SPIR-V of a fragment shader run in place of the program's (its interface the translation's) */
-    const uint32_t *spirv;
-    uint32_t spirv_words;
+    /* CURVE (program unused: matched by content): in every fragment program whose code holds each of the `find`
+       constants and that writes target 0's colour as a per-channel fit of the scene times an exposure (a constant buffer
+       word), each channel's fit an FMA by find[0] and find[1] and told apart by the luminance weight `weights[c]` it
+       meets first, and the colour under a peak of the same bank: that colour replaced by the curve's (GAME_CURVE_*) */
+    const float *curve_find;
+    uint32_t curve_find_count;
+    float curve_weights[3];
+    const uint32_t *curve_ops;
+    uint32_t curve_op_count;
     /* CONSTANT: the program's uniform buffer `buffer` (3 and up: the shaders' c3...) word `word` (a 32-bit float) times
        factor^power where it is positive (power 1, or -1 for a word holding a reciprocal) when it is uploaded: the copy the
        GPU reads, never the game's memory */

@@ -8282,7 +8282,6 @@ void fill_replay_table(MkwVkRenderer& t) {
         // its system mods', kept by the game side: no option id answers them here. gpu/vk/menu/game_rows.cpp draws them)
         if (id == 11) return opts.stick_dead_zone;
         if (id == HOS_OPT_HDR_NATIVE) return dev.hdr && opts.hdr == 2;
-        if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);
         if (id == HOS_OPT_HDR_WHITE) return std::clamp(opts.hdr_white, 80, 500);
         if (id == HOS_OPT_VOLUME) return opts.volume;

@@ -204,6 +204,11 @@ MOVED = {
     "&opts.hud_minimap_y": "game:WIDESCREEN",
     "&opts.hud_minimap_scale": "game:WIDESCREEN",
     "&opts.damage_taken": "game:DAMAGE",
+    "&opts.hdr": "game:HDR",
+    "&opts.hdr_contrast": "game:HDR",
+    "&opts.hdr_white": "game:HDR",
+    "&opts.hdr_peak": "game:HDR",
+    "&opts.hdr_tonemap": "game:HDR",
     "&opts.debug_tools": "game:CHEATS",
 }
 # (keys players' files may hold that nothing reads since the clean break (the mod API's: the system mods' old lines are not

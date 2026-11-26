@@ -73,6 +73,7 @@ extern volatile uint64_t hos_step_probe;
 extern volatile int64_t hos_present_count;
 extern volatile int hos_fps_timing;
 extern volatile int hos_scene_rgba16f;   /* (the rendering sites' state: game/crates/oot's render, through host-sys) */
+extern volatile int hos_scene_rgba16f_wanted;   /* (a mod asks for the RGBA16F scene: game/crates/oot's render) */
 extern volatile uint32_t hos_fixed_scale_bits;
 extern volatile uint64_t hos_res_module;
 extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0 as shipped */

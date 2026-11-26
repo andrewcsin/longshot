@@ -3216,7 +3216,7 @@ bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 int menu_grass_distance() { return grass_distance_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
-bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
+bool scene_rgba16f() { return host && host->version >= 73 && host->scene_rgba16f && host->scene_rgba16f() != 0; }
 int menu_memory_tier() {
     if (opts.budget > 0) return opts.budget;
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
@@ -4648,6 +4648,11 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
             const int v = r.restart ? f.start : f.now;
             if (*r.value != v && !row_fixed(r.value)) apply_from_game(r, v);
         }
+    // (the HDR values the renderer presents with: the hdr system mod's settings, which have no row of the renderer's)
+    opts.hdr = std::clamp(now->hdr, 0, 2);
+    opts.hdr_white = std::clamp(now->hdr_paper_white, 80, 400);
+    opts.hdr_peak = std::clamp(now->hdr_peak_brightness, 400, 4000);
+    opts.hdr_contrast = std::clamp(now->hdr_contrast, 50, 200);
     // (the devices by their ids, as menu_init chose them from the lines: the monitor, the audio output and the microphone
     // apply at once; the GPU device and the Output resolution take a restart, at_start's, which is what this run has)
     {
@@ -4738,7 +4743,7 @@ int menu_renderer_status(LsRendererStatus* out) {
                     : family == HOS_UPSCALER_XESS ? LS_RUNNING_XESS : LS_RUNNING_NONE;
     out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 5);
     out->render_thread = (uint8_t)((menu_render_thread() ? 1 : 0) | (menu_recorder_thread() ? 2 : 0));
-    out->hdr_native = scene_tonemap_on() ? 1 : 0;
+    out->hdr_native = dev.hdr && opts.hdr == 2 ? 1 : 0;
     out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
     out->menu_open = menu_is_open() ? 1 : 0;
     out->mic_state = mic_test_state;

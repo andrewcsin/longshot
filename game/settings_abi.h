@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x512c61f2d3f5a254ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x1d0d372525e6c8f9ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -86,11 +86,6 @@ typedef struct LsSettings {
     int32_t amd_anti_lag_2;                  /* amd_anti-lag_2 (graphics: renderer) */
     int32_t gpu_device;                      /* gpu_device (graphics: renderer, at the next start) */
     char gpu_device_id[LS_SETTINGS_ID_BYTES]; /* gpu_device (graphics: renderer, at the next start) */
-    int32_t hdr;                             /* hdr (graphics: renderer) */
-    int32_t hdr_paper_white;                 /* hdr_paper_white (graphics: renderer) */
-    int32_t hdr_peak_brightness;             /* hdr_peak_brightness (graphics: renderer) */
-    int32_t hdr_contrast;                    /* hdr_contrast (graphics: renderer) */
-    int32_t hdr_tone_mapper;                 /* hdr_tone_mapper (graphics: renderer) */
     int32_t ultrawide;                       /* ultrawide (graphics: renderer, host, at the next start) */
     int32_t output_res_w;                    /* output_res (graphics: renderer, host, at the next start) */
     int32_t output_res_h;                    /* output_res (graphics: renderer, host, at the next start) */
@@ -206,11 +201,6 @@ typedef struct LsSettings {
     X(frame_rate_cap, "frame_rate_cap") \
     X(nvidia_reflex, "nvidia_reflex") \
     X(amd_anti_lag_2, "amd_anti-lag_2") \
-    X(hdr, "hdr") \
-    X(hdr_paper_white, "hdr_paper_white") \
-    X(hdr_peak_brightness, "hdr_peak_brightness") \
-    X(hdr_contrast, "hdr_contrast") \
-    X(hdr_tone_mapper, "hdr_tone_mapper") \
     X(ultrawide, "ultrawide") \
     X(handheld_profile, "handheld_profile") \
     X(quality_preset, "quality_preset") \

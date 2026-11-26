@@ -1,4 +1,4 @@
-"""Execute FSR 3.1's actual engine registration/HDR callback and the shared PsychoV35 format gate."""
+"""Execute FSR 3.1's actual engine registration/HDR callback and the shared RGBA16F scene format gate."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -35,7 +35,7 @@ def main():
 namespace ur=mkwvk::upscaler_rows;
 namespace upscaler_rows=mkwvk::upscaler_rows;
 bool display_hdr=false,enabled=false;int hdr=0,tone=0,mode=ur::FSR3;
-bool scene_tonemap_on(){return display_hdr && hdr==2 && tone==1;}
+bool scene_rgba16f(){return display_hdr && hdr==2 && tone==1;}
 int temporal_mode(){return mode;}
 bool temporal_off(){return mode==ur::OFF;}
 int env_switch(const char*){return enabled?1:0;}
@@ -53,11 +53,11 @@ void chain_release(){}uint64_t chain_memory(){return 0;}
 /* PAIR */
 int main(int argc,char**){
  enabled=argc>1;
- assert(kChainEngine.hdr); // Main has no HDR callback, so never takes PsychoV35.
+ assert(kChainEngine.hdr); // Main has no HDR callback, so never takes the RGBA16F scene.
  assert(kChainEngine.fsr_depth && kChainEngine.retry);
  for(int d=0;d<2;++d)for(hdr=0;hdr<3;++hdr)for(tone=0;tone<2;++tone){
-  display_hdr=d;const bool psycho=enabled && display_hdr && hdr==2 && tone==1;
-  assert(kChainEngine.hdr()==psycho); // Vanilla and SDR retain their original preparation.
+  display_hdr=d;const bool psycho=display_hdr && hdr==2 && tone==1;
+  assert(kChainEngine.hdr()==psycho); // The game's scene and SDR retain their original preparation.
   assert(temporal_scene_format(97)==psycho);
   assert(temporal_colour_pair(97,97)==psycho);
   assert(temporal_colour_pair(122,122));
@@ -66,20 +66,19 @@ int main(int argc,char**){
  display_hdr=true;hdr=2;tone=1;mode=ur::GAME;assert(!temporal_scene_format(97)); // Legacy own-input route.
  // Off has a separate bypass policy; it must not become an HDR temporal engine.
  // Do not require its independent format gate to reject a buffer after the Off fix merges.
- mode=ur::OFF;assert(!ur::takes_psychov35(mode));
- mode=ur::FSR3;assert(temporal_scene_format(97)==enabled);
+ mode=ur::OFF;assert(!ur::takes_rgba16f_scene(mode));
+ mode=ur::FSR3;assert(temporal_scene_format(97));
 }
 '''.replace('/* CALLBACK */', callback).replace('/* REGISTRATION */', registration)
     fixture = fixture.replace('/* GATE */', function(chain, 'bool temporal_scene_format('))
     fixture = fixture.replace('/* PAIR */', function(chain, 'bool temporal_colour_pair('))
-    with tempfile.TemporaryDirectory(prefix='psycho-fsr3-') as folder:
+    with tempfile.TemporaryDirectory(prefix='rgba16f-scene-fsr3-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([args.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-I'+str(args.source_root), str(cpp), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        subprocess.run([str(exe), 'enabled'], check=True)
-    print('FSR 3.1 PsychoV35: real HDR registration/callback, unchanged Vanilla and matching format policy pass')
+    print('FSR 3.1 RGBA16F scene: real HDR registration/callback, the game\'s scene unchanged and matching format policy pass')
 
 
 if __name__ == '__main__':

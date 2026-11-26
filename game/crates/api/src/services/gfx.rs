@@ -931,12 +931,6 @@ impl Services {
         Ok((words, info, source))
     }
 
-    /// A shader of the mod's compiled as [`Self::shader_load`] compiles it, not held to the effects' template (a
-    /// fragment shader that replaces a program's: `gfx.programs.replaceFragment`).
-    pub(crate) fn shader_words(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<Arc<[u32]>> {
-        self.shader_compiled(id, rel, files).map(|(w, _)| w)
-    }
-
     /// A shader's SPIR-V (compiled now, or a system mod's prebuilt `.glsl.spv`) and its source.
     fn shader_compiled(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<(Arc<[u32]>, String)> {
         if !path_ok(rel) {

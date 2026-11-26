@@ -809,7 +809,9 @@
         call("stop");
         return self();
       },
-      /** The player switches the mod off in the Mods tab: it stops at the next step (mods.json's entry written). */
+      /** The player switches the mod off in the Mods tab: at the next step `stopping` fires to it
+       * ({ reason: "disabled" }) and to each running mod beside it that needs it ({ reason: "dependency" }), then they
+       * stop (mods.json's entry written) */
       async turnOff() {
         stoppedByTest = true;
         turnedOff = true;

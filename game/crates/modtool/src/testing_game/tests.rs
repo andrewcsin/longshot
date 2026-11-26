@@ -715,3 +715,54 @@ export default {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
 }
+
+#[test]
+fn turn_off_fires_stopping_to_the_mod_and_its_dependents() {
+    let s = Scratch::new("stopping");
+    s.write(
+        "mod.json",
+        r#"{ "id": "test/lib", "name": "Lib", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js" }"#,
+    );
+    s.write(
+        "main.js",
+        r#"import { stopping } from "longshot";
+import log from "longshot/log";
+stopping.on((e) => log.info("lib " + e.reason + " " + e.mod));"#,
+    );
+    s.write(
+        "needs/mod.json",
+        r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+  "dependencies": ["test/lib"] }"#,
+    );
+    s.write(
+        "needs/main.js",
+        r#"import { stopping } from "longshot";
+import log from "longshot/log";
+stopping.on((e) => log.info("needs " + e.reason + " " + e.mod));"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "turnOff: stopping to the mod and its dependent, then both stop": async (game, assert) => {
+    const needs = game.addMod("needs");
+    await game.frames(2);
+    await game.turnOff();
+    await game.frames(1);
+    assert.deepEqual(needs.logs.map((l) => l.text), ["needs dependency test/lib"]);
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("lib ")), ["lib disabled test/lib"]);
+    assert.equal(game.stopped, true);
+    assert.equal(needs.stopped, true);
+  },
+  "stop(): no stopping": async (game, assert) => {
+    await game.frames(1);
+    game.stop();
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("lib ")), []);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for name in ["turnOff: stopping to the mod and its dependent, then both stop", "stop(): no stopping"] {
+        assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
+    }
+}

@@ -439,7 +439,13 @@ impl Session {
                 g.log_from = self.rings.lines(&ModId::new(g.id.as_str()), 0).len();
                 continue;
             }
-            if std::mem::take(&mut self.game.borrow_mut().stop_wanted) {
+            let (stop, off) = {
+                let mut g = self.game.borrow_mut();
+                (std::mem::take(&mut g.stop_wanted), g.off)
+            };
+            if stop && off {
+                self.turn_off();
+            } else if stop {
                 self.stop_mod("the test stopped it");
             }
             self.frame();
@@ -772,6 +778,39 @@ impl Session {
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.stop(&self.main, &id, why);
         self.reap();
+    }
+
+    /// The player's switch off (`turnOff()`), as the loader makes it: `stopping` to each running mod beside it that
+    /// needs it (`dependency`) and to the mod itself (`disabled`), then their stops, the dependents first.
+    fn turn_off(&mut self) {
+        let own = self.game.borrow().id.clone();
+        let dependents: Vec<ModId> = self
+            .game
+            .borrow()
+            .added
+            .iter()
+            .filter(|a| a.side == Side::Running)
+            .filter(|a| a.manifest.dependencies.iter().any(|d| d.id == own && d.kind.needs()))
+            .map(|a| ModId::new(a.id.as_str()))
+            .collect();
+        let stopping = api::services::event_number("stopping");
+        let payload = |reason: &str| {
+            api::Value::Record(vec![
+                ("reason".into(), api::Value::String(reason.into())),
+                ("mod".into(), api::Value::String(own.clone())),
+            ])
+        };
+        for id in &dependents {
+            if let Some(n) = stopping {
+                self.scripts.fire(&self.main, &mut self.services, n, &payload("dependency"), Some(id));
+            }
+            self.scripts.stop(&self.main, id, &format!("turned off: {own}, which it needs, was turned off"));
+        }
+        if let Some(n) = stopping {
+            let id = ModId::new(own.as_str());
+            self.scripts.fire(&self.main, &mut self.services, n, &payload("disabled"), Some(&id));
+        }
+        self.stop_mod("turned off in the Mods tab");
     }
 
     /// The mods that stopped let go (what they set up taken down), each one's stop noted: the tested mod's, an added

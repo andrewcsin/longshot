@@ -190,7 +190,7 @@ pub fn preset_lines(p: i64, dlss: i64, has: impl Fn(&str) -> bool, auto: AutoCho
         }
         // (the Upscaler first: the tier's Render resolution is snapped to it)
         let mut out = vec![("dlss", auto.upscaler)];
-        out.extend(preset_lines(auto.tier, auto.upscaler, &has, AutoChoice::default()));
+        out.extend(preset_lines(auto.tier, auto.upscaler, &has as &dyn Fn(&str) -> bool, AutoChoice::default()));
         let set = |out: &mut Vec<(&'static str, i64)>, k: &'static str, v: i64| {
             if let Some(l) = out.iter_mut().find(|l| l.0 == k) {
                 l.1 = v;

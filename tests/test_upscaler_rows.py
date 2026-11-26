@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import built_menu, menu_text, module_rows  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 
 def function(source, start):
     """A function's body from its first line to its closing brace at the start of a line"""
@@ -230,7 +233,7 @@ def main():
         raise SystemExit("the Upscaler row does not step over (or fix on) what runs here")
     with tempfile.TemporaryDirectory(prefix="upscaler-rows-") as tmp:
         exe = Path(tmp) / "upscaler-rows"
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",
+        subprocess.run([args.cxx, "-std=c++20", "-include", MTEXT_H, "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-Werror",
                         str(ROOT / "tests" / "test_upscaler_rows.cpp"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

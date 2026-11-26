@@ -17,6 +17,8 @@
 #include <iterator>
 #include <string>
 
+#include "menu_text.h"   // (a text made from a format: its key and values, mtext::make)
+
 namespace mkwvk {
 // (texts a module's rows share with the rest of the menu)
 const char* tx_hdr(int v);   // (menu/hdr.cpp: the HDR row's choice, also on the pipeline share's line)

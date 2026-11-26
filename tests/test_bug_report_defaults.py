@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text, output_engine  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 
 def definition(text, name):
     match = re.search(re.escape(name) + r"\([^;{]*\)\s*\{", text)
@@ -303,7 +306,7 @@ def main():
         cpp = Path(tmp) / "defaults.cpp"
         exe = Path(tmp) / ("defaults.exe" if os.name == "nt" else "defaults")
         cpp.write_text(fixture(args.source), encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        subprocess.run([args.cxx, "-std=c++20", "-include", MTEXT_H, "-DMKWVK_MTEXT_ENGLISH", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
                         "-I", str(args.source), str(cpp), "-o", str(exe)], check=True)
         for case in cases:
             env = {key: value for key, value in os.environ.items() if not key.startswith(("HOS_", "RX_", "LONGSHOT_"))}

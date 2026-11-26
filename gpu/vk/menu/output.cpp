@@ -329,24 +329,21 @@ void game_size(float scale, uint32_t& w, uint32_t& h) {
     w = (o.w * k + 11) / 12, h = o.h * k / 12;
 }
 const char* tx_output_res(int v) {
-    static char b[40];
+    static char b[128];
     v = output_choice(v);
     // (the picture this choice makes (picture_for: at the monitor's shape when the Aspect ratio takes it), "(native)"
     // when it is the screen's own size; the game's own reduced size (0, 80% of its 2560x1440: hos_output_parse) marked so,
     // not the default since a new install takes 2560x1440, host/hos_wide_size.h hos_output_default)
     bool native = false;
     const Out o = picture_for(v, &native);
-    snprintf(b, sizeof b, "%ux%u%s", o.w, o.h, native ? " (native)" : v ? "" : " (reduced)");
-    return b;
+    return mtext::put(b, sizeof b, native ? "%ux%u (native)" : v ? "%ux%u" : "%ux%u (reduced)", o.w, o.h);
 }
 /// The Aspect ratio row (ultrawide=): the shapes of the sizes offered, narrowest first, the monitor's own named so
 const char* tx_ultrawide(int v) {
-    static char b[48];
+    static char b[128];
     if (v == aspect_monitor_value()) return "Monitor's shape";   // (the monitor's own not known: as on main)
-    // (printed from a format, so menu_i18n.h's "%s (monitor's)" translates it: vk_menu_i18n.cpp match_format)
-    if (aspect_is_monitors(v)) snprintf(b, sizeof b, "%s (monitor's)", aspect_shape(v).c_str());
-    else snprintf(b, sizeof b, "%s", aspect_shape(v).c_str());
-    return b;
+    // (its key and the shape: the translations' "%s (monitor's)")
+    return mtext::put(b, sizeof b, aspect_is_monitors(v) ? "%s (monitor's)" : "%s", aspect_shape(v));
 }
 /// The Aspect ratio: the monitor's own shape, the game's 16:9, or another shape, wider or narrower than 16:9
 const char* hn_ultrawide(int v, int variant) {

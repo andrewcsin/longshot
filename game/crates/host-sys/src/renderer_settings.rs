@@ -1,4 +1,5 @@
-//! The Insert menu's settings as the renderer declares them (`MkwVkRenderer`'s `renderer_setting_*`, version 57;
+//! The Insert menu's settings as the renderer declares them (`MkwVkRenderer`'s `renderer_setting_*`, version 57; texts as keys and values since 70,
+//! [`TEXT_SEP`];
 //! `host/game_host.h`'s `rx_setting_*`): what the menu system mod (`game/mods/menu`, through `longshot/settings-host`) draws with the mods' UI.
 //! The contract is `docs/dev/reference/settings-declarations.md`.
 //!
@@ -101,6 +102,20 @@ pub fn upscaler() -> Option<Upscaler> {
     Upscaler::from_c(crate::options::renderer(UPSCALER_OPTION, 0))
 }
 
+/// (version 70) What ends a text's English when it was made from a format (`MKWVK_TEXT_SEP`, `gpu/vk/menu_text.h`): then
+/// `{"key": ..., "vars": [...]}` in JSON, the format and its values, which the menu mod translates (`longshot/i18n`'s
+/// `t(key, vars)`). A text without it is its own key. Every text a declaration, a state or [`text`] gives may be one.
+pub const TEXT_SEP: char = '\u{1f}';
+
+/// A text's English and, when it was made from a format, its `{"key", "vars"}` JSON ([`TEXT_SEP`]).
+#[must_use]
+pub fn text_parts(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(TEXT_SEP) {
+        Some((english, made)) => (english, Some(made)),
+        None => (text, None),
+    }
+}
+
 impl Kind {
     /// From `MKWVK_SETTING_*`; `None` for a number this side does not know (a newer renderer's).
     #[must_use]
@@ -160,9 +175,9 @@ pub struct Decl {
     pub section: String,
     /// What it is; `None` for a kind this side does not know (drawn as nothing).
     pub kind: Option<Kind>,
-    /// Its label, in the menu's language.
+    /// Its label: a key, in English ([`TEXT_SEP`]).
     pub label: String,
-    /// Its help line (and tooltip), in the menu's language.
+    /// Its help line (and tooltip): a key.
     pub help: String,
     /// Its lowest value.
     pub lo: i32,
@@ -182,6 +197,9 @@ pub struct Decl {
     pub confirm: String,
     /// [`flag`]s.
     pub flags: i32,
+    /// A slider's unit, when its values' texts are its numbers and that unit (`"%"`, `" ms"`; `""` the number alone);
+    /// `None` when they are texts of their own (Native, Auto). Version 70.
+    pub unit: Option<String>,
 }
 
 impl Decl {
@@ -446,6 +464,7 @@ mod real {
             verb: s(d.verb),
             confirm: s(d.confirm),
             flags: d.flags,
+            unit: (!d.unit.is_null()).then(|| s(d.unit)),
         }
     }
 

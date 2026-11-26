@@ -52,7 +52,8 @@ void renderer_follows(const char* key, int v) {
 
 /// One row's own copies of the game's texts (the menu keeps pointers to them for the run), and its value as the menu holds it
 struct Kept {
-    std::string key, label, help, tab, heading, after, before;
+    std::string key, label, help, tab, heading, after, before, unit;
+    bool has_unit = false;
     std::vector<std::string> choices;
     int value = 0;
 };
@@ -151,6 +152,8 @@ MENU_MODULE(game) {
         for (const std::string& c : k.choices) s.choices.push_back(c.c_str());
         s.restart = r->restart != 0;
         s.preset_exempt = r->preset_exempt != 0;
+        if (r->kind == GAME_SETTING_SLIDER && r->unit) k.unit = r->unit, k.has_unit = true;
+        s.unit = k.has_unit ? k.unit.c_str() : nullptr;
         s.unsaved = true;   // (the game side writes its line: game_options_*)
         s.shown = [key] {
             const GameSettingRow* now = row_now(key);

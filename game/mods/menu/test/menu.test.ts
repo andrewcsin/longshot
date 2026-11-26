@@ -69,7 +69,8 @@ function wantSections(page: string): string[] {
     && decls[i + 1]?.kind !== "heading").map((d) => d.label);
 }
 
-async function started(game: Game, decls: Decl[]) {
+/** The renderer's declarations given (a text a literal, or `{ key, vars }`: made from a format), the menu open on them. */
+async function started(game: Game, decls: readonly Record<string, unknown>[]) {
   game.menu.declare(decls).open(true);
   game.ui.host(MENU);
   // (the declarations are read in a frame of their own, the page's rows the frame after: drawn by the third at most)
@@ -207,7 +208,7 @@ export default {
       { page: "graphics", kind: "choice", key: "output_res", label: "Ausgabe", opens: "", lo: 0, hi: 2,
         help: "Die Größe." },
       { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "", choices: ["Aus", "An"] },
-      { page: "graphics", kind: "slider", key: "fov", label: "Sichtfeld", opens: "", lo: 60, hi: 120, step: 10 },
+      { page: "graphics", kind: "slider", key: "fov", label: "Sichtfeld", opens: "", lo: 60, hi: 120, step: 10, unit: "°" },
       { page: "graphics", kind: "slider", key: "scale", label: "Skalierung", opens: "", lo: 0, hi: 2 },
     ]);
     game.menu.setRow("output_res", { value: 1, hint: "Neustart nötig.", locked: "" });
@@ -224,7 +225,7 @@ export default {
     assert.equal(vsync.props.disabled, true, "locked: why in its help");
     assert.equal(vsync.props.help, "Nicht auf diesem PC.");
     const fov = input(game, "fov");
-    assert.equal(fov.kind, "Slider", "its texts are its numbers and a unit");
+    assert.equal(fov.kind, "Slider", "its texts are its numbers and the unit its declaration gives");
     assert.equal(fov.props.unit, "°");
     assert.equal(fov.value, 90);
     assert.equal(input(game, "scale").kind, "Slider", "texts of its own: a Slider showing them");
@@ -247,17 +248,23 @@ export default {
     assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press @Apply", "text custom_res 1600x900"]);
   },
 
-  "the renderer's English is shown in the menu's language, made texts through their formats": async (game: Game, assert: Assert) => {
-    game.menu.setLang("fr").setText("page_of", 0, "3 of 9").setText("page_of", 1, "Unknown text");
+  "the renderer's keys are shown in the menu's language, a made text as its key filled with its values": async (game: Game,
+    assert: Assert) => {
+    game.menu.setLang("fr").setText("page_of", 0, { key: "%d of %d", vars: [3, 9] }).setText("page_of", 1, "Unknown text")
+      .setText("page_of", 2, { key: "%s is used by %s.", vars: ["F7", { key: "Move forward", vars: [] }] });
     await started(game, [
       { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
-      { page: "gameplay", kind: "choice", key: "page_of", label: "Restart Needed", opens: "", lo: 0, hi: 1 },
+      { page: "gameplay", kind: "choice", key: "page_of", label: "Restart Needed", opens: "", lo: 0, hi: 2 },
+      { page: "gameplay", kind: "line", key: "@restoring", label: { key: "Restoring in %d seconds.", vars: [5] }, opens: "" },
     ]);
-    assert.ok(shows(game, "Quitter"), "a label by its English text (strings/fr.json)");
+    assert.ok(shows(game, "Quitter"), "a label by its key, its English text (strings/fr.json)");
     const choice = input(game, "page_of");
-    assert.deepEqual(choice.props.options, ["3 sur 9", "Unknown text"], "a made text through its format; one no table has as it is");
+    assert.deepEqual(choice.props.options, ["3 sur 9", "Unknown text", "F7 est utilisé par Avancer."],
+      "a made text: its key's translation, its values filled in (a text of its own translated too); a key no table has as it is");
+    assert.ok(shows(game, "Rétablissement dans 5 secondes."), "a label made from a format");
     game.menu.setLang("en");
+    await reread(game);
   },
 
   "a line with a range is a meter: its text and a bar at its level (the Microphone level)": async (game: Game, assert: Assert) => {

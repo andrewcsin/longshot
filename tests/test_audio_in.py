@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from menu_model_fixture import menu_text  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 HOS_H = r'''
 #pragma once
 #include <stdint.h>
@@ -474,7 +477,7 @@ def main():
         fixture = fixture.replace('@REFRESH@', through_function(menu, 'void mic_tell_host()', 'void mic_chosen()'))
         (folder / 'menu.cpp').write_text(fixture, encoding='utf-8')
         menu_exe = folder / 'menu'
-        subprocess.run([a.cxx, '-std=c++17', '-include', ENV_ON_H, '-Wall', '-Wextra', '-Werror', str(folder / 'menu.cpp'), '-o', str(menu_exe)],
+        subprocess.run([a.cxx, '-std=c++17', '-include', MTEXT_H, '-DMKWVK_MTEXT_ENGLISH', '-include', ENV_ON_H, '-Wall', '-Wextra', '-Werror', str(folder / 'menu.cpp'), '-o', str(menu_exe)],
                        check=True)
         subprocess.run([str(menu_exe)], check=True)
 

@@ -1,7 +1,7 @@
 // The Insert menu, a system mod (system/menu): its tabs, pages and rows, as the renderer declares them
 // (longshot/settings-host), drawn with longshot/ui as one settings page (its root mounted on "settings"), which the
 // Insert menu hosts as its body (docs/dev/reference/settings-declarations.md). Every text is shown in the menu's language
-// (host.ts, tr.ts: the renderer gives them in English, strings/<lang>.json translates them). The renderer keeps each
+// (host.ts: the renderer gives each as a key and its values, longshot/i18n's t shows it from strings/<lang>.json). The renderer keeps each
 // row's effect; everything shown is drawn here: the tab strip (a Tabs, which the menu draws on its banner), a section a
 // heading, a Toggle, Choice, Slider, Button, TextInput or Text a row (a binding a line of Choices, Keybinds, a Toggle and
 // a Reset), each input's focusKey its row's key, so the focus stays on a row as the page is drawn again. A row with a
@@ -25,12 +25,12 @@ import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Wind
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
-import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
+import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
+import { t } from "longshot/i18n";
 import log from "longshot/log";
 import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
-  questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.ts";
+  questionsOf, swapOf, tabsOf, valuesOf } from "./view.ts";
 import type { Asking, View } from "./view.ts";
-import { tr, trRefresh } from "./tr.ts";
 import { CREDITS, MARKS } from "./credits.ts";
 
 const st = styles({
@@ -79,14 +79,14 @@ let since = 0;
 
 /** A row's value texts asked of the renderer (host.texts), by key and values: read again once the generation moves on. */
 const texts = new Map<string, string[]>();
-function textsCached(key: string, values: readonly number[], raw = false): string[] {
-  const k = `${raw ? "r" : "t"}${key}\u0000${values.join(",")}`;
-  let t = texts.get(k);
-  if (t === undefined) {
-    t = (raw ? host.raw.texts : host.texts)(key, [...values]);
-    texts.set(k, t);
+function textsCached(key: string, values: readonly number[]): string[] {
+  const k = `${key}\u0000${values.join(",")}`;
+  let said = texts.get(k);
+  if (said === undefined) {
+    said = host.texts(key, [...values]);
+    texts.set(k, said);
   }
-  return t;
+  return said;
 }
 
 /** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
@@ -141,8 +141,7 @@ function read(before: Data, view: View, dt: number): Data {
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
   if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
-    // (the menu's language once a generation: the renderer moves the generation on when the language changes)
-    trRefresh();
+    // (the renderer moves the generation on when the menu's language changes: the texts are made again)
     const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
     if (!d.ready)
       return before;
@@ -239,7 +238,7 @@ function BindingRow({ d, s, ask }: RowProps) {
     const question = host.bindQuestion(d.key, slot, input);
     if (question) {
       const swap = swapOf(d, b, question, slot, input);
-      ask({ ...swap, yes: tr(swap.yes) });   // (its own words translated: the renderer's are already)
+      ask({ ...swap, yes: t(swap.yes) });   // (its own words translated: the renderer's are already)
     } else
       settle(d.key, host.bind(d.key, slot, input, false));
   };
@@ -282,7 +281,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
   });
   if (!s)
     return null;
-  const unit = unitOf(d, s.value, (v) => host.raw.texts(d.key, [v])[0] ?? "");
+  const unit = d.unit;
   const values = unit === null ? valuesOf(d, CHOICES) : null;
   return (
     <Window title={d.label} dock="bottom" passInput>
@@ -292,7 +291,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
           step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
           onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
-        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}>{tr("Done")}</Button>
+        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}>{t("Done")}</Button>
       </Row>
     </Window>
   );
@@ -329,7 +328,7 @@ function SettingLineOf(props: RowProps): UiNode {
       }
       return <ChoiceRow {...props} />;
     case "slider": {
-      const unit = unitOf(d, s.value, (v) => textsCached(d.key, [v], true)[0] ?? "");
+      const unit = d.unit;   // (the renderer's: its values' texts the number and it, or null: texts of their own)
       // (texts of its own (Native, Auto): a Slider showing them, when it has few enough values; else its numbers)
       const values = unit === null ? valuesOf(d, CHOICES) : null;
       if (unit === null && !values)
@@ -345,8 +344,8 @@ function SettingLineOf(props: RowProps): UiNode {
           </Field>
           {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
           <Button label={d.label} focusKey={`@close:${d.key}`} disabled={disabled}
-            help={tr("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
-            onPress={() => tune(d)}>{tr("Tune")}</Button>
+            help={t("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
+            onPress={() => tune(d)}>{t("Tune")}</Button>
         </Row>
       );
     }
@@ -362,7 +361,7 @@ function SettingLineOf(props: RowProps): UiNode {
     case "text":
       return (
         <Field label={d.label}>
-          <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={tr("None")}
+          <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={t("None")}
             onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />
         </Field>
       );
@@ -420,12 +419,12 @@ function AboutPage() {
   return (
     <>
       {MARKS.filter((m) => m.upscaler === upscaler).map((m) => (
-        <Section key={m.upscaler} title={tr("Upscaler")}>
+        <Section key={m.upscaler} title={t("Upscaler")}>
           <Text>{m.line}</Text>
         </Section>
       ))}
-      <Section title={tr("Credits")}>
-        <Text style={st.muted}>{tr("Longshot is built with these, each under its own licence:")}</Text>
+      <Section title={t("Credits")}>
+        <Text style={st.muted}>{t("Longshot is built with these, each under its own licence:")}</Text>
         {CREDITS.map((c) => (
           <Text key={c.folder}>{`${c.name}: ${c.licence}. ${c.url}`}</Text>
         ))}
@@ -469,7 +468,7 @@ function Menu() {
     setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
-    return <Page><Body><Text style={st.muted}>{tr("Loading…")}</Text></Body></Page>;
+    return <Page><Body><Text style={st.muted}>{t("Loading…")}</Text></Body></Page>;
   const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
   if (q) {
     const s = data.rows.get(q.key);
@@ -509,7 +508,7 @@ function Menu() {
                 <Text style={a.yesDefault ? undefined : st.danger}>{a.yes}</Text>
               </Button>
               <Button focusKey="@no" autoFocus={!a.yesDefault} onPress={() => setView({ ...view, asking: null })}>
-                {tr("Cancel")}
+                {t("Cancel")}
               </Button>
             </Row>
           </Section>
@@ -538,18 +537,18 @@ function Menu() {
   // (a panel each tab, only the shown one drawn; the Mods tab's the slot system/mods-tab fills)
   return (
     <Page>
-      <Tabs titles={tabs.map((t) => t.label)} selected={shown} style={st.fill}
+      <Tabs titles={tabs.map((tab) => tab.label)} selected={shown} style={st.fill}
         onChange={(i) => setView({ tab: i, page: null, asking: null })}>
-        {tabs.map((t, i) => i !== shown ? <Box key={t.key} /> : t.key === MODS_TAB ? (
-          <Scroll key={t.key} style={st.fill}><Slot name={MODS_SLOT} /></Scroll>
+        {tabs.map((tab, i) => i !== shown ? <Box key={tab.key} /> : tab.key === MODS_TAB ? (
+          <Scroll key={tab.key} style={st.fill}><Slot name={MODS_SLOT} /></Scroll>
         ) : (
-          <Box key={t.key} style={st.fill}>
+          <Box key={tab.key} style={st.fill}>
             <Body>
-              <PageRows data={data} page={t.key} ask={ask} open={open} />
-              {t.key === "debug" ? (
-                <Button focusKey={ABOUT} help={tr("The third-party parts Longshot is built with, and their licences.")}
-                  onPress={() => open(ABOUT, tr("About"))}>
-                  {`${tr("About")} >`}
+              <PageRows data={data} page={tab.key} ask={ask} open={open} />
+              {tab.key === "debug" ? (
+                <Button focusKey={ABOUT} help={t("The third-party parts Longshot is built with, and their licences.")}
+                  onPress={() => open(ABOUT, t("About"))}>
+                  {`${t("About")} >`}
                 </Button>
               ) : null}
             </Body>

@@ -62,26 +62,26 @@ std::atomic<int> share_result{-1};     // (the worker's answer: 1 copied, 2 the 
 /// alone (no user name on screen). (The help box's lines are put together from pieces, each looked up as it goes in: ui::para
 /// looks the whole line up, which no table has)
 std::string share_folder_name(std::string dir, const std::string& where) {
-    if (!where.empty()) return i18n::tr(where.c_str());
+    if (!where.empty()) return mtext::make("%s", mtext::Key{where.c_str()});   // (share_downloads' words: a text of their own)
     while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-    return dir.substr(dir.find_last_of("\\/") + 1);
+    return mtext::make("%s", dir.substr(dir.find_last_of("\\/") + 1));   // (a folder's name: as it is)
 }
 /// The help box's first sentence after a save: the zip's name, its pipelines and its folder (share_folder_name)
 std::string share_saved_line(const std::string& name, long long n, const std::string& folder) {
-    return i18n::tr("Saved ") + name + " (" + std::to_string(n) + i18n::tr(" pipelines) in ") + folder + ". ";
+    return mtext::make("Saved %s (%lld pipelines) in %s. ", name, n, mtext::Of{folder});
 }
 /// The rest of it, once the worker has answered (share_result: 1 copied, 2 the issue opened)
 std::string share_done_line(int r) {
-    return std::string(i18n::tr((r & 1) ? "The report is copied. " : "The report is in the zip. ")) +
-           i18n::tr((r & 2) ? "Issue 14 is open in your browser: attach" : "Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach") +
-           i18n::tr(" the zip to a comment, then paste the report and say where you played.");
+    return mtext::make("%s%s%s", mtext::Key{(r & 1) ? "The report is copied. " : "The report is in the zip. "},
+                       mtext::Key{(r & 2) ? "Issue 14 is open in your browser: attach" : "Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach"},
+                       mtext::Key{" the zip to a comment, then paste the report and say where you played."});
 }
 /// The help box's line when the zip could not be written in that folder (share_folder_name)
-std::string share_not_written_line(const std::string& folder) { return i18n::tr("The zip could not be written in ") + folder + "."; }
+std::string share_not_written_line(const std::string& folder) { return mtext::make("The zip could not be written in %s.", mtext::Of{folder}); }
 void share_finish() {
     const int r = share_result.exchange(-1);
     if (r < 0) return;
-    share_said = share_saved + share_done_line(r);
+    share_said = mtext::make("%s%s", mtext::Of{share_saved}, mtext::Of{share_done_line(r)});
     share_busy.store(false);
     menu_redraw();
 }
@@ -343,7 +343,7 @@ std::vector<std::string> share_values(long long pipelines, bool v2, long long co
     v[1] = share_os() + "; " + dev.props.deviceName + ", driver " + driver_text();
     const Out o = shown_output();
     v[2] = ps::output_text(o.w, o.h, opts.handheld != 0, output_choice(opts.output_res) == 0, aspect_follows_host(opts.ultrawide));
-    v[3] = std::string(tx_upscaler(opts.dlss)) + ", " + tx_resolution(opts.resolution);
+    v[3] = std::string(tx_upscaler(opts.dlss)) + ", " + mtext::plain(tx_resolution(opts.resolution));   // (the report's English)
     v[4] = std::string(tx_framegen(std::clamp(opts.framegen, 0, 8))) + " / " + tx_hdr(opts.hdr);
     std::vector<std::string> mods;
     const char* profile = getenv("LONGSHOT_PROFILE");
@@ -417,7 +417,7 @@ void share_pipeline_list() {
     // (the clipboard, the folder and the browser on a worker of their own: ShellExecuteW and xdg-open can take hundreds of ms, and
     // this is the present thread. Presses are ignored until it is done: share_busy)
     share_busy.store(true);
-    share_said = share_saved + i18n::tr("Opening the issue...");
+    share_said = mtext::make("%s%s", mtext::Of{share_saved}, mtext::Key{"Opening the issue..."});
     try {
         std::thread([lines, path, dir, brokered] {
 #ifdef _WIN32

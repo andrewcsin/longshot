@@ -25,7 +25,8 @@ enum class Input { Up, Down, Left, Right, Activate, Back };
 
 /// One row of the menu. key is its line in longshot_options.ini and its name over the control bridge: written down, never
 /// made from the label, so renaming a row never moves its setting. label, help, choices and a locked reason are text ids
-/// (today the English text), translated by the model, as hint()'s are; text() gives text already finished.
+/// (today the English text), translated by the model, as hint()'s are; text() gives a text made from a format as its key and
+/// values (menu_text.h, mtext::make), or a literal.
 struct Setting {
     const char* key = nullptr;
     const char* label = nullptr;
@@ -61,6 +62,7 @@ struct Setting {
     std::function<int(int permille)> slider_value = {};   // stop value for permille (0..1000) on a non-linear or capped Slider
     std::function<std::string(int v)> slider_text = {};   // value text for slider preview/stop ID when distinct from text()
     bool live = false;                  // its state moves every frame (a meter): a presenter reads it every frame it shows it
+    const char* unit = nullptr;         // a Slider's unit when text() is its number and this ("%", " ms"): the declaration's
 };
 
 /// A presenter: whatever draws a snapshot (the ImGui menu, the game's menu). A custom item asks it for its name.

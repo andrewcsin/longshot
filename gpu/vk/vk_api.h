@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 69   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 70   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -42,7 +42,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   ui_theme and ui_font; 65: engine_text; 66: UI's input method and clipboard,
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
                                   rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post; 69: control_state, what
-                                  is up for the control bridge's status, last) */
+                                  is up for the control bridge's status, last; 70: the settings declarations' texts as
+                                  keys and values, MKWVK_TEXT_SEP) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -259,6 +260,11 @@ enum {
 /* (longshot) renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE): the menu's language now as its BCP-47 code
    ("en", "pt-BR"), Auto worked out to the game's language: what the mods' translations (longshot/i18n) are looked up in */
 #define MKWVK_TEXT_LANG_CODE 0x7FFF0010
+/* (version 70) every text of a declaration, a state and renderer_setting_text is a key the menu system mod translates: a
+   literal is its own key ("Off"); a text made from a format is its English, MKWVK_TEXT_SEP, then {"key": the format,
+   "vars": its values} in JSON, a value a number, a string as it is, or a text of its own ({"key", "vars"}, translated in
+   turn): "3 of 9\x1f{"key":"%d of %d","vars":[3,9]}" (gpu/vk/menu_text.h makes them; plain() is the English) */
+#define MKWVK_TEXT_SEP '\x1f'
 enum {
     MKWVK_SETTING_RESTART = 1,            /* a change applies at the next start */
     MKWVK_SETTING_PRESET_EXEMPT = 2,      /* the Quality preset leaves it alone */
@@ -276,7 +282,7 @@ typedef struct MkwVkSettingDecl {
     const char *page;      /* the tab or page it is on ("" for TAB and PAGE) */
     const char *section;   /* the section it is in, by its heading's key ("" the page's top) */
     int kind;              /* MKWVK_SETTING_* */
-    const char *label, *help;   /* in the menu's language now ("" none); help is the row's help line and tooltip */
+    const char *label, *help;   /* keys, in English (MKWVK_TEXT_SEP: "" none); help is the row's help line and tooltip */
     int lo, hi, step;
     int default_value;     /* a fresh options file's */
     const char *const *choices;   /* CHOICE, TOGGLE: the texts of lo .. lo + nchoices - 1 when they never change, else NULL */
@@ -285,14 +291,16 @@ typedef struct MkwVkSettingDecl {
     const char *verb;      /* BUTTON: what a press does, for a prompt ("Save"); CHOICE: a press acts on the value chosen
                               (Set time's Set): drawn as a button beside it; else NULL */
     const char *confirm;   /* the question asked before a press acts, or a TOGGLE is turned on (Restart, Debug tools), in
-                              the menu's language; NULL none */
+                              English, a key (MKWVK_TEXT_SEP); NULL none */
     int flags;             /* MKWVK_SETTING_RESTART ... */
+    const char *unit;      /* (version 70) SLIDER: its values' unit when their texts are the number and it ("%", " ms"); NULL
+                              or "" none (texts of their own: Native, Auto) */
 } MkwVkSettingDecl;
 /* A BINDING's value for renderer_setting_set and renderer_setting_text: slot 0 and 1 the gamepad's (code a HOS_PAD_*
    position, lo..hi), 2 and 3 the keys (a Windows key code), 4 its toggle (0 or 1); code -1 clears the slot */
 #define MKWVK_BIND(slot, code) ((int)(((unsigned)(slot) << 16) | ((unsigned)(code) & 0xFFFFu)))
 /* Or'd into a BINDING's value. MKWVK_BIND_ASK, for renderer_setting_text: the question to ask first when another control
-   uses the input ("F7 is used by Jump.", in the menu's language), "" when none does. A renderer_setting_set of an input
+   uses the input ("F7 is used by Jump.", a key and its values: MKWVK_TEXT_SEP), "" when none does. A renderer_setting_set of an input
    in use returns -3 and changes nothing unless MKWVK_BIND_SWAP says the player chose Swap: each control that used it
    then gets the slot's old input in its place (or loses it, when the slot had none). */
 #define MKWVK_BIND_SWAP (1 << 24)

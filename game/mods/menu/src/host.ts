@@ -1,47 +1,79 @@
-// longshot/settings-host with its texts in the menu's language: the renderer gives them in English and the menu translates
-// them (tr.ts) as they are read, so the drawing (main.tsx) and the rules (view.ts) see one language. Its values, keys and
-// flags are the renderer's as they are; `raw` is the module itself, for what reads a text's numbers (a slider's unit).
+// longshot/settings-host with its texts in the menu's language: the renderer gives each as a key and its values
+// (SettingsHostText, never finished words), and the menu shows it through longshot/i18n's t(key, vars) as any mod does
+// (which keeps each lookup until the language changes), as it is read, so the drawing (main.tsx) and the rules (view.ts)
+// see one language. Its values, keys, units and flags are the renderer's as they are; `raw` is the module itself, for
+// what reads a text's key (the upscaler's vendor).
 
+import { t } from "longshot/i18n";
 import * as raw from "longshot/settings-host";
-import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
-import { tr } from "./tr.ts";
+import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow, SettingsHostText } from "longshot/settings-host";
 
 export { raw };
 export const { state, set, press, putText, bind, changed } = raw;
 
-function decl(d: SettingsHostDecl): SettingsHostDecl {
-  return { ...d, label: tr(d.label), help: tr(d.help), choices: d.choices.map(tr), verb: tr(d.verb), confirm: tr(d.confirm),
-    confirmTitle: tr(d.confirmTitle), confirmYes: tr(d.confirmYes) };
+/** A renderer's text in the menu's language (key `""`: nothing). */
+export function say(text: SettingsHostText): string {
+  return text.key === "" ? "" : t(text.key, text.vars);
 }
 
-function row(s: SettingsHostRow | null): SettingsHostRow | null {
-  return s && { ...s, text: s.text.includes("\t") ? s.text.split("\t").map(tr).join("\t") : tr(s.text), hint: tr(s.hint),
-    locked: tr(s.locked) };
+/** A declaration, its texts in the menu's language. */
+export type Decl = Omit<SettingsHostDecl, "label" | "help" | "choices" | "verb" | "confirm" | "confirmTitle" | "confirmYes">
+  & {
+    readonly label: string; readonly help: string; readonly choices: readonly string[]; readonly verb: string;
+    readonly confirm: string; readonly confirmTitle: string; readonly confirmYes: string;
+  };
+/** A row's state, its texts in the menu's language. */
+export type Row = Omit<SettingsHostRow, "text" | "hint" | "locked">
+  & { readonly text: string; readonly hint: string; readonly locked: string };
+/** A binding, its inputs' names in the menu's language. */
+export type Binding = Omit<SettingsHostBinding, "pad" | "keys" | "toggle" | "swapTitle" | "swapYes" | "inputs"> & {
+  readonly pad: readonly [string, string] | null; readonly keys: readonly [string, string]; readonly toggle: string | null;
+  readonly swapTitle: string; readonly swapYes: string;
+  readonly inputs: readonly { readonly code: number; readonly name: string }[];
+};
+
+function decl(d: SettingsHostDecl): Decl {
+  return { ...d, label: say(d.label), help: say(d.help), choices: d.choices.map(say), verb: say(d.verb),
+    confirm: say(d.confirm), confirmTitle: say(d.confirmTitle), confirmYes: say(d.confirmYes) };
+}
+
+/** The text rows' keys, from the declarations read last: their text is the player's, shown as it is. */
+let typed: ReadonlySet<string> = new Set();
+
+function row(key: string, s: SettingsHostRow | null): Row | null {
+  if (!s)
+    return null;
+  // (a binding's inputs, tab-separated: each a key of its own)
+  const text = typed.has(key) ? s.text.key
+    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? t(p) : p)).join("\t") : say(s.text);
+  return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 
 /** The declarations, translated (the read itself as the module's: ready or not, and its generation). */
-export function decls(): ReturnType<typeof raw.decls> {
+export function decls(): { generation: number; decls: Decl[]; ready: boolean } {
   const d = raw.decls();
-  return d.ready ? { ...d, decls: d.decls.map(decl) } : d;
+  if (d.ready)
+    typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
+  return { ...d, decls: d.decls.map(decl) };
 }
 
-export function rows(...args: Parameters<typeof raw.rows>): (SettingsHostRow | null)[] {
-  return raw.rows(...args).map(row);
+export function rows(keys: readonly string[]): (Row | null)[] {
+  return raw.rows(keys).map((s, i) => row(keys[i] ?? "", s));
 }
 
 export function texts(...args: Parameters<typeof raw.texts>): string[] {
-  return raw.texts(...args).map(tr);
+  return raw.texts(...args).map(say);
 }
 
-export function binding(...args: Parameters<typeof raw.binding>): SettingsHostBinding | null {
+export function binding(...args: Parameters<typeof raw.binding>): Binding | null {
   const b = raw.binding(...args);
   if (b === null)
     return null;
-  return { ...b, pad: b.pad && [tr(b.pad[0]), tr(b.pad[1])], keys: [tr(b.keys[0]), tr(b.keys[1])],
-    toggle: b.toggle === null ? null : tr(b.toggle), swapTitle: tr(b.swapTitle), swapYes: tr(b.swapYes),
-    inputs: b.inputs.map((i) => ({ ...i, name: tr(i.name) })) };
+  return { ...b, pad: b.pad && [say(b.pad[0]), say(b.pad[1])], keys: [say(b.keys[0]), say(b.keys[1])],
+    toggle: b.toggle === null ? null : say(b.toggle), swapTitle: say(b.swapTitle), swapYes: say(b.swapYes),
+    inputs: b.inputs.map((i) => ({ ...i, name: say(i.name) })) };
 }
 
 export function bindQuestion(...args: Parameters<typeof raw.bindQuestion>): string {
-  return tr(raw.bindQuestion(...args));
+  return say(raw.bindQuestion(...args));
 }

@@ -24,9 +24,11 @@ std::string sim_turf_decimal_text(int value, int scale, int decimals, bool multi
 #ifndef MENU_LAYOUT_ONLY
     return sim_turf_settings::decimal(value, scale, decimals, multiplier);
 #else
-    char text[24];
-    snprintf(text, sizeof text, "%.*f%s", decimals, double(value) / scale, multiplier ? "x" : "");
-    return text;
+    // (a key and its number: "%.1fx", "%.2f")
+    static const char* const plain[] = {"%.0f", "%.1f", "%.2f", "%.3f"};
+    static const char* const times[] = {"%.0fx", "%.1fx", "%.2fx", "%.3fx"};
+    const int d = decimals < 0 ? 0 : decimals > 3 ? 3 : decimals;
+    return mtext::make(multiplier ? times[d] : plain[d], double(value) / scale);
 #endif
 }
 } // namespace
@@ -134,7 +136,7 @@ MENU_MODULE(sim_turf) {
               .locked = MENU_HOOK([]() -> const char* { return ready ? nullptr : "Load an area."; }),
               .text = [](int v) { return sim_turf_decimal_text(v, 1, 0); },
               .hint = MENU_HOOK([](int, int variant) -> const char* { return variant <= 0 ? area_note : nullptr; }),
-              .on_change = MENU_HOOK([](int) { area_changed(1); })}, menu::order(30))
+              .on_change = MENU_HOOK([](int) { area_changed(1); }), .unit = ""}, menu::order(30))
         .row({.key = "sim_turf_minimum_blades",
               .label = "Minimum blades",
               .help = "Lower blade count as simulated turf thins with distance.",
@@ -146,7 +148,7 @@ MENU_MODULE(sim_turf) {
               .locked = MENU_HOOK([]() -> const char* { return ready ? nullptr : "Load an area."; }),
               .text = [](int v) { return sim_turf_decimal_text(v, 1, 0); },
               .hint = MENU_HOOK([](int, int variant) -> const char* { return variant <= 0 ? area_note : nullptr; }),
-              .on_change = MENU_HOOK([](int) { area_changed(2); })}, menu::order(40))
+              .on_change = MENU_HOOK([](int) { area_changed(2); }), .unit = ""}, menu::order(40))
         .row({.key = "sim_turf_far_power",
               .label = "Far power",
               .help = "Shapes the simulated-turf density falloff with distance.",

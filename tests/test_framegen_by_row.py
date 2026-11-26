@@ -39,6 +39,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from srccut import block  # noqa: E402
 from menu_model_fixture import menu_model_prelude  , menu_text# noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -321,10 +324,10 @@ def main():
         exe = Path(tmp) / ("row.exe" if os.name == "nt" else "row")
         src.write_text(menu_model_prelude() + src_text, encoding="utf-8")
         if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
-            command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", str(src),
+            command = [args.cxx, "/nologo", "/std:c++20", "/FI" + MTEXT_H, "/DMKWVK_MTEXT_ENGLISH", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", str(src),
                        "/Fo" + str(Path(tmp) / "row.obj"), "/Fe" + str(exe)]
         else:
-            command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", str(src), "-o",
+            command = [args.cxx, "-std=c++20", "-include", MTEXT_H, "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", str(src), "-o",
                        str(exe)]
         subprocess.run(command, cwd=tmp, check=True)
         subprocess.run([str(exe)], cwd=tmp, env=env, check=True, timeout=60)

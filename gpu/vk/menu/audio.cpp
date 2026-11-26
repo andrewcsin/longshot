@@ -52,14 +52,16 @@ const char* tx_output_device(int v) {
     if (output_forced()) return "Overridden by HOS_AUDIO_DEVICE";
     if (v <= 0) return "Default";
     if (output_missing && v == (int)output_devices.size() + 1) {
-        text = (output_saved_name.empty() ? std::string(i18n::tr("Selected output")) : output_saved_name) + i18n::tr(" (not connected)");
+        // (the saved device's name as it is, else a text of its own; the tag translated)
+        text = output_saved_name.empty() ? mtext::make("%s%s", mtext::Key{"Selected output"}, mtext::Key{" (not connected)"})
+                                         : mtext::make("%s%s", output_saved_name, mtext::Key{" (not connected)"});
         return text.c_str();
     }
     if ((size_t)(v - 1) >= output_devices.size()) return "Default";
-    text = output_devices[v - 1].name;
+    const std::string& name = output_devices[v - 1].name;
     int duplicates = 0;
-    for (const auto& d : output_devices) if (d.name == text) duplicates++;
-    if (duplicates > 1) text += " [" + std::to_string(v) + "]";
+    for (const auto& d : output_devices) if (d.name == name) duplicates++;
+    text = duplicates > 1 ? mtext::make("%s [%d]", name, v) : mtext::make("%s", name);   // (a device's name: as it is)
     return text.c_str();
 }
 const char* hn_output_device(int, int variant) {
@@ -113,19 +115,22 @@ void utf8_whole(char* buf) {
 }
 const char* tx_mic(int v) {
     static char buf[160];
+    static std::string said;
     if (v <= 0) return "Off";
     if (v == 1) return "Default";
     if (mic_missing && v == 2 + mic_listed) {
         const int room = (int)sizeof buf - (int)sizeof " (not connected)";
         snprintf(buf, (size_t)room + 1, "%s", mic_want.c_str());
         utf8_whole(buf);
-        strcat(buf, " (not connected)");
-        return buf;
+        said = mtext::make("%s%s", std::string(buf), mtext::Key{" (not connected)"});   // (the name as it is, the tag translated)
+        return said.c_str();
     }
     const char* n = can_mic() ? host->mic_name(v - 2) : "";
-    snprintf(buf, sizeof buf, "%s", n && *n ? n : "Microphone");
+    if (!n || !*n) return "Microphone";
+    snprintf(buf, sizeof buf, "%s", n);
     utf8_whole(buf);
-    return buf;
+    said = mtext::make("%s", std::string(buf));   // (a device's name: as it is)
+    return said.c_str();
 }
 /// The Microphone row: Off, the default, a microphone of the list, or the chosen one while it is unplugged (variant 1)
 const char* hn_mic(int v, int variant) {
@@ -287,7 +292,7 @@ MENU_MODULE(audio) {
               .value = &opts.microphone_gain,
               .lo = 0, .hi = 400, .step = 10,
               .preset_exempt = true,
-              .text = menu_text::percent})
+              .text = menu_text::percent, .unit = "%"})
         .row({.key = "test_microphone",
               .label = "Test microphone",
               .help = "Start or stop microphone capture. No playback or audio files. You can adjust Microphone gain while "

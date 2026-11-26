@@ -28,11 +28,11 @@ const char* hn_astc_rgba8(int, int variant) {
 }
 #ifndef MENU_LAYOUT_ONLY
 const char* tx_gpu(int v) {
-    static char buf[300];
+    static char buf[400];
     const int idx = v - 1;
     if (v <= 0) snprintf(buf, sizeof buf, "Auto");
-    else if (idx < (int)gpu_device_names.size()) snprintf(buf, sizeof buf, "%d: %s", idx, gpu_device_names[idx].c_str());
-    else snprintf(buf, sizeof buf, "%d: Device %d", idx, idx);
+    else if (idx < (int)gpu_device_names.size()) mtext::put(buf, sizeof buf, "%d: %s", idx, gpu_device_names[idx]);
+    else mtext::put(buf, sizeof buf, "%d: Device %d", idx, idx);
     // (the whole name shows: the selected row slides through it, see marquee_pos)
     return buf;
 }

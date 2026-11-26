@@ -11,12 +11,8 @@ namespace mkwvk {
 const char* tx_hdr(int v) { return v == 1 ? "Expanded" : v == 2 ? "Native (the game's)" : "Off"; }
 
 namespace {
-// (as a printf format: the translations match a value's text against it)
-std::string nits(int v) {
-    char b[24];
-    snprintf(b, sizeof b, "%d nits", v);
-    return b;
-}
+// (its key and value: the translations' "%d nits")
+std::string nits(int v) { return mtext::make("%d nits", v); }
 } // namespace
 
 MENU_MODULE(hdr) {
@@ -41,7 +37,7 @@ MENU_MODULE(hdr) {
                       "and brighter highlights, which ease into the peak brightness; below it flatter. With Native the game's "
                       "own HDR picture is graded too, under the peak brightness the game is told.",
               .value = &opts.hdr_contrast, .lo = 50, .hi = 200, .step = 5, .preset_exempt = true,
-              .shown = [] { return opts.hdr != 0; }, .text = menu_text::percent})
+              .shown = [] { return opts.hdr != 0; }, .text = menu_text::percent, .unit = "%"})
         .row({.key = "hdr_tone_mapper", .label = "HDR tone mapper",
               .help = "With Native, how the game's scene meets the peak brightness. Vanilla: the game's own curve. PsychoV35: "
                       "RenoDX's tone mapper, the same mid grey with highlights that roll off into the peak and keep their "

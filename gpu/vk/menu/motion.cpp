@@ -41,7 +41,7 @@ MENU_MODULE(motion) {
               .lo = 10, .hi = 600,
               .step = 10,
               .preset_exempt = true,
-              .text = menu_text::percent}, menu::order(20))
+              .text = menu_text::percent, .unit = "%"}, menu::order(20))
         .row({.key = "motion_sensitivity_y",
               .label = "Motion sensitivity Y",
               .help = "How far the aim moves up and down for a given tilt of the controller. 100% is the console's own.",
@@ -50,7 +50,7 @@ MENU_MODULE(motion) {
               .lo = 10, .hi = 300,
               .step = 10,
               .preset_exempt = true,
-              .text = menu_text::percent}, menu::order(30))
+              .text = menu_text::percent, .unit = "%"}, menu::order(30))
         .row({.key = "invert_motion_x",
               .label = "Invert motion X",
               .help = "Turns the motion aim's left and right around.",

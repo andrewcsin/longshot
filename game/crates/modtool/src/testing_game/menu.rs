@@ -33,6 +33,24 @@ fn text(v: &J, k: &str) -> String {
     v.get(k).and_then(J::as_str).unwrap_or_default().to_owned()
 }
 
+/// A renderer's text a test gives: a string (a literal, its own key), or `{ key, vars }`, a text made from a format,
+/// written as the renderer writes one (its key for its English, then `TEXT_SEP` and the JSON: `gpu/vk/menu_text.h`).
+fn said_of(v: &J) -> String {
+    match v {
+        J::String(s) => s.clone(),
+        J::Object(o) => {
+            let key = o.get("key").and_then(J::as_str).unwrap_or_default();
+            let made = json!({ "key": key, "vars": o.get("vars").cloned().unwrap_or_else(|| json!([])) });
+            format!("{key}{}{made}", host_sys::renderer_settings::TEXT_SEP)
+        }
+        _ => String::new(),
+    }
+}
+
+fn said(v: &J, k: &str) -> String {
+    v.get(k).map(said_of).unwrap_or_default()
+}
+
 fn int(v: &J, k: &str, otherwise: i32) -> i32 {
     v.get(k).and_then(J::as_i64).and_then(|n| i32::try_from(n).ok()).unwrap_or(otherwise)
 }
@@ -49,27 +67,25 @@ pub fn declare(a: &J) -> Result<J, String> {
             Some(Kind::Choice | Kind::Slider) => 3,
             _ => 0,
         };
-        let choices = d
-            .get("choices")
-            .and_then(J::as_array)
-            .map(|c| c.iter().filter_map(J::as_str).map(str::to_owned).collect())
-            .unwrap_or_default();
+        let choices =
+            d.get("choices").and_then(J::as_array).map(|c| c.iter().map(said_of).collect()).unwrap_or_default();
         decls.push(Decl {
             key: text(d, "key"),
             page: text(d, "page"),
             section: text(d, "section"),
             kind,
-            label: text(d, "label"),
-            help: text(d, "help"),
+            label: said(d, "label"),
+            help: said(d, "help"),
             lo: int(d, "lo", 0),
             hi: int(d, "hi", hi),
             step: int(d, "step", 1),
             default_value: int(d, "default", 0),
             choices,
             opens: text(d, "opens"),
-            verb: text(d, "verb"),
-            confirm: text(d, "confirm"),
+            verb: said(d, "verb"),
+            confirm: said(d, "confirm"),
             flags: int(d, "flags", 0),
+            unit: d.get("unit").and_then(J::as_str).map(str::to_owned),
         });
     }
     host_sys::fake::settings::put(decls);
@@ -87,9 +103,9 @@ pub fn set_row(a: &J) -> Result<J, String> {
             value: int(s, "value", 0),
             shown: b("shown", true),
             fixed: b("fixed", false),
-            text: text(s, "text"),
-            hint: text(s, "hint"),
-            locked: text(s, "locked"),
+            text: said(s, "text"),
+            hint: said(s, "hint"),
+            locked: said(s, "locked"),
         },
     );
     Ok(J::Null)
@@ -97,7 +113,7 @@ pub fn set_row(a: &J) -> Result<J, String> {
 
 /// `game.menu.setText(key, value, text)`.
 pub fn set_text(a: &J) -> Result<J, String> {
-    host_sys::fake::settings::put_text_of(&text(a, "key"), int(a, "value", 0), &text(a, "text"));
+    host_sys::fake::settings::put_text_of(&text(a, "key"), int(a, "value", 0), &said(a, "text"));
     Ok(J::Null)
 }
 

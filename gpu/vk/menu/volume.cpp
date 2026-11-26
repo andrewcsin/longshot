@@ -23,7 +23,7 @@ MENU_MODULE(volume) {
               .lo = 0, .hi = 100,
               .step = 5,
               .preset_exempt = true,
-              .text = menu_text::percent}, menu::before("output_device"))
+              .text = menu_text::percent, .unit = "%"}, menu::before("output_device"))
         .row({.key = "mute_in_background",
               .label = "Mute in background",
               .help = "Silences the game while another window has the focus. The sound comes back when you switch to the game.",

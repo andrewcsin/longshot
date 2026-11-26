@@ -15,6 +15,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 from srccut import block
 from menu_model_fixture import menu_text  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 PREFIX = r'''
 #include "monitor_choice.h"
 #include <algorithm>
@@ -116,7 +119,7 @@ def main():
         src = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")
         src.write_text(source, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-I", str(ROOT / "gpu/vk"),
+        subprocess.run([args.cxx, "-std=c++17", "-include", MTEXT_H, "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-I", str(ROOT / "gpu/vk"),
                         str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

@@ -668,6 +668,19 @@ const char* const* tr_names() {
 std::string restart_list(const char* last) {
     return mr::names(tr_names(), restart_state.n, restart_pending(), ", ", last);
 }
+/// The same as a text of the rows' names, each a text of its own ("A, B and C": "%s, %s", then "%s and %s"), for the
+/// restart question the menu mod translates (mtext)
+std::string restart_text_list() {
+    const unsigned pending = restart_pending();
+    std::vector<const char*> names;
+    for (int i = 0; i < restart_state.n; i++)
+        if (pending >> i & 1) names.push_back(restart_names[i]);
+    if (names.empty()) return "";
+    std::string out = mtext::make("%s", mtext::Key{names[0]});
+    for (size_t i = 1; i < names.size(); i++)
+        out = mtext::make(i + 1 == names.size() ? "%s and %s" : "%s, %s", mtext::Of{out}, mtext::Key{names[i]});
+    return out;
+}
 int output_preview_countdown{};
 std::mutex options_save_mu;
 
@@ -1370,7 +1383,7 @@ const char* pad_name(int p) {
     return t[face >= 0 && face < HOS_PROMPT_KEYBOARD ? face + 1 : 0][p];
 }
 const char* key_name(int vk) {
-    static char b[16];
+    static char b[64];
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return b[0] = (char)vk, b[1] = 0, b;
     if (vk >= VK_F1 && vk <= VK_F12) return snprintf(b, sizeof b, "F%d", vk - VK_F1 + 1), b;
     if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) return snprintf(b, sizeof b, "Num %d", vk - VK_NUMPAD0), b;
@@ -1413,7 +1426,7 @@ const char* key_name(int vk) {
     case 0x05: return "Mouse 4";   // (VK_XBUTTON1)
     case 0x06: return "Mouse 5";
     }
-    return snprintf(b, sizeof b, "Key %d", vk), b;
+    return mtext::put(b, sizeof b, "Key %d", vk);   // (a key and its number: the translations' "Key %d")
 }
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question, 6 the
 
@@ -1712,14 +1725,14 @@ std::string changed_rows_text(std::string& pc_options) {
         to += r.name;
         to += ": ";
         // (a microphone chosen by its name, not the name: a device's name can be a person's)
-        to += r.value == &opts.mic && *r.value >= 2 ? "a microphone by its name" : r.text(now);
+        to += r.value == &opts.mic && *r.value >= 2 ? "a microphone by its name" : mtext::plain(r.text(now));
         if (r.value == &opts.framegen && *r.value >= 2) {
             char mult[16];
             snprintf(mult, sizeof mult, " (%dx)", *r.value);
             to += mult;
         }
         to += depends ? " (default depends on this PC" : " (default: ";
-        if (!depends) to += r.text(was);
+        if (!depends) to += mtext::plain(r.text(was));
         if (restart_changed(r)) to += "; takes effect after a restart";
         to += ")\n";
     }
@@ -2707,9 +2720,17 @@ void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 /// The Microphone level line's text (menu/audio.cpp): the levels, then what the test hears, a paragraph each
+/// (mic_meter_label and mic_meter_status's words as keys and values, mtext: the menu mod translates them, a paragraph each)
 std::string mic_meter_text() {
-    const std::string status = mic_meter_status(mic_test_state);
-    return mic_meter_label(mic_test_state, mic_levels[0], mic_levels[1]) + (status.empty() ? "" : "\n\n" + status);
+    const int state = mic_test_state;
+    if (!(state & 1)) return mtext::make("%s\n\n%s", mtext::Key{"Test stopped"}, mtext::Key{"Test stopped"});
+    const mtext::Of label{mtext::make("Testing: %d%% -> %d%%", std::clamp(mic_levels[0], 0, 1000) / 10,
+                                      std::clamp(mic_levels[1], 0, 1000) / 10)};
+    const char* base = !(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" : (state & 16) ? "Clipping" : "";
+    std::string status = *base ? mtext::make("%s", mtext::Key{base}) : "";
+    if (state & 4)
+        status = *base ? mtext::make("%s%s", mtext::Key{base}, mtext::Key{" (Default fallback)"}) : mtext::make("%s", mtext::Key{"Default fallback"});
+    return status.empty() ? label.text : mtext::make("%s\n\n%s", label, mtext::Of{status});
 }
 bool menu_on_tab(const char* tab) {
     // (the menu system mod's page on screen: the one whose rows it read in the last half second)
@@ -3294,7 +3315,7 @@ void bridge_fill(int i, MkwVkSetting* out) {
     snprintf(out->tab, sizeof out->tab, "%s", r.tab >= 0 && r.tab <= TAB_PAGE ? tabs[r.tab] : "");
     out->value = *r.value, out->lo = r.lo, out->hi = r.hi, out->step = r.step;
     out->restart = r.restart, out->fixed = row_fixed(r.value);
-    snprintf(out->text, sizeof out->text, "%s", r.text ? r.text(out->value) : "");
+    snprintf(out->text, sizeof out->text, "%s", r.text ? mtext::plain(r.text(out->value)).c_str() : "");   // (English)
 }
 // (the Upscaler row's questions, asked before menu_mu is taken: row_shown and row_fixed ask upscalers_available(), which
 // waits for the start-up probe (NGX's start, ~3 s) while it runs. Under menu_mu that held menu_tick, and the present with
@@ -3581,27 +3602,25 @@ std::string binding_question(int i, int slot, int code) {
     const int set = slot < 2 ? HOS_BIND_PAD : HOS_BIND_KEY;
     uint64_t conflicts = 0;
     if (host->rebind_control(set, controls[i].button, slot & 1, code, HOS_REBIND_PROBE, &conflicts) || !conflicts) return "";
-    std::string names;
+    std::string names;   // (the controls' names, each a text of its own: "%s, %s" a pair)
     for (const auto& control : controls) {
         if (!(conflicts >> control.button & 1)) continue;
-        if (!names.empty()) names += ", ";
-        names += i18n::tr(control.name);
+        names = names.empty() ? mtext::make("%s", mtext::Key{control.name})
+                              : mtext::make("%s, %s", mtext::Of{names}, mtext::Key{control.name});
     }
-    const char* input = set == HOS_BIND_PAD ? i18n::tr(pad_name(code)) : key_name(code);
-    char text[1024];
-    snprintf(text, sizeof text, i18n::tr("%s is used by %s."), input, names.c_str());
-    return text;
+    const mtext::Of input{set == HOS_BIND_PAD ? std::string(pad_name(code)) : std::string(key_name(code))};
+    return mtext::make("%s is used by %s.", input, mtext::Of{names});
 }
 /// A control's help, its binding row's (the old Controls page's): Sprint's says how it starts and what ends a toggled sprint,
-/// a paragraph each (the menu mod translates each alone); "" for the others
-const char* binding_help(int button) {
+/// a paragraph each (each a text of its own: "%s\n\n%s"); "" for the others
+std::string binding_help(int button) {
     if (button != HOS_KEY_SPRINT) return "";
-    return "Enable Sprint in the Controls tab to sprint without rolling. With Toggle off, hold the assigned input while moving. "
+    return mtext::make("%s\n\n%s", mtext::Key{"Enable Sprint in the Controls tab to sprint without rolling. With Toggle off, hold the assigned input while moving. "
            "With Toggle on, press it to start or stop. Enabling Sprint moves L3 to Sprint if Sprint has no gamepad input and L3 is "
-           "still the primary Switch left-stick-press binding.\n\n"
+           "still the primary Switch left-stick-press binding."}, mtext::Key{
            "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link sprints only while you "
            "hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, talks, swims or climbs; a roll "
-           "keeps it, and opening Insert, pausing or losing focus does not end it. On by default.";
+           "keeps it, and opening Insert, pausing or losing focus does not end it. On by default."});
 }
 /// Reset to defaults (the grid's last row, answered yes)
 void bindings_reset_all() {
@@ -3680,6 +3699,7 @@ void decl_build(DeclList& l) {
             }
             if (st && st->verb) d.verb = l.keep(i18n::tr(st->verb));
             if (st && st->confirm) d.confirm = l.keep(i18n::tr(st->confirm));
+            if (st && st->unit) d.unit = l.keep(st->unit);   // (a slider's unit: its values' texts the number and it)
             int now = 0, fallback = 0;
             d.flags = (r.restart ? MKWVK_SETTING_RESTART : 0) | (r.preset_exempt ? MKWVK_SETTING_PRESET_EXEMPT : 0) |
                       (stops_at_ends(r) ? MKWVK_SETTING_STOPS_AT_ENDS : 0) | (st && st->wraps ? MKWVK_SETTING_WRAPS : 0) |
@@ -3693,11 +3713,9 @@ void decl_build(DeclList& l) {
             for (int i = 0; i < kControls; i++) {
                 MkwVkSettingDecl d{};
                 d.key = l.keep(std::string("bind_") + bind_names[controls[i].button]), d.page = kTabIds[t], d.section = grid;
-                d.kind = MKWVK_SETTING_BINDING, d.label = l.keep(i18n::tr(controls[i].name)), d.help = binding_help(controls[i].button);
+                d.kind = MKWVK_SETTING_BINDING, d.label = l.keep(i18n::tr(controls[i].name)), d.help = l.keep(binding_help(controls[i].button));
                 d.lo = -1, d.hi = HOS_PAD_N - 1, d.step = 1, d.default_value = 1;
-                char ask[512];
-                snprintf(ask, sizeof ask, i18n::tr("Restore the default bindings and toggle for %s?"), i18n::tr(controls[i].name));
-                d.confirm = l.keep(ask);
+                d.confirm = l.keep(mtext::make("Restore the default bindings and toggle for %s?", mtext::Key{controls[i].name}));
                 add(d, {DeclTarget::Binding, i});
             }
             MkwVkSettingDecl d{};
@@ -3739,8 +3757,11 @@ void note_page_read(const char* key) {
     page_read = page;
     page_read_ns = mods_now_ns();
 }
+/// A text into out: whole, or its English alone when its key and values do not fit (menu_text.h)
 void copy_text(char* out, size_t cap, const char* t) {
-    if (cap) snprintf(out, cap, "%s", t ? t : "");
+    if (!cap) return;
+    if (t && strlen(t) >= cap) snprintf(out, cap, "%s", mtext::plain(t).c_str());
+    else snprintf(out, cap, "%s", t ? t : "");
 }
 /// Whether a press of what key stands for does something
 bool decl_presses(const DeclTarget& to) {
@@ -3834,11 +3855,9 @@ int decl_state_locked(const char* key, MkwVkSettingState* out) {
         out->shown = open_now.load() && page == 5;
         out->value = preview ? output_preview_countdown : 0;
         if (preview) {
-            char countdown[160];
-            snprintf(countdown, sizeof countdown, i18n::tr("Restoring in %d seconds."), output_preview_countdown);
-            copy_text(out->text, sizeof out->text, countdown);
+            copy_text(out->text, sizeof out->text, mtext::make("Restoring in %d seconds.", output_preview_countdown).c_str());
         } else {
-            copy_text(out->text, sizeof out->text, (i18n::tr("Restart to apply ") + restart_list(i18n::tr(" and ")) + "?").c_str());
+            copy_text(out->text, sizeof out->text, mtext::make("Restart to apply %s?", mtext::Of{restart_text_list()}).c_str());
             copy_text(out->hint, sizeof out->hint, i18n::tr("Progress since your last save is lost."));
         }
         return 1;
@@ -3862,7 +3881,9 @@ int decl_state_locked(const char* key, MkwVkSettingState* out) {
     if (const char* line = r.hint && r.value ? r.hint(out->value, -1) : nullptr) hint = line;
     // (a row that takes a restart, changed from what the game started with: the old menu's After restart tag, its own
     // paragraph, which the menu mod translates alone)
-    if (restart_changed(r)) hint += std::string(hint.empty() ? "" : "\n\n") + "Takes effect after a restart";
+    if (restart_changed(r))
+        hint = hint.empty() ? std::string("Takes effect after a restart")
+                            : mtext::make("%s\n\n%s", mtext::Of{hint}, mtext::Key{"Takes effect after a restart"});
     copy_text(out->hint, sizeof out->hint, hint.c_str());
     if (r.setting && r.setting->locked)
         if (const char* why = r.setting->locked()) copy_text(out->locked, sizeof out->locked, i18n::tr(why));

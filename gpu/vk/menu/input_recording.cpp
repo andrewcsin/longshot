@@ -28,11 +28,8 @@ MODULE_HINTS(hn_input_sync, 0,
              "Link and the camera are put back on the recording every 5 seconds while Link is within 1 m of it.")
 
 #ifndef MENU_LAYOUT_ONLY
-std::string clock_text(unsigned frames) {
-    char b[32];
-    snprintf(b, sizeof b, "%u:%02u", frames / 3600, frames / 60 % 60);
-    return b;
-}
+/// A time as minutes and seconds: a value of a text of the rows' (mtext::Of)
+mtext::Of clock_text(unsigned frames) { return {mtext::make("%u:%02u", frames / 3600, frames / 60 % 60)}; }
 /// A recording's file as the page names it: "21 Nov 13:13 · HyruleField Child" from 20261121-131333-HyruleField_Child.jsonl
 std::string recording_text(const char* path) {
     if (!path || !*path) return "";
@@ -45,19 +42,19 @@ std::string recording_text(const char* path) {
     if (sscanf(name, "%4d%2d%2d-%2d%2d%2d-%127[^.]", &y, &mo, &d, &h, &mi, &s, where) >= 6 && mo >= 1 && mo <= 12) {
         for (char* p = where; *p; p++)
             if (*p == '_') *p = ' ';
-        char b[192];
-        snprintf(b, sizeof b, "%d %s %02d:%02d%s%s", d, months[mo - 1], h, mi, where[0] ? " \xc2\xb7 " : "", where);
-        return b;
+        // (the month a text of its own; the map's name as it is)
+        if (where[0]) return mtext::make("%d %s %02d:%02d \xc2\xb7 %s", d, mtext::Key{months[mo - 1]}, h, mi, std::string(where));
+        return mtext::make("%d %s %02d:%02d", d, mtext::Key{months[mo - 1]}, h, mi);
     }
     std::string t = name;   // (a file named otherwise: its name, without .jsonl)
     if (t.size() > 6 && t.compare(t.size() - 6, 6, ".jsonl") == 0) t.resize(t.size() - 6);
-    return t;
+    return mtext::make("%s", t);
 }
 const char* last_path();
 /// Record input's value cell: what A or Enter does, or the recording's length so far
 std::string record_cell() {
     const MenuInputStatus s = menu_input_status();
-    if (s.mode == 1) return s.started ? "Recording " + clock_text(s.frame) : "Starting...";
+    if (s.mode == 1) return s.started ? mtext::make("Recording %s", clock_text(s.frame)) : "Starting...";
     if (s.mode == 2) return "Playing";
     return "Start";
 }
@@ -68,25 +65,26 @@ const char* hn_record(int, int variant) {
     if (variant == 0) return "Recording to user/recordings/20261231-235959-a_map_name_of_some_length.jsonl";
     const MenuInputStatus s = menu_input_status();
     if (s.mode != 1 || !s.path[0]) return s.refused;
-    text = std::string("Recording to ") + s.path;
+    text = mtext::make("Recording to %s", s.path);
     return text.c_str();
 }
 /// Play recording's cell on the Debug tab: what plays, or how many there are
 std::string play_cell() {
     const MenuInputStatus s = menu_input_status();
-    if (s.mode == 2) return s.started ? "Playing " + clock_text(s.frame) : "Starting...";
+    if (s.mode == 2) return s.started ? mtext::make("Playing %s", clock_text(s.frame)) : "Starting...";
     if (s.mode == 1) return "Recording";
     int n = 0;
     while (n <= kListed && menu_input_recording(n)) n++;   // (one past the page's: "16+" only when there are more)
     if (!n) return last_path()[0] ? "1 recording" : "None yet";
-    return (n > kListed ? std::to_string(kListed) + "+" : std::to_string(n)) + (n == 1 ? " recording" : " recordings");
+    if (n > kListed) return mtext::make("%d+ recordings", kListed);
+    return mtext::make(n == 1 ? "%d recording" : "%d recordings", n);
 }
 /// The page's Stop row (shown while one plays): where it is and how it goes
 std::string stop_cell() {
     const MenuInputStatus s = menu_input_status();
     if (!s.started) return "Starting...";
     if (s.held) return "Waiting for the load";
-    return (s.diverged ? "Diverged " : "") + clock_text(s.frame) + " / " + clock_text(s.end);
+    return mtext::make(s.diverged ? "Diverged %s / %s" : "%s / %s", clock_text(s.frame), clock_text(s.end));
 }
 const char* hn_stop(int, int variant) {
     if (variant > 0) return nullptr;
@@ -94,10 +92,8 @@ const char* hn_stop(int, int variant) {
     if (variant == 0) return "Diverged: nothing put back since. 123 corrections, the largest 0.123 m";
     const MenuInputStatus s = menu_input_status();
     if (s.mode != 2) return nullptr;
-    char b[160];
-    snprintf(b, sizeof b, "%s%u corrections, the largest %.3f m", s.diverged ? "Diverged: nothing put back since. " : "",
-             s.syncs, (double)s.largest);
-    text = b;
+    text = mtext::make(s.diverged ? "Diverged: nothing put back since. %u corrections, the largest %.3f m"
+                                  : "%u corrections, the largest %.3f m", s.syncs, (double)s.largest);
     return text.c_str();
 }
 int pressed = -2;   // (the recording row pressed last: -1 Last recording, else its index; -2 none)

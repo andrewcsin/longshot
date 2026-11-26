@@ -29,16 +29,17 @@ const char* tx_fullscreen_monitor(int value) {
     static std::string text;
     if (value <= 0) return "Auto (current monitor)";
     if (monitor_missing && value == (int)fullscreen_monitors.size() + 1) {
-        text = (monitor_saved_name.empty() ? std::string(i18n::tr("Selected monitor")) : monitor_saved_name) +
-               i18n::tr(" (not connected)");
+        // (the saved monitor's name as it is, else a text of its own; the tag translated)
+        text = monitor_saved_name.empty() ? mtext::make("%s%s", mtext::Key{"Selected monitor"}, mtext::Key{" (not connected)"})
+                                          : mtext::make("%s%s", monitor_saved_name, mtext::Key{" (not connected)"});
         return text.c_str();
     }
     if ((size_t)(value - 1) >= fullscreen_monitors.size()) return "Auto (current monitor)";
     const auto& choice = fullscreen_monitors[value - 1];
-    text = choice.name + " (" + std::to_string(choice.width) + "x" + std::to_string(choice.height) + ")";
     int duplicates = 0;
     for (const auto& c : fullscreen_monitors) if (c.name == choice.name) duplicates++;
-    if (duplicates > 1) text += " [" + std::to_string(value) + "]";
+    text = duplicates > 1 ? mtext::make("%s (%dx%d) [%d]", choice.name, choice.width, choice.height, value)
+                          : mtext::make("%s (%dx%d)", choice.name, choice.width, choice.height);
     return text.c_str();
 }
 const char* hn_fullscreen_monitor(int, int variant) {
@@ -95,8 +96,8 @@ const char* hn_vsync(int v, int variant) {
         "Each frame waits for the display's refresh: no tearing, at most the display's rate.",
         "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto."};
     if (variant == 1 || (variant < 0 && display_vsync_env())) {
-        static char b[96];
-        snprintf(b, sizeof b, "%s is set: it chooses for this run.", display_vsync_env() ? display_vsync_env() : "RX_VK_FIFO or RX_VK_IMMEDIATE");
+        static char b[192];
+        mtext::put(b, sizeof b, "%s is set: it chooses for this run.", display_vsync_env() ? display_vsync_env() : "RX_VK_FIFO or RX_VK_IMMEDIATE");
         return b;
     }
     return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;

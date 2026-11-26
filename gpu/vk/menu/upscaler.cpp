@@ -42,15 +42,14 @@ const char* tx_upscaler(int) {
     return t[std::clamp(ur::engine(upscaler()), 0, ur::kUpscalers - 1)];
 }
 const char* tx_resolution(int v) {
-    static char b[64];
+    static char b[192];
     const int up = upscaler();
     // (each stop with the 3D's real size, the render input: a twelfth of the picture (game_size), Native
     // the picture itself)
     if (up == ur::DLAA || up == ur::FSR4_AA || up == ur::XESS_AA) {
         uint32_t w, h;
         game_size(1.0f, w, h);   // (the whole picture, the output shown: twelve twelfths of it)
-        snprintf(b, sizeof b, "Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
-        return b;
+        return mtext::put(b, sizeof b, "Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
     }
     v = ur::snap_render(up, v);   // (show the active engine's size without overwriting the player's saved scale)
     if (!ur::percent(v)) return "Auto (dynamic)";
@@ -58,11 +57,9 @@ const char* tx_resolution(int v) {
     game_size(ur::percent(v) / 100.0f, w, h);
     // (XeSS: the preset whose range holds the share, upscaler_rows.h xess_mode_name)
     if (const char* mode = up == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(up) ? ur::dlss_mode_name(v) : nullptr) {
-        snprintf(b, sizeof b, "%s %d%% (%ux%u)", mode, ur::percent(v), w, h);
-        return b;
+        return mtext::put(b, sizeof b, "%s %d%% (%ux%u)", mtext::Key{mode}, ur::percent(v), w, h);
     }
-    snprintf(b, sizeof b, "%d%% (%ux%u)", ur::percent(v), w, h);
-    return b;
+    return mtext::put(b, sizeof b, "%d%% (%ux%u)", ur::percent(v), w, h);
 }
 #endif
 
@@ -75,25 +72,21 @@ MODULE_HINTS(hn_dynamic_resolution, 0,
 int last_fixed_resolution = 3; // (remembered fixed resolution ID across Dynamic resolution On/Off; default 67% Quality)
 /// Format a fixed Render resolution stop ID (for the stepped slider and drag preview, independent of full_scale(upscaler())).
 std::string tx_resolution_stop(int stop_v) {
-    char b[64];
     const int up = upscaler(), e = ur::engine(up);
     if (stop_v == ur::kNativeStop) {
         const int nat = ur::native_of(e);
         uint32_t w, h;
         game_size(1.0f, w, h);
-        snprintf(b, sizeof b, "Native (%s, %ux%u)", nat == ur::DLAA ? "DLAA" : nat == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
-        return b;
+        return mtext::make("Native (%s, %ux%u)", nat == ur::DLAA ? "DLAA" : nat == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
     }
     const int v = ur::snap_render(e, stop_v);
     if (!ur::percent(v)) return "Auto (dynamic)";
     uint32_t w, h;
     game_size(ur::percent(v) / 100.0f, w, h);
     if (const char* mode = e == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(e) ? ur::dlss_mode_name(v) : nullptr) {
-        snprintf(b, sizeof b, "%s %d%% (%ux%u)", mode, ur::percent(v), w, h);
-        return b;
+        return mtext::make("%s %d%% (%ux%u)", mtext::Key{mode}, ur::percent(v), w, h);
     }
-    snprintf(b, sizeof b, "%d%% (%ux%u)", ur::percent(v), w, h);
-    return b;
+    return mtext::make("%d%% (%ux%u)", ur::percent(v), w, h);
 }
 int resolution_slider_permille(int stop_v) {
     int n = 0;
@@ -159,19 +152,21 @@ const char* hn_upscaler(int v, int variant) {
     const char* fn = fsr4_built() || variant >= 0 ? fsr_no[f] : nullptr;
     const char* xn = xess_built() || variant >= 0 ? xess_no[x] : nullptr;
     if (v != ur::GAME || (!dn && !fn && !xn)) return t[v];
-    static char b[DLSS_WHY_COUNT][FSR_WHY_COUNT][XESS_WHY_COUNT][400];
-    snprintf(b[d][f][x], sizeof b[d][f][x], "%s%s%s%s%s%s%s", t[0], dn ? " " : "", dn ? dn : "", fn ? " " : "", fn ? fn : "",
-             xn ? " " : "", xn ? xn : "");
-    return b[d][f][x];
+    // (the game's own line, then each engine's reason: a paragraph's sentences, each a text of its own)
+    static std::string b[DLSS_WHY_COUNT][FSR_WHY_COUNT][XESS_WHY_COUNT];
+    std::string& out = b[d][f][x];
+    out = mtext::make("%s", mtext::Key{t[0]});
+    for (const char* reason : {dn, fn, xn})
+        if (reason) out = mtext::make("%s %s", mtext::Of{out}, mtext::Key{reason});
+    return out.c_str();
 }
 const char* tx_dlss_model(int v) {
     static const char* const t[] = {"Transformer (K)", "Transformer 2 (M)", "Transformer 2 (L)", "NVIDIA default", "CNN (E)", "CNN (F)"};
     if (const char* e = dlss_preset_env()) {
-        static char b[48];
+        static char b[128];
         const unsigned p = ur::dlss_preset(v, e);
-        if (p) snprintf(b, sizeof b, "Preset %c (RX_VK_DLSS_PRESET)", ur::preset_letter(p));
-        else snprintf(b, sizeof b, "NVIDIA default (RX_VK_DLSS_PRESET)");
-        return b;
+        if (p) return mtext::put(b, sizeof b, "Preset %c (RX_VK_DLSS_PRESET)", (char)ur::preset_letter(p));
+        return "NVIDIA default (RX_VK_DLSS_PRESET)";
     }
     if (ur::cnn_for_vram(v, device_vram_bytes())) return "CNN (E)";
     return t[std::clamp(v, 0, ur::kModels - 1)];
@@ -396,7 +391,8 @@ MENU_MODULE(upscaler) {
               .lo = 0, .hi = 100, .step = 10,
               .wraps = true,   // (100% goes round to 0%, as it always has: tests/test_menu_slider_ends.py)
               .text = menu_text::percent,
-              .hint = MENU_HOOK(hn_sharpness)}, menu::after("handheld_profile").order(50));
+              .hint = MENU_HOOK(hn_sharpness),
+              .unit = "%"}, menu::after("handheld_profile").order(50));
 }
 
 } // namespace mkwvk

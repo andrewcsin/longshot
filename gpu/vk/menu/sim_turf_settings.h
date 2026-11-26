@@ -15,6 +15,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "../menu_text.h"
+
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -377,9 +379,11 @@ void area_changed(size_t index) {
 
 std::string decimal(int value, int scale, int decimals, bool multiplier = false) {
     if (!multiplier && !ready) return "Load an area";
-    char text[24];
-    snprintf(text, sizeof text, "%.*f%s", decimals, double(value) / scale, multiplier ? "x" : "");
-    return text;
+    // (a key and its number: "%.1fx", "%.2f")
+    static const char* const plain[] = {"%.0f", "%.1f", "%.2f", "%.3f"};
+    static const char* const times[] = {"%.0fx", "%.1fx", "%.2fx", "%.3fx"};
+    const int d = decimals < 0 ? 0 : decimals > 3 ? 3 : decimals;
+    return mtext::make(multiplier ? times[d] : plain[d], double(value) / scale);
 }
 
 } // namespace mkwvk::sim_turf_settings

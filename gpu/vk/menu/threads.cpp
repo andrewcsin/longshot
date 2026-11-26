@@ -31,8 +31,8 @@ const char* hn_threaded(int v, int variant) {
         "can show flashes.",
         "The picture is drawn on the game's own thread, as before."};
     if (variant == 1 || (variant < 0 && threaded_env())) {
-        static char b[96];
-        snprintf(b, sizeof b, "%s is set: it chooses for this run.", threaded_env() ? threaded_env() : "RX_VK_ASYNC or RX_VK_RECORDER");
+        static char b[192];
+        mtext::put(b, sizeof b, "%s is set: it chooses for this run.", threaded_env() ? threaded_env() : "RX_VK_ASYNC or RX_VK_RECORDER");
         return b;
     }
     return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;

@@ -73,12 +73,11 @@ const char* hn_framegen_mult(int v, int variant) {
     if (v == 2 && (variant < 0 ? dlss_most == 0 && fsr3fi::frames_wanted() != 0 : variant == 1))
         return "One made frame between each two of the game's, by AMD FSR 3.1 from the scene's depth and motion.";
     if (variant > 0) return nullptr;
-    static char b[9][96];
+    static char b[9][256];
     const int clamped = std::clamp(v, 2, 8);
-    snprintf(b[clamped], sizeof b[clamped], "%s between each two of the game's.",
+    return mtext::put(b[clamped], sizeof b[clamped], "%s between each two of the game's.", mtext::Key{
              clamped == 2 ? "One made frame" : clamped == 3 ? "Two made frames" : clamped == 4 ? "Three made frames"
-             : clamped == 5 ? "Four made frames" : clamped == 6 ? "Five made frames" : clamped == 7 ? "Six made frames" : "Seven made frames");
-    return b[clamped];
+             : clamped == 5 ? "Four made frames" : clamped == 6 ? "Five made frames" : clamped == 7 ? "Six made frames" : "Seven made frames"});
 }
 /// Frame generation by: the choice, DLSS FG (0), Built-in FG (1) or FSR 3.1 FG (2); where DLSS FG cannot run, 0 is FSR 3.1
 /// FG (AMD FSR 3.1's frame interpolation, vk_fsr3fi.cpp asked); DLSS FG with RX_VK_DLSS_FG=1.
@@ -98,10 +97,9 @@ const char* framegen_skip_text(int why, unsigned most) {
         return "NVIDIA's runtime did not start DLSS Frame Generation: it needs an RTX 40 or newer, and nvngx_dlssg.dll in the "
                "game's ngx folder (the builder's NVIDIA DLSS tick).";
     case FG_SKIP_TOO_MANY: {
-        static char b[160];
-        snprintf(b, sizeof b, "Its runtime makes %u made frames at most: a lower Frame generation, or a newer nvngx_dlssg.dll.",
-                 most ? most : 1u);
-        return b;
+        static char b[320];
+        return mtext::put(b, sizeof b, "Its runtime makes %u made frames at most: a lower Frame generation, or a newer nvngx_dlssg.dll.",
+                          most ? most : 1u);
     }
     case FG_SKIP_INPUTS:
         return "No picture from a temporal Upscaler to make them from: NVIDIA DLSS or DLAA, or AMD FSR, on the Upscaler row. "
@@ -173,13 +171,13 @@ const char* hn_framegen_by(int v, int variant) {
     }
     char* out = b[variant >= 0 ? variant : FG_SKIP_COUNT + kCannot + 3];
     if (forced) {   // (as the V-Sync row's switches)
-        snprintf(out, sizeof b[0], "%s is set: it chooses for this run.", "RX_VK_DLSS_FG=1");
+        mtext::put(out, sizeof b[0], "%s is set: it chooses for this run.", "RX_VK_DLSS_FG=1");
         return out;
     }
     const char* text = off && why == FG_SKIP_DEVICE && menu_dlss_why_text(dlss) ? menu_dlss_why_text(dlss)
                                                                           : framegen_skip_text(why, most);
     if (!text) return t[off || v == 2 ? 2 : v == 1 ? 1 : 0];
-    snprintf(out, sizeof b[0], off ? "DLSS FG cannot run: %s" : "Not DLSS FG now: %s", text);
+    mtext::put(out, sizeof b[0], off ? "DLSS FG cannot run: %s" : "Not DLSS FG now: %s", mtext::Of{text});
     return out;
 }
 const char* tx_reflex(int v) {
@@ -252,7 +250,8 @@ MENU_MODULE(framegen) {
               .unsaved = true,
               .sync = MENU_HOOK([] { return fgr::active_multiplier(opts.framegen, dlss_fg_most()); }),
               .slider_permille = MENU_HOOK([](int v) { return fgr::multiplier_permille(v, dlss_fg_most()); }),
-              .slider_value = MENU_HOOK([](int p) { return fgr::multiplier_from_permille(p, dlss_fg_most()); })})
+              .slider_value = MENU_HOOK([](int p) { return fgr::multiplier_from_permille(p, dlss_fg_most()); }),
+              .unit = "x"})
         .row({.key = "frame_generation_by",
               .label = "Frame generation by",
               .help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "

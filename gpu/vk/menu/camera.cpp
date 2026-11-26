@@ -12,9 +12,8 @@ MODULE_HINTS(hn_mousecam, 0, "The mouse stands in for the right stick, with its 
              "The mouse turns the camera itself, one to one, as in a PC game.",
              "The mouse plays no part: a click in the window doesn't capture it. For a controller or the keyboard alone.")
 const char* tx_sens(int v) {
-    static char b[12];
-    snprintf(b, sizeof b, "%.2f", v / 100.0);
-    return b;
+    static char b[64];
+    return mtext::put(b, sizeof b, "%.2f", v / 100.0);
 }
 MODULE_HINTS(hn_mouse_invert, 0, nullptr, "Moving the mouse forward tilts the camera down.")
 } // namespace
@@ -85,7 +84,7 @@ MENU_MODULE(camera) {
               .lo = 50, .hi = 400,
               .step = 25,
               .preset_exempt = true,
-              .text = menu_text::percent}, menu::before("@Controls").order(180));
+              .text = menu_text::percent, .unit = "%"}, menu::before("@Controls").order(180));
 }
 
 } // namespace mkwvk

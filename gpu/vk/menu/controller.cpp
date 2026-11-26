@@ -97,7 +97,7 @@ MENU_MODULE(controller) {
               .step = 25,
               .preset_exempt = true,
               .stops_at_ends = true,
-              .text = menu_text::percent}, menu::before("@Controls").order(201))
+              .text = menu_text::percent, .unit = "%"}, menu::before("@Controls").order(201))
         .row({.key = "test_vibration",
               .label = "Test vibration",
               .help = "A short buzz on the controller used last. The value says what plays its vibration now.",

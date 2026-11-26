@@ -1,9 +1,9 @@
 // What the menu shows, worked out from the renderer's declarations and rows (longshot/settings-host), apart from the
-// drawing: the values of a row, a slider's unit, a row's help, a page's rows and sections, the questions asked first.
+// drawing: the values of a row, a row's help, a page's rows and sections, the questions asked first.
 // Pure, so the drawing (main.tsx) and the tests read the same rules. The rules are the C++ menu's
 // (docs/dev/reference/settings-declarations.md).
 
-import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
+import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
 
 /** The Mods tab's id among the renderer's tabs: its body is a slot the Mods tab mod (system/mods-tab) fills. */
 export const MODS_TAB = "mods";
@@ -63,23 +63,6 @@ export function valuesOf(d: SettingsHostDecl, most: number): number[] | null {
     out.push(v);
   }
   return out;
-}
-
-/** A slider's unit when its texts are its numbers and that unit ("50%"), checked at its ends and its value now; null
- *  when they are texts of their own ("Native", "Auto"). `text` gives a value's text. */
-export function unitOf(d: SettingsHostDecl, now: number, text: (v: number) => string): string | null {
-  let unit: string | null = null;
-  for (const v of [d.lo, d.hi, now]) {
-    const t = text(v);
-    const n = String(v);
-    if (!t.startsWith(n))
-      return null;
-    const rest = t.slice(n.length);
-    if (/^[0-9]/.test(rest) || (unit !== null && unit !== rest))
-      return null;
-    unit = rest;
-  }
-  return unit;
 }
 
 /** A row's question, its yes doing `then`. */

@@ -27,10 +27,9 @@ int nfc_listed = 0;
 std::string nfc_said;   // (what the last tap did, under the row's help)
 bool can_nfc() { return host && host->nfc_count && host->nfc_name && host->nfc_tap && host->nfc_state; }
 const char* tx_nfc(int v) {
-    static char b[160];
+    static char b[320];
     if (!can_nfc() || !nfc_listed) return "None in your NFC folder";
-    snprintf(b, sizeof b, "%s", host->nfc_name(std::clamp(v, 0, nfc_listed - 1)));
-    return b;
+    return mtext::put(b, sizeof b, "%s", host->nfc_name(std::clamp(v, 0, nfc_listed - 1)));   // (a name: as it is)
 }
 /* The NFC tag row: what the game's reader is doing now (variant 0: the longest, for the help's height) */
 const char* hn_nfc(int, int variant) {
@@ -51,15 +50,15 @@ const char* hn_nfc(int, int variant) {
 /* The Scan row: what the scan is doing, or did (variant 0: the longest; 1: the one now, when the scan has said something; no
    more: the menu asks for the next line until nullptr, measure_help) */
 const char* nfc_scan_says(int variant) {
-    static char b[200];
+    static char b[400];
     static const char* const looking = "Hold the tag to the controller: on the logo in the middle of a Switch 2 Pro Controller, for up to ten seconds.";
     if (variant > 1) return nullptr;
     if (variant == 0 || !host || !host->nfc_scan) return looking;
     switch (host->nfc_scan(0)) {
     case 1: return looking;
     case 2:
-        snprintf(b, sizeof b, "Saved as \"%s\": it is in the NFC tag row's list now. The launcher's NFC page renames it.",
-                 host->nfc_scan_name ? host->nfc_scan_name() : "");
+        mtext::put(b, sizeof b, "Saved as \"%s\": it is in the NFC tag row's list now. The launcher's NFC page renames it.",
+                   host->nfc_scan_name ? host->nfc_scan_name() : "");
         return b;
     case 3: return "No tag was found in ten seconds. Hold it flat on the controller's logo and scan again.";
     case 4: return "That tag was read, but it is not a figure's tag: nothing was saved.";
@@ -88,11 +87,12 @@ void nfc_press(bool tap) {
     } else if (!nfc_listed) {
         nfc_said = "There is no tag to tap: add one on the Longshot Launcher's NFC page.";
     } else if (!host->nfc_tap(nfc_choice)) {
-        nfc_said = std::string("\"") + host->nfc_name(nfc_choice) + "\" is not an NFC tag's dump.";
+        nfc_said = mtext::make("\"%s\" is not an NFC tag's dump.", host->nfc_name(nfc_choice));
     } else {
-        nfc_said = std::string("\"") + host->nfc_name(nfc_choice) + ((host->nfc_state() & 2) || (host->nfc_state() & 8)
-                       ? "\" is at the reader: close the menu and the game reads it."
-                       : "\" is at the reader. The game is not asking for one yet: it reads it when it does.");
+        nfc_said = mtext::make((host->nfc_state() & 2) || (host->nfc_state() & 8)
+                                   ? "\"%s\" is at the reader: close the menu and the game reads it."
+                                   : "\"%s\" is at the reader. The game is not asking for one yet: it reads it when it does.",
+                               host->nfc_name(nfc_choice));
     }
 }
 /// (the scan's state since the last ask: changed, the tab drawn again; ended with a tag saved, the list asked again)

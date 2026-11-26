@@ -16,11 +16,9 @@ const char* const kSpeakerHelp =
 // (the kinds' rows: host/audio_source.h's classes in order from Navi's voice, opts.pad_speaker[n])
 // (above 0 the controller waits, below 0 the TV's copy of its sounds does)
 std::string tx_sync(int v) {
-    char b[48];
-    if (v < 0) snprintf(b, sizeof b, "TV waits %d ms", -v);
-    else if (v > 0) snprintf(b, sizeof b, "Controller waits %d ms", v);
-    else snprintf(b, sizeof b, "%d ms", 0);
-    return b;
+    if (v < 0) return mtext::make("TV waits %d ms", -v);
+    if (v > 0) return mtext::make("Controller waits %d ms", v);
+    return mtext::make("%d ms", 0);
 }
 
 } // namespace
@@ -42,7 +40,7 @@ MENU_MODULE(controller_speaker) {
               .lo = 0, .hi = 200, .step = 10,
               .preset_exempt = true,
               .stops_at_ends = true,
-              .text = menu_text::percent}, menu::order(10))
+              .text = menu_text::percent, .unit = "%"}, menu::order(10))
         .row({.key = "pad_speaker_sync",
               .label = "Controller sync",
               .help = "Lines up the sounds set to Controller + TV. If the controller plays later than the TV, go below 0: the "
@@ -68,7 +66,7 @@ MENU_MODULE(controller_speaker) {
               .lo = 0, .hi = 100, .step = 10,
               .preset_exempt = true,
               .stops_at_ends = true,
-              .text = menu_text::percent}, menu::order(40))
+              .text = menu_text::percent, .unit = "%"}, menu::order(40))
         .row({.key = "pad_speaker_navi_voice",
               .label = "Navi's voice",
               .help = kSpeakerHelp,

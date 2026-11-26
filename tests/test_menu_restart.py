@@ -118,7 +118,8 @@ def sources():
     if "(restart)" in menu:
         raise SystemExit("vk_menu.cpp: a value still says (restart) whatever runs: \"(after restart)\" is added while it differs")
     # (the tag on a changed value: its hint's last paragraph, which the menu system mod shows in the row's help)
-    if not re.search(r'if \(restart_changed\(r\)\) hint \+= [^;]*"Takes effect after a restart"', function(menu, "int decl_state_locked(")):
+    # (a paragraph of its own: the hint and it as "%s\n\n%s", each a text the menu mod translates, menu_text.h)
+    if not re.search(r'if \(restart_changed\(r\)\)\s*hint = [^;]*"Takes effect after a restart"', function(menu, "int decl_state_locked(")):
         raise SystemExit("vk_menu.cpp: a changed value that takes a restart is not tagged in its hint (menu_decl_state)")
     if "restart_init();" not in function(menu, "void menu_init() {"):
         raise SystemExit("menu_init does not keep the start values")

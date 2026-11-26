@@ -10,10 +10,18 @@ since = "0.1"
 doc = """The Insert menu's settings as the renderer declares them: its tabs, pages, headings and rows in the menu's order \
 (`decls`), each row's state now (`rows`), the texts of its values (`texts`), and the player's changes made as the menu's \
 own keys make them (`set`, `press`, `putText`, `bind`). For Longshot's own menu (the system mod `system/menu`), which \
-draws all of it with `longshot/ui`: every text comes in the menu's language. Needs `settings.host`, which only \
+draws all of it with `longshot/ui`: every text comes as a key and its values (`SettingsHostText`), which the mod shows \
+in the menu's language with `longshot/i18n`'s `t(text.key, text.vars)`. Needs `settings.host`, which only \
 Longshot's own system mods may hold. Each asynchronous call's Promise carries its `call` number and settles at the next \
 acquire phase."""
 ts_types = """
+/** A text of the renderer's, never its finished words: a key in English and its values (`{ key: "%d of %d", vars: [3,
+ *  9] }`), each a number, a string as it is (a device's name), or a text of its own. A literal is its own key with no
+ *  values. `longshot/i18n`'s `t(key, vars)` shows it in the menu's language. */
+export interface SettingsHostText {
+  readonly key: string;
+  readonly vars: readonly (string | number | SettingsHostText)[];
+}
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
   | "line" | "binding" | "question";
@@ -26,26 +34,29 @@ export interface SettingsHostDecl {
   /** Its section, by its heading's key (`""`: the page's top). */
   readonly section: string;
   readonly kind: SettingsHostKind;
-  /** In English: the menu mod shows it in the menu's language (longshot/i18n). */
-  readonly label: string;
+  /** A key: the menu mod shows it in the menu's language (longshot/i18n). */
+  readonly label: SettingsHostText;
   /** The row's help line, its tooltip. */
-  readonly help: string;
+  readonly help: SettingsHostText;
   readonly lo: number;
   readonly hi: number;
   readonly step: number;
   /** A fresh options file's value. */
   readonly default: number;
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
-  readonly choices: readonly string[];
+  readonly choices: readonly SettingsHostText[];
   /** The page a link opens. */
   readonly opens: string;
   /** What a button's press does; on a choice, the press beside it acting on the value chosen. */
-  readonly verb: string;
-  /** The question asked before a press acts or a toggle turns on (`""` none). */
-  readonly confirm: string;
-  /** The confirm dialog's title and its yes button's text, the old menu's words (`""`: the presenter's own). */
-  readonly confirmTitle: string;
-  readonly confirmYes: string;
+  readonly verb: SettingsHostText;
+  /** The question asked before a press acts or a toggle turns on (key `""` none). */
+  readonly confirm: SettingsHostText;
+  /** The confirm dialog's title and its yes button's text, the old menu's words (key `""`: the presenter's own). */
+  readonly confirmTitle: SettingsHostText;
+  readonly confirmYes: SettingsHostText;
+  /** A slider's unit when its values' texts are its numbers and it (`"%"`, `"°"`; `""` the number alone); null when
+   *  they are texts of their own (Native, Auto). */
+  readonly unit: string | null;
   readonly flags: {
     readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
     readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
@@ -61,23 +72,23 @@ export interface SettingsHostRow {
   readonly shown: boolean;
   /** Fixed on this PC. */
   readonly fixed: boolean;
-  /** Its value's text (a binding's: its inputs' names, tab-separated). */
-  readonly text: string;
-  readonly hint: string;
-  /** Why it is locked (`""`: it is not). */
-  readonly locked: string;
+  /** Its value's text (a binding's: its inputs' names, tab-separated: `binding` gives them apart). */
+  readonly text: SettingsHostText;
+  readonly hint: SettingsHostText;
+  /** Why it is locked (key `""`: it is not). */
+  readonly locked: SettingsHostText;
 }
-/** A control's inputs, each the input's name in English (`""` none). */
+/** A control's inputs, each the input's name as a key (key `""` none). */
 export interface SettingsHostBinding {
-  readonly pad: readonly [string, string] | null;
-  readonly keys: readonly [string, string];
-  readonly toggle: string | null;
+  readonly pad: readonly [SettingsHostText, SettingsHostText] | null;
+  readonly keys: readonly [SettingsHostText, SettingsHostText];
+  readonly toggle: SettingsHostText | null;
   readonly isDefault: boolean;
-  /** The question's title and yes when an input it takes is in use (`""`: the presenter's own). */
-  readonly swapTitle: string;
-  readonly swapYes: string;
+  /** The question's title and yes when an input it takes is in use (key `""`: the presenter's own). */
+  readonly swapTitle: SettingsHostText;
+  readonly swapYes: SettingsHostText;
   /** The gamepad's inputs it can take. */
-  readonly inputs: readonly { readonly code: number; readonly name: string }[];
+  readonly inputs: readonly { readonly code: number; readonly name: SettingsHostText }[];
 }
 """
 
@@ -102,7 +113,7 @@ doc = """Every declaration, in the menu's order: each tab and page first, then e
 (docs/dev/reference/settings-declarations.md, A declaration). Read again when `state().generation` moves on. It never \
 waits on the renderer: they are read off the script's thread, and until they are it answers `ready: false` with no \
 declaration, and `changed` fires once they are."""
-returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, flags }`." }
+returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, confirmTitle, confirmYes, unit, flags }`, its texts keys and values." }
 ts = "decls(): { generation: number; decls: SettingsHostDecl[]; ready: boolean }"
 
 [[function]]
@@ -122,14 +133,14 @@ name = "texts"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """The texts of a row's values, in the menu's language (a list whose texts the renderer makes: sizes, monitors, \
-audio devices, a slider's own texts such as Native and Auto); `""` for a value with none."""
+doc = """The texts of a row's values, as keys and values (a list whose texts the renderer makes: sizes, monitors, \
+audio devices, a slider's own texts such as Native and Auto); key `""` for a value with none."""
 params = [
   { name = "key", type = "string", doc = "The row's key." },
   { name = "values", type = "value", doc = "The values (at most 4096)." },
 ]
 returns = { type = "value", doc = "One text for each value." }
-ts = "texts(key: string, values: readonly number[]): string[]"
+ts = "texts(key: string, values: readonly number[]): SettingsHostText[]"
 throws = ["SettingsHostError"]
 
 [[function]]
@@ -179,7 +190,7 @@ since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
 doc = """A control's inputs (a `BINDING` row): its gamepad's two (null for a control of the keys alone), its two keys \
-and its toggle (null: none), each the input's name in the menu's language, whether they are its defaults, and the \
+and its toggle (null: none), each the input's name as a key, whether they are its defaults, and the \
 gamepad's inputs it can take (`{ code, name }`, from the row's `lo` to its `hi`). Null for a key that is no binding."""
 params = [{ name = "key", type = "string", doc = "The binding's key (`bind_jump`)." }]
 returns = { type = "value", doc = "`{ pad, keys, toggle, isDefault, inputs }`, or null." }
@@ -190,15 +201,16 @@ name = "bindQuestion"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """The question to ask before an input is bound (`F7 is used by Jump.`), or `""` when no other control uses it: \
-an input another control uses is never taken silently. Slots: 0 and 1 the gamepad's, 2 and 3 the keys, 4 the toggle."""
+doc = """The question to ask before an input is bound (`%s is used by %s.` with `F7` and `Jump`), or key `""` when no \
+other control uses it: an input another control uses is never taken silently. Slots: 0 and 1 the gamepad's, 2 and 3 \
+the keys, 4 the toggle."""
 params = [
   { name = "key", type = "string", doc = "The binding's key." },
   { name = "slot", type = "int", doc = "The slot, 0 to 4." },
   { name = "input", type = "value", doc = "A gamepad's input by its code, a key by its name (`F7`), the toggle 0 or 1, null for none." },
 ]
-returns = { type = "string", doc = "The question, or `\"\"`." }
-ts = "bindQuestion(key: string, slot: number, input: number | string | null): string"
+returns = { type = "value", doc = "The question as a key and its values (key `\"\"`: none)." }
+ts = "bindQuestion(key: string, slot: number, input: number | string | null): SettingsHostText"
 throws = ["SettingsHostError"]
 
 [[function]]

@@ -190,6 +190,8 @@ typedef struct GameSettingRow {
     int shown;                 /* shown now (a row with a shown_if setting off is not) */
     const char *mod_id;        /* the system mod whose setting it is ("system/<name>") */
     int default_value;         /* its default, as game_setting_get gives a value (a bug report's "default:") */
+    const char *unit;          /* (MKWVK_API_VERSION 70) a slider's unit when every value's text is its number and this
+                                  ("%", "°"; "" the number alone); NULL when some have texts of their own */
 } GameSettingRow;
 /* The rows: valid until game_settings_generation has changed twice. Any thread */
 uint64_t game_settings_generation(void);

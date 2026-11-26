@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from menu_model_fixture import menu_text  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 def source_contracts():
     menu = (ROOT / 'gpu/vk/vk_menu.cpp').read_text(encoding='utf-8')
     audio = (ROOT / 'host/nn_audio.c').read_text(encoding='utf-8')
@@ -206,7 +209,7 @@ def main():
         helpers=module[module.index('void refresh_outputs()'):module.index('void mic_tell_host()')]
         src,exe=work/'menu.cpp',work/'menu.exe'
         src.write_text(MENU.replace('@GLOBALS@',globals_text).replace('@HELPERS@',helpers),encoding='utf-8')
-        run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe])
+        run([args.cxx,'-std=c++17','-include',MTEXT_H,'-DMKWVK_MTEXT_ENGLISH', '-include', MTEXT_H, '-DMKWVK_MTEXT_ENGLISH','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe])
         run([exe])
         if os.name=='nt':
             exe=work/'metadata.exe'

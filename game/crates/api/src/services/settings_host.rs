@@ -113,17 +113,47 @@ pub fn kind_name(k: Option<Kind>) -> &'static str {
     }
 }
 
+/// The deepest a text's values nest (a text of texts: a list of rows' names).
+pub const TEXT_DEPTH: usize = 16;
+
+/// A renderer's text as the mod reads it, `{ key, vars }` (`SettingsHostText`), for `longshot/i18n`'s `t(key, vars)`: a
+/// literal is its own key with no values; one made from a format ([`rs::TEXT_SEP`]) its format and values, a value a
+/// number, a string as it is, or a text of its own. Anything else in the JSON (a renderer's mistake) is the English alone.
+#[must_use]
+pub fn text_json(text: &str) -> J {
+    // (a binding's inputs, tab-separated, each a text of its own: their keys as they are, `binding` gives them apart)
+    if text.contains('\t') {
+        let keys: Vec<&str> = text.split('\t').map(|p| rs::text_parts(p).0).collect();
+        return json!({ "key": keys.join("\t"), "vars": [] });
+    }
+    let (english, made) = rs::text_parts(text);
+    made.and_then(|m| serde_json::from_str::<J>(m).ok())
+        .filter(|j| text_ok(j, 0))
+        .map_or_else(|| json!({ "key": english, "vars": [] }), |j| json!({ "key": j["key"], "vars": j["vars"] }))
+}
+
+/// Whether `j` is a `{ key, vars }` text whose values are numbers, strings or texts, nested at most [`TEXT_DEPTH`].
+fn text_ok(j: &J, depth: usize) -> bool {
+    depth <= TEXT_DEPTH
+        && j["key"].is_string()
+        && j["vars"].as_array().is_some_and(|vs| {
+            vs.iter().all(|v| v.is_number() || v.is_string() || (v.is_object() && text_ok(v, depth + 1)))
+        })
+}
+
 /// A declaration as the mod reads it.
 #[must_use]
 pub fn decl_json(d: &Decl) -> J {
     use rs::flag;
+    let said = |key: &str, value: i32| text_json(&rs::text(key, value));
     json!({
-        "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": d.label,
-        "help": d.help, "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value, "choices": d.choices,
-        "opens": d.opens, "verb": d.verb, "confirm": d.confirm,
+        "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": text_json(&d.label),
+        "help": text_json(&d.help), "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value,
+        "choices": d.choices.iter().map(|c| text_json(c)).collect::<Vec<_>>(),
+        "opens": d.opens, "verb": text_json(&d.verb), "confirm": text_json(&d.confirm), "unit": d.unit,
         // (the confirm dialog's words, the old drawing's: "" for the presenter's own)
-        "confirmTitle": if d.confirm.is_empty() { String::new() } else { rs::text(&d.key, rs::dialog::TITLE) },
-        "confirmYes": if d.confirm.is_empty() { String::new() } else { rs::text(&d.key, rs::dialog::YES) },
+        "confirmTitle": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::TITLE) },
+        "confirmYes": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::YES) },
         "flags": {
             "restart": d.has(flag::RESTART), "presetExempt": d.has(flag::PRESET_EXEMPT),
             "stopsAtEnds": d.has(flag::STOPS_AT_ENDS), "wraps": d.has(flag::WRAPS),
@@ -136,7 +166,8 @@ pub fn decl_json(d: &Decl) -> J {
 /// A row's state as the mod reads it.
 #[must_use]
 pub fn state_json(s: &State) -> J {
-    json!({ "value": s.value, "shown": s.shown, "fixed": s.fixed, "text": s.text, "hint": s.hint, "locked": s.locked })
+    json!({ "value": s.value, "shown": s.shown, "fixed": s.fixed, "text": text_json(&s.text), "hint": text_json(&s.hint),
+        "locked": text_json(&s.locked) })
 }
 
 /// Why the renderer does not answer (`None`: it does).
@@ -212,13 +243,17 @@ fn binding_json(d: &Decl, s: &State) -> J {
         (d.lo..=d.hi)
             .take(64)
             .filter_map(|c| u16::try_from(c).ok().map(|code| (c, code)))
-            .map(|(c, code)| json!({ "code": c, "name": rs::text(&d.key, bind::value(bind::PAD[0], Some(code))) }))
+            .map(|(c, code)| {
+                json!({ "code": c, "name": text_json(&rs::text(&d.key, bind::value(bind::PAD[0], Some(code)))) })
+            })
             .collect()
     } else {
         Vec::new()
     };
-    json!({ "pad": b.pad, "keys": b.keys, "toggle": b.toggle, "isDefault": s.value != 0, "inputs": inputs,
-        "swapTitle": rs::text(&d.key, rs::dialog::SWAP_TITLE), "swapYes": rs::text(&d.key, rs::dialog::SWAP_YES) })
+    let said = |which: i32| text_json(&rs::text(&d.key, which));
+    json!({ "pad": b.pad.map(|p| p.map(|t| text_json(&t))), "keys": b.keys.map(|t| text_json(&t)),
+        "toggle": b.toggle.map(|t| text_json(&t)), "isDefault": s.value != 0, "inputs": inputs,
+        "swapTitle": said(rs::dialog::SWAP_TITLE), "swapYes": said(rs::dialog::SWAP_YES) })
 }
 
 impl Services {
@@ -295,7 +330,7 @@ impl SettingsHostApi for Services {
         let mut out = Vec::with_capacity(values.len());
         for v in &values {
             let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;
-            out.push(J::String(rs::text(key, v)));
+            out.push(text_json(&rs::text(key, v)));
         }
         Json::from_value(&J::Array(out))
     }
@@ -351,9 +386,9 @@ impl SettingsHostApi for Services {
         Json::from_value(&binding_json(d, &s))
     }
 
-    fn bind_question(&self, _cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<String> {
+    fn bind_question(&self, _cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<Json> {
         let (slot, code) = input_code(slot, input)?;
-        Ok(rs::text(key, bind::value(slot, code) | bind::ASK))
+        Json::from_value(&text_json(&rs::text(key, bind::value(slot, code) | bind::ASK)))
     }
 
     fn bind(
@@ -407,8 +442,48 @@ mod tests {
         };
         let j = decl_json(&d);
         assert_eq!(j["kind"], "toggle");
-        assert_eq!(j["choices"][1], "On");
+        assert_eq!(j["label"], json!({ "key": "VSync", "vars": [] }), "a literal: its own key");
+        assert_eq!(j["choices"][1], json!({ "key": "On", "vars": [] }));
         assert_eq!(j["flags"]["restart"], true);
         assert_eq!(j["flags"]["wraps"], false);
+        assert_eq!(j["unit"], J::Null, "no unit: texts of its own");
+        let slider = Decl { kind: Some(Kind::Slider), unit: Some("%".into()), ..Decl::default() };
+        assert_eq!(decl_json(&slider)["unit"], "%", "a slider's unit, the renderer's");
+        assert_eq!(decl_json(&Decl { unit: Some(String::new()), ..slider })["unit"], "", "the number alone");
+    }
+
+    #[test]
+    fn a_text_made_from_a_format_reads_as_its_key_and_values() {
+        let made = "3 of 9\u{1f}{\"key\":\"%d of %d\",\"vars\":[3,9]}";
+        assert_eq!(text_json(made), json!({ "key": "%d of %d", "vars": [3, 9] }), "never the finished English");
+        let nested =
+            "F7 is used by Jump.\u{1f}{\"key\":\"%s is used by %s.\",\"vars\":[\"F7\",{\"key\":\"Jump\",\"vars\":[]}]}";
+        assert_eq!(
+            text_json(nested)["vars"][1],
+            json!({ "key": "Jump", "vars": [] }),
+            "a value that is a text of its own"
+        );
+        assert_eq!(text_json(""), json!({ "key": "", "vars": [] }));
+        // (a renderer's broken text: its English, as a literal)
+        assert_eq!(text_json("Hi\u{1f}{not json"), json!({ "key": "Hi", "vars": [] }));
+        assert_eq!(text_json("Hi\u{1f}{\"key\":\"%d\",\"vars\":[true]}"), json!({ "key": "Hi", "vars": [] }));
+        let deep = (0..=TEXT_DEPTH + 1)
+            .fold(json!({ "key": "x", "vars": [] }), |inner, _| json!({ "key": "%s", "vars": [inner] }));
+        assert_eq!(text_json(&format!("x\u{1f}{deep}")), json!({ "key": "x", "vars": [] }), "nested too deep");
+    }
+
+    #[test]
+    fn a_rows_state_and_a_bindings_inputs_are_keys() {
+        let s =
+            State { text: "75%\u{1f}{\"key\":\"%d%%\",\"vars\":[75]}".into(), hint: "Off".into(), ..State::default() };
+        let j = state_json(&s);
+        assert_eq!(j["text"], json!({ "key": "%d%%", "vars": [75] }));
+        assert_eq!(j["hint"], json!({ "key": "Off", "vars": [] }));
+        assert_eq!(j["locked"], json!({ "key": "", "vars": [] }));
+        let d = Decl { key: "bind_jump".into(), kind: Some(Kind::Binding), lo: 0, hi: -1, ..Decl::default() };
+        let b = binding_json(&d, &State { text: "A\t\tF7\t\tOn".into(), value: 1, ..State::default() });
+        assert_eq!(b["pad"][0], json!({ "key": "A", "vars": [] }));
+        assert_eq!(b["keys"][0], json!({ "key": "F7", "vars": [] }));
+        assert_eq!(b["toggle"], json!({ "key": "On", "vars": [] }));
     }
 }

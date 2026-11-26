@@ -60,6 +60,8 @@ pub struct GameSettingRow {
     shown: c_int,
     mod_id: *const c_char,
     default_value: c_int,
+    /// (version 70) a slider's unit: null when a value has a text of its own (the default's).
+    unit: *const c_char,
 }
 
 /// One list made for the C, and the memory its pointers point into.
@@ -216,6 +218,10 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
             shown: c_int::from(r.shown),
             mod_id: text(&r.mod_id),
             default_value: int_of(&r.default),
+            unit: match &r.kind {
+                SettingKind::Slider { .. } if r.format.default_text.is_none() => text(&r.format.unit),
+                _ => core::ptr::null(),
+            },
         });
         choices.push(choice_ptrs);
     }

@@ -31,7 +31,7 @@ pub struct GameCallMore {
     pub s1: *mut f32,
 }
 
-/// `MkwVkSettingDecl` of `gpu/vk/vk_api.h` (version 57): one of the Insert menu's settings as the renderer declares it.
+/// `MkwVkSettingDecl` of `gpu/vk/vk_api.h` (version 57; `unit` 70): one of the Insert menu's settings as the renderer declares it.
 #[repr(C)]
 #[derive(Debug)]
 #[allow(missing_docs)]
@@ -52,6 +52,8 @@ pub struct MkwVkSettingDecl {
     pub verb: *const c_char,
     pub confirm: *const c_char,
     pub flags: c_int,
+    /// (version 70) a slider's unit.
+    pub unit: *const c_char,
 }
 
 /// `MkwVkSettingState` of `gpu/vk/vk_api.h` (version 57): a row as it is now.

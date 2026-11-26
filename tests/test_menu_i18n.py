@@ -82,7 +82,7 @@ class MenuI18nTests(unittest.TestCase):
         # (the menu system mod's own words, which it translates through the same tables: game/mods/menu/src)
         for path in sorted((ROOT / "game" / "mods" / "menu" / "src").glob("*.ts*")):
             self.menu.update(c_strings(path.read_text(encoding="utf-8")))
-        # (a text of paragraphs, as a hint and its restart tag or Sprint's help: the menu mod translates each alone, src/tr.ts)
+        # (a text of paragraphs, as a hint and its restart tag or Sprint's help: each a text of its own, "%s\n\n%s")
         self.menu.update(part for text in list(self.menu) if r"\n\n" in text for part in text.split(r"\n\n"))
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
@@ -169,8 +169,9 @@ class MenuI18nTests(unittest.TestCase):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
         source = (VK / "menu" / "audio.cpp").read_text(encoding="utf-8")   # (the Audio module's, #1633)
-        self.assertIn('std::string(i18n::tr("Selected output"))', source)
-        self.assertIn('+ i18n::tr(" (not connected)")', source)
+        # (keys and values the menu mod translates: the saved name as it is, else its words, and the tag, menu_text.h)
+        self.assertIn('mtext::make("%s%s", mtext::Key{"Selected output"}, mtext::Key{" (not connected)"})', source)
+        self.assertIn('mtext::make("%s%s", output_saved_name, mtext::Key{" (not connected)"})', source)
 
     def test_microphone_test_texts_are_translated(self):
         explanation = (

@@ -13,7 +13,7 @@ the generic mod UI, for every mod.
 
 ## The interface
 
-`MkwVkRenderer` (`gpu/vk/vk_api.h`, `MKWVK_API_VERSION` 57) has eight members, and a ninth since version 67, in the shape of `game.h`'s
+`MkwVkRenderer` (`gpu/vk/vk_api.h`, `MKWVK_API_VERSION` 57; texts as keys and values and a slider's `unit` since 70) has eight members, and a ninth since version 67, in the shape of `game.h`'s
 `game_setting_*` (a system mod's settings the other way round). The host wraps them as `rx_setting_*`
 (`host/rx_backend.c`, `host/game_host.h`), and the game side reads them through `host_sys::renderer_settings`.
 
@@ -43,11 +43,12 @@ menu shows them, the places worked out already (below).
 | `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
 | `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below), `QUESTION` (the menu's own question, below) |
-| `label`, `help` | in English, which the menu mod shows in the menu's language (below); `help` is the row's help line and its tooltip |
+| `label`, `help` | keys in English, which the menu mod shows in the menu's language (below, A text); `help` is the row's help line and its tooltip |
 | `lo`, `hi`, `step`, `default_value` | its range, step and a fresh options file's value |
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
 | `verb` | what a button's press does, for a prompt; on a `CHOICE`, a press acts on the value chosen (Set time's Set), drawn as a button beside it |
-| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), in English; none for most rows |
+| `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), a key; none for most rows |
+| `unit` | (version 70) a `SLIDER`'s unit when its values' texts are the number and it (`"%"`, `" nits"`, `"x"`; `""` the number alone); NULL when they are texts of their own (Native, Auto): the menu mod draws a Slider with it, or a list of the texts. A system mod's slider has its format's (`GameSettingRow.unit`) |
 | `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place), `LIVE` (256: its state moves every frame, the microphone's meter, `menu::Setting::live`; the menu reads it every frame it is shown); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
 
 Against an API `SettingDecl` (`game/crates/api/src/settings/decl.rs`): `key`, `kind`, `default`, `label`, `help`,
@@ -91,12 +92,21 @@ presenter's own). `longshot/settings-host` gives them as `confirmTitle`, `confir
 every module's `after`, `before` and `order` once, the game's rows among them each by its own declaration's `section`
 (a system mod's `SettingDecl`), so there is one place that decides. The mod draws the list as it comes.
 
-**Translations and tooltips.** The renderer gives every text in English, and the menu's language as a code:
+**A text** (version 70) is a key and its values, never finished words: every text of a declaration, a state and
+`renderer_setting_text`. A literal is its own key, its English (`"Off"`). A text made from a printf format is its
+English, `MKWVK_TEXT_SEP` (`0x1F`), then `{"key": "%d of %d", "vars": [3, 9]}` in JSON: each value a number, a string as
+it is (a device's or a monitor's name), or a text of its own (`{"key", "vars"}`: a control's name, a list of rows'
+names, a paragraph), translated in turn. `gpu/vk/menu_text.h` makes them (`mtext::make`, `put`, a `Key` and an `Of` as
+values); what reads a text as English (the control bridge, the bug report, a log) takes the part before the separator
+(`mtext::plain`). `longshot/settings-host` gives each as `SettingsHostText` `{ key, vars }`.
+
+**Translations and tooltips.** The menu's language comes as a code:
 `renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE)` (`"pt-BR"`; Auto worked out to the game's language). It
 moves the generation on when the language changes. The menu mod shows each text in that language through
-[`longshot/i18n`](../../modding/i18n.md): `game/mods/menu/strings/<lang>.json`, keyed by the English text; a text made
-from a printf format (`"3 of 9"` from `"%d of %d"`, the formats listed in `src/formats.ts`) through the format's
-translation (`src/tr.ts`). What the engine draws itself (the start-up screen, the FPS counter, the menu frame's prompts
+[`longshot/i18n`](../../modding/i18n.md)'s `t(text.key, text.vars)`, as any mod does: `game/mods/menu/strings/<lang>.json`,
+keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). `tests/test_menu_text_keys.py` checks every
+key the declarations can give has a translation in every file, or is on its list of texts with none (no words, the
+debug tools', not translated yet). What the engine draws itself (the start-up screen, the FPS counter, the menu frame's prompts
 and the fallback menu) comes from one strings set of its own in the same format, `game/strings/<lang>.json`, built into
 longshot-game (`engine_text.rs`): the renderer asks for each text through `MkwVkHost.engine_text(lang, english)`
 (`i18n::engine`), the fallback menu reads it in Rust. A new text the engine draws gets a line in each of its files
@@ -134,7 +144,8 @@ the renderer's menu lock) only when something may have changed them: a change it
 generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, an
 effect's GPU time). The shown page's `LIVE` rows (the mic meter) are read every frame, alone in that frame's one call,
 and only their lines drawn again. An open menu nothing changes costs nothing a frame: no call, no render, no UI op. A read that finds a row as
-it was keeps its object, so only a changed row's line is drawn again (memo); its texts are translated once a language.
+it was keeps its object, so only a changed row's line is drawn again (memo); `longshot/i18n` keeps each text's lookup
+until the language changes.
 A tab or page switched to keeps the page before whole for a frame, then is drawn whole, never with rows missing. It
 draws one
 `SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,

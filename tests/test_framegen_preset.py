@@ -20,6 +20,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_model_prelude, menu_text  # noqa: E402
 
+# (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
+MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
+
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -255,10 +258,10 @@ def main():
         exe = Path(tmp) / ("framegen_preset.exe" if os.name == "nt" else "framegen_preset")
         src.write_text(menu_model_prelude(args.source) + fixture(args.source), encoding="utf-8")
         if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
-            command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/I" + includes, str(src),
+            command = [args.cxx, "/nologo", "/std:c++20", "/FI" + MTEXT_H, "/DMKWVK_MTEXT_ENGLISH", "/EHsc", "/I" + includes, str(src),
                        "/Fo" + str(Path(tmp) / "framegen_preset.obj"), "/Fe" + str(exe)]
         else:
-            command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", includes,
+            command = [args.cxx, "-std=c++20", "-include", MTEXT_H, "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-Werror", "-I", includes,
                        str(src), "-o", str(exe)]
         subprocess.run(command, cwd=tmp, check=True)
         subprocess.run([str(exe)], check=True)

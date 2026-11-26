@@ -1997,6 +1997,130 @@ impl Core {
     pub fn place_of(&self, k: Key) -> Option<Place> {
         self.widgets.places.get(&k).copied()
     }
+
+    /// Every window mounted, back to front, for `mod test` (`game.ui2.windows()`): `{mod, root, title, open, focused,
+    /// x, y, width, height}`, its frame in target px (its title bar included; 0 until it is first drawn). Closed by
+    /// the player is `open: false`; closed by its mod, it is not mounted.
+    #[must_use]
+    pub fn windows(&self) -> serde_json::Value {
+        let list: Vec<serde_json::Value> = self
+            .z
+            .iter()
+            .filter_map(|k| {
+                let n = self.mods.get(&k.0)?.nodes.get(&k.1)?;
+                let f = self.window_frame(*k).unwrap_or_default();
+                Some(serde_json::json!({
+                    "mod": k.0, "root": k.1, "title": n.props.title.as_deref().unwrap_or(""),
+                    "open": !self.widgets.closed.get(k).copied().unwrap_or(false),
+                    "focused": self.window_focus == Some(*k),
+                    "x": f[0], "y": f[1], "width": f[2] - f[0], "height": f[3] - f[1],
+                }))
+            })
+            .collect();
+        list.into()
+    }
+
+    /// Where the player presses on a window, target px: its title bar's middle, its close box's and its resize
+    /// grip's (what `game.ui2.close`, `move` and `resize` press); none until it is drawn.
+    #[must_use]
+    pub fn window_handles(&self, k: Key) -> Option<[[f32; 2]; 3]> {
+        let f = self.window_frame(k)?;
+        let (s, bar) = (self.scale, TITLE_BAR * self.scale);
+        Some([
+            [(f[0] + f[2] - bar) * 0.5, f[1] + bar * 0.5],
+            [f[2] - bar * 0.5, f[1] + bar * 0.5],
+            [f[2] - 14.0 * s, f[3] - 14.0 * s],
+        ])
+    }
+
+    /// A point of the target that no open window (nor the hosted page) covers, for a test's click outside them all.
+    #[must_use]
+    pub fn outside_windows(&self) -> Option<[f32; 2]> {
+        let (w, h) = (self.screen[0] * self.scale, self.screen[1] * self.scale);
+        let hosted = self.hosted.and_then(|x| self.window_frame(x.0));
+        (0..=16u8)
+            .flat_map(|i| (0..=9u8).map(move |j| [w * f32::from(i) / 16.0, h * f32::from(j) / 9.0]))
+            .map(|p| [p[0].clamp(1.0, (w - 1.0).max(1.0)), p[1].clamp(1.0, (h - 1.0).max(1.0))])
+            .find(|p| self.window_at(*p).is_none() && hosted.is_none_or(|f| !inside(f, *p)))
+    }
+
+    /// The page the renderer hosts now (its root), for the tests.
+    #[must_use]
+    pub fn hosted(&self) -> Option<Key> {
+        self.hosted.map(|h| h.0)
+    }
+
+    /// A Canvas's draw list as its mod sent it, checked, for `mod test` (`game.ui2.canvas()`): each command an object
+    /// (`rect` x y w h fill stroke lineWidth radius, `line` x1 y1 x2 y2 color lineWidth, `circle` x y r fill stroke
+    /// lineWidth, `path` points fill stroke lineWidth closed, `text` x y text color size align bold, `image` src x y w
+    /// h tint fit, `clip` x y w h, `unclip`), its colours as [`Core::color`] gives one (null: none, or the ink). None:
+    /// no Canvas of that key.
+    #[must_use]
+    pub fn canvas_of(&self, k: Key) -> Option<serde_json::Value> {
+        use crate::canvas::{Cmd, Fit};
+        use crate::text::TextAlign;
+        use serde_json::json;
+        let n = self.mods.get(&k.0)?.nodes.get(&k.1).filter(|n| n.kind == Kind::Canvas)?;
+        let Some(list) = n.draw.as_deref() else { return Some(json!([])) };
+        let c = |c: &Option<crate::style::Color>| c.map(|c| self.theme.color(c));
+        let wh = |r: &[f32; 4]| (r[0], r[1], r[2] - r[0], r[3] - r[1]);
+        let out: Vec<serde_json::Value> = list
+            .cmds
+            .iter()
+            .map(|cmd| match cmd {
+                Cmd::Rect { rect, fill, stroke, line, radius } => {
+                    let (x, y, w, h) = wh(rect);
+                    json!({ "op": "rect", "x": x, "y": y, "w": w, "h": h, "fill": c(fill), "stroke": c(stroke),
+                        "lineWidth": line, "radius": radius })
+                }
+                Cmd::Line { a, b, color, line } => json!({ "op": "line", "x1": a[0], "y1": a[1], "x2": b[0],
+                    "y2": b[1], "color": c(color), "lineWidth": line }),
+                Cmd::Circle { c: at, r, fill, stroke, line } => json!({ "op": "circle", "x": at[0], "y": at[1],
+                    "r": r, "fill": c(fill), "stroke": c(stroke), "lineWidth": line }),
+                Cmd::Path { first, count, fill, stroke, line, closed } => {
+                    let pts = list.points.get(*first..first.saturating_add(*count)).unwrap_or_default();
+                    json!({ "op": "path", "points": pts, "fill": c(fill), "stroke": c(stroke), "lineWidth": line,
+                        "closed": closed })
+                }
+                Cmd::Text { at, first, len, color, size, align, bold } => {
+                    let text = list.text.get(*first..first.saturating_add(*len)).unwrap_or_default();
+                    let align = match align {
+                        TextAlign::Center => "center",
+                        TextAlign::End => "end",
+                        _ => "start",
+                    };
+                    json!({ "op": "text", "x": at[0], "y": at[1], "text": text, "color": c(color), "size": size,
+                        "align": align, "bold": bold })
+                }
+                Cmd::Image { src, rect, tint, fit } => {
+                    let fit = match fit {
+                        Fit::Contain => "contain",
+                        Fit::Cover => "cover",
+                        Fit::Fill => "fill",
+                        Fit::None => "none",
+                    };
+                    let (x, y, w, h) = wh(rect);
+                    json!({ "op": "image", "src": list.images.get(*src), "x": x, "y": y, "w": w, "h": h,
+                        "tint": c(tint), "fit": fit })
+                }
+                Cmd::Clip { rect } => {
+                    let (x, y, w, h) = wh(rect);
+                    json!({ "op": "clip", "x": x, "y": y, "w": w, "h": h })
+                }
+                Cmd::Unclip => json!({ "op": "unclip" }),
+            })
+            .collect();
+        Some(out.into())
+    }
+
+    /// The image an Image node shows, for `mod test`: its src, and its pixels' size once the UI thread has them.
+    #[must_use]
+    pub fn image_of(&self, k: Key) -> Option<(Arc<str>, Option<[u32; 2]>)> {
+        let d = self.mods.get(&k.0)?;
+        let src = d.nodes.get(&k.1).filter(|n| n.kind == Kind::Image)?.props.src.clone()?;
+        let size = d.images.get(&src).map(|i| [i.width, i.height]);
+        Some((src, size))
+    }
 }
 
 #[cfg(test)]

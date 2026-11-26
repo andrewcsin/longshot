@@ -727,6 +727,13 @@ declare module "longshot/testing" {
   export type Ui2Target = Ui2Node | number | string;
   /** longshot/ui as the game runs it, headless: UI2's own layout, text and drawing (docs/modding/ui.md, "Testing
    *  it"). The UI shows from the end of the first frame; what the player does reaches the mod at its next frame. */
+  export interface Ui2Window {
+    mod: number; root: number; title: string; open: boolean; focused: boolean;
+    x: number; y: number; width: number; height: number;
+  }
+  /** A Canvas's command (op, then its own fields: x y w h, x1 y1 x2 y2, r, points, text, src...). */
+  export type Ui2Draw = { op: "rect" | "line" | "circle" | "path" | "text" | "image" | "clip" | "unclip";
+    [field: string]: unknown };
   export interface FakeUi2 {
     /** Every mod's mounted roots: { mod, root, surface, closed, node }. */
     tree(): { mod: number; root: number; surface: string; closed: boolean; node: Ui2Node }[];
@@ -766,6 +773,34 @@ declare module "longshot/testing" {
     focused(): { window: number | null; control: number | null };
     /** The picture as the reference renderer draws it: a PNG's bytes. */
     snapshot(): Uint8Array;
+    /** The windows open, back to front (target px; title as the mod gave it). */
+    windows(): Ui2Window[];
+    /** Each World root and where the game's host placed it this frame (x, y target px; point its world point). */
+    worlds(): { mod: number; root: Ui2Node; visible: boolean; x: number; y: number; fx: number; fy: number;
+      depth: number; alpha: number; point: { x: number; y: number; z: number } | null }[];
+    /** A window by its title, open or closed by the player; null none. */
+    window(title: string): Ui2Window | null;
+    /** The player presses its close box. */
+    close(window: Ui2Window | string): void;
+    /** The player drags its title bar by dx, dy target px. */
+    move(window: Ui2Window | string, dx: number, dy: number): void;
+    /** The player drags its resize grip by dx, dy target px. */
+    resize(window: Ui2Window | string, dx: number, dy: number): void;
+    /** The player clicks where no window is: the input back to the game, the windows left open. */
+    clickOutside(): void;
+    /** A Canvas's draw list as the game draws it (the only Canvas shown when none is given), colours as color(). */
+    canvas(target?: Ui2Target): Ui2Draw[];
+    /** An image as the game has it (the only Image shown when none is given, or a src). */
+    image(target?: Ui2Target): { src: string; state: "ready" | "failed" | "loading"; width?: number; height?: number;
+      bytes?: number; why?: string };
+    /** The debug page mounted: its root, title, and whether it is open (hosted). */
+    debugPage(): { mod: number; root: Ui2Node; title: string; open: boolean } | null;
+    /** The player opens a mod's debug page (this one's by default), as its key does. */
+    openDebug(mod?: string): void;
+    closeDebug(): void;
+    /** The batches the mod's UI committed so far, and the last one's changes ([op, id], ["text", id, text]). */
+    readonly commits: number;
+    readonly lastBatch: unknown[][] | null;
   }
 
   export type StorageScope = "global" | "profile" | "save";

@@ -293,6 +293,22 @@ impl Services {
         }
     }
 
+    /// An image a mod's tree names, as the game has it now (`mod test`'s `game.ui2.image`): `"ready"` (with its size and
+    /// its bytes decoded), `"failed"` or `"loading"`; none when no node names it.
+    #[must_use]
+    pub fn ui2_image_state(&self, id: &ModId, src: &str) -> Option<(&'static str, u32, u32, usize)> {
+        use super::ui::snapshot::image_state;
+        let g = self.ui2.borrow();
+        let u = g.mods.get(id)?;
+        let (iid, _) = u.srcs.get(src)?;
+        let v = u.images.view(*iid)?;
+        Some(match v.state {
+            image_state::READY => ("ready", v.w, v.h, v.rgba.as_ref().map_or(0, |p| p.len())),
+            image_state::FAILED => ("failed", 0, 0, 0),
+            _ => ("loading", 0, 0, 0),
+        })
+    }
+
     /// The mod has mounted a debug page (the Mods tab's Open debug page).
     #[must_use]
     pub fn ui2_has_debug(&self, id: &ModId) -> bool {

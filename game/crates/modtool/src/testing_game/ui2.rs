@@ -30,6 +30,10 @@ struct Inner {
     picture: Option<Picture>,
     /// The page the test hosts as the Insert menu hosts one (`game.ui2.host`): its input is the menu's.
     host: Option<Host>,
+    /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
+    batches: std::collections::HashMap<String, (u64, J)>,
+    /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
+    worlds: std::collections::HashMap<(u32, u32), Option<game_ui::core::WorldPlace>>,
 }
 
 /// Where the fake game hosts a page: the Insert menu's body at 1920 x 1080.
@@ -50,6 +54,14 @@ impl Ui2Sink for FakeUi2 {
         with(|g| {
             // (the test's runs never read the system's fonts: the same pictures on every PC)
             g.core.fonts().set_system_auto(false);
+            if let Msg::Batch { id, changes, .. } = &m {
+                let e = g.batches.entry(id.to_string()).or_insert((0, J::Null));
+                e.0 += 1;
+                e.1 = changes.iter().map(game_ui::ops::Change::summary).collect();
+            }
+            if let Msg::World { mod_serial, id, place } = &m {
+                g.worlds.insert((*mod_serial, *id), *place);
+            }
             g.core.apply(m);
         });
     }
@@ -212,6 +224,66 @@ impl FakeUi2 {
                 let (w, f) = with(|g| g.core.focused());
                 Ok(json!({ "window": w.map(|k| k.1), "control": f.map(|k| k.1) }))
             }
+            // (the windows mounted, back to front; one closed by the player is open: false)
+            "windows" => Ok(with(|g| g.core.windows())),
+            // (each World root mounted and where the main thread placed it this frame: on the picture or not)
+            "worlds" => Ok(with(|g| {
+                let tree = g.core.tree();
+                let roots = tree.as_array().cloned().unwrap_or_default();
+                let out: Vec<J> = roots
+                    .into_iter()
+                    .filter(|r| r["surface"] == "world")
+                    .map(|r| {
+                        let key = (r["mod"].as_u64().unwrap_or(0) as u32, r["root"].as_u64().unwrap_or(0) as u32);
+                        let p = g.worlds.get(&key).copied().flatten();
+                        json!({
+                            "mod": key.0, "root": r["node"], "visible": p.is_some(),
+                            "fx": p.map_or(0.0, |p| p.fx), "fy": p.map_or(0.0, |p| p.fy),
+                            "x": p.map_or(0.0, |p| p.fx * SIZE[0] as f32), "y": p.map_or(0.0, |p| p.fy * SIZE[1] as f32),
+                            "depth": p.map_or(0.0, |p| p.depth), "alpha": p.map_or(0.0, |p| p.alpha),
+                            "point": p.map(|p| json!({ "x": p.point[0], "y": p.point[1], "z": p.point[2] })),
+                        })
+                    })
+                    .collect();
+                J::Array(out)
+            })),
+            // (the player on a window: its close box pressed; its title bar dragged by { dx, dy }; its grip by them)
+            "close" | "move" | "resize" => {
+                let key = self.window(&a["target"])?;
+                let hs = with(|g| g.core.window_handles(key)).ok_or("game.ui2: the window is not drawn")?;
+                let at = match op {
+                    "close" => hs[1],
+                    "move" => hs[0],
+                    _ => hs[2],
+                };
+                let d = [a["dx"].as_f64().unwrap_or(0.0) as f32, a["dy"].as_f64().unwrap_or(0.0) as f32];
+                let to = [at[0] + d[0], at[1] + d[1]];
+                self.drag(at, if op == "close" { at } else { to });
+                Ok(J::Null)
+            }
+            // (a click where no window is: the input given back to the game)
+            "clickOutside" => {
+                let p = with(|g| g.core.outside_windows()).ok_or("game.ui2.clickOutside: the windows cover it all")?;
+                self.drag(p, p);
+                Ok(J::Null)
+            }
+            "canvas" => {
+                let key = self.target(a)?;
+                with(|g| g.core.canvas_of(key)).ok_or_else(|| "game.ui2.canvas: not a Canvas".into())
+            }
+            // (an Image node's src, and its pixels' size once the UI thread has them)
+            "imageOf" => {
+                let key = self.target(a)?;
+                let (src, size) = with(|g| g.core.image_of(key)).ok_or("game.ui2.image: not an Image with a src")?;
+                Ok(json!({ "src": &*src, "size": size }))
+            }
+            // (the hosted page now: its root's mod and id, null none)
+            "hosted" => Ok(with(|g| g.core.hosted()).map_or(J::Null, |k| json!({ "mod": k.0, "root": k.1 }))),
+            "batches" => {
+                let id = a.as_str().unwrap_or_default();
+                let (n, last) = with(|g| g.batches.get(id).cloned()).unwrap_or((0, J::Null));
+                Ok(json!({ "count": n, "last": last }))
+            }
             "snapshot" => {
                 let png = with(|g| g.picture.as_ref().map(Picture::png).unwrap_or_default());
                 // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)
@@ -219,6 +291,37 @@ impl FakeUi2 {
             }
             _ => Err(format!("game.ui2.{op}: not in the fake game")),
         }
+    }
+
+    /// The player presses the left button at `from`, moves to `to` and lets go there, a present each.
+    fn drag(&self, from: [f32; 2], to: [f32; 2]) {
+        let at = |p, pressed, released, buttons| Input {
+            flags: flag::POINTER_IN,
+            pointer: p,
+            pressed,
+            released,
+            buttons,
+            ..Input::default()
+        };
+        self.tick(&at(from, 0, 0, 0));
+        self.tick(&at(from, button::LEFT, 0, button::LEFT));
+        self.tick(&at(to, 0, 0, button::LEFT));
+        self.tick(&at(to, 0, button::LEFT, 0));
+    }
+
+    /// A window: its root node (as tree() or windows() gives it, `{ mod, root }` or `{ mod, id }`), or its title.
+    fn window(&self, a: &J) -> Result<(u32, u32), String> {
+        let list = with(|g| g.core.windows());
+        let all = list.as_array().cloned().unwrap_or_default();
+        let key = |w: &J| Some((u32::try_from(w["mod"].as_u64()?).ok()?, u32::try_from(w["root"].as_u64()?).ok()?));
+        let found = match a {
+            J::String(t) => all.iter().find(|w| w["title"].as_str() == Some(t)),
+            _ => {
+                let root = a.get("root").or_else(|| a.get("id")).and_then(J::as_u64);
+                all.iter().find(|w| w["mod"].as_u64() == a["mod"].as_u64() && w["root"].as_u64() == root)
+            }
+        };
+        found.and_then(key).ok_or_else(|| format!("game.ui2: no window {a}"))
     }
 
     fn target(&self, a: &J) -> Result<(u32, u32), String> {

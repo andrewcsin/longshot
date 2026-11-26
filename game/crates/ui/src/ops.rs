@@ -1103,6 +1103,28 @@ pub enum Change {
     Draw(u32, Arc<CanvasList>),
 }
 
+impl Change {
+    /// As the mod's batch said it, for `mod test`'s record of a batch: its op's name and its node (or style), and a
+    /// Text's text (`["text", id, text]`).
+    #[must_use]
+    pub fn summary(&self) -> serde_json::Value {
+        let (op, id) = match self {
+            Self::Style(id, _) => ("style", *id),
+            Self::Unstyle(id) => ("unstyle", *id),
+            Self::Create(id, ..) => ("create", *id),
+            Self::Props(id, _) => ("set", *id),
+            Self::Text(id, t) => return serde_json::json!(["text", id, &**t]),
+            Self::Insert { id, .. } => ("insert", *id),
+            Self::Remove(id) => ("remove", *id),
+            Self::Reset => return serde_json::json!(["reset"]),
+            Self::Mount(id, _) => ("mount", *id),
+            Self::Unmount(id) => ("unmount", *id),
+            Self::Draw(id, _) => ("draw", *id),
+        };
+        serde_json::json!([op, id])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

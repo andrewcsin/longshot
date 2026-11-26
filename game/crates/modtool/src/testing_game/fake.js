@@ -811,6 +811,39 @@
       all0 = new Map(ui2Nodes().map((n) => [`${n.mod}:${n.id}`, n]));
     };
     const ui2Target = (t) => (t && typeof t === "object" && "id" in t ? { mod: t.mod, id: t.id } : t);
+    const ui2Win = (w) => (w && typeof w === "object" ? { mod: w.mod, root: w.root ?? w.id } : w);
+    const ui2Only = (kind, t) => {   // (a node of that kind: the one given, or the only one shown)
+      if (t !== undefined)
+        return ui2Target(t);
+      ui2Index();
+      const all = ui2FindAll({ kind });
+      if (all.length !== 1)
+        throw new Error(`${all.length ? all.length + " " + kind + "s are" : "no " + kind + " is"} shown: name one`);
+      return { mod: all[0].mod, id: all[0].id };
+    };
+    const ui2Image = (t) => {
+      let src = typeof t === "string" ? t : call("ui2.imageOf", ui2Only("Image", t)).src;
+      const st = call("ui2.imageState", src);
+      if (!st)
+        throw new Error(`the mod's UI shows no image "${src}"`);
+      const out = { src, state: st.state };
+      if (st.state === "ready")
+        Object.assign(out, { width: st.width, height: st.height, bytes: st.bytes });
+      if (st.state === "failed") {
+        const tail = `its image ${src} is not shown: `;
+        const line = call("hostLogs").map((l) => l.text).reverse().find((x) => x.includes(tail));
+        out.why = line ? line.slice(line.indexOf(tail) + tail.length) : "";
+      }
+      return out;
+    };
+    const ui2Debug = (mod) => {
+      const r = call("ui2.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.mod === mod));
+      if (!r)
+        return null;
+      const h = call("ui2.hosted");
+      return { mod: r.mod, root: r.node, title: r.node?.props?.title ?? "",
+        open: h !== null && h.mod === r.mod && h.root === r.root };
+    };
     const ui2 = Object.freeze({
       tree: () => call("ui2.tree"),
       /** Every node of the roots shown (a surface's alone, when given), depth first, each with its mod, root, surface and
@@ -858,6 +891,37 @@
       focused: () => call("ui2.focused"),
       /** The picture as the reference renderer draws it: a PNG's bytes. */
       snapshot: () => new Uint8Array(call("ui2.snapshot")),
+      /** The windows open, back to front: { mod, root, title, open, focused, x, y, width, height } (target px). */
+      windows: () => call("ui2.windows").filter((w) => w.open),
+      /** Each World root and where the game's host placed it this frame: { root, visible, x, y, fx, fy, depth, alpha,
+       *  point } (x and y target px; point its world point, offset included; not visible: behind the camera, too far,
+       *  off the picture). */
+      worlds: () => call("ui2.worlds"),
+      /** A window by its title (open or closed by the player), or null. */
+      window: (title) => call("ui2.windows").find((w) => w.title === title) ?? null,
+      /** The player presses a window's close box (a window as windows() gives it, or its title). */
+      close: (w) => { call("ui2.close", { target: ui2Win(w) }); },
+      /** The player drags a window's title bar by dx, dy target px. */
+      move: (w, dx, dy) => { call("ui2.move", { target: ui2Win(w), dx, dy }); },
+      /** The player drags a resizable window's grip by dx, dy target px. */
+      resize: (w, dx, dy) => { call("ui2.resize", { target: ui2Win(w), dx, dy }); },
+      /** The player clicks where no window is: the input back to the game, the windows left open. */
+      clickOutside: () => { call("ui2.clickOutside"); },
+      /** A Canvas's draw list as the game draws it (the only Canvas shown, or the one given): its commands as objects,
+       *  their colours as color() gives one. */
+      canvas: (target) => call("ui2.canvas", ui2Only("Canvas", target)),
+      /** An image as the game has it: { src, state: "ready" | "failed" | "loading", width, height, bytes, why }; target
+       *  an Image node, its src, or none: the only Image shown. */
+      image: (target) => ui2Image(target),
+      /** The debug page mounted (the first, by mod): { mod, root, title, open }, its root a node; null none. */
+      debugPage: () => ui2Debug(),
+      /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. */
+      openDebug: (mod) => { call("ui2.host", { mod: mod ?? info.id, surface: "debug" }); },
+      closeDebug: () => { call("ui2.host", null); },
+      /** The batches the mod's UI committed so far. */
+      get commits() { return call("ui2.batches", info.id).count; },
+      /** The last one's changes: [op, id] each (["text", id, text] a Text's). */
+      get lastBatch() { return call("ui2.batches", info.id).last; },
     });
     uiNow = ui;
     let stoppedByTest = false;

@@ -183,18 +183,16 @@ Not on it yet: a mod's debug page opened from the tab (its key in play opens it)
 
 ## Hosting: the menu's frame
 
-The Insert menu hosts `system/menu`'s settings page as its body (`vk_menu.cpp` `hosted_mod`, `menu_host_draw`,
-`menu_host_tick`): the renderer draws no row of its own. When `system/menu` has no page (the script engine or its script
-did not start), or while `system/mods-tab` does not run, it hosts the fallback's: engine code, no mod
-(`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, never in the mods' list), with Resume,
-Output resolution, Turn mods off (then Restart now) and Quit (asked first). Never the normal path. The menu keeps its
-frame (the dimmed game, the banner with the logo and the version, the help box, the prompts) and gives the tree its keys:
-Up, Down, Left, Right and Enter as on a mod's settings page, a `TextInput` typed in the menu's field, Enter on a
-`Keybind` waits for its key (the first pressed; Esc or ten seconds give up: any mod's Keybind on a hosted page), the tab
-keys to its `Tabs` (its strip drawn on the menu's banner, centred with the keys' caps at its ends, no room kept for it
-in the page; the focus goes to the new tab's first control, never left on a title), Back to its `@no` or `@back`
-control (else the menu closes, after the restart question when a change waits for one), and Enter on an `@close`
-control closes the menu. A permission prompt opens the menu for the Mods tab system mod to show it
+The Insert menu hosts `system/menu`'s settings page as its body, on the mods' UI (UI2: `vk_menu.cpp` `menu_host_draw`
+asks `vk_ui2.cpp` `ui2_host`; the page takes the menu's input itself, `ui2_tick`): the renderer draws no row of its own.
+While `system/menu` or `system/mods-tab` does not run (the script engine or a script did not start), the UI thread hosts
+the fallback's page in `system/menu`'s place (`game_ui::core::Host`'s `fallback`, set by `longshot-game/src/ui2.rs`):
+engine code, no mod (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, committed with
+`Services::engine_ui2_commit`, never in the mods' list), with Resume, Output resolution, Turn mods off (then Restart
+now) and Quit (asked first). Never the normal path. The menu keeps its frame (the dimmed game, the banner with the logo
+and the version, the help box, the prompts); the page's top `Tabs` have their titles drawn on the menu's banner; Back
+goes to its `@no` or `@back` control (else the menu closes, after the restart question when a change waits for one),
+and Enter on an `@close` control closes the menu. A permission prompt opens the menu for the Mods tab system mod to show it
 (`MkwVkHost.mods_state`); a mod's debug page key and a mod's keys closing its window come from `MkwVkHost.mod_keys`.
 ReShade's before-and-after comparison is still the renderer's own view (`gpu/vk/menu/reshade.cpp`).
 

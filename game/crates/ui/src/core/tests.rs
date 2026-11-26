@@ -311,7 +311,8 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Pressable", {"onPress": true}],
         ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
-    let host = Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar: None });
+    let host =
+        Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar: None, fallback: None });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     let f = u.tick(&menu(0)).expect("a frame");
     assert!(f.roots.iter().any(|g| g.kind == root::HOSTED));
@@ -330,7 +331,8 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
         ["create", 3, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["insert", 2, 3, 0],
         ["mount", 1, "settings", null]]));
     let bar = [0.0, 0.0, 1920.0, 80.0];
-    let host = |bar| Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar });
+    let host =
+        |bar| Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar, fallback: None });
     let menu = |bar, pressed, released| Input {
         flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
         pointer: [1100.0, 40.0],
@@ -464,4 +466,31 @@ fn a_windows_close_on_action_closes_it_only_while_it_has_the_focus() {
     u.tick(&Input::default());
     assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close));
     assert_eq!(u.core.focused().0, None, "the game has the input back");
+}
+
+#[test]
+fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["mount", 1, "settings", null]]));
+    let fallback = |b: Value| {
+        let mut sh = Shadow::default();
+        let changes = sh.commit(&b, ALL, &|_| Ok(())).expect("kept");
+        Msg::Batch { mod_serial: 2, id: Arc::from("engine:fb"), name: Arc::from("fb"), changes }
+    };
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: None,
+        fallback: Some("engine:fb".into()),
+    });
+    let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
+    u.tick(&menu);
+    assert_eq!(u.core.hosted.map(|h| h.0), Some((1, 1)), "no fallback page: the mod's");
+    u.core.apply(fallback(json!([["create", 5, "Box", null], ["mount", 5, "settings", null]])));
+    u.tick(&menu);
+    assert_eq!(u.core.hosted.map(|h| h.0), Some((2, 5)), "the fallback's, first");
+    u.core.apply(fallback(json!([["reset"]])));
+    u.tick(&menu);
+    assert_eq!(u.core.hosted.map(|h| h.0), Some((1, 1)), "taken down: the mod's again");
 }

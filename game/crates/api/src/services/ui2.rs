@@ -54,6 +54,8 @@ pub struct Ui2Mod {
     live_key: Option<LiveKey>,
     /// Its HUD roots' names and titles (their mounts' `id` and `title`), by root.
     hud: BTreeMap<u32, HudName>,
+    /// An engine tree's events since they were last taken (it has no `onEvents`: [`Services::engine_ui2_take_events`]).
+    engine_events: Vec<Event>,
     /// The World places told the UI thread, by root.
     world_sent: HashMap<u32, Option<WorldPlace>>,
     /// The player's HUD places told the UI thread, by root.
@@ -209,7 +211,7 @@ impl Services {
                 true
             }
         };
-        if made {
+        if made && !super::ui::is_engine(id) {
             let owner = id.clone();
             let key = self.live_add(main, id, "its UI2".into(), move |s, _| s.ui2_gone(&owner));
             if let Some(u) = self.ui2.borrow_mut().mods.get_mut(id) {
@@ -225,12 +227,43 @@ impl Services {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         self.ui2_made(main, &id)?;
-        let refused = |cx: &mut CallCx<'_>, why: &str| {
-            cx.host.fault("longshot/ui commit", why);
-            Ok(false)
-        };
+        let grants = self.ui2_grants(&id);
+        match self.ui2_commit_text(&id, grants, text, &mut |a| self.ui2_is_action(cx, &id, a)) {
+            Ok(()) => Ok(true),
+            Err(why) => {
+                cx.host.fault("longshot/ui commit", &why);
+                Ok(false)
+            }
+        }
+    }
+
+    /// A batch (JSON text) for an engine tree (`engine:<name>`, no mod: the Insert menu's fallback page), with the
+    /// settings page's grant alone and no `closeOn`: `Err` why it was refused or there is no UI thread.
+    pub fn engine_ui2_commit(&self, main: &MainThread, id: &ModId, text: &str) -> Result<(), String> {
+        if !super::ui::is_engine(id) {
+            return Err(format!("{id} is no engine tree's id ({}...)", super::ui::ENGINE_PREFIX));
+        }
+        self.ui2_made(main, id).map_err(|e| e.to_string())?;
+        let grants = Grants { hud: false, window: false, settings: true, world: false };
+        self.ui2_commit_text(id, grants, text, &mut |_| false)
+    }
+
+    /// An engine tree's events since they were last taken (UI2's, at the frame's start).
+    pub fn engine_ui2_take_events(&self, id: &ModId) -> Vec<Event> {
+        self.ui2.borrow_mut().mods.get_mut(id).map(|u| std::mem::take(&mut u.engine_events)).unwrap_or_default()
+    }
+
+    /// A batch checked whole for `id` (its UI2 made) and sent to the UI thread; `action` says whether a `closeOn`
+    /// names one of its actions.
+    fn ui2_commit_text(
+        &self,
+        id: &ModId,
+        grants: Grants,
+        text: &str,
+        action: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(), String> {
         if text.len() > game_ui::caps::BATCH_BYTES {
-            return refused(cx, &format!("a batch is at most {} bytes of JSON", game_ui::caps::BATCH_BYTES));
+            return Err(format!("a batch is at most {} bytes of JSON", game_ui::caps::BATCH_BYTES));
         }
         let rules = crate::json::Rules {
             depth: 64,
@@ -239,54 +272,43 @@ impl Services {
             refuse_duplicate_keys: true,
             strict_numbers: true,
         };
-        if let Err(e) = crate::json::check(text.as_bytes(), rules) {
-            return refused(cx, &e.to_string());
-        }
-        let Ok(mut batch) = serde_json::from_str::<serde_json::Value>(text) else {
-            return refused(cx, "the batch is not JSON");
-        };
+        crate::json::check(text.as_bytes(), rules).map_err(|e| e.to_string())?;
+        let mut batch =
+            serde_json::from_str::<serde_json::Value>(text).map_err(|_| "the batch is not JSON".to_owned())?;
         // (a Window's closeOn names one of the mod's own keybind settings: its declared actions)
-        if let Some(bad) = close_ons(&batch).find(|a| !self.ui2_is_action(cx, &id, a)) {
-            return refused(cx, &format!("closeOn {bad:?} is not one of the mod's keybind settings (its actions)"));
+        if let Some(bad) = close_ons(&batch).find(|a| !action(a)) {
+            return Err(format!("closeOn {bad:?} is not one of the mod's keybind settings (its actions)"));
         }
-        let grants = self.ui2_grants(&id);
         let (serial, changes) = {
             let mut g = self.ui2.borrow_mut();
-            let Some(u) = g.mods.get_mut(&id) else { return Ok(false) };
+            let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI2".into()) };
             let mut hud = u.hud.clone();
             mounts_read(&mut batch, &mut hud);
-            match u.shadow.commit(&batch, grants, &|s| images::ui2_src_ok(s)) {
-                Ok(c) => {
-                    for ch in &c {
-                        match ch {
-                            game_ui::ops::Change::Style(sid, def) => u.styles.define(*sid, Arc::clone(def)),
-                            game_ui::ops::Change::Unstyle(sid) => u.styles.undefine(*sid),
-                            game_ui::ops::Change::Reset => u.styles.clear(),
-                            _ => {}
-                        }
-                    }
-                    // (the HUD roots' names of those mounted on the HUD now)
-                    let shown: std::collections::BTreeSet<u32> =
-                        u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
-                    hud.retain(|i, _| shown.contains(i));
-                    u.hud = hud;
-                    u.world_sent.retain(|i, _| u.shadow.props(*i).is_some());
-                    u.places_sent.retain(|i, _| shown.contains(i));
-                    (u.serial, c)
-                }
-                Err(e) => {
-                    drop(g);
-                    return refused(cx, &e.to_string());
+            let c = u.shadow.commit(&batch, grants, &|s| images::ui2_src_ok(s)).map_err(|e| e.to_string())?;
+            for ch in &c {
+                match ch {
+                    game_ui::ops::Change::Style(sid, def) => u.styles.define(*sid, Arc::clone(def)),
+                    game_ui::ops::Change::Unstyle(sid) => u.styles.undefine(*sid),
+                    game_ui::ops::Change::Reset => u.styles.clear(),
+                    _ => {}
                 }
             }
+            // (the HUD roots' names of those mounted on the HUD now)
+            let shown: std::collections::BTreeSet<u32> =
+                u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
+            hud.retain(|i, _| shown.contains(i));
+            u.hud = hud;
+            u.world_sent.retain(|i, _| u.shadow.props(*i).is_some());
+            u.places_sent.retain(|i, _| shown.contains(i));
+            (u.serial, c)
         };
-        self.ui2_images_follow(&id);
+        self.ui2_images_follow(id);
         let name: Arc<str> =
-            self.manifests.borrow().get(&id).map_or_else(|| Arc::from(id.as_str()), |m| Arc::from(m.name.as_str()));
+            self.manifests.borrow().get(id).map_or_else(|| Arc::from(id.as_str()), |m| Arc::from(m.name.as_str()));
         if let Some(sink) = self.ui2_sink() {
             sink.send(Msg::Batch { mod_serial: serial, id: Arc::from(id.as_str()), name, changes });
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The images a mod's tree names now: new ones made (decoded at the frame's end), the others let go and the UI
@@ -555,6 +577,17 @@ impl Services {
         }
         if taken.is_empty() {
             return;
+        }
+        {
+            // (an engine tree's events kept for it to take: it has no onEvents)
+            let mut g = self.ui2.borrow_mut();
+            for (id, u) in &mut g.mods {
+                if super::ui::is_engine(id) {
+                    u.engine_events.extend(taken.iter().filter(|e| e.mod_serial == u.serial).cloned());
+                    let over = u.engine_events.len().saturating_sub(game_ui::caps::EVENTS);
+                    u.engine_events.drain(..over);
+                }
+            }
         }
         let order = self.load_order.borrow().clone();
         let calls: Vec<(ModId, CallbackId, Vec<Value>)> = {

@@ -1,9 +1,10 @@
-//! The Insert menu's fallback: a few rows drawn with the mods' UI when the menu's system mods (`system/menu` and
+//! The Insert menu's fallback: a few rows drawn with the mods' UI (UI2, `api::services::ui2`) when the menu's system mods (`system/menu` and
 //! `system/mods-tab`, TypeScript) do not run (the script engine or a script failed to load or start). Engine code, not a
 //! mod: its tree is the engine's own (`engine:menu-fallback`, `api::services::ui::ENGINE_PREFIX`), so it is never in the
 //! mods' list, `profile.json` or the trust file, and a player cannot list, switch or remove it (game/DESIGN.md: the one
 //! built-in part with no folder of its own). Never the normal path: it mounts only while one of the two does not run, and
-//! the renderer hosts its page first whenever it has one (`gpu/vk/vk_menu.cpp` `hosted_mod`).
+//! UI thread hosts its page in `system/menu`'s place whenever it has one (`game_ui::core::Host`'s `fallback`, set by
+//! `crate::ui2` for the Insert menu's body).
 //!
 //! Its rows: Resume (closes the menu: the host's `@close` key), Output resolution (the renderer's `output_res` row),
 //! Turn mods off (every mod of the player's switched off, from the next start) with Restart now after it, and Quit
@@ -16,8 +17,8 @@ use api::call::ModId;
 use api::json::string as js;
 use api::loader::Edit;
 use api::services::Services;
-use api::services::ui::snapshot::{event, value};
 use game_sites::MainThread;
+use game_ui::events::{Kind, Payload};
 use host_sys::renderer_settings as rs;
 
 /// The engine tree's id.
@@ -66,7 +67,31 @@ pub struct Built {
     pub actions: BTreeMap<u32, Action>,
 }
 
-/// A tree being built.
+/// The page's styles (the kit's looks, `modapi/ui/kit.tsx`: its Section, Button and Field), by their ids.
+const STYLES: [(u32, &str); 7] = [
+    (PAGE, r#"{"flexDirection":"column","gap":"$space.3"}"#),
+    (TITLE, r#"{"color":"$accent","fontSize":"$text.large","fontWeight":"bold"}"#),
+    (
+        DIVIDER,
+        r#"{"size":{"height":2},"alignSelf":"stretch","background":"$border","margin":{"top":"$space.1","bottom":"$space.1"}}"#,
+    ),
+    (
+        BUTTON,
+        r##"{"flexDirection":"row","alignItems":"center","justifyContent":"center","gap":"$space.2","minSize":{"height":"$row"},"padding":{"left":"$space.5","right":"$space.5","top":"$space.2","bottom":"$space.2"},"borderRadius":"$radius","background":"$surfaceRaised","border":2,"borderColor":"#00000000","color":"$ink","hover":{"background":"$selected"},"focus":{"borderColor":"$focus"},"press":{"background":"$accent","color":"$accentInk"},"alignSelf":"start"}"##,
+    ),
+    (MUTED, r#"{"color":"$muted"}"#),
+    (FIELD, r#"{"flexDirection":"row","alignItems":"center","gap":"$space.4","minSize":{"height":"$row"}}"#),
+    (FIELD_LABEL, r#"{"flexGrow":1,"color":"$ink"}"#),
+];
+const PAGE: u32 = 1;
+const TITLE: u32 = 2;
+const DIVIDER: u32 = 3;
+const BUTTON: u32 = 4;
+const MUTED: u32 = 5;
+const FIELD: u32 = 6;
+const FIELD_LABEL: u32 = 7;
+
+/// A tree being built (UI2's ops).
 #[derive(Default)]
 struct Tree {
     ops: Vec<String>,
@@ -85,14 +110,24 @@ impl Tree {
         id
     }
 
-    fn text(&mut self, parent: u32, t: &str, props: &str) {
-        let id = self.node(parent, "Text", props);
+    fn text(&mut self, parent: u32, t: &str, style: u32) {
+        let id = self.node(parent, "Text", &if style == 0 { String::new() } else { format!("\"style\":{style}") });
         self.ops.push(format!("[\"text\",{id},{}]", js(t)));
     }
 
+    /// A titled column (the kit's Section): its title, a line under it.
+    fn section(&mut self, parent: u32, title: &str) -> u32 {
+        let id = self.node(parent, "Box", &format!("\"style\":{PAGE}"));
+        self.text(id, title, TITLE);
+        self.node(id, "Box", &format!("\"style\":{DIVIDER}"));
+        id
+    }
+
     fn button(&mut self, parent: u32, focus: &str, label: &str, extra: &str, a: Option<Action>) {
-        let id = self.node(parent, "Button", &format!("\"focusKey\":{},\"onPress\":true{extra}", js(focus)));
-        self.text(id, label, "");
+        let props =
+            format!("\"style\":{BUTTON},\"label\":{},\"focusKey\":{},\"onPress\":true{extra}", js(label), js(focus));
+        let id = self.node(parent, "Pressable", &props);
+        self.text(id, label, 0);
         if let Some(a) = a {
             self.actions.insert(id, a);
         }
@@ -110,30 +145,35 @@ pub fn build(facts: &Facts, asking: bool, turned_off: bool) -> Built {
 pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Built {
     let tr = |en: &str| crate::engine_text::text_in(lang, en);
     let mut t = Tree { ops: vec!["[\"reset\"]".to_owned()], ..Tree::default() };
-    let root = t.node(0, "SettingsPage", "");
+    t.ops.extend(STYLES.iter().map(|(id, def)| format!("[\"style\",{id},{def}]")));
+    let root = t.node(0, "Scroll", "");
+    let page = t.node(root, "Box", &format!("\"style\":{PAGE}"));
     if asking {
-        let sec = t.node(root, "Section", &format!("\"title\":{}", js(&tr("Quit"))));
-        t.text(sec, &tr("Quit the game? Progress since your last save is lost."), "");
-        let line = t.node(sec, "Row", "");
+        let sec = t.section(page, &tr("Quit"));
+        t.text(sec, &tr("Quit the game? Progress since your last save is lost."), 0);
+        let line = t.node(sec, "Box", &format!("\"style\":{FIELD}"));
         t.button(line, "@yes", &tr("Quit"), "", Some(Action::Quit));
         t.button(line, "@no", &tr("Cancel"), ",\"autoFocus\":true", Some(Action::No));
     } else {
-        let sec = t.node(root, "Section", &format!("\"title\":{}", js(&tr("Longshot's menu could not start"))));
+        let sec = t.section(page, &tr("Longshot's menu could not start"));
         t.text(
             sec,
             &tr("The menu's system mod (system/menu) did not start, so this is the fallback. The log says why."),
-            "\"color\":\"muted\"",
+            MUTED,
         );
         t.button(sec, "@close", &tr("Resume"), ",\"autoFocus\":true", None);
         if let Some((texts, values, now)) = &facts.resolution {
             let options = texts.iter().map(|o| js(o)).collect::<Vec<_>>().join(",");
             let index = values.iter().position(|v| v == now).unwrap_or(0);
+            let label = tr("Output resolution");
+            let field = t.node(sec, "Box", &format!("\"style\":{FIELD}"));
+            t.text(field, &label, FIELD_LABEL);
             let id = t.node(
-                sec,
+                field,
                 "Choice",
                 &format!(
                     "\"label\":{},\"focusKey\":{},\"options\":[{options}],\"value\":{index},\"onChange\":true",
-                    js(&tr("Output resolution")),
+                    js(&label),
                     js(RESOLUTION)
                 ),
             );
@@ -147,12 +187,12 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
             t.button(sec, "@mods-off", &tr("Turn mods off"), &help, Some(Action::ModsOff));
         }
         if turned_off {
-            t.text(sec, &tr("Your mods are off from the next start."), "\"color\":\"muted\"");
+            t.text(sec, &tr("Your mods are off from the next start."), MUTED);
             t.button(sec, "@restart", &tr("Restart now"), "", Some(Action::Restart));
         }
         t.button(sec, "@quit", &tr("Quit"), "", Some(Action::AskQuit));
     }
-    t.ops.push(format!("[\"mount\",{root},\"settings\"]"));
+    t.ops.push(format!("[\"mount\",{root},\"settings\",null]"));
     Built { ops: format!("[{}]", t.ops.join(",")), actions: t.actions }
 }
 
@@ -193,25 +233,25 @@ struct Fallback {
 static STATE: Mutex<Option<Fallback>> = Mutex::new(None);
 
 impl Fallback {
-    fn apply(&mut self, node: u32, kind: u8, number: Option<f64>) {
+    fn apply(&mut self, node: u32, kind: Kind, number: Option<f64>) {
         let Some(a) = self.built.actions.get(&node).cloned() else { return };
         match (a, kind) {
-            (Action::AskQuit, event::PRESS) => self.asking = true,
-            (Action::No, event::PRESS) => self.asking = false,
-            (Action::Quit, event::PRESS) => {
+            (Action::AskQuit, Kind::Press) => self.asking = true,
+            (Action::No, Kind::Press) => self.asking = false,
+            (Action::Quit, Kind::Press) => {
                 self.asking = false;
                 rs::press("quit");
             }
-            (Action::ModsOff, event::PRESS) => {
+            (Action::ModsOff, Kind::Press) => {
                 for id in facts().mods_on {
                     crate::mods_host::queue(Edit::Switch { id, on: false });
                 }
                 self.turned_off = true;
             }
-            (Action::Restart, event::PRESS) => {
+            (Action::Restart, Kind::Press) => {
                 rs::press("restart");
             }
-            (Action::Resolution(values), event::CHANGE) => {
+            (Action::Resolution(values), Kind::Change) => {
                 let i = number.filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 1e6);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 if let Some(&v) = i.and_then(|i| values.get(i as usize)) {
@@ -229,14 +269,17 @@ pub fn frame(main: &MainThread, services: &Services) {
     let id = ModId::new(ID);
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let st = guard.get_or_insert_with(Fallback::default);
-    for e in services.engine_ui_take_events(&id) {
-        let n = (e.value_kind == value::NUMBER || e.value_kind == value::BOOL).then_some(e.a);
+    for e in services.engine_ui2_take_events(&id) {
+        let n = match e.payload {
+            Payload::Number(n) => Some(n),
+            _ => None,
+        };
         st.apply(e.node, e.kind, n);
     }
     let want = wanted(&|m| services.runs(&ModId::new(m)));
     if !want {
         if st.shown {
-            let _ = services.engine_ui_commit(main, &id, "[[\"reset\"]]");
+            let _ = services.engine_ui2_commit(main, &id, "[[\"reset\"]]");
             *st = Fallback::default();
         }
         return;
@@ -248,7 +291,7 @@ pub fn frame(main: &MainThread, services: &Services) {
     if b.ops != st.built.ops {
         st.built = b;
         st.shown = true;
-        if let Err(why) = services.engine_ui_commit(main, &id, &st.built.ops) {
+        if let Err(why) = services.engine_ui2_commit(main, &id, &st.built.ops) {
             host_sys::log::warn(&format!("menu: the fallback could not be drawn: {why}"));
         }
     }
@@ -288,21 +331,95 @@ mod tests {
         assert!(wanted(&|_| false), "no script engine");
     }
 
+    /// UI2's UI thread as a test sees it: the messages sent, the events to post.
+    #[derive(Default)]
+    struct Sink {
+        sent: Mutex<Vec<game_ui::core::Msg>>,
+        post: Mutex<Vec<game_ui::events::Event>>,
+    }
+
+    impl api::services::ui2::Ui2Sink for Sink {
+        fn send(&self, m: game_ui::core::Msg) {
+            self.sent.lock().unwrap_or_else(PoisonError::into_inner).push(m);
+        }
+        fn take_events(&self) -> (Vec<game_ui::events::Event>, u64) {
+            (std::mem::take(&mut *self.post.lock().unwrap_or_else(PoisonError::into_inner)), 0)
+        }
+    }
+
+    /// The last batch sent for the fallback's tree: its serial and whether it mounts a settings page.
+    fn last_batch(sink: &Sink) -> Option<(u32, bool)> {
+        use game_ui::ops::{Change, Surface};
+        sink.sent.lock().unwrap_or_else(PoisonError::into_inner).iter().rev().find_map(|m| match m {
+            game_ui::core::Msg::Batch { mod_serial, id, changes, .. } if &**id == ID => {
+                Some((*mod_serial, changes.iter().any(|c| matches!(c, Change::Mount(_, Surface::Settings)))))
+            }
+            _ => None,
+        })
+    }
+
+    /// No script engine: the fallback's frame needs none.
+    struct NoScripts;
+
+    impl api::script::ScriptHost for NoScripts {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &api::script::ScriptMod,
+        ) -> Result<(), api::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &api::value::Value, _: Option<&ModId>) {}
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, String)> {
+            Vec::new()
+        }
+    }
+
     #[test]
-    fn the_real_services_show_it_while_the_menu_mod_does_not_run() {
-        use api::services::ui::snapshot::surface;
+    fn the_real_services_show_it_on_ui2_while_the_menu_mod_does_not_run_and_hear_its_presses() {
         let main = MainThread::for_tests();
         let mut s = Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::new()));
+        let sink = std::sync::Arc::new(Sink::default());
+        s.set_hosts(api::services::host::Hosts {
+            ui2: Some(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn api::services::ui2::Ui2Sink>),
+            ..Default::default()
+        });
         *STATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
         // (no script engine here: system/menu and system/mods-tab never started, as when theirs failed)
         frame(&main, &s);
-        s.ui_frame_end(&main);
-        let snap = s.ui_snapshot().expect("a snapshot");
-        let at = snap.mods.iter().position(|m| &*m.id == ID).expect("the engine's tree is in the snapshot");
-        assert!(
-            snap.surfaces.iter().any(|x| x.kind == surface::SETTINGS && usize::from(x.owner) == at),
-            "its settings page, which the menu hosts"
-        );
+        let (serial, mounted) = last_batch(&sink).expect("its batch sent to the UI thread");
+        assert!(mounted, "its settings page, which the menu hosts in system/menu's place");
+        let built = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|f| f.built.clone()).unwrap();
+        let quit = built.actions.iter().find(|(_, a)| **a == Action::AskQuit).map(|(n, _)| *n).expect("Quit");
+        // (the player presses Quit: the event reaches the fallback at the next frame, and it asks)
+        sink.post.lock().unwrap_or_else(PoisonError::into_inner).push(game_ui::events::Event {
+            mod_serial: serial,
+            node: quit,
+            kind: Kind::Press,
+            payload: Payload::None,
+        });
+        s.ui2_frame_begin(&main, &mut NoScripts);
+        frame(&main, &s);
+        let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(st.as_ref().is_some_and(|f| f.asking && f.built.ops.contains("\"@yes\"")), "Quit asks first");
+    }
+
+    #[test]
+    fn its_batches_are_ones_ui2_keeps() {
+        let f = Facts {
+            resolution: Some((vec!["Native".into(), "1080p".into()], vec![0, 1], 1)),
+            mods_on: vec!["local/a".into()],
+        };
+        let grants = game_ui::shadow::Grants { hud: false, window: false, settings: true, world: false };
+        for b in [build(&f, false, true), build(&f, true, false)] {
+            let batch: serde_json::Value = serde_json::from_str(&b.ops).expect("JSON");
+            game_ui::shadow::Shadow::default().commit(&batch, grants, &|_| Ok(())).expect("kept whole");
+        }
     }
 
     #[test]

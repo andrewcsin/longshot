@@ -85,11 +85,18 @@ unsafe fn input_of(c: &InputC) -> Input {
     let (keys, text, compose, host_mod) = unsafe {
         (slice(c.keys, c.nkeys), slice(c.text, c.ntext), slice(c.compose, c.ncompose), slice(c.host_mod, c.nhost_mod))
     };
-    let host = (c.host_surface != 0 && !host_mod.is_empty()).then(|| game_ui::core::Host {
-        rect: c.host_rect,
-        mod_id: String::from_utf8_lossy(host_mod).into_owned(),
-        surface: c.host_surface,
-        bar: (c.bar_rect[2] > c.bar_rect[0] && c.bar_rect[3] > c.bar_rect[1]).then_some(c.bar_rect),
+    let host = (c.host_surface != 0 && !host_mod.is_empty()).then(|| {
+        let mod_id = String::from_utf8_lossy(host_mod).into_owned();
+        // (the Insert menu's body: the engine's fallback page in system/menu's place while it has one)
+        let fallback = (c.host_surface == 1 && crate::menu_fallback::MENU_MODS.contains(&mod_id.as_str()))
+            .then(|| crate::menu_fallback::ID.to_owned());
+        game_ui::core::Host {
+            rect: c.host_rect,
+            mod_id,
+            surface: c.host_surface,
+            bar: (c.bar_rect[2] > c.bar_rect[0] && c.bar_rect[3] > c.bar_rect[1]).then_some(c.bar_rect),
+            fallback,
+        }
     });
     Input {
         flags: c.flags,

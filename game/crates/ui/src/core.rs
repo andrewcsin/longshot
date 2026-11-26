@@ -124,6 +124,9 @@ pub struct Host {
     pub surface: u32,
     /// The host's banner, pixels (left, top, right, bottom): the page's top Tabs' titles go there.
     pub bar: Option<[f32; 4]>,
+    /// A tree hosted in `mod_id`'s place while it has a root of the surface (the engine's fallback menu page,
+    /// `engine:menu-fallback`, in `system/menu`'s while a menu system mod does not run).
+    pub fallback: Option<String>,
 }
 
 /// Where a slot's fillers go: its painted box and what of it shows (pixels), and the Scrolls it is in.
@@ -619,10 +622,14 @@ impl Core {
         let was_hosted = self.hosted.map(|h| h.0);
         self.hosted = input.host.as_ref().and_then(|h| {
             let want = if h.surface == 2 { Surface::Debug } else { Surface::Settings };
-            let (s, d) = self.mods.iter().find(|(_, d)| &*d.id == h.mod_id.as_str())?;
-            let r = d.roots.iter().find(|r| d.nodes.get(r).and_then(|n| n.mount) == Some(want))?;
+            let root_of = |id: &str| {
+                let (s, d) = self.mods.iter().find(|(_, d)| &*d.id == id)?;
+                let r = d.roots.iter().find(|r| d.nodes.get(r).and_then(|n| n.mount) == Some(want))?;
+                Some((*s, *r))
+            };
+            let (s, r) = h.fallback.as_deref().and_then(root_of).or_else(|| root_of(&h.mod_id))?;
             let v = |i: usize| h.rect[i] / self.scale.max(1e-3);
-            Some(((*s, *r), [v(0), v(1), (v(2) - v(0)).max(0.0), (v(3) - v(1)).max(0.0)]))
+            Some(((s, r), [v(0), v(1), (v(2) - v(0)).max(0.0), (v(3) - v(1)).max(0.0)]))
         });
         let hosted = self.hosted.map(|h| h.0);
         let bar = input.host.as_ref().and_then(|h| h.bar).filter(|_| hosted.is_some());

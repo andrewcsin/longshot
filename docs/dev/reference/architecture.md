@@ -932,7 +932,7 @@ output effects ([screen effects](#screen-effects)); the menu's own palette follo
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 rows declared with kinds of their own (Custom output size's text field, the Controls row's bindings grid: `Custom` items
 in the model, `bespoke_row`). The renderer draws no row: the menu hosts the menu system mod's (`system/menu`) tree as its
-body, the Mods tab mod's in its Mods tab, and gives it the keys (`menu_host_draw`, `menu_host_tick`;
+body, the Mods tab mod's in its Mods tab, and UI2 gives it the keys (`menu_host_draw`, `vk_ui2.cpp` `ui2_tick`;
 [settings declarations](settings-declarations.md#hosting-the-menus-frame)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not

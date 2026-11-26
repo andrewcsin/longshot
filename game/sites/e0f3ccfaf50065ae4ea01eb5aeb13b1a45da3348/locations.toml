@@ -1260,3 +1260,10 @@ function = "f_81545b60"
 offset = 0x140
 signature_offset = 0x13c
 signature = "94000000/fc000000 91004260 910003e1"   # (bl *; add x0, x19, #0x10; mov x1, sp)
+
+[[site]]
+name = "ui.listSetup"
+function = "f_8151eb00"
+offset = 0x4c
+signature_offset = 0x24
+signature = "a91957f6 a91a4ff4 910543fd f9403428 f9400035 f9402c34 aa0103f6 d10223a1 d10243a2 52800044 aa0003f3"   # (stp; stp; add x29, sp, #0x150; ldr x8, [x1, #0x68]; ldr x21, [x1]; ldr x20, [x1, #0x58]; mov x22, x1; sub x1, x29, #0x88; sub x2, x29, #0x90; mov w4, #2; mov x19, x0)

@@ -534,7 +534,7 @@ A patrol's or a schedule's `actor` may be one your `actor()` made of a game acto
 file of the rail. At the start the stage checks it against your game: a placement the file does not have, one that is
 another actor's, or an actor with no schedule stops your content, and the log says which.
 
-### What is not yet
+### Not yet for paths
 
 - **A schedule under a flag of the story.** A patrol or a schedule takes the place of the schedules the story's flags
   turn on; one of your own under a flag is not yet.
@@ -844,7 +844,7 @@ Not in the game at all yet:
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
-- A schedule under a flag of the story, and more than one path a schedule ([Paths and patrols](#what-is-not-yet)).
+- A schedule under a flag of the story, and more than one path a schedule ([Paths and patrols](#not-yet-for-paths)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.
 - Saved flags of the kinds other than `bool64` (`save.flags`): a new item the game would remember by a flag of its own

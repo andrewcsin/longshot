@@ -12,11 +12,20 @@
 
 #include <stdint.h>
 
-#include "modui_snapshot.h"   /* (MkwVkUiImage: a billboard's image is a mod's PNG as the UI's are) */
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* An image of a mod's own (a billboard's): a PNG of its folder, decoded by the game side on a thread of its own and capped
+   (api::services::images). Its pixels belong to the list that names it, as long as the renderer holds that list: the
+   renderer copies them into a texture once (by id) and never keeps the pointer */
+enum { MKWVK_UI_IMAGE_LOADING, MKWVK_UI_IMAGE_READY, MKWVK_UI_IMAGE_FAILED };
+typedef struct MkwVkUiImage {
+    uint32_t id;              /* the image's, never reused in a run: the same file of the same mod is one image */
+    uint8_t state;            /* MKWVK_UI_IMAGE_* */
+    uint32_t w, h;            /* pixels, READY */
+    const uint8_t *rgba;      /* READY: w x h x 4 bytes, RGBA8, rows top first; NULL otherwise */
+} MkwVkUiImage;
 
 #define MKWVK_WORLD_VERSION 1
 

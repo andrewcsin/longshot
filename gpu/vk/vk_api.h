@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 67   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 68   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -30,7 +30,7 @@ extern "C" {
                                   in the Mods tab's seven members' place, no game_cheat_action; 64: UI2, ui2_present,
                                   ui2_theme and ui2_font; 65: engine_text; 66: UI2's input method and clipboard,
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
-                                  rows in one call, last) */
+                                  rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -52,7 +52,6 @@ typedef struct MkwVkMonitor {
 /* The option ids of the game's own features (Field of view, Damage taken, the cheats, the HUD's layout...) are the game's:
    game/options.h. The ones here are the renderer's and the host's. Every id is answered by the one option callback. */
 #include "../../game/game.h"   /* (and game/options.h, which it includes: the option ids; GameSettingRow, GamePassList) */
-#include "modui_snapshot.h"     /* (version 52: the mods' UI, MkwVkUiSnapshot and MkwVkUiEvent) */
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
 enum { HOS_OPT_GYRO = 18, HOS_OPT_GYRO_SENS_X, HOS_OPT_GYRO_INV_X, HOS_OPT_GYRO_INV_Y, HOS_OPT_GYRO_SENS_Y, HOS_OPT_GYRO_DEADZONE };
@@ -469,12 +468,6 @@ typedef struct MkwVkHost {
        mods' order and switches (0 while they are the start's: the restart question names them). Any thread */
     size_t (*mod_keys)(char *out, size_t cap);
     void (*mods_state)(uint32_t *prompt, uint64_t *changed);
-    /* (version 52, longshot) the mods' UI (gpu/vk/modui_snapshot.h; the game side's game_ui_snapshot, game_ui_post): the
-       newest snapshot, the renderer's until its next call, on the thread that presents (vk_modui.cpp modui_tick), and an
-       event of the player's for the mod that owns a node, copied before it returns (any thread). Main's stack puts these
-       two after the mods' two members, before the broker's three, which stay last */
-    const MkwVkUiSnapshot *(*ui_snapshot)(void);
-    void (*ui_post)(const MkwVkUiEvent *e);
     /* (version 36, longshot) a renderer switch's value under that A/B (host/hos_ab.c hos_ab_value): normal outside the A/B, on
        side 0 and for any other name; the A/B's value on side 1 when name is its switch. name is a string literal (the host
        keeps the names it has seen by their address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
@@ -588,17 +581,6 @@ typedef struct MkwVkHost {
 typedef struct MkwVkJitter {
     uint32_t width, height, phases;
 } MkwVkJitter;
-
-/* (longshot) the script mods' windows on the screen, for the window's thread (no renderer posts it now: UI2 keeps the input
-   through ui2_captures_input instead; the window still takes it): a click on one while
-   no menu has the mouse is the renderer's, not the game's. Posted as WM_APP + 13, one message a window, front to back after
-   it changed: wParam its index (bits 0 to 7) and how many there are (bits 8 to 15; 0: none, with index 0), lParam its
-   rectangle as fractions of the window's width and height in 1/65535ths, packed 16 bits each: x0, y0, x1, y1 from the
-   lowest bits (MKWVK_UI_RECT_PACK). At most MKWVK_UI_RECTS. Not part of MkwVkHost: no version. (The mod API branch's
-   host/display.c takes it; this tree's window does not yet, so such a click also reaches the game) */
-enum { MKWVK_UI_RECTS = 16, MKWVK_UI_RECT_MSG = 0x8000 + 13 };
-#define MKWVK_UI_RECT_PACK(x0, y0, x1, y1) \
-    ((int64_t)((uint64_t)(uint16_t)(x0) | (uint64_t)(uint16_t)(y0) << 16 | (uint64_t)(uint16_t)(x1) << 32 | (uint64_t)(uint16_t)(y1) << 48))
 
 /* what the back end gives the executable: the rx_* functions (gpu/render/rx_nvn.h, rx_core) */
 typedef struct MkwVkRenderer {

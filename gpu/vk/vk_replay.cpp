@@ -5150,85 +5150,6 @@ void shot_ask_take() {
         a.done(a.ctx, at, ok ? 1 : 0);
     }).detach();
 }
-// ---- (longshot/capture) the mods' thumbnails (thumb_ask; no caller since the old mods' UI went, UI2 has no capture path
-// yet): a part of the picture, without the overlays, as the control bridge's shots are taken (the same source, at the same
-// point of the present), scaled into a small image of their own and read back once the GPU is past it. One in flight at a
-// time; never waited for ----
-struct ThumbAsk {
-    uint32_t id = 0;
-    float x = 0, y = 0, cw = 1, ch = 1;
-    uint32_t w = 0, h = 0;
-    void (*done)(uint32_t id, const uint8_t* rgba, uint32_t w, uint32_t h) = nullptr;
-};
-std::mutex thumb_mu;
-std::deque<ThumbAsk> thumb_asks;   // (thumb_mu)
-struct { bool on; uint64_t value; ThumbAsk ask; } thumb_asked{};   // (replay_mu: the one being read back)
-VkImage thumb_image = VK_NULL_HANDLE;
-VmaAllocation thumb_image_alloc = nullptr, thumb_buf_alloc = nullptr;
-VkBuffer thumb_buf = VK_NULL_HANDLE;
-void* thumb_map = nullptr;
-bool thumb_init() {
-    if (thumb_image) return true;
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation image_alloc = nullptr, buf_alloc = nullptr;
-    VkBuffer buf = VK_NULL_HANDLE;
-    void* map = nullptr;
-    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ci.extent = {kThumbSide, kThumbSide, 1};
-    ci.mipLevels = ci.arrayLayers = 1;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
-    ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (!create_image(ci, image, image_alloc)) return false;
-    if (!create_buffer((uint64_t)kThumbSide * kThumbSide * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, buf, buf_alloc, &map)) {
-        destroy_image(image, image_alloc);
-        return false;
-    }
-    thumb_image = image, thumb_image_alloc = image_alloc, thumb_buf = buf, thumb_buf_alloc = buf_alloc, thumb_map = map;
-    return true;
-}
-/// (do_present, replay_mu) the first thumbnail asked for, copied from this present's picture (src, sw x sh, the part crop
-/// of it shown), unless one is being read back
-void thumb_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const int crop[4], uint64_t value) {
-    if (thumb_asked.on || !src) return;
-    ThumbAsk a;
-    {
-        std::lock_guard lk(thumb_mu);
-        if (thumb_asks.empty()) return;
-        a = thumb_asks.front();
-        thumb_asks.pop_front();
-    }
-    const PresentSourceRect shown = present_source_rect(sw, sh, crop);
-    // (the part asked for, of the part shown: whole pixels, at least one each way)
-    const auto px = [](float f, uint32_t n) { return (uint32_t)std::clamp(f * (float)n + 0.5f, 0.0f, (float)n); };
-    const uint32_t x0 = px(a.x, shown.w), y0 = px(a.y, shown.h);
-    const uint32_t x1 = std::max(x0 + 1, px(a.x + a.cw, shown.w)), y1 = std::max(y0 + 1, px(a.y + a.ch, shown.h));
-    if (!shown.w || !shown.h || x1 > shown.w || y1 > shown.h || !a.w || !a.h || a.w > kThumbSide || a.h > kThumbSide || !thumb_init()) {
-        a.done(a.id, nullptr, 0, 0);
-        return;
-    }
-    const int part[4] = {(int)(shown.x + x0), (int)(shown.y + y0), (int)(x1 - x0), (int)(y1 - y0)};
-    image_barrier(cmd, thumb_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    blit_crop_to_rect(cmd, src, sw, sh, part, thumb_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, {0, 0, a.w, a.h});
-    image_barrier(cmd, thumb_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    const VkBufferImageCopy c{0, a.w, a.h, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {a.w, a.h, 1}};
-    vkCmdCopyImageToBuffer(cmd, thumb_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, thumb_buf, 1, &c);
-    capture_host_read_barrier(cmd, thumb_buf, (VkDeviceSize)a.w * a.h * 4);
-    thumb_asked.on = true, thumb_asked.value = value, thumb_asked.ask = a;
-}
-/// (do_present, replay_mu) the thumbnail being read back, once the GPU is past it: handed over at once (its pixels are copied
-/// by the game side's ui_post before it returns), its alpha made opaque (the picture's own is not a picture's)
-void thumb_ask_take() {
-    if (!thumb_asked.on || completed() < thumb_asked.value) return;
-    const ThumbAsk a = thumb_asked.ask;
-    thumb_asked.on = false;
-    const size_t n = (size_t)a.w * a.h * 4;
-    invalidate_mapped(thumb_buf_alloc, n);
-    std::vector<uint8_t> px((const uint8_t*)thumb_map, (const uint8_t*)thumb_map + n);
-    for (size_t i = 3; i < n; i += 4) px[i] = 255;
-    a.done(a.id, px.data(), a.w, a.h);
-}
 void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
     int64_t v[4] = {0, 0, 0, 0};
     draw_stats(&v[0], &v[1], &v[2], &v[3]);   // (counters the replay's thread writes: read as they are, a sample)
@@ -5681,15 +5602,12 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         }
         shot_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
                         headless_fx ? nullptr : crop, value);   // the bridge captures the same output effects' picture, without Longshot overlays
-        thumb_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
-                         headless_fx ? nullptr : crop, value);   // (the mods' thumbnails: the same picture)
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
         submit_recording(r);   // (nothing is stopped at a present: drain)
         if (pushed.load() < value) pushed = value;
         done_max = std::max(done_max, value), signaled = std::max(signaled, value);
         shot_ask_take();   // (an earlier present's, when the GPU is past it)
-        thumb_ask_take();
         if (fg_after) {
             // (its slot is free again once the next submit's value is reached: that one comes after it)
             Recording& g = begin_recording(value + 1);
@@ -6009,15 +5927,6 @@ void take_output_trial_image(const nvn_tex* t, const VkImageCreateInfo& shape, V
 }
 
 int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx) { return shot_ask(path, -1, done, ctx); }
-int thumb_ask(uint32_t id, float x, float y, float cw, float ch, uint32_t w, uint32_t h,
-              void (*done)(uint32_t id, const uint8_t* rgba, uint32_t w, uint32_t h)) {
-    if (!done || !w || !h || w > kThumbSide || h > kThumbSide || !(x >= 0 && y >= 0 && cw > 0 && ch > 0 && x + cw <= 1.0001f && y + ch <= 1.0001f))
-        return 0;
-    std::lock_guard lk(thumb_mu);
-    if (thumb_asks.size() >= 8) return 0;
-    thumb_asks.push_back({id, x, y, cw, ch, w, h, done});
-    return 1;
-}
 
 // (longshot) RX_VK_FRAMELOG=<file>: every frame shown, the game's and the made ones, as they go to the screen, 320x180, while
 // <file>.go exists (scripts/flash.py framelog finds the flashes). Taken at the last step and written on a thread of its own, so

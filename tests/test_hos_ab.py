@@ -373,7 +373,6 @@ def wiring_checks():
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     after = ["game_mod_keys", "game_mods_state",   # (version 63: what the Mods tab's seven became)
-             "game_ui_snapshot", "game_ui_post",   # (version 52: the mods' UI, after the Mods tab's)
              "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
              "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default"]
     # (the entries of later versions come after these: version 46's RomFS reader)

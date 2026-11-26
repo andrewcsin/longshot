@@ -60,11 +60,6 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
 /* the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the window's thread, read on the renderer's */
 static HosPointer pointer = HOS_POINTER_INIT;
 static int menu_open, captured_before_menu;
-/* (longshot) the script mods' windows on the screen (WM_APP + 13, gpu/vk/vk_api.h MKWVK_UI_RECT_MSG): a click on one while
-   no menu has the mouse is the renderer's (it focuses that window), not a capture's or the game's menu's; ui_click: such a
-   click being published */
-static HosUiRects ui_rects;
-static int ui_click;
 static int pointer_tracking;
 /* Esc let the captured mouse go just before it opened the Insert menu (WM_KEYDOWN; Menu shortcut "Insert,
    F1 or Esc", gpu/vk/vk_menu.cpp): the capture that comes back when the menu closes. Spent by the next capture or menu */
@@ -118,9 +113,9 @@ static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     const int inside = at.x >= 0 && at.y >= 0 && at.x < rc.right && at.y < rc.bottom;
     const int active = valid && !IsIconic(w) && GetForegroundWindow() == w &&
                        ((inside && over) || GetCapture() == w);
-    sample.pressed = menu_open || ui_click ? pressed : 0, sample.wheel = menu_open ? wheel : 0;
+    sample.pressed = menu_open ? pressed : 0, sample.wheel = menu_open ? wheel : 0;
     hos_pointer_publish(&pointer, sample, active);
-    sample.pressed = ui_click ? 0 : pressed, sample.wheel = wheel;
+    sample.pressed = pressed, sample.wheel = wheel;
     hos_pointer_publish(&game_pointer, sample, active && game_menu_open && !menu_open);
 }
 
@@ -393,17 +388,6 @@ static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the me
     SetCapture(w);   /* a drag past the window edge still reaches it */
     pointer_publish_at(w, at, (uint32_t)bit, 0);
 }
-/* (longshot) a click on a script mod's window while no menu has the mouse: the renderer's, as the menu's are */
-static int mod_window_at(HWND w, LPARAM lp) {
-    RECT rc = {0};
-    return !mouse_captured && GetClientRect(w, &rc) &&
-           hos_ui_rects_hit(&ui_rects, (short)LOWORD(lp), (short)HIWORD(lp), rc.right, rc.bottom);
-}
-static void mod_window_press(HWND w, LPARAM lp, LONG bit) {
-    ui_click = 1;
-    menu_press(w, lp, bit);
-    ui_click = 0;
-}
 /* (longshot) the clipboard's first line into the Insert menu's text field that has the keyboard (Ctrl+V, Shift+Insert, or the
    menu's own Paste: WM_APP + 12), as typed: its characters as code points, a pair of UTF-16 halves as one */
 static void paste_clipboard(HWND w) {
@@ -551,12 +535,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_RBUTTONDOWN:
         if (menu_open) menu_press(w, lp, HOS_MOUSE_RIGHT);
-        else if (mod_window_at(w, lp)) mod_window_press(w, lp, HOS_MOUSE_RIGHT);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_RIGHT);
         return 0;
     case WM_MBUTTONDOWN:
         if (menu_open) menu_press(w, lp, HOS_MOUSE_MIDDLE);
-        else if (mod_window_at(w, lp)) mod_window_press(w, lp, HOS_MOUSE_MIDDLE);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_MIDDLE);
         return 0;
     case WM_LBUTTONUP:
@@ -567,9 +549,6 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP + 8:   /* (the Insert menu opened or closed: gpu/vk/vk_menu.cpp) */
         menu_mouse(w, (int)wp, wp && lp);
-        return 0;
-    case WM_APP + 13:   /* (the script mods' windows on the screen: MKWVK_UI_RECT_MSG, gpu/vk/vk_api.h) */
-        hos_ui_rects_set(&ui_rects, (uintptr_t)wp, (intptr_t)lp);
         return 0;
     case WM_APP + 10:   /* (a game menu opened: hos_mouse_game_menu) */
         if (!game_menu_open) menus_mouse(w, menu_open, 1);
@@ -628,7 +607,6 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN:
         if (menu_open) menu_press(w, lp, HOS_MOUSE_LEFT);
-        else if (mod_window_at(w, lp)) mod_window_press(w, lp, HOS_MOUSE_LEFT);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_LEFT);
         else if (renderer && !mouse_captured) mouse_capture(w, 1);
         return 0;

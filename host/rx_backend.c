@@ -589,7 +589,6 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     game_mod_keys, game_mods_state,   /* (version 63: the mods' keys and the permission prompt, game/game.h) */
-    game_ui_snapshot, game_ui_post,   /* (version 52, longshot: the mods' UI, game/game.h over api::services::ui) */
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
     host_input_record, host_input_play, host_input_status,   /* (version 42, longshot: input recordings, host/input_movie.c) */
@@ -616,21 +615,6 @@ static const MkwVkHost vk_host = {
     game_engine_text,                     /* (version 65, longshot: the engine's own texts, game/game.h) */
     host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI2's input method and clipboard) */
 };
-
-/* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds
-   the same numbers): a 64-bit target's sizes of gpu/vk/modui_snapshot.h version 11 */
-#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
-_Static_assert(sizeof(MkwVkUiImage) == 24 && sizeof(MkwVkUiDrawCmd) == 52 && sizeof(MkwVkUiDrawList) == 40,
-               "the mods' UI block: the game side's Rust mirrors these");
-_Static_assert(sizeof(MkwVkUiNode) == 232 && offsetof(MkwVkUiNode, value) == 88 && offsetof(MkwVkUiNode, draw) == 224,
-               "the mods' UI block: the game side's Rust mirrors these");
-_Static_assert(sizeof(MkwVkUiSurface) == 104 && offsetof(MkwVkUiSurface, node) == 96 && sizeof(MkwVkUiMod) == 24,
-               "the mods' UI block: the game side's Rust mirrors these");
-_Static_assert(sizeof(MkwVkUiSnapshot) == 88 && sizeof(MkwVkUiEvent) == 48 && offsetof(MkwVkUiEvent, text) == 32,
-               "the mods' UI block: the game side's Rust mirrors these");
-_Static_assert(sizeof(MkwVkUiCapture) == 28 && offsetof(MkwVkUiSnapshot, ncaptures) == 72 &&
-               offsetof(MkwVkUiSnapshot, captures) == 80, "the mods' UI block: the game side's Rust mirrors these");
-#endif
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */

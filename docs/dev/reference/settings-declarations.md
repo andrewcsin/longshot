@@ -126,7 +126,9 @@ events reach only the permission's holders.
 ## The menu system mod
 
 `system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) reads the declarations
-when their generation moves on, and the shown page's rows once a frame while the menu is open. It draws one
+when their generation moves on, and the shown page's rows while the menu is open: pass after pass, a few `rows` calls
+a frame (16 rows a call, about 1 ms a frame), so a long page's read never runs past a script's CPU budget; a tab or
+page switched to is drawn once its rows are all read. It draws one
 `SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,
 `Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or `Text`, each input's
 `focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with

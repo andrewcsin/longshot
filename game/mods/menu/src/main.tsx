@@ -9,8 +9,11 @@
 // (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods tab system mod (system/mods-tab) fills. Back
 // presses the page's "@back" (or "@no") control, else the menu goes back itself; "@close:" controls close the menu.
 //
-// Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read once a frame (one
-// call for all of them) and the page drawn again only when one changed.
+// Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read again and again, a
+// few calls a frame (ROWS_A_CALL rows a call, READ_MS of the wall clock a frame: each row takes the renderer's menu lock,
+// and a whole page read at once ran past a script's CPU budget in the game), and the page drawn again only when a pass
+// over its rows found one changed. A tab or page switched to is drawn once its rows are all read, the page before shown
+// till then: never a frame of it with rows missing. Its questions (Restart Needed, Keep changes?) are read every frame.
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
@@ -49,9 +52,38 @@ interface Data {
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
   /** The rows' text, to tell a change (a line is drawn again only when its own row changed: SettingLine is memo's). */
   readonly seen: string;
+  /** The view these rows are of: the page drawn (a tab or page switched to shows once its rows are read). */
+  readonly view: View;
 }
 
-const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), seen: "" };
+const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), seen: "", view: START };
+
+/** Rows a settingsHost.rows call reads. */
+const ROWS_A_CALL = 16;
+/** The wall clock a frame's reading may take, ms: past it the pass goes on next frame (one call at least a frame). */
+const READ_MS = 1;
+
+/** A pass over a page's rows, under way: its page and generation, its keys, and the rows read so far, in their order. */
+interface Pass {
+  readonly page: string | null;
+  readonly generation: number;
+  readonly keys: readonly string[];
+  readonly got: (SettingsHostRow | null)[];
+}
+let pass: Pass | null = null;
+
+/** A row's value texts asked of the renderer (host.texts), by key and values: read again once the generation moves on. */
+const texts = new Map<string, string[]>();
+let textsGeneration = -1;
+function textsCached(key: string, values: readonly number[], raw = false): string[] {
+  const k = `${raw ? "r" : "t"}${key}\u0000${values.join(",")}`;
+  let t = texts.get(k);
+  if (t === undefined) {
+    t = (raw ? host.raw.texts : host.texts)(key, [...values]);
+    texts.set(k, t);
+  }
+  return t;
+}
 
 /** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
 const told = new Set<string>();
@@ -75,7 +107,8 @@ function shownPage(decls: readonly SettingsHostDecl[], view: View): string | nul
   return tabs[Math.min(view.tab, tabs.length - 1)]?.key ?? null;
 }
 
-/** The data read again: the declarations when their generation moved on, and the shown page's rows. */
+/** The data read again: the declarations when their generation moved on, the questions, and a frame's share of the
+ *  shown page's rows (a pass over them; the data changes once a pass found a row changed, or the page is read whole). */
 function read(before: Data, view: View): Data {
   let { generation, decls } = before;
   const now = host.state();
@@ -86,15 +119,39 @@ function read(before: Data, view: View): Data {
     generation = d.generation;
     decls = d.decls;
   }
+  if (generation !== textsGeneration) {
+    texts.clear();
+    textsGeneration = generation;
+  }
   const page = shownPage(decls, view);
-  const keys = [...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)), ...questionsOf(decls).map((q) => q.key)];
-  const states = keys.length ? host.rows(keys) : [];
-  const seen = JSON.stringify([page, states]);   // (the page too: another page's rows in the same states are not these)
-  if (before.ready && generation === before.generation && seen === before.seen)
+  if (!pass || pass.page !== page || pass.generation !== generation)
+    pass = { page, generation, keys: page === null || page === MODS_TAB ? [] : pageKeys(decls, page), got: [] };
+  const p = pass;
+  const t0 = Date.now();
+  do {
+    const at = p.got.length;
+    if (at >= p.keys.length)
+      break;
+    p.got.push(...host.rows(p.keys.slice(at, at + ROWS_A_CALL)));
+  } while (Date.now() - t0 < READ_MS);
+  const qs = questionsOf(decls).map((q) => q.key);
+  const asked = qs.length ? host.rows(qs) : [];
+  const whole = p.got.length >= p.keys.length;
+  if (!whole && !before.ready)
+    return before;   // (nothing drawn yet: Loading till the first page is read whole)
+  // (a pass done: the page's rows as it read them; else the rows drawn now, the page before's while one is switched to)
+  const rows = new Map<string, SettingsHostRow | null>(whole ? [] : before.rows);
+  if (whole) {
+    p.keys.forEach((k, i) => rows.set(k, p.got[i] ?? null));
+    pass = null;   // (the next frame begins the next pass)
+  }
+  qs.forEach((k, i) => rows.set(k, asked[i] ?? null));
+  const at = whole ? { page, generation, decls, view } : { page: before.page, generation: before.generation,
+    decls: before.decls, view: before.view };
+  const seen = JSON.stringify([at.page, [...rows]]);   // (the page too: another page's rows in the same states are not these)
+  if (before.ready && at.generation === before.generation && seen === before.seen && at.view === before.view)
     return before;
-  const rows = new Map<string, SettingsHostRow | null>();
-  keys.forEach((k, i) => rows.set(k, states[i] ?? null));
-  return { generation, ready: true, decls, page, rows, seen };
+  return { ...at, ready: true, rows, seen };
 }
 
 interface RowProps {
@@ -107,7 +164,7 @@ interface RowProps {
 /** The texts of a row's values: its own choices, else the renderer's. */
 function textsOf(d: SettingsHostDecl, values: readonly number[]): string[] {
   const missing = values.some((_, i) => d.choices[i] === undefined);
-  const theirs = missing ? host.texts(d.key, values) : [];
+  const theirs = missing ? textsCached(d.key, values) : [];
   return values.map((v, i) => d.choices[i] ?? theirs[i] ?? String(v));
 }
 
@@ -157,7 +214,7 @@ function BindingRow({ d, s, ask }: RowProps) {
     } else
       settle(d.key, host.bind(d.key, slot, input, false));
   };
-  const onText = b.toggle === null ? "" : host.texts(d.key, [bindValue(BIND.toggle, 1)])[0] ?? "";
+  const onText = b.toggle === null ? "" : textsCached(d.key, [bindValue(BIND.toggle, 1)])[0] ?? "";
   const names = b.inputs.map((x) => x.name);
   return (
     <Row>
@@ -243,7 +300,7 @@ function SettingLineOf(props: RowProps): UiNode {
       }
       return <ChoiceRow {...props} />;
     case "slider": {
-      const unit = unitOf(d, s.value, (v) => host.raw.texts(d.key, [v])[0] ?? "");
+      const unit = unitOf(d, s.value, (v) => textsCached(d.key, [v], true)[0] ?? "");
       // (texts of its own (Native, Auto): a Slider showing them, when it has few enough values; else its numbers)
       const values = unit === null ? valuesOf(d, CHOICES) : null;
       if (unit === null && !values)
@@ -366,9 +423,9 @@ function Menu() {
   const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
   useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
   // (read only while the menu is open: closed, the script costs nothing a frame)
-  // (a tab or page just switched to: its rows read now, so its first drawing has them all; drawn with the rows of the
-  //  page before, it would show a frame of only its buttons and lines, its other rows not yet read)
-  const data = held.ready && held.page !== shownPage(held.decls, view) ? read(held, view) : held;
+  // (a tab or page just switched to is drawn once read() has all its rows, the page before till then: drawn with the
+  //  rows of the page before, it would show a frame of only its buttons and lines, its other rows not yet read)
+  const data = held;
   useFrame(() => {
     if (!menuOpen)
       return;
@@ -430,8 +487,10 @@ function Menu() {
       </Page>
     );
   }
-  if (view.page) {
-    const p = view.page;
+  // (the page drawn is the one its rows are of: a tab or page switched to shows once they are read)
+  const drawn = data.view;
+  if (drawn.page) {
+    const p = drawn.page;
     const title = data.decls.find((d) => d.kind === "page" && d.key === p.id)?.label ?? p.label;
     return (
       <Page>
@@ -445,7 +504,7 @@ function Menu() {
     );
   }
   const tabs = tabsOf(data.decls);
-  const shown = Math.min(view.tab, Math.max(tabs.length - 1, 0));
+  const shown = Math.min(drawn.tab, Math.max(tabs.length - 1, 0));
   // (a panel each tab, only the shown one drawn; the Mods tab's the slot system/mods-tab fills)
   return (
     <Page>

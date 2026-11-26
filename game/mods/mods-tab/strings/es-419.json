@@ -62,7 +62,7 @@
  "A mod of Longshot's own: it stays first. Its name opens its page.": "Un mod propio de Longshot: se queda el primero. Su nombre abre su página.",
  "Its switch turns it on or off; its name opens its page: its switch and its cheats.": "Su interruptor lo activa o desactiva; su nombre abre su página: su interruptor y sus trucos.",
  "Its switch turns it on or off; its name opens its page: its switch, permissions and settings.": "Su interruptor lo activa o desactiva; su nombre abre su página: su interruptor, permisos y configuración.",
- "mods.json is not a list of mods, so every mod is on (the log says why).": "mods.json no es una lista de mods, así que todos los mods están activados (el registro dice por qué).",
+ "profile.json is not a list of mods, so every mod is on (the log says why).": "profile.json no es una lista de mods, así que todos los mods están activados (el registro dice por qué).",
  "Reloading...": "Recargando...",
  "Reload": "Recargar",
  "Not reloaded": "No recargado",

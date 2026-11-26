@@ -3704,7 +3704,7 @@ impl Loader {
         (detail.trim_end().to_owned(), all.trim_end().to_owned())
     }
 
-    fn list_note(&self) -> String {
+    pub(super) fn list_note(&self) -> String {
         let mut n = String::new();
         if self.list_bad {
             n.push_str("The profile's profile.json is not a list of mods, so every mod is on (the log says why). ");

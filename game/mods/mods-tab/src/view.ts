@@ -32,11 +32,11 @@ export function up(p: Page): { page: Page; focus: string } | null {
   }
 }
 
-/** A row's name: its page's, else its folder under the mods folder. */
+/** A row's name: its page's, else its folder under the mods folder, else its id. */
 export function modName(r: ModsHostMod): string {
   if (r.page && r.page.name)
     return r.page.name;
-  return r.id.startsWith("local/") ? r.id.slice("local/".length) : r.id;
+  return r.folder || r.id;
 }
 
 /** What a mod's switch line says: on or off, waiting for permissions, not loaded, faulted. */
@@ -74,8 +74,8 @@ export function modHelp(tab: ModsHostTab, r: ModsHostMod, offAsked: string | nul
     hint += t("Its switch turns it on or off; its name opens its page: its switch and its cheats.");
   else
     hint += t("Its switch turns it on or off; its name opens its page: its switch, permissions and settings.");
-  if (tab.listBad && !r.note.includes("mods.json"))
-    hint = `${t("mods.json is not a list of mods, so every mod is on (the log says why).")} ${hint}`;
+  if (tab.listBad && !r.listNoted)
+    hint = `${t("profile.json is not a list of mods, so every mod is on (the log says why).")} ${hint}`;
   return join(help, hint);
 }
 

@@ -213,8 +213,8 @@ fn status_of(name: &str) -> PageStatus {
 }
 
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
-/// note?, warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
-/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `builder`, `safeStart`, `reload: { paths,
+/// note?, listNoted?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
+/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { paths,
 /// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`.
 pub fn put(a: &J) -> Result<J, String> {
     let b = |v: &J, k: &str| v.get(k).and_then(J::as_bool);
@@ -274,6 +274,11 @@ pub fn put(a: &J) -> Result<J, String> {
             id: id.clone(),
             detail: text(m, "detail"),
             note: text(m, "note"),
+            list_noted: b(m, "listNoted").unwrap_or(false),
+            folder: m
+                .get("folder")
+                .and_then(J::as_str)
+                .map_or_else(|| id.rsplit('/').next().unwrap_or_default().to_owned(), str::to_owned),
             enabled,
             live,
             system: b(m, "system").unwrap_or(false),
@@ -292,6 +297,7 @@ pub fn put(a: &J) -> Result<J, String> {
         rows,
         changed: a.get("changed").and_then(J::as_u64).unwrap_or(0),
         rebuild: list(a, "rebuild"),
+        list_bad: b(a, "listBad").unwrap_or(false),
         reload: api::services::reload::Offer {
             paths: reload.get("paths").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             busy: b(&reload, "busy").unwrap_or(false),

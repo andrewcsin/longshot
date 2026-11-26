@@ -213,6 +213,8 @@ mod tests {
             id: id.into(),
             detail: String::new(),
             note: String::new(),
+            list_noted: false,
+            folder: String::new(),
             enabled: true,
             live: page.is_some(),
             system: false,

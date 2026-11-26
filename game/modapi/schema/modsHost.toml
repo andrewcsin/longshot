@@ -78,6 +78,10 @@ export interface ModsHostMod {
   readonly id: string;
   readonly detail: string;
   readonly note: string;
+  /** Its note begins with the list's own (profile.json is not a list, or the last change is not saved). */
+  readonly listNoted: boolean;
+  /** Its folder's name under the mods folder (`""` for a mod built into the game). */
+  readonly folder: string;
   readonly enabled: boolean;
   readonly live: boolean;
   readonly system: boolean;

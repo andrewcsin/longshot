@@ -97,6 +97,11 @@ pub struct TabRow {
     pub detail: String,
     /// What keeps it off or what it does.
     pub note: String,
+    /// Its note begins with the list's own (the profile's `profile.json` is not a list, or the last change is not
+    /// saved): what the tab says of the whole list is said there already.
+    pub list_noted: bool,
+    /// The name of its folder under the mods folder (`""` for a mod built into the game).
+    pub folder: String,
     /// Its switch.
     pub enabled: bool,
     /// Its switch takes effect while the game runs.
@@ -386,6 +391,12 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         id: r.id.clone(),
         detail,
         note,
+        list_noted: !l.list_note().is_empty(),
+        folder: if matches!(r.kind, RowKind::NativeSystem(_)) {
+            String::new()
+        } else {
+            r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        },
         enabled: r.enabled,
         live: r.live,
         system: r.system,

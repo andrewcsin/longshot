@@ -62,7 +62,7 @@
  "A mod of Longshot's own: it stays first. Its name opens its page.": "Een mod van Longshot zelf: hij blijft eerst. Zijn naam opent zijn pagina.",
  "Its switch turns it on or off; its name opens its page: its switch and its cheats.": "Zijn schakelaar zet hem aan of uit; zijn naam opent zijn pagina: schakelaar en cheats.",
  "Its switch turns it on or off; its name opens its page: its switch, permissions and settings.": "Zijn schakelaar zet hem aan of uit; zijn naam opent zijn pagina: schakelaar, rechten en instellingen.",
- "mods.json is not a list of mods, so every mod is on (the log says why).": "mods.json is geen lijst van mods, dus alle mods staan aan (het logboek zegt waarom).",
+ "profile.json is not a list of mods, so every mod is on (the log says why).": "profile.json is geen lijst van mods, dus alle mods staan aan (het logboek zegt waarom).",
  "Reloading...": "Opnieuw laden...",
  "Reload": "Opnieuw laden",
  "Not reloaded": "Niet opnieuw geladen",

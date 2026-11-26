@@ -348,6 +348,29 @@ fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
     assert!(disk.text("/p/profile.json.bad").is_none());
 }
 
+/// A row tells the tab its note already says the list is bad (no text matched), and names its folder (no id cut).
+#[test]
+fn a_rows_note_says_the_bad_list_and_it_names_its_folder() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/My Hook/mod.json", script_mod("a/hook", ""));
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let snap = l.tab().snapshot(false);
+    let mut folders: Vec<(&str, &str, bool)> =
+        snap.rows.iter().map(|r| (r.id.as_str(), r.folder.as_str(), r.list_noted)).collect();
+    folders.sort_unstable();
+    assert_eq!(folders, [("a/hook", "My Hook", false), ("local/grass", "grass", false)]);
+    disk.put("/p/profile.json", "{\"v\": 1, \"mods\": 3}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let snap = l.tab().snapshot(false);
+    assert!(snap.list_bad);
+    for r in &snap.rows {
+        assert!(r.list_noted && r.note.starts_with("The profile's profile.json is not a list"), "{}", r.note);
+    }
+}
+
 struct Clock;
 
 impl Mod for Clock {

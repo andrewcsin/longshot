@@ -40,6 +40,26 @@ async function press(game: Game, k: string) {
 }
 
 export default {
+  "a bad list is said once: the loader's note says it, else the tab": async (game: Game, assert: Assert) => {
+    const bad = "The profile's profile.json is not a list of mods, so every mod is on (the log says why).";
+    await start(game, { listBad: true, mods: [
+      { id: "local/a", name: "A", note: bad, listNoted: true },
+      { id: "local/b", name: "B", note: "Running." },
+    ] });
+    const said = (k: string) => key(game, k).props.help.split("profile.json is not a list").length - 1;
+    assert.equal(said("local/a"), 1, "the loader's note says it: not said again");
+    assert.equal(said("local/b"), 1, "its note does not: the tab says it");
+  },
+
+  "a mod without a page is named by its folder, never by a cut id": async (game: Game, assert: Assert) => {
+    await start(game, { mods: [
+      { id: "a/files", folder: "My Files", page: null },
+      { id: "local/grass", page: null },
+    ] });
+    assert.equal(game.ui.text(key(game, "a/files")), "My Files >");
+    assert.equal(game.ui.text(key(game, "local/grass")), "grass >", "the fake's folder: the id's last part");
+  },
+
   "the list: each mod's line, its switch, and the lines across mods": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS });
     assert.deepEqual(keys(game), ["system/settings", "system/settings:on", "local/heart-log", "local/heart-log:on",

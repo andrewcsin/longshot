@@ -2158,6 +2158,95 @@ pub mod romfs {
         }
     }
 
+    /// zstd bytes (a `.zs` file's, read elsewhere: a mod's layer) decoded with the game's dictionaries, a frame that
+    /// names none with the dictionary `named` (`bcett.byml.zsdic`); `None` when they are not a frame this decodes, its
+    /// dictionary is not the game's, or they decode to more than `limit` bytes. The stand-in host takes them as
+    /// decoded already.
+    #[must_use]
+    pub fn zs_decode_named(z: &[u8], limit: usize, named: Option<&str>) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let dict = named.map(crate::c_string);
+            let mut n = 0usize;
+            // SAFETY: z.len() bytes at z, a NUL-terminated name (or null) and a local; the host returns null or a
+            // malloc'd buffer of n bytes.
+            let p = unsafe {
+                crate::ffi::hos_zs_decode_named(
+                    z.as_ptr(),
+                    z.len(),
+                    &raw mut n,
+                    limit,
+                    dict.as_ref().map_or(core::ptr::null(), |d| d.as_ptr()),
+                )
+            };
+            if p.is_null() {
+                return None;
+            }
+            // SAFETY: p holds n bytes the host allocated for us; copied, then freed with the host's free.
+            let out = unsafe { core::slice::from_raw_parts(p, n) }.to_vec();
+            // SAFETY: p came from the host's allocator and is not used again.
+            unsafe { crate::ffi::hos_free(p.cast()) };
+            Some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = named;
+            (z.len() <= limit).then(|| z.to_vec())
+        }
+    }
+
+    /// A read of a RomFS file made later, on another thread (a mod's `romfs.load`, off the game's main thread). The
+    /// host's index serves any thread; the stand-in host keeps its RomFS on the test's own thread, so a fake read
+    /// takes the file's bytes when it is made, and reads those.
+    #[derive(Debug)]
+    pub struct Later {
+        #[cfg(not(feature = "fake"))]
+        rel: String,
+        #[cfg(feature = "fake")]
+        bytes: Option<Vec<u8>>,
+    }
+
+    impl Later {
+        /// The read of `rel`, to be made later (the thread that makes it calls [`Later::read`] or
+        /// [`Later::read_zs`]).
+        #[must_use]
+        pub fn new(rel: &str) -> Self {
+            Self {
+                #[cfg(not(feature = "fake"))]
+                rel: rel.to_owned(),
+                #[cfg(feature = "fake")]
+                bytes: crate::fake::romfs_get(rel),
+            }
+        }
+
+        /// The file whole ([`read`]), on the thread that calls it.
+        #[must_use]
+        pub fn read(self, limit: usize) -> Option<Vec<u8>> {
+            #[cfg(not(feature = "fake"))]
+            {
+                read(&self.rel, limit)
+            }
+            #[cfg(feature = "fake")]
+            {
+                self.bytes.filter(|b| b.len() <= limit)
+            }
+        }
+
+        /// The `.zs` file decoded whole ([`read_zs_named`]), on the thread that calls it.
+        #[must_use]
+        pub fn read_zs(self, limit: usize, named: Option<&str>) -> Option<Vec<u8>> {
+            #[cfg(not(feature = "fake"))]
+            {
+                read_zs_named(&self.rel, limit, named)
+            }
+            #[cfg(feature = "fake")]
+            {
+                let _ = named;
+                self.bytes.filter(|b| b.len() <= limit)
+            }
+        }
+    }
+
     /// A path's spelling in the RomFS (a file or a folder), its letters in any case (a mod's path in another case
     /// than the game's), `None` when there is none.
     #[must_use]

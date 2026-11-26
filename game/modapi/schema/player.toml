@@ -61,3 +61,19 @@ params = [{ name = "age", type = "string", doc = "`\"child\"` or `\"adult\"`." }
 returns = { type = "value", async = true, doc = """`{ done, map, why }`, as `world.travel` settles.""" }
 ts = "setAge(age: \"child\" | \"adult\"): Promise<{ done: boolean; map: string | null; why: string | null }>"
 throws = ["ArgumentError"]
+
+[[function]]
+name = "provideStat"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Gives Longshot one of the numbers it cannot read from the game by itself, as this mod counts it: Longshot's \
+own reads use it from then on (`state()`'s fields made from it, and what the other mods read there). The value \
+holds until the mod gives another, null (not known) or stops; while several mods give one, the last given wins, and \
+the one before it comes back when that mod stops. A count Longshot reads every 2 s (the pieces of heart) takes the \
+value given before its read: give it again when it changes, not every frame. ArgumentError outside the stat's range."""
+params = [
+  { name = "stat", type = "PlayerStat", doc = "Which number." },
+  { name = "value", type = "value", doc = "The number now, a whole number within the stat's range; null: not known." },
+]
+ts = "provideStat(stat: PlayerStat, value: number | null): void"

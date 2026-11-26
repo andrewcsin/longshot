@@ -780,6 +780,13 @@ pub fn put_romfs(rel: &str, bytes: &[u8]) {
     });
 }
 
+/// A file of the game's RomFS taken away.
+pub fn remove_romfs(rel: &str) {
+    with(|h| {
+        h.romfs.remove(rel);
+    });
+}
+
 pub(crate) fn romfs_get(rel: &str) -> Option<Vec<u8>> {
     with(|h| h.romfs.get(rel).cloned())
 }

@@ -1,4 +1,5 @@
-//! The services that read the game (services_game.c): `game.state`, `game.flags.get`/`has`, `player.state`; and the
+//! The services that read the game (services_game.c): `game.state`, `game.flags.get`/`has`/`placement`, `player.state`
+//! and the numbers mods give it (`player.provideStat`); and the
 //! game's moments (game_events.c, text_shown.c): `game.mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`,
 //! `paused` and the filter `game.textShown`, polled once a frame while a mod listens.
 //!
@@ -11,12 +12,13 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerState, SaveWriting, TextShown, Vec3,
+    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
+use crate::journal::LiveKey;
 use crate::script::ScriptHost;
-use crate::value::{CallbackId, FromValue, Handle, ToValue, Value};
+use crate::value::{CallbackId, FromValue, Handle, Json, ToValue, Value};
 
 use super::Services;
 
@@ -33,6 +35,24 @@ pub(crate) struct GameEvents {
     paused_seen: Option<(bool, bool)>,
     /// The texts' sites are on.
     texts_on: bool,
+}
+
+/// Placements' flags `game.flags.placement` keeps where it found, at most (a read after the first is one entry).
+const PLACEMENT_CURSORS: usize = 64;
+
+/// The numbers the mods give (`player.provideStat`): each mod's, in the order given, the last the one used.
+#[derive(Default)]
+pub(crate) struct Provided {
+    heart_containers: Vec<(ModId, Option<i32>, LiveKey)>,
+    /// Where each placement's flag was found (`game.flags.placement`), the latest read last.
+    cursors: Vec<(u64, oot::flags::Bool64Cursor)>,
+}
+
+impl Provided {
+    /// The count the game side uses: the last given.
+    fn publish(&self) {
+        oot::travel::set_heart_containers_taken(self.heart_containers.last().and_then(|(_, v, _)| *v));
+    }
 }
 
 /// The game's hash of a flag's name.
@@ -317,6 +337,17 @@ impl GameApi for Services {
     }
 }
 
+impl Services {
+    /// A mod's count taken away (it gave another, or stopped): its live effect's key, if it had one.
+    fn provided_give(&self, id: &ModId) -> Option<LiveKey> {
+        let mut p = self.provided.borrow_mut();
+        let at = p.heart_containers.iter().position(|(m, _, _)| m == id)?;
+        let (_, _, key) = p.heart_containers.remove(at);
+        p.publish();
+        Some(key)
+    }
+}
+
 impl GameFlagsApi for Services {
     fn get(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<i64> {
         match flag_value(flag_hash(name)) {
@@ -337,6 +368,27 @@ impl GameFlagsApi for Services {
 
     fn set(&self, cx: &mut CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
         self.flag_set(cx, name, value)
+    }
+
+    fn placement(&self, _cx: &mut CallCx<'_>, id: &str) -> ApiResult<Option<bool>> {
+        let Some(key) = super::rules::placement_id(id) else {
+            let shown: String = id.chars().take(40).collect();
+            return Err(ApiError::argument(format!(
+                "{shown:?} is no placement id (16 hex digits, 0x before them or not)"
+            )));
+        };
+        let Some(data) = oot::flags::GameData::current() else { return Ok(None) };
+        let mut p = self.provided.borrow_mut();
+        let mut cursor = match p.cursors.iter().position(|(k, _)| *k == key) {
+            Some(i) => p.cursors.remove(i).1,
+            None => oot::flags::Bool64Cursor::default(),
+        };
+        let done = data.bool64(key, &mut cursor);
+        if p.cursors.len() >= PLACEMENT_CURSORS {
+            p.cursors.remove(0);
+        }
+        p.cursors.push((key, cursor));
+        Ok(done)
     }
 }
 
@@ -370,5 +422,38 @@ impl PlayerApi for Services {
 
     fn set_age(&self, cx: &mut CallCx<'_>, age: &str, promise: Promise) -> ApiResult<()> {
         self.travel_age(cx, age, promise)
+    }
+
+    fn provide_stat(&self, cx: &mut CallCx<'_>, stat: PlayerStat, value: &Json) -> ApiResult<()> {
+        let main = cx.main()?;
+        let PlayerStat::HeartContainers = stat;
+        let top = oot::travel::HEART_CONTAINERS;
+        let value = match value.to_value()? {
+            serde_json::Value::Null => None,
+            v => match v.as_i64().and_then(|n| i32::try_from(n).ok()) {
+                Some(n) if (0..=top).contains(&n) => Some(n),
+                _ => {
+                    let shown: String = value.as_str().chars().take(40).collect();
+                    return Err(ApiError::argument(format!(
+                        "the boss heart containers taken are a whole number from 0 to {top}, or null; given {shown}"
+                    )));
+                }
+            },
+        };
+        let id = cx.mod_id.clone();
+        // (the mod's earlier value goes; the new one is the last given)
+        let key = match self.provided_give(&id) {
+            Some(key) => key,
+            None => {
+                let owner = id.clone();
+                self.live_add(main, &id, "a count of the heart containers (player.provideStat)".into(), move |s, _| {
+                    s.provided_give(&owner);
+                })
+            }
+        };
+        let mut p = self.provided.borrow_mut();
+        p.heart_containers.push((id, value, key));
+        p.publish();
+        Ok(())
     }
 }

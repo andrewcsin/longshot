@@ -8,11 +8,20 @@
 //! the bytes it replaced so turning the mod off puts them back.
 //!
 //! System mods (the cheats) write at once and in order through [`Services::memory_write_now`], journaled the same.
+//!
+//! `romfs.read` reads at the call; `romfs.load` reads a file whole on a reader thread of its own (decoding the game's
+//! zstd when asked, with its dictionaries) and settles its Promise there, at most [`ROMFS_LOAD_MAX`] bytes, a mod's
+//! loads waiting at most [`ROMFS_LOADS`].
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use game_sites::MainThread;
 
-use crate::bindings::{MemoryApi, MemoryKind, MemoryRegion, RomfsApi, RomfsRead};
-use crate::call::{CallCx, ModId};
+use crate::bindings::{MemoryApi, MemoryKind, MemoryRegion, RomfsApi, RomfsLoad, RomfsRead, resolve};
+use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::Write;
 use crate::value::INT_MAX;
@@ -30,6 +39,76 @@ pub const WRITE_BYTES: usize = 256 << 10;
 pub const QUEUE: usize = 512;
 /// The most bytes one RomFS read takes.
 pub const ROMFS_MAX: usize = 4 << 20;
+/// The most bytes one `romfs.load` gives, and reads.
+pub const ROMFS_LOAD_MAX: usize = 64 << 20;
+/// A mod's `romfs.load`s waiting, at most.
+pub const ROMFS_LOADS: usize = 8;
+/// A zstd dictionary's name, at most this many bytes.
+pub const DICTIONARY_NAME: usize = 64;
+
+/// Where a load reads its file: a mod's layer (a host file), or the host's index of the dump's RomFS.
+enum Source {
+    Layer(PathBuf),
+    Index(host_sys::romfs::Later),
+}
+
+/// One `romfs.load`.
+struct Load {
+    owner: ModId,
+    path: String,
+    source: Source,
+    zstd: bool,
+    dictionary: Option<String>,
+    promise: Promise,
+}
+
+/// `romfs.load`'s state: its reader thread's queue, made at the first load, and each mod's loads waiting.
+#[derive(Default)]
+pub(crate) struct RomfsLoads {
+    reader: Option<Sender<Load>>,
+    waiting: Arc<Mutex<BTreeMap<ModId, usize>>>,
+}
+
+/// A zstd dictionary's name as `Pack/ZsDic.pack.zs` names them (`bcett.byml.zsdic`).
+fn dictionary_ok(name: &str) -> bool {
+    (1..=DICTIONARY_NAME).contains(&name.len())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A load made, on the reader thread: its Promise settled.
+fn load_run(j: Load) {
+    let named = j.dictionary.as_deref();
+    let got = match j.source {
+        Source::Layer(host) => std::fs::metadata(&host)
+            .ok()
+            .filter(|m| m.len() <= ROMFS_LOAD_MAX as u64)
+            .and_then(|_| std::fs::read(&host).ok())
+            .and_then(|b| if j.zstd { host_sys::romfs::zs_decode_named(&b, ROMFS_LOAD_MAX, named) } else { Some(b) }),
+        Source::Index(later) => {
+            if j.zstd {
+                later.read_zs(ROMFS_LOAD_MAX, named)
+            } else {
+                later.read(ROMFS_LOAD_MAX)
+            }
+        }
+    };
+    match got {
+        Some(b) => resolve::romfs_load(j.promise, b),
+        None if j.zstd => j.promise.reject(ApiError::argument(format!(
+            "longshot/romfs load(): {:?} is no zstd frame this decodes ({}), or decodes to more than {ROMFS_LOAD_MAX} \
+             bytes",
+            j.path,
+            named.map_or_else(
+                || "a frame that names no dictionary is decoded with none".to_owned(),
+                |d| format!("its dictionary not the game's, nor {d:?}")
+            )
+        ))),
+        None => j.promise.reject(ApiError::limit(format!(
+            "longshot/romfs load(): {:?} could not be read whole, or is more than {ROMFS_LOAD_MAX} bytes",
+            j.path
+        ))),
+    }
+}
 
 struct Queued {
     owner: ModId,
@@ -208,6 +287,99 @@ impl Services {
     }
 }
 
+impl Services {
+    /// A `romfs.load` checked and queued for the reader thread (made at the first).
+    fn romfs_load_enqueue(&self, cx: &CallCx<'_>, path: &str, options: &RomfsLoad, promise: Promise) -> ApiResult<()> {
+        if !romfs_path_ok(path) {
+            let shown: String = path.chars().take(200).collect();
+            return Err(ApiError::argument(format!(
+                "{shown:?} is not a RomFS path (folders joined by '/', no leading '/', no '.' or '..')"
+            )));
+        }
+        let zstd = options.zstd.unwrap_or(false);
+        if let Some(d) = &options.dictionary {
+            if !zstd {
+                return Err(ApiError::argument("a dictionary goes with zstd: true"));
+            }
+            if !dictionary_ok(d) {
+                let shown: String = d.chars().take(80).collect();
+                return Err(ApiError::argument(format!(
+                    "{shown:?} is no dictionary's name (1 to {DICTIONARY_NAME} bytes of letters, digits, '.', '_' and \
+                     '-', as Pack/ZsDic.pack.zs names them)"
+                )));
+            }
+        }
+        let layer = self.hosts().files.and_then(|f| f.served(path));
+        let size = match &layer {
+            Some(host) => std::fs::metadata(host).ok().map(|m| m.len()),
+            None => host_sys::romfs::stat(path),
+        };
+        let Some(size) = size else {
+            promise.reject(ApiError::new(ErrorClass::UnknownName, format!("the game is served no file {path:?}")));
+            return Ok(());
+        };
+        if size > ROMFS_LOAD_MAX as u64 {
+            promise.reject(ApiError::limit(format!(
+                "{path:?} is {size} bytes, more than the {ROMFS_LOAD_MAX} a load takes: read it in parts with read()"
+            )));
+            return Ok(());
+        }
+        let mut l = self.romfs_loads.borrow_mut();
+        {
+            let mut w = l.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            let n = w.entry(cx.mod_id.clone()).or_default();
+            if *n >= ROMFS_LOADS {
+                return Err(ApiError::limit(format!("a mod has at most {ROMFS_LOADS} loads waiting: wait for some")));
+            }
+            *n += 1;
+        }
+        if l.reader.is_none() {
+            let (tx, rx) = channel::<Load>();
+            let waiting = Arc::clone(&l.waiting);
+            let made = std::thread::Builder::new().name("lsmod-romfs".into()).spawn(move || {
+                for j in rx {
+                    let owner = j.owner.clone();
+                    load_run(j);
+                    let mut w = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(n) = w.get_mut(&owner) {
+                        *n = n.saturating_sub(1);
+                    }
+                }
+            });
+            if made.is_err() {
+                let mut w = l.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(n) = w.get_mut(cx.mod_id) {
+                    *n = n.saturating_sub(1);
+                }
+                return Err(ApiError::host("the RomFS's reader thread could not be made"));
+            }
+            l.reader = Some(tx);
+        }
+        let source = match layer {
+            Some(host) => Source::Layer(host),
+            None => Source::Index(host_sys::romfs::Later::new(path)),
+        };
+        let job = Load {
+            owner: cx.mod_id.clone(),
+            path: path.to_owned(),
+            source,
+            zstd,
+            dictionary: options.dictionary.clone(),
+            promise,
+        };
+        if let Some(tx) = &l.reader
+            && let Err(e) = tx.send(job)
+        {
+            let mut w = l.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(n) = w.get_mut(cx.mod_id) {
+                *n = n.saturating_sub(1);
+            }
+            e.0.promise.reject(ApiError::host("the RomFS's reader thread is gone"));
+        }
+        Ok(())
+    }
+}
+
 impl MemoryApi for Services {
     fn read(&self, _cx: &mut CallCx<'_>, address: i64, length: i64) -> ApiResult<Vec<u8>> {
         self.memory_check(address, length, false)?;
@@ -286,6 +458,10 @@ impl RomfsApi for Services {
         }
         self.romfs_bytes(path, offset as u64, want.map(|w| w as usize))?
             .ok_or_else(|| ApiError::new(ErrorClass::UnknownName, format!("the game is served no file {path:?}")))
+    }
+
+    fn load(&self, cx: &mut CallCx<'_>, path: &str, options: &RomfsLoad, promise: Promise) -> ApiResult<()> {
+        self.romfs_load_enqueue(cx, path, options, promise)
     }
 
     fn size(&self, _cx: &mut CallCx<'_>, path: &str) -> ApiResult<Option<i64>> {

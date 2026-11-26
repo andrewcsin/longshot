@@ -172,9 +172,10 @@ fields = [
   { name = "skulltulas", type = "int?", doc = """The Gold Skulltula tokens Link holds, as the game's pouch counts them: read \
 on the game's thread every 2 s, so up to 2 s old; null before the first count.""", feature = "player.state.skulltulas" },
   { name = "heartPieces", type = "int?", doc = """The pieces of heart Link has found in all, those made into hearts too: \
-4 × (heart containers − 3 − the boss containers he took) + the pieces he holds (0 to 3), read every 2 s. Null for the \
-first moment of a session, until Longshot has read once, off the game's thread, where the eight boss containers are \
-in the game's own files; and on a save whose numbers do not add up.""", feature = "player.state.heartPieces" },
+4 × (heart containers − 3 − the boss containers he took) + the pieces he holds (0 to 3), read every 2 s. The boss \
+containers taken are a mod's count (`provideStat("heartContainers", n)`: the system mod Heart containers reads where \
+they are in the game's own files, off the game's thread, and their flags), so null until one gives it, while none \
+does, and on a save whose numbers do not add up.""", feature = "player.state.heartPieces" },
 ]
 
 [[record]]
@@ -1669,6 +1670,24 @@ doc = "Which part of a file `romfs.read` reads."
 fields = [
   { name = "offset", type = "int", doc = "Where to start, in bytes from the file's start (0 when left out)." },
   { name = "length", type = "int", doc = "How many bytes at most (to the file's end when left out; at most 4 MiB either way)." },
+]
+
+[[enum]]
+name = "PlayerStat"
+since = "0.1"
+doc = "A number about Link a mod gives Longshot (`player.provideStat`), for what Longshot cannot read from the game alone."
+values = [
+  { name = "heartContainers", doc = "The boss heart containers Link has taken, 0 to 8: with his most life and the pieces he holds it makes `state()`'s `heartPieces` (the system mod Heart containers gives it, from the containers' placement flags)." },
+]
+
+[[record]]
+name = "RomfsLoad"
+since = "0.1"
+options = true
+doc = "How `romfs.load` reads a file."
+fields = [
+  { name = "zstd", type = "bool", doc = "The file is a zstd frame: its decoded bytes are given (false when left out: the bytes as they are)." },
+  { name = "dictionary", type = "string", doc = "With `zstd`: the dictionary of the game's a frame that names none is decoded with, by its name in `Pack/ZsDic.pack.zs` (`bcett.byml.zsdic` for a map file); 1 to 64 bytes of letters, digits, `.`, `_` and `-`. Left out, such a frame is decoded with none." },
 ]
 
 [[enum]]

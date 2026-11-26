@@ -22,7 +22,7 @@
 //! [`ask_age`]): one at a time, a later ask replacing one not taken yet; what came of each is kept by its [`Ticket`]
 //! ([`ticket_state`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use guest::GuestCtx;
@@ -774,7 +774,7 @@ impl Traveller {
             // (the Gold Skulltula tokens, as the Inventory page counts them; the pieces of heart he found: from those
             // he holds, 0-3, his most life and the boss containers he took)
             self.tokens = pouch_count(g, "Item_Token_Gold");
-            let containers = HEART_CONTAINERS_TAKEN.get().and_then(|f| f());
+            let containers = heart_containers_taken().or_else(|| HEART_CONTAINERS_SOURCE.get().and_then(|f| f()));
             self.pieces = heart_pieces_total(max_life, containers, pouch_count(g, "Obj_Heart_Piece"));
             crate::player::progress(
                 self.tokens.and_then(|n| u32::try_from(n).ok()),
@@ -1099,13 +1099,30 @@ pub fn heart_pieces_total(max_life: Option<i32>, containers: Option<i32>, held: 
     Some(4 * (max_life / 4 - 3 - containers) + held).filter(|t| (0..=99).contains(t))
 }
 
-/// Who counts the boss containers Link has taken (`hos_oot_heart_containers_taken`: `None` not known), set once.
-static HEART_CONTAINERS_TAKEN: OnceLock<fn() -> Option<i32>> = OnceLock::new();
+/// The boss containers Link has taken, as a mod counts them (`player.provideStat("heartContainers")`, the system mod
+/// Heart containers'), -1 while none gives it.
+static HEART_CONTAINERS_TAKEN: AtomicI32 = AtomicI32::new(-1);
 
-/// Sets who counts the boss containers Link has taken (on the game's thread, every 2 s); `false` when one was set.
-/// None set: the pieces of heart are not known.
+/// The boss containers Link has taken, as a mod gives them (any thread; the map refresh reads it every 2 s): `None`
+/// while no mod gives them, so the pieces of heart are not known. A count outside 0 to 8 is not taken.
+pub fn set_heart_containers_taken(taken: Option<i32>) {
+    let v = taken.filter(|n| (0..=HEART_CONTAINERS).contains(n)).unwrap_or(-1);
+    HEART_CONTAINERS_TAKEN.store(v, Ordering::Relaxed);
+}
+
+/// The boss containers Link has taken, as a mod gave them last ([`set_heart_containers_taken`]).
+#[must_use]
+pub fn heart_containers_taken() -> Option<i32> {
+    Some(HEART_CONTAINERS_TAKEN.load(Ordering::Relaxed)).filter(|&n| n >= 0)
+}
+
+/// The native Heart containers mod's count (`hos_oot_heart_containers_taken`), set once: asked when no mod gives one
+/// through [`set_heart_containers_taken`].
+static HEART_CONTAINERS_SOURCE: OnceLock<fn() -> Option<i32>> = OnceLock::new();
+
+/// Sets the native mod's count (on the game's thread, every 2 s); `false` when one was set.
 pub fn set_heart_containers_source(f: fn() -> Option<i32>) -> bool {
-    HEART_CONTAINERS_TAKEN.set(f).is_ok()
+    HEART_CONTAINERS_SOURCE.set(f).is_ok()
 }
 
 // ---- the Inventory page's counts ----
@@ -1451,6 +1468,18 @@ mod tests {
         assert_eq!(heart_pieces_total(Some(12), Some(1), Some(0)), None, "fewer than none");
         assert_eq!(heart_pieces_total(Some(80), Some(9), Some(0)), None, "nine containers");
         assert_eq!(heart_pieces_total(Some(80), None, Some(0)), None);
+    }
+
+    #[test]
+    fn a_mods_count_of_the_containers_is_taken_in_range() {
+        // (the one test that sets it: the count is shared by every test thread)
+        set_heart_containers_taken(Some(5));
+        assert_eq!(heart_containers_taken(), Some(5));
+        set_heart_containers_taken(Some(9));
+        assert_eq!(heart_containers_taken(), None, "nine containers: not taken");
+        set_heart_containers_taken(Some(8));
+        set_heart_containers_taken(None);
+        assert_eq!(heart_containers_taken(), None, "no mod gives it");
     }
 
     #[test]

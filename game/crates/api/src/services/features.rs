@@ -156,7 +156,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     let items = oot::items::features();
     let rules = oot::rules::features();
     match name {
-        "game.flags" | "game.flags.get" | "game.flags.has" | "game.flagChanged" | "game.paused" => true,
+        "game.flags"
+        | "game.flags.get"
+        | "game.flags.has"
+        | "game.flags.placement"
+        | "game.flagChanged"
+        | "game.paused" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
@@ -176,6 +181,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
             player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)
         }
         "player.setPosition" => player_has(oot::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
+        "player.provideStat" => player_has(oot::player::field::PIECES),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
         "items" => items.checked || items.granted || items.give || items.held,

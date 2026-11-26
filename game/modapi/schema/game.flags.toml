@@ -54,6 +54,19 @@ returns = { type = "bool", doc = "True when the write is taken (made after this 
 throws = ["UnknownNameError", "WriteRefusedError"]
 unknown_name = { list = "flags", param = "name" }
 
+[[function]]
+name = "placement"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Whether a placement of the game's is done, as the save keeps it: its Bool64bitKey flag, which the game names by \
+the placement's 64-bit id in the map's file (a chest opened, a piece of heart or a heart container taken; \
+`items.checked` tells the moment one becomes done). Null when the game's data has no flag of that id (the game makes \
+one when the placement is first done or loaded, so a place never seen may have none) or there is no game data yet \
+(before the title screen). The read is one entry once the flag was found."""
+params = [{ name = "id", type = "string", doc = "The placement's id, 16 hex digits, a `0x` before them or not (`content.read.placements`' and `items.checked`'s `id`); an ArgumentError otherwise." }]
+returns = { type = "bool?", doc = "Whether it is done; null when not known." }
+
 # ---- the kinds a mod may write, and their values ----
 # The game keeps a flag in one typed container (oot::flags). Only these two are written; an Enum, UInt, Float
 # or text flag is refused with WriteRefusedError, reason kind (their meanings are not known well enough to range-check them).

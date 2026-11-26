@@ -154,6 +154,9 @@ pub struct Services {
     gfx: RefCell<gfx::GfxService>,
     models: RefCell<models::ModelsService>,
     files: RefCell<files::FilesService>,
+    /// The numbers the mods give (`player.provideStat`) and the placements' flags read (`game.flags.placement`).
+    provided: RefCell<game::Provided>,
+    romfs_loads: RefCell<memory::RomfsLoads>,
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
@@ -234,6 +237,8 @@ impl Services {
             gfx: RefCell::default(),
             models: RefCell::default(),
             files: RefCell::default(),
+            provided: RefCell::default(),
+            romfs_loads: RefCell::default(),
             content: RefCell::default(),
             audio: RefCell::default(),
             together: RefCell::default(),

@@ -109,6 +109,20 @@ list replaces reads as that mod's. Paths are the game's, `/` between folders, wi
 takes at most 4 MiB (`LimitError`); read a larger file in parts. A path with no file is `UnknownNameError` (list
 `romfs`). The read is made at the call on the game's main thread: read what you need once, not every frame.
 
+A file read whole, off the game's main thread, is `load`: it settles at a later frame. Most of the game's files are
+zstd frames (`.zs`); `zstd: true` gives what one decodes to, with the game's own dictionaries (`Pack/ZsDic.pack.zs`).
+A frame that names its dictionary is decoded with that one; some of the game's files leave the name out, and
+`dictionary` says which to use then (a map file's is `bcett.byml.zsdic`). At most 64 MiB a file, and 8 loads of a
+mod waiting at once.
+
+```js
+const map = new Uint8Array(await romfs.load("Banc/WaterTemple/WaterTemple_Static.bcett.byml.zs",
+  { zstd: true, dictionary: "bcett.byml.zsdic" }));   // the map's BYML
+```
+
+The system mod Heart containers ([game/mods/heart-containers](../../game/mods/heart-containers)) reads the eight
+dungeons' map files so, and their placements' flags with `game.flags.placement`.
+
 ### Raw game data stays on the PC
 
 `memory.read` and `romfs.read` give raw game data. A manifest that holds either of them (in `permissions` or
@@ -277,7 +291,8 @@ The fake game has the unsafe tier too (`game/crates/modtool/src/testing_game/`):
 ```js
 game.memory.map(0x84000000, 256, { kind: "data" });      // a part of memory: code, readOnly, data, heap, region, system
 game.memory.poke(0x84000000, [1, 2, 3]);                // what the game writes; peek(address, n) what is there
-game.romfs.add("UI/a.txt", "hello");                     // a file the game is served
+game.romfs.add("UI/a.txt", "hello");                     // a file the game is served (a .zs one's decoded bytes);
+                                                          // romfs.remove(path) takes it away
 game.sites.reach("letterStep", { anim: 0x85001000 });    // the game reaches your site: { answer, args } of a serial one
 game.sites.notBuilt("letterStep", "not found");          // the build did not take it (before the first frame)
 game.sites.define("items.pouchAdd", { thread: "worker", shape: "event", args: ["w3:i32:count"] });   // a game's site by

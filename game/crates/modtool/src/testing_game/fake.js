@@ -125,9 +125,27 @@
     value(name) { return call("sitesValue", { name }); },
     get dropped() { return 0; },
   };
+  const utf8 = (text) => {
+    const out = [];
+    for (const ch of text) {
+      const c = ch.codePointAt(0);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  };
   const romfs = {
     get actors() { return call("romfsActors"); },
     set actors(list) { call("romfsActors", { set: list ?? null }); },
+    // (a file the game is served: text as UTF-8, or bytes; a .zs file's are its decoded bytes, as the fake reads them)
+    add(path, data) {
+      const bytes = typeof data === "string" ? utf8(data) : Array.from(data);
+      call("romfsAdd", { path: String(path), bytes });
+      return romfs;
+    },
+    remove(path) { call("romfsRemove", { path: String(path) }); return romfs; },
   };
   const net = Object.freeze({
     server(origin, { local = false } = {}) {
@@ -989,6 +1007,8 @@
       },
       /** The fake RomFS's names the content stage is checked against: `actors` (null: every actor has a pack) */
       get romfs() { return romfs; },
+      /** The numbers the mods gave Longshot (player.provideStat), as Longshot uses them: the last given, null for none */
+      get stats() { return call("stats"); },
       get sites() { return sites; },
       /** The mod's attachments as the game has them: { live, ended }, by the test's actor keys */
       get attached() { return call("attached"); },

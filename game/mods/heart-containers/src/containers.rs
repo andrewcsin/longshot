@@ -278,15 +278,29 @@ mod tests {
 
     /// A little-endian BYML: a root dictionary with Actors, a list of one dictionary {Gyaml, Hash} (a u64 Hash).
     fn map_file(gyaml: &str, id: u64) -> Vec<u8> {
+        map_file_as(gyaml, id, false, false)
+    }
+
+    /// [`map_file`] in either byte order, its Hash a u64 or (`u32`) a u32 of the id's low half: the TypeScript port's
+    /// fixture (game/mods/heart-containers/test/map-file.ts) is this, byte for byte.
+    fn map_file_as(gyaml: &str, id: u64, be: bool, u32_hash: bool) -> Vec<u8> {
         let mut d = vec![0u8; 0x100];
-        let put = |d: &mut Vec<u8>, o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_le_bytes());
-        d[0..2].copy_from_slice(b"YB");
+        let put = |d: &mut Vec<u8>, o: usize, v: u32| {
+            d[o..o + 4].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+        };
+        // (a 3-byte count or index after a type byte: its own order)
+        let put3 = |d: &mut Vec<u8>, o: usize, v: u32| {
+            let b = v.to_le_bytes();
+            let three = if be { [b[2], b[1], b[0]] } else { [b[0], b[1], b[2]] };
+            d[o..o + 3].copy_from_slice(&three);
+        };
+        d[0..2].copy_from_slice(if be { b"BY" } else { b"YB" });
         // keys table at 0x10: "Actors", "Gyaml", "Hash"
         put(&mut d, 4, 0x10);
         put(&mut d, 8, 0x40);
         put(&mut d, 12, 0x60);
         d[0x10] = 0xc2;
-        d[0x11] = 3;
+        put3(&mut d, 0x11, 3);
         put(&mut d, 0x14, 0x10);
         put(&mut d, 0x18, 0x17);
         put(&mut d, 0x1c, 0x1d);
@@ -295,30 +309,35 @@ mod tests {
         d[0x2d..0x32].copy_from_slice(b"Hash\0");
         // strings at 0x40: the gyaml
         d[0x40] = 0xc2;
-        d[0x41] = 1;
+        put3(&mut d, 0x41, 1);
         put(&mut d, 0x44, 8);
         d[0x48..0x48 + gyaml.len()].copy_from_slice(gyaml.as_bytes());
         // root at 0x60: {Actors: list at 0x70}
         d[0x60] = 0xc1;
-        d[0x61] = 1;
-        put(&mut d, 0x64, 0); // key 0
+        put3(&mut d, 0x61, 1);
+        put3(&mut d, 0x64, 0); // key 0
         d[0x67] = 0xc0;
         put(&mut d, 0x68, 0x70);
         // the list at 0x70: one dictionary at 0x80
         d[0x70] = 0xc0;
-        d[0x71] = 1;
+        put3(&mut d, 0x71, 1);
         d[0x74] = 0xc1;
         put(&mut d, 0x78, 0x80);
         // the actor at 0x80: {Gyaml: string 0, Hash: u64 at 0xa0}
         d[0x80] = 0xc1;
-        d[0x81] = 2;
-        put(&mut d, 0x84, 1);
+        put3(&mut d, 0x81, 2);
+        put3(&mut d, 0x84, 1);
         d[0x87] = 0xa0;
         put(&mut d, 0x88, 0);
-        put(&mut d, 0x8c, 2);
-        d[0x8f] = 0xd5;
-        put(&mut d, 0x90, 0xa0);
-        d[0xa0..0xa8].copy_from_slice(&id.to_le_bytes());
+        put3(&mut d, 0x8c, 2);
+        if u32_hash {
+            d[0x8f] = 0xd3;
+            put(&mut d, 0x90, id as u32);
+        } else {
+            d[0x8f] = 0xd5;
+            put(&mut d, 0x90, 0xa0);
+            d[0xa0..0xa8].copy_from_slice(&if be { id.to_be_bytes() } else { id.to_le_bytes() });
+        }
         d
     }
 
@@ -333,6 +352,29 @@ mod tests {
         for n in 16..d.len() {
             let _ = byml_actor_ids(&d[..n], CONTAINER_GYAML, 1);
         }
+    }
+
+    #[test]
+    fn the_typescript_ports_cases() {
+        // (game/mods/heart-containers/test/parity.test.ts asks the port these, with the same fixture: the answers
+        // here are the native ones it must give)
+        let id = 0x8000_0000_0000_0001;
+        assert_eq!(byml_actor_ids(&map_file_as(CONTAINER_GYAML, id, true, false), CONTAINER_GYAML, 1), Some(vec![id]));
+        assert_eq!(
+            byml_actor_ids(&map_file_as(CONTAINER_GYAML, 0xdead_beef, false, true), CONTAINER_GYAML, 1),
+            Some(vec![0xdead_beef]),
+            "a 32-bit Hash"
+        );
+        assert_eq!(byml_actor_ids(&map_file("Obj_Heart_Piece", id), CONTAINER_GYAML, 1), Some(vec![]), "another actor");
+        assert_eq!(byml_actor_ids(&map_file(CONTAINER_GYAML, id), CONTAINER_GYAML, 0), Some(vec![]), "cap 0");
+        assert_eq!(Loaded { found: 8 }.line(), "hearts: the boss heart containers: 8 of 8 found in the RomFS");
+        assert_eq!(
+            Loaded { found: 5 }.line(),
+            "hearts: the boss heart containers: 5 of 8 found in the RomFS (no total of the pieces of heart)"
+        );
+        assert_eq!(DUNGEONS[0], "InsideTheDekuTree");
+        assert_eq!(DUNGEONS[7], "SpiritTemple");
+        assert_eq!(MAP_DICTIONARY, "bcett.byml.zsdic");
     }
 
     #[test]

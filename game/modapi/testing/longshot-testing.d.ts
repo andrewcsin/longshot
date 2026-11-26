@@ -385,6 +385,8 @@ declare module "longshot/testing" {
   /** The game's files as it is served them (longshot/romfs), and the names the content stage checks its declarations
    *  against (FakeGameOptions.romfs sets them before the start). */
   export interface FakeRomfs {
+    /** A file the game is served: text (as UTF-8) or bytes; a `.zs` file's are what it decodes to (`romfs.load` with
+     *  `zstd` gives them as they are). */
     add(path: string, data: string | ArrayLike<number>): FakeRomfs;
     remove(path: string): FakeRomfs;
     /** The text archives a content mod's texts go into ("Mals/USen.Product.100.sarc.zs"). */
@@ -721,6 +723,8 @@ declare module "longshot/testing" {
     /** The unsafe tier: the game's memory and files, and the mod's own sites. */
     readonly memory: FakeMemory;
     readonly romfs: FakeRomfs;
+    /** The numbers the mods gave Longshot (`player.provideStat`), as it uses them: the last given; null while none. */
+    readonly stats: { readonly heartContainers: number | null };
     readonly sites: FakeSites;
     readonly native: FakeNative;
     /** The mod's sounds (longshot/audio). */

@@ -874,6 +874,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(json!(g.romfs_actors))
         }
+        "romfsAdd" => {
+            let path = str_of(&a["path"], "romfs.add(path, data): the path")?;
+            host_sys::fake::put_romfs(path, &names_u8(&a["bytes"]));
+            Ok(J::Null)
+        }
+        "romfsRemove" => {
+            host_sys::fake::remove_romfs(str_of(&a["path"], "romfs.remove(path): the path")?);
+            Ok(J::Null)
+        }
+        "stats" => Ok(json!({ "heartContainers": oot::travel::heart_containers_taken() })),
         "netServer" => {
             let origin = str_of(&a["origin"], "net.server(origin): the server's origin")?;
             g.net.server(origin, a["local"].as_bool().unwrap_or(false));

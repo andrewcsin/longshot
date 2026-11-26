@@ -60,25 +60,21 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
-bool mods_on = false;   // (vk_modui.h: a script mod has mounted something)
-bool modui_shown() { return mods_on; }
-void modui_draw(ui::Ctx&, bool menu_open) { calls += menu_open ? "U" : "u"; }
-bool ui2_on = false;   // (vk_ui2.h: UI2's frame has something: drawn over the game, under the old mods' UI)
+bool ui2_on = false;   // (vk_ui2.h: UI2's frame has something: drawn over the game, under the menu)
 bool ui2_shown() { return ui2_on; }
 void ui2_draw(ImDrawList*) { calls += "2"; }
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool mods : {false, true})
+    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true})
     for (bool can : {true, false}) for (bool ui2 : {false, true}) {
         opts.show_fps = fps;
-        mods_on = mods;
         ui2_on = ui2;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu && !mods && !ui2) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !ui2) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -90,7 +86,6 @@ int main() {
         std::string want = "bp";
         if (startup) want += "s";
         if (ui2) want += "2";
-        if (mods && !startup) want += menu ? "U" : "u";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
         want += "dr";   // (the recorder boundary right before the recording)

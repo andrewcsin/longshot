@@ -1,6 +1,5 @@
 //! The one focus model: where Up, Down, Left and Right move the focus among a window's controls, ported from the old
-//! renderer's `modui::nav` and `nav_focus` (`gpu/vk/modui_layout.cpp`) so a controller walks a UI2 window as it walks
-//! an old one. A List is one control here: Up and Down move its selection item by item (virtualised items need not
+//! renderer UI's `nav` and `nav_focus` so a controller walks a window as it walked an old one. A List is one control here: Up and Down move its selection item by item (virtualised items need not
 //! exist), and leave it only past its first or last item.
 
 /// A direction.
@@ -26,7 +25,7 @@ pub struct Item {
 }
 
 /// The nearest control from `cur` in `dir` among `rects`, by the edge distance along it and the overlap across it
-/// (`modui::nav`): its index, or `None` when there is none that way. With no `cur`, the first.
+/// (the old UI's `nav`): its index, or `None` when there is none that way. With no `cur`, the first.
 #[must_use]
 pub fn nav(rects: &[[f32; 4]], cur: Option<usize>, dir: Dir) -> Option<usize> {
     if rects.is_empty() {
@@ -69,7 +68,7 @@ pub fn nav(rects: &[[f32; 4]], cur: Option<usize>, dir: Dir) -> Option<usize> {
     best
 }
 
-/// Where `dir` moves the focus from `cur` among `items` (`modui::nav_focus`): among the controls that show, and
+/// Where `dir` moves the focus from `cur` among `items` (the old UI's `nav_focus`): among the controls that show, and
 /// `cur`. The caller says which show: a control scrolled out of its view counts as shown (the focus scrolls it in),
 /// one hidden otherwise does not.
 #[must_use]
@@ -90,7 +89,7 @@ pub fn nav_focus(items: &[Item], cur: Option<usize>, dir: Dir) -> Option<usize> 
 }
 
 /// How far a view must scroll (its offset's change; 0 when it shows already) so the span `[top, top + h)` shows in
-/// `[view_top, view_top + view_h)` (`modui::reveal_delta`): the nearest edge brought in, the span's top when it is
+/// `[view_top, view_top + view_h)` (the old UI's `reveal_delta`): the nearest edge brought in, the span's top when it is
 /// taller than the view.
 #[must_use]
 pub fn reveal_delta(top: f32, h: f32, view_top: f32, view_h: f32) -> f32 {

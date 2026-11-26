@@ -41,9 +41,8 @@
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
-#include "vk_modui.h"   // (the mods' UI: its HUD and windows, under the menu)
 #include "ui2_draw.h"   // ((longshot) MKW_UI2_OUT_*: what the hosted page asks
-#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the old one and the menu)
+#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
@@ -1752,17 +1751,73 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 
 // ---- (longshot) the mods in play: what the menu keeps of them now that the Mods tab is the mods-tab system mod's
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
-// window, menu_mod_keys) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
+// window) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
 int64_t mods_now_ns() { return prof_now(); }
 /// The page whose rows the menu system mod read last, and when (mods_now_ns): it reads a page's rows only while it shows the
 /// page, so this is the page on screen (menu_on_tab)
 std::atomic<int64_t> page_read_ns{0};
 std::mutex page_read_mu;
 std::string page_read;
-/// A key's virtual-key code by the name a Keybind gives it (vk_modui.h modui_key_name), 0 none
+/// A Keybind's name of a virtual key ("A", "F5", "Num3", "LShift", ...), nullptr for one it does not name
+const char* keybind_name(int vk) {
+    static char one[2];
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return one[0] = (char)vk, one[1] = 0, one;
+    if (vk >= 0x70 && vk <= 0x87) {
+        static char f[4];
+        snprintf(f, sizeof f, "F%d", vk - 0x6F);
+        return f;
+    }
+    if (vk >= 0x60 && vk <= 0x69) {
+        static char nk[5];
+        snprintf(nk, sizeof nk, "Num%d", vk - 0x60);
+        return nk;
+    }
+    switch (vk) {
+    case 0x08: return "Backspace";
+    case 0x09: return "Tab";
+    case 0x0D: return "Enter";
+    case 0x10: return "Shift";
+    case 0x11: return "Ctrl";
+    case 0x12: return "Alt";
+    case 0x20: return "Space";
+    case 0x21: return "PageUp";
+    case 0x22: return "PageDown";
+    case 0x23: return "End";
+    case 0x24: return "Home";
+    case 0x25: return "Left";
+    case 0x26: return "Up";
+    case 0x27: return "Right";
+    case 0x28: return "Down";
+    case 0x2E: return "Delete";
+    case 0x6A: return "Num*";
+    case 0x6B: return "Num+";
+    case 0x6D: return "Num-";
+    case 0x6E: return "Num.";
+    case 0x6F: return "Num/";
+    case 0xA0: return "LShift";
+    case 0xA1: return "RShift";
+    case 0xA2: return "LCtrl";
+    case 0xA3: return "RCtrl";
+    case 0xA4: return "LAlt";
+    case 0xA5: return "RAlt";
+    case 0xBA: return ";";
+    case 0xBB: return "=";
+    case 0xBC: return ",";
+    case 0xBD: return "-";
+    case 0xBE: return ".";
+    case 0xBF: return "/";
+    case 0xC0: return "`";
+    case 0xDB: return "[";
+    case 0xDC: return "\\";
+    case 0xDD: return "]";
+    case 0xDE: return "'";
+    default: return nullptr;
+    }
+}
+/// A key's virtual-key code by the name a Keybind gives it (keybind_name), 0 none
 int mod_key_code(const char* name) {
     for (int vk = 0x08; name && *name && vk <= 0xFE; vk++)
-        if (const char* n = modui_key_name(vk); n && !strcmp(n, name)) return vk;
+        if (const char* n = keybind_name(vk); n && !strcmp(n, name)) return vk;
     return 0;
 }
 /// The mods' keys as the game side lists them (game_mod_keys): a line a mod with a page, its UI id, its debug page's key
@@ -3956,8 +4011,7 @@ void outputs_follow_screen() {
 }
 
 void menu_tick() {
-    modui_tick();   // (script mods' UI first: a focused window's keys are taken before the menu reads them, vk_modui.h)
-    ui2_tick();     // ((longshot) then UI2's: its input handed over, its newest frame taken; nothing with a host that has no UI2)
+    ui2_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI2)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     settings_decl_tick();   // (the Settings system mod's presses and typed texts: menu_decl_press, menu_decl_put_text)
     share_finish();   // (Save my pipeline list's worker, done)
@@ -4106,7 +4160,7 @@ void menu_tick() {
     uint32_t typed[64];
     int typed_n = 0;
     const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text && (editing || (!modui_owns_text() && !ui2_owns_text())))   // (a mod window's field has the keyboard: its own)
+    if (host && host->take_text && (editing || !ui2_owns_text()))   // (a mod window's field has the keyboard: its own)
         typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
     if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
@@ -4260,11 +4314,11 @@ void menu_tick() {
             open_now = false;
         }
     }
-    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_modui.cpp), and
+    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_ui2.cpp), and
         // takes it back after (host/display.c): told from here alone for both, so the two never tell the window apart
         static bool told = false;
         const bool now_open = open_now.load();
-        const bool free_mouse = now_open || modui_window_focused();   // (not let go and taken back as the menu closes over one)
+        const bool free_mouse = now_open || ui2_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
             sim_turf_settings_flush();
             mouse_read = false;
@@ -4298,24 +4352,6 @@ void menu_tick() {
 
 /// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
 /// a short buzz, which also shows that the controller vibrates. Whatever changed it: the keys, the mouse
-// (longshot) A mod's debug page closed (vk_modui.cpp): nothing to come back to, the Mods tab being the mods-tab system mod's
-void menu_mods_debug_closed(const char*) {}
-// (longshot) The keys a script mod binds (vk_menu.h; vk_modui.cpp modui_tick reads them as one of its windows takes the input,
-// and again after the menu, where the player sets them): its keybind settings' keys, which its actions are on, and its debug
-// page's key (game.h game_mod_keys). While one of its windows has the input, each of them closes that window, as the key
-// that opened it
-void menu_mod_keys(const char* mod_id, std::vector<int>* out) {
-    if (!out) return;
-    out->clear();
-    for (const std::vector<std::string>& l : mod_id ? mod_key_lines() : std::vector<std::vector<std::string>>{}) {
-        if (l.empty() || l[0] != mod_id) continue;
-        for (size_t k = 1; k < l.size(); k++)
-            if (const int vk = mod_key_code(l[k].c_str()); vk && std::find(out->begin(), out->end(), vk) == out->end())
-                out->push_back(vk);
-        return;
-    }
-}
-
 void menu_rumble_tick() {
     static int was = -1;
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->rumble_test) host->rumble_test();
@@ -4325,9 +4361,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    const bool mods = modui_shown();   // (script mods' HUD and windows: false while no mod has mounted any)
     const bool ui2 = ui2_shown();      // ((longshot) UI2's frame: something to draw, or textures to take)
-    if (!start && !fps && !open && !mods && !ui2) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!start && !fps && !open && !ui2) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -4344,8 +4379,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
-    if (ui2) ui2_draw(c.d);   // ((longshot) UI2: over the game and the start-up screen, under the old mods' UI and the menu)
-    if (mods && !start) modui_draw(c, open);   // (over the game, under the menu)
+    if (ui2) ui2_draw(c.d);   // ((longshot) UI2: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -4355,14 +4389,12 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    const bool mods = modui_shown();
     ui2_shot_size(w, h);
     const bool ui2 = ui2_shown();   // ((longshot) UI2's frame, laid out at this size)
-    if (!open && !fps && !mods && !ui2) return;
+    if (!open && !fps && !ui2) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (ui2) ui2_draw(c.d);
-    if (mods) modui_draw(c, open);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

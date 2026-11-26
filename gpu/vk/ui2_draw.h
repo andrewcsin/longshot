@@ -43,7 +43,6 @@
 #define MKW_UI2_IN_PAD 4u         /* the last input was the controller's */
 #define MKW_UI2_IN_SHIFT 8u
 #define MKW_UI2_IN_CTRL 16u
-#define MKW_UI2_IN_OLD_FOCUS 32u  /* an old-UI mod window (vk_modui.cpp) has the focus: it keeps the input */
 #define MKW_UI2_IN_HOSTED 64u     /* the input is the hosted page's (host_*): the Insert menu's, given to it */
 /* a root group's kind */
 #define MKW_UI2_ROOT_SCREEN 0u    /* over the picture: a HUD root, a window */

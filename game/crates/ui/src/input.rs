@@ -39,8 +39,6 @@ pub mod flag {
     pub const SHIFT: u32 = 8;
     /// Ctrl (Command) held.
     pub const CTRL: u32 = 16;
-    /// The old UI (`vk_modui.cpp`) has a window with the focus: it keeps the input.
-    pub const OLD_FOCUS: u32 = 32;
     /// The input is the hosted page's (`host_*`): the Insert menu's keys, controller, typed text and pointer.
     pub const HOSTED: u32 = 64;
 }

@@ -18,7 +18,7 @@ bool begin(uint32_t w, uint32_t h);
 const Fonts& fonts();
 /// The start-up screen's logo (assets/longshot.png), or null; its width over its height in *aspect
 ImTextureData* logo(float* aspect);
-/// (longshot) A texture of its own for a mod's image (vk_modui.cpp): w x h RGBA8 pixels copied in, uploaded on the next
+/// (longshot) A texture of its own for a mod's image (vk_ui2.cpp): w x h RGBA8 pixels copied in, uploaded on the next
 /// frame's record as the logo is, its copy of the pixels let go once it is up. Null while ImGui is not up (call it inside a
 /// frame), or when kUserTextures are made already
 ImTextureData* user_texture(int w, int h, const unsigned char* rgba);
@@ -36,7 +36,7 @@ constexpr int kUserTextures = 256;
 /// first frame): an image offscreen draws into is of it
 VkFormat overlay_format();
 /// (longshot) A draw list of this frame's own (made with ImGui::GetDrawListSharedData(), filled inside the frame) drawn into an
-/// image of its own instead of over the window's: vk_modui.cpp's World roots drawn in the scene (vk_world_layer.h
+/// image of its own instead of over the window's: vk_ui2.cpp's World roots drawn in the scene (vk_world_layer.h
 /// world_labels_atlas). At this frame's record, on the present's command buffer, after its textures are up and before the
 /// window's pass: all of image (w x h of overlay_format(), colour attachment and sampled) cleared to nothing and the list
 /// drawn, its colours as over the window's image (made linear for an sRGB one). Its layout before: UNDEFINED when fresh,

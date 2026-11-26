@@ -4,8 +4,8 @@ docs/dev/reference/ui2-draw-list.md), game-free:
   - the C twins of the draw list and the input (gpu/vk/ui2_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
   - the wiring, in the source: nothing with a host that has no UI2; MkwVkHost's three members of
-    version 64 after 56's, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the old mods'
-    UI, its tick right after modui_tick's; only changed pages and fresh images uploaded, no pipeline of its own; the
+    version 64 after 56's, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the menu, its
+    tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
 python -I -B tests/test_ui2_renderer.py [--cxx g++]
@@ -76,13 +76,13 @@ def check_wiring(c):
            "vkCmd" not in ui2 and "VkPipeline" not in ui2)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     record = block(menu, "void menu_record(")
-    c.true("vk_menu.cpp: UI2 drawn in the overlays' frame, before the old mods' UI (under it and the menu)",
-           0 <= record.index("ui2_draw(c.d);") < record.index("modui_draw(c, open);"), record[:400])
+    c.true("vk_menu.cpp: UI2 drawn in the overlays' frame, before the menu (under it)",
+           0 <= record.index("ui2_draw(c.d);") < record.index("if (open) draw_menu(c);"), record[:400])
     c.true("vk_menu.cpp: a frame of UI2's makes an ImGui frame (its textures are taken each present)",
-           "!mods && !ui2) {" in record)
+           "!open && !ui2) {" in record)
     tick = block(menu, "void menu_tick() {")
-    c.true("vk_menu.cpp: UI2's tick right after modui_tick's (an old window's keys first)",
-           0 <= tick.index("modui_tick();") < tick.index("ui2_tick();"))
+    c.true("vk_menu.cpp: UI2's tick first (its window's keys before the menu reads its own)",
+           tick[tick.index("{") + 1:].lstrip().startswith("ui2_tick();"))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     # (version 64's after version 56's, the last before them; later versions' after them: tests/vk_host_members.py)
     c.true("vk_api.h: version 64's three members together in MkwVkHost, after version 56's",

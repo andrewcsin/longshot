@@ -1,7 +1,7 @@
 // (longshot) Script mods' World roots tested against the game's scene depth (vk_world_depth.cpp; the math and the copies' state
 // machine are world_depth.h, tests/world_depth_test.cpp). docs/dev/reference/architecture.md, Mod UI in the renderer, rule 5.
 //
-// The thread that presents publishes the World roots it will draw (modui_tick); the replay's recording, at the frame's gameplay
+// The thread that presents publishes the World roots it will draw (vk_ui2.cpp); the replay's recording, at the frame's gameplay
 // upscale (vk_temporal.cpp temporal_world_depth, where the scene's depth is whole), copies a few depth texels around each
 // root's point into a small mapped buffer; a later present reads the copy once the GPU's timeline has passed it, never waiting
 // for it. With no World root that asks, world_depth_wanted() is false and nothing here runs: one relaxed load where the
@@ -15,7 +15,7 @@
 
 namespace mkwvk {
 
-/// A World root to test this frame: its node key (the mod's serial and the root's id: vk_modui.cpp key_of), its point on the
+/// A World root to test this frame: its key (vk_ui2.cpp's, one a root), its point on the
 /// picture (fx, fy: 0 to 1) and its depth along the view (metres, the host's modrt_camera_project), its occlude mode
 /// (world_depth::Mode)
 struct WorldAnchor {

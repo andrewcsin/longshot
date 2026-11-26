@@ -300,7 +300,7 @@ inline void build(const MkwVkWorldList& l, const Glyph* glyphs, float atlas_w, f
 }
 
 
-// ---- World roots drawn in the scene (a <World occlude="depth">, vk_modui.cpp): their labels from one atlas, as quads ----
+// ---- World roots drawn in the scene (a <World occlude="depth">, vk_ui2.cpp): their labels from one atlas, as quads ----
 //
 // The thread that presents lays each such root out and draws it, as it draws a World root over the picture, into a cell of
 // one atlas (Atlas below) of the overlays' own format, at its laid-out size times the screen's scale; the world layer draws
@@ -366,7 +366,7 @@ inline void label_texel(const float t[4], bool srgb, float out[4]) {
 /// The atlas the labels are drawn into: kW x kH texels in shelves, each of a height class (16 to 1024 px, steps of about
 /// 1.5), each label a cell of its own kept while its size fits it (so a label is drawn where it was, frame after frame); at
 /// most kLabels cells. A cell let go is free again kReuse presents later: a recording made before it was let go may still
-/// name it on its way to the queue. A label that finds no cell is drawn over the picture instead (vk_modui.cpp)
+/// name it on its way to the queue. A label that finds no cell is drawn over the picture instead (vk_ui2.cpp)
 struct Atlas {
     static constexpr int kW = 2048, kH = 1024, kLabels = 64, kReuse = 8, kPad = 1;
     struct Cell {

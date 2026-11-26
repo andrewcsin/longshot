@@ -178,10 +178,6 @@ def check_wiring(c):
            rec.index("update_texture(cmd, tex);") < rec.index("draw_offscreen(cmd, off);") <
            rec.index("ImGui_ImplVulkan_RenderDrawData(dd, cmd);"), rec[-1500:])
     c.true("overlays: twice the backend's vertex buffers (a frame may draw twice)", "ii.ImageCount = 2 * (kPresentSlotsMax + 1);" in imgui)
-    modui = (vk / "vk_modui.cpp").read_text(encoding="utf-8")
-    occ = block(modui, "void occlusion_tick() {")
-    c.true("ui: a root drawn in the scene is not tested at its point; one that is not, is tested as hide",
-           "if (depth && in_scene(k)) continue;" in occ and "depth ? (uint8_t)MKWVK_UI_OCCLUDE_HIDE : sf.occlude" in occ)
     frag_ok = "min(s.rgb / s.a, vec3(1.0))" in frag and "(v_flags & 128u) == 0u" in frag
     c.true("shaders: a label's texel unmultiplied, made linear unless the atlas is sRGB (world_layer.h label_texel)", frag_ok)
     # the game side

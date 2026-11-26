@@ -7,15 +7,12 @@ ring (the depth's model against the game's projection, the formats, occlusion an
 a slot a frame and none read before the GPU has done it). The source checks hold the wiring: no wait on the GPU (no fence or
 timeline wait in vk_world_depth.cpp, the copy read only past vk_timeline_completed), the copy at the gameplay upscale's
 dispatch before any upscaler takes it, nothing with no World root (one relaxed load: world_depth_wanted), the scene camera
-taken for it with no engine too, the roots published once a present from modui_tick and none once the snapshot is gone, the
-game side told of a root that went behind (MKWVK_UI_EVENT_OCCLUDED, api::services::ui) and the snapshot's version bumped for
-the occlude field.
+taken for it with no engine too, and architecture.md's rule for it.
 python -I -B tests/test_world_depth.py [--cxx c++]
 """
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -78,22 +75,6 @@ def check_sources():
           "temporal_world_depth: not one load with no root, or the output not noted, or a destroyed depth copied")
     check("s.cam.valid = false" not in twd, "temporal_world_depth takes the frame's camera from the upscalers after it")
 
-    modui = read("gpu/vk/vk_modui.cpp")
-    tick = block(modui, "void modui_tick() {")
-    gone = tick[tick.index("if (!snap) {"):tick.index("if (snap->layout != snap_serial)")]
-    check("world_depth_publish({})" in gone, "vk_modui.cpp: a snapshot gone leaves its World roots tested")
-    check("occlusion_tick();" in tick[tick.index("if (snap->layout != snap_serial)"):tick.index("const bool menu_open")],
-          "vk_modui.cpp: modui_tick does not publish the World roots once a present (the menu open too)")
-    occ = block(modui, "void occlusion_tick() {")
-    check("MKWVK_UI_OCCLUDE_NONE" in occ and "MKWVK_UI_EVENT_OCCLUDED" in occ,
-          "occlusion_tick tests roots that asked for none, or never tells the host")
-    snapshot = read("gpu/vk/modui_snapshot.h")
-    sv = re.search(r"#define MKWVK_UI_SNAPSHOT_VERSION (\d+)", snapshot)   # (3 brought occlude; a later field moves it on)
-    check(sv is not None and int(sv.group(1)) >= 3 and "uint8_t occlude;" in snapshot,
-          "gpu/vk/modui_snapshot.h: the occlude field without a new snapshot version")
-    ui = read("game/crates/api/src/services/ui/mod.rs")
-    check("if e.kind == event::OCCLUDED {" in ui and "m.occluded = e.a != 0.0;" in ui,
-          "api::services::ui: the renderer's OCCLUDED event does not reach the mount")
     arch = read("docs/dev/reference/architecture.md")
     check("5. **The World roots' depth test never waits" in arch, "architecture.md has no rule 5 for the World roots' test")
     return problems

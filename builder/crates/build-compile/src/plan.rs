@@ -611,10 +611,10 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
 /// llvm-mingw: what NVIDIA's static library asks of Microsoft's C++ runtime.
 const NGX_MSVC_RT: &str = "vk_ngx_msvc_rt.cpp";
 
-/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_modui.cpp: the
-/// mods' UI; vk_ui2.cpp: UI2's drawer, through ImGui's draw list). A test checks every gpu/vk file that includes them is
+/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_ui2.cpp: the
+/// mods' UI's drawer, through ImGui's draw list). A test checks every gpu/vk file that includes them is
 /// here.
-const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_modui.cpp", "vk_ui2.cpp"];
+const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_ui2.cpp"];
 
 fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[PathBuf]) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);

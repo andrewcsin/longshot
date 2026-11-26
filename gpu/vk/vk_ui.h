@@ -196,20 +196,6 @@ inline void triangle(Ctx& c, ImVec2 m, float size, int dir, ImU32 col) {   // (d
 inline void diamond(Ctx& c, ImVec2 m, float r, ImU32 col) {
     c.d->AddQuadFilled(m + ImVec2(0, -r), m + ImVec2(r, 0), m + ImVec2(0, r), m + ImVec2(-r, 0), col);
 }
-/// A divider: a fine faint line with a small flourish of two mirrored curls at its middle
-inline void flourish(Ctx& c, float x0, float x1, float y, ImU32 col) {
-    const float s = c.s, m = (x0 + x1) * 0.5f, t = std::max(1.0f, 0.8f * s);
-    c.d->AddLine(ImVec2(x0, y), ImVec2(m - 30 * s, y), alpha(col, 0.35f), t);
-    c.d->AddLine(ImVec2(m + 30 * s, y), ImVec2(x1, y), alpha(col, 0.35f), t);
-    for (int side = -1; side <= 1; side += 2) {
-        const float k = (float)side;
-        c.d->AddBezierCubic(ImVec2(m + k * 4 * s, y), ImVec2(m + k * 11 * s, y - 7 * s), ImVec2(m + k * 21 * s, y - 6 * s),
-                            ImVec2(m + k * 19 * s, y), alpha(col, 0.8f), 1.3f * s);
-        c.d->AddBezierCubic(ImVec2(m + k * 19 * s, y), ImVec2(m + k * 17 * s, y + 5 * s), ImVec2(m + k * 11 * s, y + 4 * s),
-                            ImVec2(m + k * 12 * s, y + 1 * s), alpha(col, 0.8f), 1.3f * s);
-    }
-    diamond(c, ImVec2(m, y), 2.2f * s, alpha(col, 0.8f));
-}
 /// The selection: a fine ring just outside it, a faint second one beyond (no haze)
 inline void glow(Ctx& c, ImVec2 a0, ImVec2 b0) {
     const float s = c.s, o = 2.5f * s, r = kRound * s;
@@ -353,18 +339,6 @@ inline void box(Ctx& c, ImVec2 a, ImVec2 b) {
     shadow(c, a, b, 18 * c.s, 0.8f, 4 * c.s);
     c.d->AddRectFilled(a, b, kBox, kRound * 1.5f * c.s);
     c.d->AddRect(a, b, kBoxEdge, kRound * 1.5f * c.s, 0, 1.5f * c.s);
-}
-/// A button as the game's pause menu draws its own: a warm cell with a fine inner frame; selected, gold with the outline
-inline void button(Ctx& c, ImVec2 a0, ImVec2 b0, const char* label, bool sel) {
-    const float s = c.s, r = kRound * s;
-    if (sel) gold(c, a0, b0);
-    else c.d->AddRectFilled(a0, b0, kCellName, r);
-    c.d->AddRect(a0 + ImVec2(4 * s, 4 * s), b0 - ImVec2(4 * s, 4 * s), sel ? kFrameSel : kFrame, std::max(0.0f, r - 2 * s), 0,
-                 std::max(1.0f, s));
-    c.d->AddRect(a0, b0, kBannerEdge, r, 0, std::max(1.0f, s));
-    ImFont* f = sel ? c.f.strong : c.f.body;
-    text_mid_centre(c, f, 20 * s, (a0.x + b0.x) * 0.5f, (a0.y + b0.y) * 0.5f, sel ? kGoldInk : kInk, label);
-    if (sel) glow(c, a0, b0);
 }
 
 } // namespace mkwvk::ui

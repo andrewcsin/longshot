@@ -218,7 +218,7 @@ drawn with a white texel or skipped; say so in the log once.
 ## Drawing it
 
 - **Where**: over the game's picture, after frame generation (each presented image, a made one too), under the Insert
-  menu and the old mods' UI (`gpu/vk/vk_menu.cpp` `menu_record`: UI2 drawn first in the overlays' frame). Load the
+  menu (`gpu/vk/vk_menu.cpp` `menu_record`: UI2 drawn first in the overlays' frame). Load the
   target, store it.
 - **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
   window image's alpha means nothing there. (Today's drawer: ImGui's own blending, its colours made straight.)
@@ -240,8 +240,8 @@ drawn with a white texel or skipped; say so in the log once.
 ## Input, and what the UI asks
 
 `MkwUi2Input` (136 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
-the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, an old-UI mod window
-focused), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI2_BUTTON_*`), `nav` (the menu's
+the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, the hosted page's
+input), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI2_BUTTON_*`), `nav` (the menu's
 actions this present, `MKW_UI2_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
 the shoulders and PageUp/PageDown, Delete; a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
@@ -252,7 +252,6 @@ page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI2_ROOT_H
 
 - While the **Insert menu is open** the renderer sets `MKW_UI2_IN_MENU_OPEN` and gives nothing else, unless the page it
   hosts shows: then `MKW_UI2_IN_HOSTED` too, and the menu's keys, controller, typed text and pointer are the page's.
-- While an **old-UI window has the focus** it sets `MKW_UI2_IN_OLD_FOCUS` and gives no keys; the UI gives up its focus.
 - The keys, the controller and typed text are given **only while the last `out` said `MKW_UI2_OUT_FOCUS`** (and not
   `PASS_INPUT`), taken from the window's queue so neither the game nor the menu sees them (F1 and Insert stay the
   menu's). While `MKW_UI2_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
@@ -261,7 +260,7 @@ page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI2_ROOT_H
 - The pointer is given whenever it is over the window; `MKW_UI2_OUT_POINTER_OVER` says a click there is the UI's.
 
 `MkwUi2Output { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp }` (56 bytes): `MKW_UI2_OUT_FOCUS` (the game
-gets no input: `modui_captures_input` counts it), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
+gets no input: `ui2_captures_input` says so), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
 (the focused window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no
 input), `COPY` (the player copied or cut a field's selection: put `copy`, `ncopy` bytes of UTF-8, on the system's
 clipboard, `MkwVkHost.clipboard_put`; said once). `BACK` and `CLOSE` are the hosted page's, once each: Back it did not take, a `@close` control pressed (the menu closes). `label` and `help` are the focused control's own (its `label` and

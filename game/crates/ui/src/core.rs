@@ -1473,9 +1473,6 @@ impl Core {
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
         let s = self.scale;
-        if inp.has(flag::OLD_FOCUS) {
-            return;
-        }
         // (the pointer: hover, drags, presses)
         if inp.pointer != self.last.pointer || inp.pressed != 0 || inp.released != 0 {
             self.ring = false;

@@ -589,7 +589,8 @@ typedef struct MkwVkJitter {
     uint32_t width, height, phases;
 } MkwVkJitter;
 
-/* (longshot) the script mods' windows on the screen, for the window's thread (gpu/vk/vk_modui.cpp): a click on one while
+/* (longshot) the script mods' windows on the screen, for the window's thread (no renderer posts it now: UI2 keeps the input
+   through ui2_captures_input instead; the window still takes it): a click on one while
    no menu has the mouse is the renderer's, not the game's. Posted as WM_APP + 13, one message a window, front to back after
    it changed: wParam its index (bits 0 to 7) and how many there are (bits 8 to 15; 0: none, with index 0), lParam its
    rectangle as fractions of the window's width and height in 1/65535ths, packed 16 bits each: x0, y0, x1, y1 from the

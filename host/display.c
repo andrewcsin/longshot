@@ -568,7 +568,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 8:   /* (the Insert menu opened or closed: gpu/vk/vk_menu.cpp) */
         menu_mouse(w, (int)wp, wp && lp);
         return 0;
-    case WM_APP + 13:   /* (the script mods' windows on the screen: MKWVK_UI_RECT_MSG, gpu/vk/vk_modui.cpp) */
+    case WM_APP + 13:   /* (the script mods' windows on the screen: MKWVK_UI_RECT_MSG, gpu/vk/vk_api.h) */
         hos_ui_rects_set(&ui_rects, (uintptr_t)wp, (intptr_t)lp);
         return 0;
     case WM_APP + 10:   /* (a game menu opened: hos_mouse_game_menu) */

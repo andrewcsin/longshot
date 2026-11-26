@@ -1,4 +1,4 @@
-//! The built-in icons (`Icon`'s `name`): `gpu/vk/modui_icons.cpp`'s 30 shapes, ported, in the same 24 x 24 box (y down)
+//! The built-in icons (`Icon`'s `name`): the old renderer UI's 30 shapes, ported, in the same 24 x 24 box (y down)
 //! and the same order as the old channel's names (`api::services::ui::snapshot::ICON_NAMES`). Each is a few filled
 //! polygons, lines and circles in one colour, drawn through [`crate::canvas`]'s fills and strokes with their fringes.
 

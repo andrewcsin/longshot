@@ -16,7 +16,7 @@ so new engines are added at the end.
 | 0 | The game's own network | — | Nothing. The TAAU stand-in replaces it where the network would run on software multiplies (`RX_VK_TAAU_KEYS`) |
 | 1, 2 | NVIDIA DLSS, DLAA | [`vk_dlss.cpp`](../../../gpu/vk/vk_dlss.cpp) | A build with NVIDIA's NGX SDK (`LONGSHOT_NGX`), an RTX GPU, NGX's runtime |
 | 3 | AMD FSR 3.1 | [`vk_fsr3.cpp`](../../../gpu/vk/vk_fsr3.cpp) | Nothing extra. AMD's shaders are compiled into every build (`scripts/shaders.py fsr3`) |
-| 4, 5 | AMD FSR 4, its native AA | [`vk_fsr4.cpp`](../../../gpu/vk/vk_fsr4.cpp) | A build with `--fsr` (`LONGSHOT_FSR`) and AMD's FSR 4 library on the player's PC |
+| 4, 5 | AMD FSR 4, its native AA | [`vk_fsr4.cpp`](../../../gpu/vk/vk_fsr4.cpp) | A build with `--upscaler fsr4` and AMD's FSR 4 library on the player's PC |
 | 6 | Off | `temporal_off` in [`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp) | Nothing. The network is skipped and its input is stretched with a linear filter |
 | 7, 8 | Intel XeSS, its Native AA | [`vk_xess.cpp`](../../../gpu/vk/vk_xess.cpp) | Windows, and Intel's `libxess.dll` beside the game |
 
@@ -34,55 +34,32 @@ instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's 
 
 ## Vendor files
 
-`make_game.py` fetches a vendor's files only when asked and only with its license accepted: a fetch flag without the
-matching `--accept-*-license` stops the build. `scripts/fetch.py` does the download, at one pinned commit, and checks
-every file against its SHA-256 ([setup](../setup.md#upscaler-sdks-optional)). Each kept folder is reused by the next
-build, which downloads only what is missing or changed. How players turn them on is in
+`longshot-builder` downloads a vendor's files only when asked (`--upscaler dlss,fsr4,xess`) and only with its license
+accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes; `license_not_accepted`
+otherwise). Each file comes from its vendor at one pinned release, is checked against its SHA-256, and is kept in the
+builder's cache (`<cache>/runtimes/`) for every later build (`builder/crates/build-driver/src/runtimes.rs`). The accepted
+licenses are kept in the profile's `profile.json` (`licenses`, each for its pin), so its updates need no new answer
+until a pin moves. `scripts/fetch.py` downloads the same
+files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players turn them on is in
 [advanced setup](../../user/advanced.md#optional-upscalers).
 
-| Engine | `make_game.py` | Kept in | The game looks in, in order |
+| Engine | `--upscaler` | What the build puts in the game folder | The game looks in, in order |
 |---|---|---|---|
-| DLSS | `--fetch-ngx-sdk --accept-nvidia-license`, or `LONGSHOT_NGX_SDK=<sdk folder>` for an SDK you fetched. Both runtimes (`nvngx_dlss`, `nvngx_dlssg`) go into the game folder's `ngx` | `LONGSHOT_NGX_SDK`, else `work/ngx-sdk` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
-| FSR 4 | `--fsr --fetch-fsr-runtime --accept-amd-license` (Windows): FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md` | `LONGSHOT_FFX_SDK`, else `work/ffx-sdk` | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
-| FSR 4, Linux | `--fsr --build-fsr-linux --accept-amd-license`: `amd_fidelityfx_upscaler_vk.so`, built on the PC from the same AMD DLL with fsr4up-vk ([below](#fsr-4-on-linux)), with `LICENSE-AMD-FSR-SDK.md`, `LICENSE-FSR4UP-VK.txt` and `THIRD-PARTY-FSR4UP-VK.md` | AMD's DLL as above; fsr4up-vk's sources and the built library in the work folder's `fsr4up-vk` | as above |
-| XeSS | `--fetch-xess-runtime --accept-intel-license` (Windows): `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices | `LONGSHOT_XESS_SDK`, else `work/xess-sdk` | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
+| DLSS | `dlss`: DLSS v310.9.16; built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides it, and nothing of NVIDIA's is downloaded) | `nvngx_dlss`, `nvngx_dlssg` in `ngx/` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
+| FSR 4 | `fsr4`: built in from AMD's MIT headers in `third_party/fidelityfx` | Windows: FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md`, beside the game | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
+| XeSS | `xess` (in every Windows build) | Windows: `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices, beside the game | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
 
-- A game folder that already holds other versions of AMD's or Intel's files (a newer SDK put there by hand) keeps
-  them, and the build says so.
-- `--fsr` is kept by a rebuild with `--update`; `--no-fsr` takes it out. XeSS is in every Windows build and runs once
-  `libxess.dll` is there.
-- On Linux both fetch flags only say there is nothing to fetch: AMD publishes no Linux FSR 4 runtime (a Vulkan
-  `amd_fidelityfx_upscaler_vk.so` beside the game stands in: the player's own, or the one `--build-fsr-linux` makes),
+- A vendor DLL in the game folder that is not the pinned one (a newer one put there by hand) is left alone.
+
+- `longshot-builder update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
+  them out).
+- On Linux AMD publishes no FSR 4 runtime (a Vulkan `amd_fidelityfx_upscaler_vk.so` put beside the game stands in),
   and there is no XeSS for Linux.
 - `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the environment or a
   `HOS_ENV_FILE` file. `RX_VK_DLSS_DIR` is the one path `longshot_env.txt` takes ([switches](switches.md#longshot_envtxt)).
 - Never put NGX's core, `_nvngx.dll`, beside the game: it comes with NVIDIA's driver. Without `nvngx_dlssg.dll` in a
   folder above, frame generation takes the driver's own copy, which may be older (one that makes 1 frame at most, or
   refuses every set).
-
-### FSR 4 on Linux
-
-AMD ships FSR 4 for Vulkan as a Windows DLL only. `--build-fsr-linux` (`nx2/fsr4_linux.py`, with `--fsr` and
-`--accept-amd-license`; off unless asked) makes the Linux library on the player's PC:
-
-1. AMD's `amd_fidelityfx_upscaler_vk.dll` and license from AMD's repository, at `scripts/fetch.py`'s `FSR` pin: the
-   file a Windows build fetches.
-2. [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s sources at one commit (`FSR4UP`), each file by its SHA-256. It is
-   an independent MIT implementation of FSR 4.1.2's API for Linux, not AMD's.
-3. Its `tools/setup.py`, which reads AMD's SPIR-V shaders and network data out of the DLL as data.
-4. One compile and link with the builder's own clang++, sysroot and Vulkan headers: no CMake and nothing to install,
-   so it works in the AppImage on SteamOS too.
-5. The library, its stamp (`.longshot_fsr4up`: fsr4up-vk's commit, the DLL's SHA-256, the compiler), fsr4up-vk's license
-   and notices and AMD's license into the game folder.
-
-Why it is built there and not shipped: the library carries AMD's shaders and data, which are AMD's to distribute, and
-nothing made from AMD's file is in Longshot's repository, its releases or a download. Why it may be built at all: AMD's
-FSR SDK license (`docs/license.md`, saved as `LICENSE-AMD-FSR-SDK.md`) lists
-`Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_vk.dll` among the files "subject to the following license", the MIT
-one, not under the binary-only terms the file opens with. The builder says what it is about to do and stops without
-`--accept-amd-license`. A library in the game folder without the stamp is the player's own and is left alone; with the
-stamp it is built again only when one of its three inputs changed. To move to a newer fsr4up-vk, change `FSR4UP_COMMIT`
-and its table's SHA-256s together (`tests/test_fsr4_linux.py` checks the table against the build's commands).
 
 ## What an engine gets
 
@@ -133,7 +110,8 @@ AMD's own `IsSupported` choose (FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Hal
 on Strix Point and Van Gogh); Lite forces the INT8 Lite provider.
 
 The hook is for one file: FSR SDK 2.4's `amd_fidelityfx_upscaler_vk.dll` (4.1.2.4555), named by the SHA-256
-`scripts/fetch.py` pins for it (`fsr4_models.cpp`, `kKnown`). `fsr4_models::load_known` hashes the file beside AMD's
+the builder (`build-driver` `runtimes.rs`, checked against the table by its test) and `scripts/fetch.py` pin for it
+(`fsr4_models.cpp`, `kKnown`). `fsr4_models::load_known` hashes the file beside AMD's
 loader; only when it is that file does it load it from that path (before the loader asks for the name, so the loader's
 own load finds this module), pin it, check that the module's file is the one hashed, and scan it. Any other file is not
 loaded here and not scanned. `fsr4_models::install` then patches only each provider's `IsSupported` entry (`vtable[2]`),
@@ -141,8 +119,16 @@ after the 4.1.2 vtable shape check, and only in this process's copy; without the
 understood, or with a vtable that changed under the scan, nothing is written (Auto). Once the loader has listed its
 upscalers, `known_module_is_loaders` checks that the module under that name is still the one that was checked, and
 otherwise the hook answers as AMD does (`release`). A newer AMD file is Auto only until its layout is read and its
-SHA-256 added. The log's `vk: AMD FSR 4: models:` lines say what was found. Linux has no Lite provider: the row is hidden
-and the switch does nothing.
+SHA-256 added. The log's `vk: AMD FSR 4: models:` lines say what was found.
+
+Linux has no provider to hook: the library there is not AMD's. When it is fsr4up-vk's (it lists itself as
+`4.1.2 (fsr4up-vk)`: `fsr4_models::names_fsr4up`), the row is shown on any GPU, because that library carries AMD's four
+networks and reads the one to run from `FSR4UP_INT8` each time a context is made. `make_context` sets it to `lite` for
+Lite and unsets it for Auto (the library's own pick: FP8 where the GPU runs it, else the INT8 network of AMD's table,
+else full INT8) just before the create call, and again before the retry as Auto when Lite fails. A forced Lite context
+runs AMD's shaders, not the tuned passes, as on Windows. A `FSR4UP_INT8` the player set themselves is theirs: the row
+is hidden, nothing is written over it, and the log says so. With any other library (fsr4-vk lists Auto, INT8 and FP8
+and has no Lite) the row is hidden and the switch does nothing.
 
 Where AMD's library lists no FSR 4 for the GPU (its own `IsSupported` says no for every model: an NVIDIA or Intel GPU, a
 Radeon AMD names for none) and the Lite provider is hooked, `load` asks the list again with Lite answering and, when
@@ -205,7 +191,7 @@ chain's images.
 
 ## Camera jitter
 
-The jitter is applied in the game's code (`nx2/oot_jitter.py`, in every lift): the scene's projection gets a Halton (2, 3)
+The jitter is applied in the game's code (the hook sites `jitter.view*`, game/oot_sites.c): the scene's projection gets a Halton (2, 3)
 sub-pixel offset in its uniform buffers only, so shadows and culling see the unjittered camera.
 
 1. After each evaluation, the chain publishes one `MkwVkJitter` (render width, height, sequence length) in a

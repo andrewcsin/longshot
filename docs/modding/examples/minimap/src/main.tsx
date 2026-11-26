@@ -16,8 +16,8 @@ const SCALE = (SIZE / 2 - 8) / RANGE;
 const ENEMY = /^Enemy_/;
 
 const s = styles({
-  map: { width: SIZE, height: SIZE },
-  badge: { width: 32, height: 32 },
+  map: { size: { width: SIZE, height: SIZE } },
+  badge: { size: { width: 32, height: 32 } },
   danger: { color: "$danger" },
   muted: { color: "$muted" },
   icon: { fontSize: 24 },

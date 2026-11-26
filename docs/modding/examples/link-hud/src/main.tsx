@@ -14,6 +14,8 @@ const s = styles({
   low: { color: "$danger", fontWeight: "bold" },
   muted: { color: "$muted" },
   grow: { flexGrow: 1 },
+  // (the log's list: its height is the rows it shows at once, the rest scrolled)
+  list: { size: { height: 200 } },
   // (the label over Link: small, on a dark plate, so it reads over any ground)
   over: { color: "$ink", fontSize: 18, background: "#000000a0", borderRadius: 6,
     padding: { left: 8, right: 8, top: 2, bottom: 2 } },
@@ -98,6 +100,7 @@ function RupeeLog() {
         <List
           items={changes}
           itemSize={40}
+          style={s.list}
           keyOf={(c) => c.id}
           render={(c) => (
             <Row gap={8} align="center">

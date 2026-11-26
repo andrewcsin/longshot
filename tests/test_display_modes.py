@@ -41,7 +41,7 @@ int main() {
     assert(modes.size() == 21);   // ("junk" skipped)
     const std::vector<Size> v = offered(modes);
     // (each side down to 8: 1366x768 1360x768, 1600x900 1600x896; the portrait one narrower than 5:4, 320x240 too small,
-    // 7680x4320 more than 5120x2880's pixels; each once, by width then height)
+    // 7680x4320 more than 7680x2160's pixels; 7680x2160 itself is a size the game takes; each once, by width then height)
     const std::string got = sizes(v);
     std::printf("offered: %s\n", got.c_str());
     assert(got == "640x480 720x576 800x600 1024x768 1280x720 1280x1024 1360x768 1600x896 1680x1048 1920x1080 1920x1200 "
@@ -95,6 +95,7 @@ int main() {
     assert(!hos_output_own_shape(2048, 1152) && !hos_output_own_shape(0, 0));
     assert(hos_output_own_shape(2560, 1080) && hos_output_own_shape(1920, 1200) && hos_output_own_shape(1024, 768));
     assert(hos_output_own_shape(5120, 1440) && hos_output_own_shape(5760, 1080));
+    assert(hos_output_size_valid(7680, 2160) && !hos_output_size_valid(7680, 4320));
     // (the picture of a size of its own shape is that size: hos_main.c's hos_wide_size at the output's height and ratio)
     for (Size x : v) {
         if (!hos_output_own_shape(x.w, x.h)) continue;

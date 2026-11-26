@@ -359,7 +359,7 @@ def wiring_checks():
     if "static inline int hos_ab_side(void) { return __atomic_load_n(&hos_ab_side_now, __ATOMIC_RELAXED); }" not in hos:
         fail("host/hos.h: hos_ab_side is not one relaxed load, inline")
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    if not 0 <= main.index("hos_ab_start();") < main.index("hos_display_start();") < main.index('call_guest(c, hos_entry_init_libc0'):
+    if not 0 <= main.index("hos_ab_start();") < main.index("hos_display_start();") < main.index('call_guest(c, im->entry_init_libc0'):
         fail("host/hos_main.c: hos_ab_start is not called before the display and the game's threads start")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     present = block(backend, "static void nvn_present_with_generation(")

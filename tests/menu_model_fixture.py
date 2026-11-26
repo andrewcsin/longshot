@@ -325,7 +325,7 @@ def renderer_stand_ins(root=None):
     return "\n" + "\n".join(out) + "\n"
 
 
-def compile_menu(cxx, main_cpp, tmp, root=None):
+def compile_menu(cxx, main_cpp, tmp, root=None, english=False):
     """The model, every module and main_cpp (which includes "menu_module.h" and has // CORE where the core module goes)
     compiled in tmp: the executable's path"""
     vk = _vk(root)
@@ -340,7 +340,8 @@ def compile_menu(cxx, main_cpp, tmp, root=None):
         subprocess.run([cxx, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", str(c), "-o", str(obj)], check=True)
         objects.append(str(obj))
     # (the stand-in menu_module.h first, then gpu/vk for a module's own includes: fps_stats.h)
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DMENU_LAYOUT_ONLY", "-I" + str(tmp), "-I" + str(vk),
+    # (english: a row's texts as their English, gpu/vk/menu_text.h MKWVK_MTEXT_ENGLISH, for a check that compares them)
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DMENU_LAYOUT_ONLY"] + (["-DMKWVK_MTEXT_ENGLISH"] if english else []) + ["-I" + str(tmp), "-I" + str(vk),
                     str(Path(tmp) / "main.cpp")] +
                    [str(m) for m in sorted((vk / "menu").glob("*.cpp"))] + [str(vk / "menu_model.cpp")] + objects +
                    ["-o", str(exe)],

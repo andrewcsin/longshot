@@ -1,10 +1,7 @@
 {
  " (Default fallback)": " (usando o padrão)",
- " (native)": " (nativa)",
  " (not connected)": " (desconectado)",
- " (reduced)": " (reduzida)",
  " the zip to a comment, then paste the report and say where you played.": " o zip em um comentário, depois cole o relatório e diga por onde você jogou.",
- "%d of %d": "%d de %d",
  "%d: Device %d": "%d: Dispositivo %d",
  "%s (monitor's)": "%s (do monitor)",
  "%s and %s": "%s e %s",

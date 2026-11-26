@@ -108,7 +108,7 @@ def main():
     if not modules:
         raise SystemExit("gpu/vk/menu/: no module")
     with tempfile.TemporaryDirectory(prefix="menu-modules-") as tmp:
-        subprocess.run([str(compile_menu(args.cxx, MAIN, tmp))], check=True)
+        subprocess.run([str(compile_menu(args.cxx, MAIN, tmp, english=True))], check=True)
     print("PASS: the menu's modules (%s)" % ", ".join(m.stem for m in modules))
 
 

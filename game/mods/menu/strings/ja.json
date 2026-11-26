@@ -1,10 +1,7 @@
 {
  " (Default fallback)": " (既定のマイクで代用)",
- " (native)": " (ネイティブ)",
  " (not connected)": " (未接続)",
- " (reduced)": " (縮小)",
  " the zip to a comment, then paste the report and say where you played.": " zipをコメントに添付し、レポートを貼り付けて、どこを遊んだかを書いてください。",
- "%d of %d": "%d / %d",
  "%d: Device %d": "%d: デバイス %d",
  "%s (monitor's)": "%s（モニター）",
  "%s and %s": "%s と %s",

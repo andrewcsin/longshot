@@ -1,11 +1,8 @@
 {
  " (Default fallback)": " (используется микрофон по умолчанию)",
- " (native)": " (нативное)",
  " (not connected)": " (не подключён)",
- " (reduced)": " (уменьшенное)",
  " the zip to a comment, then paste the report and say where you played.": " zip-архив к комментарию, затем вставьте отчёт и укажите, где вы играли.",
  "%d nits": "%d нит",
- "%d of %d": "%d из %d",
  "%d: Device %d": "%d: Устройство %d",
  "%s (monitor's)": "%s (монитора)",
  "%s and %s": "%s и %s",

@@ -1,10 +1,7 @@
 {
  " (Default fallback)": " (使用預設麥克風代替)",
- " (native)": " (原生)",
  " (not connected)": " (未連接)",
- " (reduced)": " (縮小)",
  " the zip to a comment, then paste the report and say where you played.": " 將zip附加到留言中，然後貼上報告並說明你玩了哪些地方。",
- "%d of %d": "%d / %d",
  "%d: Device %d": "%d: 裝置 %d",
  "%s (monitor's)": "%s（顯示器）",
  "%s and %s": "%s 和 %s",

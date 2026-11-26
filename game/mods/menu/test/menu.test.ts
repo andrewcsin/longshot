@@ -309,7 +309,7 @@ export default {
 
   "the renderer's keys are shown in the menu's language, a made text as its key filled with its values": async (game: Game,
     assert: Assert) => {
-    game.menu.setLang("fr").setText("page_of", 0, { key: "%d of %d", vars: [3, 9] }).setText("page_of", 1, "Unknown text")
+    game.menu.setLang("fr").setText("page_of", 0, { key: "Key %d", vars: [3] }).setText("page_of", 1, "Unknown text")
       .setText("page_of", 2, { key: "%s is used by %s.", vars: ["F7", { key: "Move forward", vars: [] }] });
     await started(game, [
       { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
@@ -319,7 +319,7 @@ export default {
     ]);
     assert.ok(shows(game, "Quitter"), "a label by its key, its English text (strings/fr.json)");
     const choice = input(game, "page_of");
-    assert.deepEqual(choice.props.options, ["3 sur 9", "Unknown text", "F7 est utilisé par Avancer."],
+    assert.deepEqual(choice.props.options, ["Touche 3", "Unknown text", "F7 est utilisé par Avancer."],
       "a made text: its key's translation, its values filled in (a text of its own translated too); a key no table has as it is");
     assert.ok(shows(game, "Rétablissement dans 5 secondes."), "a label made from a format");
     game.menu.setLang("en");
@@ -366,7 +366,7 @@ export default {
       await press(game, "@back");
       await press(game, "@about");
       assert.ok(shows(game, mark), id + "'s mark");
-      assert.ok(!shows(game, /^AMD FidelityFX/), "not FSR's while " + id + " runs");
+      assert.ok(!shows(game, /^AMD FidelityFX Super Resolution/), "not FSR's while " + id + " runs");   // (not the SDK's credit)
     }
     game.menu.upscaler(null);
     await press(game, "@back");

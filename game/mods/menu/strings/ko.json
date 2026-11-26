@@ -1,11 +1,8 @@
 {
  " (Default fallback)": " (기본 마이크로 대체)",
- " (native)": " (네이티브)",
  " (not connected)": " (연결 안 됨)",
- " (reduced)": " (축소)",
  " the zip to a comment, then paste the report and say where you played.": " zip 파일을 댓글에 첨부한 다음, 보고서를 붙여 넣고 어느 곳을 플레이했는지 적어 주세요.",
  "%d nits": "%d 니트",
- "%d of %d": "%d / %d",
  "%d: Device %d": "%d: 장치 %d",
  "%s (monitor's)": "%s (모니터)",
  "%s and %s": "%s 및 %s",

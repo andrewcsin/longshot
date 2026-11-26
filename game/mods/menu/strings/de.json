@@ -1,10 +1,7 @@
 {
  " (Default fallback)": " (Standardmikrofon als Ersatz)",
- " (native)": " (nativ)",
  " (not connected)": " (nicht verbunden)",
- " (reduced)": " (reduziert)",
  " the zip to a comment, then paste the report and say where you played.": " das Zip an einen Kommentar anhängen, dann den Bericht einfügen und angeben, wo gespielt wurde.",
- "%d of %d": "%d von %d",
  "%d: Device %d": "%d: Gerät %d",
  "%s (monitor's)": "%s (des Monitors)",
  "%s and %s": "%s und %s",

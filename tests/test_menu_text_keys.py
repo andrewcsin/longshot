@@ -85,6 +85,12 @@ UNTRANSLATED = {
     "Sprint": "no translation yet", "Tap tag": "no translation yet", "Toggle HUD": "no translation yet", "Upscaler": "no translation yet",
     "Walk": "no translation yet",
 }
+# (formats the renderer fills and draws itself, never a declaration's: English there, as before)
+RENDERER_DRAWN = {
+    "Testing: %d%% -> %d%%": "mic_meter_label, the renderer's own help box (the row's text is mic_meter_text's, mtext)",
+    "Base %.0f": "the FPS counter's footer, drawn by the renderer",
+    "Base %.0f, %s": "the FPS counter's footer, drawn by the renderer",
+}
 # (keys some files leave out: the same word in those languages)
 SAME_IN_SOME = {
     "%d nits": {"de", "es", "es-419", "fr", "it", "ja", "nl", "pt-BR", "zh-Hans", "zh-Hant"},
@@ -221,7 +227,7 @@ def source_rules(src, menu):
     translated = set().union(*tables().values())
     for call in calls(src, r"\bsnprintf\("):
         for lit in literals(call):
-            if "%" in lit and c_unescape(lit) in translated:
+            if "%" in lit and c_unescape(lit) in translated and c_unescape(lit) not in RENDERER_DRAWN:
                 failures.append("snprintf of %r, a translated format: make it with mtext" % c_unescape(lit))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     version = re.search(r"#define MKWVK_API_VERSION (\d+)", api)

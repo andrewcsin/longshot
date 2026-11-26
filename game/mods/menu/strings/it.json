@@ -1,10 +1,7 @@
 {
  " (Default fallback)": " (uso del microfono predefinito)",
- " (native)": " (nativa)",
  " (not connected)": " (non connesso)",
- " (reduced)": " (ridotta)",
  " the zip to a comment, then paste the report and say where you played.": " lo zip a un commento, poi incolla il report e indica dove hai giocato.",
- "%d of %d": "%d di %d",
  "%d: Device %d": "%d: Dispositivo %d",
  "%s (monitor's)": "%s (del monitor)",
  "%s and %s": "%s e %s",

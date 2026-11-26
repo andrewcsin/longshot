@@ -71,7 +71,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nfc-scan-hint-") as tmp:
         cpp, exe = Path(tmp) / "scan.cpp", Path(tmp) / "scan.exe"
         cpp.write_text(PROGRAM.replace("@FUNCTION@", function), encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++17", "-include", str(ROOT / "gpu" / "vk" / "menu_text.h"), "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: the Scan row's help lines end for every scan state and with no host")
 

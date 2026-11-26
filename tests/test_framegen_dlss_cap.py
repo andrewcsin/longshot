@@ -159,7 +159,7 @@ def main():
             cpp = Path(tmp) / (name + ".cpp")
             exe = Path(tmp) / name
             cpp.write_text(text, encoding="utf-8")
-            subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([a.cxx, "-std=c++20", "-include", str(ROOT / "gpu" / "vk" / "menu_text.h"), "-DMKWVK_MTEXT_ENGLISH", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
 

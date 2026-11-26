@@ -251,8 +251,8 @@ not confirmed by a run yet. In the fake game, `game.bottleFor(content)` is what 
 
 ## Skips
 
-`rules.skips` skips one-shot events (cutscenes) by the event's name, as the Insert menu's Skip opening skips the
-opening, for randomizers and speedrun mods:
+`rules.skips` skips one-shot events (cutscenes) by the event's name, as the Skip title screen mod's Skip opening skips the
+opening (its two events, `Opening_Introduction` and `Opening_LoadingKokiriForest`), for randomizers and speedrun mods:
 
 ```ts
 import { skips } from "longshot/rules";

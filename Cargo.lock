@@ -3035,7 +3035,6 @@ dependencies = [
  "sysmod-cheats",
  "sysmod-heart-containers",
  "sysmod-shadows",
- "sysmod-skip-title",
  "sysmod-sprint-walk",
  "sysmod-voice-language",
  "sysmod-widescreen",
@@ -5918,17 +5917,6 @@ dependencies = [
  "host-sys",
  "oot",
  "script",
-]
-
-[[package]]
-name = "sysmod-skip-title"
-version = "0.1.0"
-dependencies = [
- "api",
- "game-sites",
- "guest",
- "host-sys",
- "oot",
 ]
 
 [[package]]

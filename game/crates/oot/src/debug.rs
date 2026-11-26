@@ -362,7 +362,6 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
     crate::session::note_player_seen();
     if !travel::event_playing() {
         // the opening has let Link go: later events keep their own skip (a mod's too)
-        crate::session::opening_released();
         let _ = crate::skips::site(g, crate::skips::SiteMode::Released);
     }
     crate::fixes::high_fps::note_link(components);

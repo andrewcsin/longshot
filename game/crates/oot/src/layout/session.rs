@@ -1,19 +1,6 @@
-//! What the opening skip, the save trace and the "is this Link" check read: build e0f3ccfa's addresses.
+//! What the save trace and the "is this Link" check read: build e0f3ccfa's addresses.
 
 use crate::mem::Field;
-
-// ---- the new-game opening ----
-
-/// The event request's arg (opening.request's x1): the pointer to the event's name. (also layout::travel)
-pub const REQUEST_NAME: Field<u64> = Field::new(6800);
-/// The timeline player (opening.timeline's x0): bit 0 of this byte is the hold its timelines would let go. Left
-/// clear, `f_83b5bfb0`'s caller takes its own exit at `0x80eac5e0` (the action node finishes) instead of the one at
-/// `0x80eac640` (the timeline left running).
-pub const PLAYER_HOLD: Field<u8> = Field::new(0xf25);
-/// [`PLAYER_HOLD`]'s bit.
-pub const PLAYER_HOLD_BIT: u8 = 1;
-/// The longest event or timeline name read (the C's 80-byte buffer, its NUL included).
-pub const NAME_MAX: usize = 79;
 
 // ---- the save manager's request (save.request) ----
 
@@ -56,6 +43,5 @@ mod tests {
         assert_eq!(b, b"Player");
         assert_eq!(RESOURCE_NAME_TAIL.offset(), RESOURCE_NAME_HEAD.offset() + 4);
         assert_eq!(RESOURCE_NAME_END.offset(), RESOURCE_NAME_TAIL.offset() + 2);
-        assert_eq!(REQUEST_NAME.offset(), crate::layout::travel::ARG_EVENT_NAME.offset());
     }
 }

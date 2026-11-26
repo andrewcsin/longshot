@@ -226,11 +226,14 @@ fn out_dir() -> PathBuf {
     })
 }
 
+/// Skip title screen's row (game/mods/skip-title/mod.json, a TypeScript mod).
+const SKIP_TITLE_KEY: &str = "skip_title_screen";
+
 /// A system mod's setting this run in the test mode: Skip title screen is on (`skip_title_screen`), so the newest save
 /// loads and the tests start in play. `None`: the setting's own.
 #[must_use]
 pub fn setting_switch(id: &str, setting: &str) -> Option<String> {
-    (id == "system/skip-title" && setting == sysmod_skip_title::KEY && on()).then(|| "1".to_owned())
+    (id == "system/skip-title" && setting == SKIP_TITLE_KEY && on()).then(|| "1".to_owned())
 }
 
 /// The batch run's state, on the main thread.
@@ -413,9 +416,9 @@ mod tests {
     #[test]
     fn skip_title_is_on_only_in_the_test_mode() {
         host_sys::fake::reset();
-        assert_eq!(setting_switch("system/skip-title", sysmod_skip_title::KEY), None);
+        assert_eq!(setting_switch("system/skip-title", SKIP_TITLE_KEY), None);
         host_sys::fake::set_switch("HOS_MOD_TESTS", "/t");
-        assert_eq!(setting_switch("system/skip-title", sysmod_skip_title::KEY).as_deref(), Some("1"));
-        assert_eq!(setting_switch("system/other", sysmod_skip_title::KEY), None);
+        assert_eq!(setting_switch("system/skip-title", SKIP_TITLE_KEY).as_deref(), Some("1"));
+        assert_eq!(setting_switch("system/other", SKIP_TITLE_KEY), None);
     }
 }

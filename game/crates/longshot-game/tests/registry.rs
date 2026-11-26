@@ -61,13 +61,12 @@ fn the_cargo_lists_are_the_mods_folders() {
 
 /// The game makes no native mod but through the registry: its sources name a mod's crate only for that mod's own
 /// bridge to the host (the controllers' reads, the widescreen picture, the cheats' commands and Mods tab rows, the old
-/// option numbers, the test mode's switch), never its constructor; a new bridge is added here.
+/// option numbers), never its constructor; a new bridge is added here.
 #[test]
 fn the_game_reaches_the_mods_crates_through_the_registry() {
-    const BRIDGES: [(&str, &[&str]); 5] = [
+    const BRIDGES: [(&str, &[&str]); 4] = [
         ("cheats.rs", &["cheats"]),
         ("input.rs", &["cheats", "damage"]),
-        ("mod_tests.rs", &["skip_title"]),
         ("mods_host.rs", &["cheats"]),
         ("sysmods.rs", &["sprint_walk", "widescreen"]),
     ];

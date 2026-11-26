@@ -50,7 +50,6 @@ members = [
     "game/mods/cheats",
     "game/mods/heart-containers",
     "game/mods/shadows",
-    "game/mods/skip-title",
     "game/mods/sprint-walk",
     "game/mods/voice-language",
     "game/mods/widescreen",
@@ -107,7 +106,6 @@ game-ui = { path = "game/crates/ui" }
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-heart-containers = { path = "game/mods/heart-containers" }
 sysmod-shadows = { path = "game/mods/shadows" }
-sysmod-skip-title = { path = "game/mods/skip-title" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
 sysmod-voice-language = { path = "game/mods/voice-language" }
 sysmod-widescreen = { path = "game/mods/widescreen" }

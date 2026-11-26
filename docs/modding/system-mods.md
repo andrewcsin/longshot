@@ -382,7 +382,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 ## Built-in Rust mods
 
 Some of Longshot's built-in mods are Rust: cheats, heart containers, Settings, shadows,
-Skip title screen, Sprint and walk, Voice language and Widescreen UI. Each is Rust because it
+Sprint and walk, Voice language and Widescreen UI. Each is Rust because it
 needs what the public API does not give a script yet, or native code on the same hit (each one's reason:
 [game/DESIGN.md](../../game/DESIGN.md#the-mod-trait)); the rest are TypeScript. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
 game's registry of native mods lists), so nothing of theirs is in `system_mods/`. Each is one folder of `game/mods/<name>/`, laid out as a mod is, and reads as an example of one:

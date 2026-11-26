@@ -21,6 +21,7 @@ def block(text, marker):
 
 
 FIXTURE = r'''
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +31,9 @@ FIXTURE = r'''
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 struct Out { unsigned w, h; };
 std::mutex options_save_mu;
+std::atomic<bool> game_owns_options{false};   // (#2434 d: the renderer's own file here, as before the cutover)
+struct FakeHost { void (*game_options_load)(const char* key, const char* value); };
+FakeHost* host = nullptr;
 std::string path;
 std::string ini_path() { return path; }
 bool linked_path;

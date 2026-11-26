@@ -651,6 +651,9 @@ declare module "longshot/testing" {
      *  dt), the wall clock in the real game. */
     readonly time: number;
     readonly logs: LogLine[];
+    /** The game's own log, the host's: what Longshot says of the mods (a mod's dropped lines, say), as the player's log
+     *  file has it. */
+    readonly hostLogs: LogLine[];
     readonly faults: Fault[];
     readonly writes: WriteRecord[];
     readonly started: boolean;
@@ -709,8 +712,10 @@ declare module "longshot/testing" {
     /** The actor is gone from the game: the next frame's poll reports it removed. */
     removeActor(key: string): this;
     /** A hit, as the game deals it where it writes a life, with the rules it was last given: "Player" (Link, the default)
-     *  or an actor's key. The life written and the hit it was. */
-    damage(hit: { target?: string; hit: number; sourceKind?: "player" | "other" | null }): { life: number; hit: number };
+     *  or an actor's key; `source` the actor's key that hit and `owner` the one that threw it (the life's attacker, as
+     *  the game records it). The life written and the hit it was. */
+    damage(hit: { target?: string; hit: number; sourceKind?: "player" | "other" | null; source?: string | null;
+      owner?: string | null }): { life: number; hit: number };
     /** The maximum life an actor of the type gets when the game sets it up, with the actor-life rules: in `map` (the
      *  host's, as state().map names it) and of the placement whose id is `placement` (16 hex digits), each optional. */
     spawnMaxLife(type: string, maxLife: number, where?: { map?: string | null; placement?: string | null }): number;

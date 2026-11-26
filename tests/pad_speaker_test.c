@@ -78,6 +78,23 @@ int hos_sdl_pad_effect(void *pad, const void *data, int size) {
 }
 
 #include "pad_speaker.c"
+
+/* The game's settings snapshot (game.h game_settings, #2434): the game owns the page's rows and always holds a value,
+   its declaration's default (game/mods/audio/mod.json) until the player picks one; the fixture's rows above, where set,
+   are what the player picked. A row left at -1 here is the default, as the host's own table has it. */
+const LsSettings *game_settings(void) {
+    static LsSettings now;
+    now.pad_speaker_volume = menu_volume < 0 ? 100 : menu_volume;
+    now.pad_speaker_sync = menu_sync == -1000 ? 0 : menu_sync;
+    now.pad_speaker_headphones = menu_headphones < 0 ? HOS_PAD_HEADPHONES_ALL : menu_headphones;
+    now.pad_speaker_headphone_volume = menu_headphone_volume < 0 ? 80 : menu_headphone_volume;
+    int32_t *const cls[12] = {&now.pad_speaker_navi_voice, &now.pad_speaker_navi_sound, &now.pad_speaker_target,
+        &now.pad_speaker_ocarina, &now.pad_speaker_pickup, &now.pad_speaker_item, &now.pad_speaker_fairy, &now.pad_speaker_ui,
+        &now.pad_speaker_agony, &now.pad_speaker_low_health, &now.pad_speaker_fishing, &now.pad_speaker_bottle};
+    for (int i = 0; i < 12; i++) *cls[i] = menu_class[i] < 0 ? class_default[i + 1] : menu_class[i];
+    for (int i = 0; i < 12; i++) CHECK(hos_pad_speaker_class_of(&now, i) == *cls[i]);   /* (the header's order: the classes') */
+    return &now;
+}
 #ifndef _WIN32
 void Sleep(DWORD ms) { (void)ms; }   /* (host/posix's in the game) */
 #endif

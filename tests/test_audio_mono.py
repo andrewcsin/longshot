@@ -14,6 +14,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import HOS_SETTING_C, setting  # noqa: E402
 
 
 def read(path):
@@ -40,6 +41,7 @@ static int rx_option(int id, int otherwise) {
     assert(id == HOS_OPT_AUDIO_OUTPUT && otherwise == 0);
     return output_choice;
 }
+HOS_SETTING_H
 static void mix_output(int16_t *pcm, int FRAME, int out_channels) {
     MIX_CALL
 }
@@ -72,8 +74,12 @@ int main(void) {
         assert(memcmp(pcm, original, sizeof pcm) == 0);
     }
 }
-""".replace("FUNCTION", function).replace("MIX_CALL", mix_call)
-    mix = loop.index("audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3)")
+""".replace("FUNCTION", function).replace("MIX_CALL", mix_call).replace("HOS_SETTING_H", HOS_SETTING_C)
+    # (#2434: the game's settings snapshot, read at each frame: Mono and back with no restart)
+    mix = loop.index("audio_mono(pcm, FRAME, out_channels, HOS_SETTING(audio_output, HOS_OPT_AUDIO_OUTPUT, 0) == 3)")
+    layout = setting("audio_output")
+    assert layout and layout.get("options") == ["Auto", "Stereo", "5.1", "Mono"] and layout.get("default", 0) == 0, layout
+    assert "host" in layout.get("abi", []) and layout.get("presetExempt") is True, layout
     assert loop.index("audio_apply_gain(pcm") < mix < loop.index("output_frame(pcm)")
     assert "if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;" in read("gpu/vk/vk_replay.cpp")
     assert re.search(r"int audio_output\s*=\s*0;", read("gpu/vk/vk_menu.h"))

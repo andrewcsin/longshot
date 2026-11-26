@@ -12,6 +12,7 @@ defaults.
     python -I -B tests/test_audio_volume.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -128,8 +129,21 @@ def source_checks():
     if "hos_pad_speaker_write(" in render:
         raise SystemExit("nn_audio.c: render_frame hands the controller its sounds before the player's volume")
     player = block(audio, audio.index("static float audio_player_gain(void)"))
-    if "rx_option(HOS_OPT_VOLUME, 100)" not in player or "rx_option(HOS_OPT_MUTE_BACKGROUND, 0)" not in player:
-        raise SystemExit("nn_audio.c: the volume is not read as HOS_OPT_VOLUME (default 100) and HOS_OPT_MUTE_BACKGROUND (off)")
+    # (#2434: the game's settings snapshot, by field; the renderer's row by number until step f)
+    if "HOS_SETTING(volume, HOS_OPT_VOLUME, 100)" not in player or \
+            "HOS_SETTING(mute_in_background, HOS_OPT_MUTE_BACKGROUND, 0)" not in player:
+        raise SystemExit("nn_audio.c: the volume is not read as volume (default 100) and mute_in_background (off)")
+    # (the game owns both: system/audio declares them, 0 to 100% by 5 and off, outside the quality preset)
+    audio_mod = json.loads(read("game", "mods", "audio", "mod.json"))
+    decls = {s["id"]: s for s in audio_mod["settings"]}
+    volume, mute = decls.get("volume"), decls.get("mute_in_background")
+    if not volume or (volume.get("type"), volume.get("min"), volume.get("max"), volume.get("step"), volume.get("default")) != \
+            ("slider", 0, 100, 5, 100):
+        raise SystemExit("system/audio: volume is not a slider of 0 to 100 in steps of 5, 100 by default")
+    if not mute or mute.get("type") != "toggle" or mute.get("default", False):
+        raise SystemExit("system/audio: mute_in_background is not a toggle, off by default")
+    if not all(d.get("presetExempt") is True and "host" in d.get("abi", []) for d in (volume, mute)):
+        raise SystemExit("system/audio: volume and mute_in_background are not the host's, outside the quality preset")
     replay, api = read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h") + read("game", "options.h")
     value = {}   # (every HOS_OPT_* enum: the cheats', the motion rows', the Audio tab's, and one-name ones as Text size's)
     for first, start, rest in re.findall(r"enum \{ (HOS_OPT_\w+) = (\d+)([^}]*)\}", api):
@@ -164,7 +178,7 @@ def source_checks():
         for folder in ("host", "gpu", "game"):
             for path in (ROOT / folder).rglob("*.c*"):
                 text = path.read_text(encoding="utf-8", errors="replace")
-                if re.search(r"\brx_option(_set)?\(\s*(%s|%d)\s*," % (name, value[name]), text):
+                if re.search(r"\b(rx_option(_set)?\(|HOS_SETTING\(\s*\w+\s*,)\s*(%s|%d)\s*," % (name, value[name]), text):
                     users.append(path.relative_to(ROOT).as_posix())
         if users != ["host/nn_audio.c"]:
             raise SystemExit("%s is read or set outside host/nn_audio.c: %s" % (name, users))

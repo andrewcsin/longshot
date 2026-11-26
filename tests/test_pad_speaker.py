@@ -10,6 +10,7 @@ speaker page (its rows' keys and the host's answers for them).
 python -I -B tests/test_pad_speaker.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import re
 from pathlib import Path
@@ -56,6 +57,15 @@ def main():
     assert re.search(r'\.key = "pad_speaker_sync",.*?\.lo = -100, \.hi = 150, \.step = 10,', module, re.S)
     assert '.opens = "controller_speaker"' in module and 'menu::page("controller_speaker"' in module
     assert "game_pad_route_mode(i)" in speaker and "Navi" not in speaker and "ocarina_seen" not in speaker
+    # (#2434: the game owns the speaker's own rows now: system/audio declares each, in the page's order, and the host
+    # reads them from the game's snapshot)
+    audio = json.loads((ROOT / "game/mods/audio/mod.json").read_text(encoding="utf-8"))
+    decls = {s["id"]: s for s in audio["settings"] if s["id"].startswith("pad_speaker_")}
+    assert list(decls) == keys, (list(decls), keys)
+    assert (decls["pad_speaker_sync"]["min"], decls["pad_speaker_sync"]["max"], decls["pad_speaker_sync"]["step"]) == (-100, 150, 10)
+    assert (decls["pad_speaker_volume"]["min"], decls["pad_speaker_volume"]["max"], decls["pad_speaker_volume"]["default"]) == (0, 200, 100)
+    assert decls["pad_speaker_headphones"]["default"] == 2 and decls["pad_speaker_headphone_volume"]["default"] == 80
+    assert all("host" in s.get("abi", []) for s in decls.values())
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     assert "return opts.pad_speaker_volume;" in replay and "opts.pad_speaker[" not in replay
     for row in ("SYNC) return opts.pad_speaker_sync;", "HEADPHONES) return opts.pad_speaker_headphones;",

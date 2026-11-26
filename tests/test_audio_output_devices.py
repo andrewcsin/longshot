@@ -11,6 +11,7 @@ RUN_ALL_ARGS = ["--cc", "clang", "--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -29,7 +30,10 @@ def source_contracts():
     assert re.search(r'\{TAB_AUDIO, "Output device", &output_pick,', rows)
     assert re.search(r'\{TAB_AUDIO, "Speaker layout", &opts\.audio_output,', rows)
     assert 'if (r.value == &opts.audio_output) return "audio_output";' in menu
+    # (menu_tick alone: a device the game's settings change selects is refreshed in menu_settings_apply, at the change,
+    # #2434 d)
     tick = menu[menu.index('void menu_tick()'):]
+    tick = tick[:tick.index('\n}\n') + 3]
     assert tick.count('refresh_outputs();') == 1, 'Device discovery must not poll on the render-frame path'
     assert 'if (open_now.load()) refresh_outputs();' in tick, 'Refresh on explicit menu opening'
     assert 'r.value != &output_pick' in menu and 'audio_output_device_id=%s' in menu
@@ -41,7 +45,18 @@ def source_contracts():
     assert '#include "options_path.h"' in devices and 'hos_options_file()' in devices
     assert 'hos_game_path_a' not in devices
     assert re.search(r'\{TAB_AUDIO, "Speaker layout", &opts\.audio_output, 0, 3,', rows)
-    assert 'audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);' in audio
+    assert 'audio_mono(pcm, FRAME, out_channels, HOS_SETTING(audio_output, HOS_OPT_AUDIO_OUTPUT, 0) == 3);' in audio
+    # (#2434: the game owns the Output device: system/audio declares it, its choices the host's outputs, saved as the
+    # device's id and name lines; the renderer applies a change the game makes, once, when it differs)
+    device = setting('output_device')
+    assert device and device.get('codec') == 'device' and device.get('choicesFrom') == 'audioOutputs', device
+    assert device.get('options') == ['Default'] and 'host' in device.get('abi', []), device
+    store = (ROOT / 'game/crates/longshot-game/src/options_store.rs').read_text(encoding='utf-8')
+    assert 'Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),' in store
+    apply = menu[menu.index('int menu_settings_apply('):]
+    apply = apply[:apply.index('\n}\n')]
+    assert 'if (id != output_want && can_outputs() && !output_forced()) {' in apply
+    assert apply.count('refresh_outputs();') == 1 and 'host->audio_output_select(output_want.c_str());' in apply
     assert 'shader_stamp::stamp(&o.root.join("gpu/vk"))' in compile_lib and '-DLONGSHOT_SHADER_STAMP=' in plan
     assert 'DRV_QUERYFUNCTIONINSTANCEID' in devices and 'calloc(total ? total : 1' in devices
     assert 'waveOutOpen' not in devices and 'SDL_OpenAudio' not in devices

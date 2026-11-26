@@ -98,13 +98,15 @@ impl Net {
         let grants = engine::grants();
         for (no, conn, o) in opens.iter().skip(self.opens) {
             if o.kind == Kind::Ipc {
-                // (a local endpoint: a fake Discord there answers, else nothing listens, in the broker's words)
-                if self.discords.contains_key(&o.url) {
+                // (a local endpoint: a fake Discord of game.discord() there answers here; else the test's programs,
+                //  game.ipc in fake.js, reach it or close it as the engine would)
+                let taken = self.discords.contains_key(&o.url);
+                if taken {
                     self.ipc.insert(*conn, (o.url.clone(), Vec::new()));
                     engine::push(event(EventKind::Opened, *conn, NetResult::Ok));
-                } else {
-                    refuse(*conn, NetResult::Failed, format!("{}: nothing listens there", o.url));
                 }
+                let id = grants.iter().rev().find(|(n, _)| n == no).map_or("", |(_, g)| g.id.as_str());
+                out.push(json!({ "type": "ipc", "conn": conn, "endpoint": o.url, "mod": id, "taken": taken }));
                 continue;
             }
             let (origin, host) = origin(&o.url);
@@ -215,7 +217,8 @@ impl Net {
     }
 
     /// A server's answer, an engine event at the next poll: `{ conn, type: "opened", protocol }`, `{ conn, type:
-    /// "message", text | bytes }` or `{ conn, type: "close", code, reason }`.
+    /// "message", text | bytes }`, `{ conn, type: "close", code, reason }` or an IPC open's `{ conn, type: "refuse",
+    /// result: "failed" | "unavailable", reason }`.
     pub fn push(a: &J) -> Result<(), String> {
         let conn = a["conn"].as_u64().and_then(|c| u32::try_from(c).ok()).ok_or("net: a connection's number")?;
         let e = match a["type"].as_str().unwrap_or("") {
@@ -242,6 +245,15 @@ impl Net {
                 e.code = a["code"].as_i64().and_then(|c| i32::try_from(c).ok()).unwrap_or(1000);
                 e.reason = a["reason"].as_str().map(str::to_owned);
                 e
+            }
+            // (an IPC connection the engine could not make: "failed" or "unavailable", with its reason)
+            "refuse" => {
+                let result = match a["result"].as_str() {
+                    Some("unavailable") => NetResult::Unavailable,
+                    _ => NetResult::Failed,
+                };
+                refuse(conn, result, a["reason"].as_str().unwrap_or("").to_owned());
+                return Ok(());
             }
             t => return Err(format!("net: no such answer \"{t}\"")),
         };

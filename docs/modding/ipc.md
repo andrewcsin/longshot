@@ -87,5 +87,5 @@ a thread of the game's. Nothing starts until a mod connects. The engine does not
 `game.ipc.listen(endpoint, onConnect)` puts a fake program at an endpoint, and `onConnect(conn)` gets each connection:
 `conn.on("data", fn)`, `conn.send(bytes)`, `conn.close()`, `conn.received`. An endpoint nobody listens at closes with
 `"failed"`; `game.ipc.unset("$XDG_RUNTIME_DIR")` makes a variable unset and `game.ipc.platform = "windows"` makes `unix:`
-the one that is `"unavailable"`; `game.ipc.attempts` lists every endpoint asked for. The Discord status's tests
+the one that is `"unavailable"`; `game.ipc.attempts` lists every endpoint asked for (`{ frame, mod, endpoint }`) and `game.ipc.connections(endpoint)` the ones open there. The Discord status's tests
 (`game/mods/discord/test/`) put a fake Discord there.

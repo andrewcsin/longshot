@@ -73,8 +73,141 @@
     return s;
   }
 
+  // ---- longshot/ipc's fake programs (game.ipc): an endpoint is the text the mod connects to, its variable left in.
+  // net.rs hands over each IPC open no fake Discord took; here it is reached, or closes as the engine closes it ----
+
+  const listeners = new Map();   // (endpoint -> its onConnect functions)
+  const ipcConns = new Map();    // (connection -> the program's end)
+  const ipcAttempts = [];
+  const unsetVars = new Set();
+  let ipcPlatform = "linux";
+  let gameStarted = 1700000000;   // (world.rs's, as longshot/time gives it)
+
+  // Why the engine could not reach `endpoint` on this system ("unavailable": the variable not set, unix: on Windows,
+  // pipe: elsewhere), or null
+  function ipcUnavailable(endpoint) {
+    if (endpoint.startsWith("pipe:"))
+      return ipcPlatform === "windows" ? null : "pipe: is Windows' only";
+    if (ipcPlatform === "windows")
+      return "unix: is not on Windows";
+    const v = /^unix:(\$[A-Z_]+)/.exec(endpoint);
+    return v && unsetVars.has(v[1]) ? `${v[1]} is not set` : null;
+  }
+
+  function makeIpcConn(conn, endpoint) {
+    const fns = { data: [], close: [] };
+    const received = [];
+    let closed = false;
+    const c = {
+      endpoint, received,
+      get closed() { return closed; },
+      bytes() {
+        const out = new Uint8Array(received.reduce((n, b) => n + b.length, 0));
+        let at = 0;
+        for (const b of received) {
+          out.set(b, at);
+          at += b.length;
+        }
+        return out;
+      },
+      on(event, fn) {
+        if (!fns[event])
+          throw new TypeError(`ipc connection on("${event}"): "data" or "close"`);
+        fns[event].push(fn);
+        return c;
+      },
+      send(bytes) {
+        if (closed)
+          return false;
+        call("netPush", { conn, type: "message", bytes: Array.from(bytes, (b) => b & 255) });
+        return true;
+      },
+      close() {
+        if (closed)
+          return;
+        closed = true;
+        ipcConns.delete(conn);
+        call("netPush", { conn, type: "close", code: 1000, reason: "" });
+      },
+    };
+    Object.defineProperty(c, "_fns", { value: fns });
+    Object.defineProperty(c, "_ended", { value: () => { closed = true; ipcConns.delete(conn); } });
+    return c;
+  }
+
+  function ipcOpen(ev) {
+    ipcAttempts.push(Object.freeze({ frame: call("frame"), mod: ev.mod, endpoint: ev.endpoint }));
+    if (ev.taken)
+      return;   // (a fake Discord of game.discord() took it, in Rust)
+    const why = ipcUnavailable(ev.endpoint);
+    const fnsAt = listeners.get(ev.endpoint);
+    if (why !== null || !fnsAt) {
+      call("netPush", { conn: ev.conn, type: "refuse", result: why !== null ? "unavailable" : "failed",
+        reason: why ?? `${ev.endpoint}: nothing listens there` });
+      return;
+    }
+    const c = makeIpcConn(ev.conn, ev.endpoint);
+    ipcConns.set(ev.conn, c);
+    call("netPush", { conn: ev.conn, type: "opened", protocol: null });
+    for (const f of fnsAt)
+      f(c);
+  }
+
+  const ipc = {
+    listen(endpoint, onConnect) {
+      const key = String(endpoint);
+      if (!listeners.has(key))
+        listeners.set(key, []);
+      const fns = listeners.get(key);
+      const fn = typeof onConnect === "function" ? onConnect : () => {};
+      fns.push(fn);
+      return {
+        close() {
+          const i = fns.indexOf(fn);
+          if (i >= 0)
+            fns.splice(i, 1);
+          if (!fns.length)
+            listeners.delete(key);
+        },
+      };
+    },
+    unset(variable) {
+      if (!["$XDG_RUNTIME_DIR", "$TMPDIR", "$HOME"].includes(variable))
+        throw new TypeError(`ipc.unset("${variable}"): "$XDG_RUNTIME_DIR", "$TMPDIR" or "$HOME"`);
+      unsetVars.add(variable);
+      return ipc;
+    },
+    get platform() { return ipcPlatform; },
+    set platform(p) {
+      if (p !== "linux" && p !== "windows")
+        throw new TypeError(`ipc.platform = "${p}": "linux" or "windows"`);
+      ipcPlatform = p;
+    },
+    get attempts() { return ipcAttempts.slice(); },
+    connections(endpoint) { return [...ipcConns.values()].filter((c) => c.endpoint === endpoint); },
+  };
+  Object.freeze(ipc);
+
   function netStep() {
     for (const ev of call("netTake")) {
+      if (ev.type === "ipc") {
+        ipcOpen(ev);
+        continue;
+      }
+      const program = ipcConns.get(ev.conn);
+      if (program && ev.type === "message") {
+        const bytes = ev.bytes === null ? Uint8Array.from(utf8(ev.text ?? "")) : new Uint8Array(ev.bytes);
+        program.received.push(bytes);
+        for (const f of program._fns.data)
+          f(bytes);
+        continue;
+      }
+      if (program && ev.type === "close") {
+        program._ended();
+        for (const f of program._fns.close)
+          f();
+        continue;
+      }
       if (ev.type === "open") {
         const server = servers.get(ev.origin);
         if (!server || ev.fetch) {
@@ -1323,6 +1456,24 @@
         return self();
       },
       get net() { return net; },
+      /** What longshot/time gameStarted() gives, Unix seconds */
+      get gameStarted() { return gameStarted; },
+      set gameStarted(at) {
+        if (!Number.isSafeInteger(at))
+          throw new TypeError(`game.gameStarted = ${at}: Unix seconds, a whole number`);
+        call("gameStarted", at);
+        gameStarted = at;
+      },
+      /** What longshot's version says for the session: { longshot, gameBuild }, each left as it is when left out */
+      setVersion(partial) {
+        for (const k of Object.keys(partial ?? {}))
+          if ((k !== "longshot" && k !== "gameBuild") || typeof partial[k] !== "string")
+            throw new TypeError(`setVersion({ ${k} }): longshot or gameBuild, a string`);
+        call("setVersion", partial ?? {});
+        return self();
+      },
+      /** longshot/ipc's fake programs (docs/modding/ipc.md): listen, unset, platform, attempts, connections */
+      get ipc() { return ipc; },
       /** A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the Discord app speaks its
        *  IPC: { handshakes, activities, pongs, last(), stop() }. last(): the activity it shows now (null none). */
       discord({ endpoint = "unix:$XDG_RUNTIME_DIR/discord-ipc-0", ready = true } = {}) {

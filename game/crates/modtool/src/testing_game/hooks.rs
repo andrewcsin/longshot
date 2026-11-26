@@ -306,6 +306,17 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.world.set_link(true);
             Ok(J::Null)
         }
+        "gameStarted" => {
+            let at = a.as_i64().ok_or("game.gameStarted: Unix seconds, a whole number")?;
+            api::services::time::set_game_started(at);
+            Ok(J::Null)
+        }
+        "setVersion" => {
+            let longshot = a["longshot"].as_str().map_or_else(host_sys::info::version, str::to_owned);
+            let build = a["gameBuild"].as_str().map_or_else(host_sys::info::build_id, str::to_owned);
+            host_sys::fake::set_build(&longshot, &build);
+            Ok(J::Null)
+        }
         "toTitle" => {
             g.world.set_mode(Mode::Title);
             g.world.set_link(false);

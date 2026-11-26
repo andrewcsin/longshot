@@ -1,11 +1,11 @@
 # Example mods
 
-Forty-three example script mods live in [`docs/modding/examples/`](examples) (lib-and-dependent holds two), each
+Forty-three example script mods and two with no script live in [`docs/modding/examples/`](examples) (lib-and-dependent holds two), each
 with its `mod.json`, its code, its tests in the fake game and a README. They use only API 0.1 (the
 [reference](reference.md)), and hold no game data: map and flag names and placement ids in them are made up; item names
 are the game's own actor names, which the repository already holds ([items.md](../dev/reference/items.md)).
 
-Every one is **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts` (`src/main.tsx`
+Every script mod is **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts` (`src/main.tsx`
 for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-hud, memory-viewer and ui-cases), tests in
 `test/*.test.ts` typed with `satisfies Tests` (from `"longshot/testing"`), the `tsconfig.json` `Longshot.exe mod init`
 writes (with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` for TSX), and `"entry": "src/main.ts"` (or
@@ -18,6 +18,8 @@ mod](getting-started.md) builds step by step, whole.
 `Longshot.exe mod types --lib`. The two test mods, **misbehaving and ui-cases**, pass the API wrong
 things on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsgo` checks that
 they still refuse it, and the game, which checks no types, runs the call as written.
+
+The two with no script, **checker-grass** (a texture pack) and **one-patch** (an ExeFS patch), have no `mod test`: there is no script for the fake game to run. `mod check` checks them, and the modtool crate's test of every example runs it: the manifest, each image decoded as the game decodes it, each patch file parsed as the build parses it. What needs the game's own files (a texture's name being the game's, a patch's build id and the hook sites it must leave alone) is checked by a game run or a build.
 
 Run an example's tests and checks with the builder (here from the root of a Longshot checkout):
 
@@ -49,6 +51,8 @@ examples' tests use parts of it the builder has not taken over, and fail there f
 | [red-cucco](examples/red-cucco) | A skin ([Assets](assets.md#skins)): a copy of the cucco whose body wears a PNG the mod ships, made into the copy's own model and texture on the player's PC; placed in Kokiri Forest | `Longshot.exe mod test docs/modding/examples/red-cucco` |
 | [kept-chest](examples/kept-chest) | A [saved flag](content.md#saved-flags) (`save.flags`): a chest of the mod's own whose done flag the game keeps in the save, put in the game's sorted flag list so no offset of the save moves | `Longshot.exe mod test docs/modding/examples/kept-chest` |
 | [tough-octoroks](examples/tough-octoroks) | A [typed patch](content.md#typed-patches) (`content.patch`): `patch()` from a content module, written as a `patches/` file of the mod's | `Longshot.exe mod test docs/modding/examples/tough-octoroks` |
+| [checker-grass](examples/checker-grass) | A [texture pack](textures.md) (`gfx.textures`): one image of the example's own in place of a game texture of that name. No script, so no `mod test`: `mod check` decodes the image as the game does; the name matching a game texture needs a game run | `Longshot.exe mod check docs/modding/examples/checker-grass` |
+| [one-patch](examples/one-patch) | An [ExeFS patch](unsafe.md) (`exefs`): one IPSwitch line, for a made-up build id so it applies to no game. No script, so no `mod test`: `mod check` parses it as the build does; its build id and the hook sites need the game's main, so the build checks those | `Longshot.exe mod check docs/modding/examples/one-patch` |
 | [puffed-cucco](examples/puffed-cucco) | A clip ([Assets](assets.md#animations)): a copy of the cucco whose `Wait` is the mod's (its body puffing), an animation file written by `Longshot.exe mod anim` from the mod's own glTF and put first in its AnimationResources | `Longshot.exe mod test docs/modding/examples/puffed-cucco` |
 | [magic-item](examples/magic-item) | A new item with a behaviour: a copy of the bomb, named, placed in Kokiri Forest, whose scripted component (`onLifted`) throws back the enemies near it (`list({ near })`, `setVelocity`) and counts its uses in its state | `Longshot.exe mod test docs/modding/examples/magic-item` |
 | [rupee-rain](examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `Longshot.exe mod test docs/modding/examples/rupee-rain` |

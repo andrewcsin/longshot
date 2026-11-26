@@ -110,9 +110,89 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
     assets(m, &shipped, report);
     sites(m, report);
     rules(m, report);
+    textures(m, report);
+    exefs(m, report);
     strings(m, report);
     declarations(m, report);
     Ok(())
+}
+
+/// A texture pack's `textures/` (`gfx.textures`, docs/modding/textures.md): each image a PNG or a KTX2 that decodes, as
+/// the game decodes it. Whether its name is one of the game's textures needs the game's own files: the game's log says.
+fn textures(m: &ModDir, report: &mut Report) {
+    const DIR: &str = "textures";
+    let root = m.dir.join(DIR);
+    if !root.is_dir() {
+        return;
+    }
+    if m.manifest.as_ref().is_ok_and(|man| !man.asks("gfx.textures")) {
+        report.warning("textures", Some(DIR), "the mod does not ask for gfx.textures, so the game reads no textures/");
+    }
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = format!("{DIR}/{}", path.strip_prefix(&root).unwrap_or(&path).display());
+            let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+            let Ok(bytes) = std::fs::read(&path) else {
+                report.error("textures", Some(&rel), "it cannot be read");
+                continue;
+            };
+            let decoded = match ext.as_deref() {
+                Some("png") => content::assets::png::decode_rgba(&bytes, 0).map(|_| ()).map_err(|e| e.to_string()),
+                Some("ktx2") => content::assets::ktx2::decode_rgba(&bytes, 0).map(|_| ()).map_err(|e| e.to_string()),
+                // (a pack's recipe and notes beside the images)
+                Some("json" | "md" | "txt") => Ok(()),
+                _ => Err("not a .png or .ktx2 image".to_owned()),
+            };
+            if let Err(why) = decoded {
+                report.error("textures", Some(&rel), why);
+            }
+        }
+    }
+}
+
+/// A mod's ExeFS patches (`exefs`, docs/modding/unsafe.md): each `.ips` or `.pchtxt` parsed as the build parses it. Its
+/// build id matching the game's main, and its writes clashing with no hook site, need the game's main: the build checks
+/// them, and the Mods tab says what applied.
+fn exefs(m: &ModDir, report: &mut Report) {
+    const DIR: &str = "exefs";
+    let Ok(entries) = std::fs::read_dir(m.dir.join(DIR)) else { return };
+    if m.manifest.as_ref().is_ok_and(|man| !man.asks("exefs")) {
+        report.warning("exefs", Some(DIR), "the mod does not ask for exefs, so the build applies no exefs/ patch");
+    }
+    // (main's image is not known here: any offset a 32-bit IPS can name)
+    const SIZE: u64 = 1 << 32;
+    let mut names: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    names.sort();
+    for path in names {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let rel = format!("{DIR}/{name}");
+        let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+        let parsed = match ext.as_deref() {
+            Some("ips") => std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| game_files::patches::parse_ips(&b, SIZE).map(|_| ())),
+            Some("pchtxt") => std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| {
+                match game_files::patches::parse_pchtxt(&t, SIZE)? {
+                    (None, _) => Err("no @nsobid- line: the build cannot tell which game it is for".to_owned()),
+                    (Some(_), w) if w.is_empty() => {
+                        Err("it writes nothing (no line between @enabled and @disabled)".to_owned())
+                    }
+                    _ => Ok(()),
+                }
+            }),
+            _ => continue,
+        };
+        if let Err(why) = parsed {
+            report.error("exefs", Some(&rel), why);
+        }
+    }
 }
 
 /// The mod's translations, `strings/<lang>.json` (`longshot/i18n`): each named by a language code and a JSON object of

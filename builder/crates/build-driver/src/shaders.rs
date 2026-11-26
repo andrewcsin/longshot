@@ -933,6 +933,9 @@ mod tests {
         std::fs::create_dir_all(&earlier).unwrap();
         std::fs::write(earlier.join("spirv.idx"), b"fixture").unwrap();
         assert_eq!(linux_store(get), Some(earlier));
+        let isolated = d.join("my portable cache");
+        let paths = |k: &str| if k == "LONGSHOT_CACHE" { Some(isolated.as_os_str().to_owned()) } else { get(k) };
+        assert_eq!(linux_store(paths), Some(isolated.join("shader-store")), "portable cache owns its shader store");
         assert_eq!(linux_store(|k| (k == "LONGSHOT_SHADER_STORE").then(|| "0".into())), None);
         std::fs::remove_dir_all(d).unwrap();
     }

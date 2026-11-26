@@ -642,6 +642,17 @@ mod tests {
     use super::*;
     use crate::scratch;
 
+    #[test]
+    fn a_portable_launchers_version_reuses_its_sibling_profile() {
+        let dir = crate::scratch("marked-portable-profile");
+        let container = dir.join("Longshot");
+        let version = container.join("data/versions/nightly");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(container.join(".portable"), "").unwrap();
+        assert_eq!(default_profile_with(&version, |_| None), container.join("data/profiles/default"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn uses_the_shared_default_profile_and_preserves_an_existing_portable_profile() {

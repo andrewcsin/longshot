@@ -4,7 +4,7 @@
 // see one language. Its values, keys, units and flags are the renderer's as they are; `raw` is the module itself, for
 // what reads a text's key (the upscaler's vendor).
 
-import { t } from "longshot/i18n";
+import { lang, t } from "longshot/i18n";
 import * as raw from "longshot/settings-host";
 import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow, SettingsHostText } from "longshot/settings-host";
 
@@ -57,8 +57,51 @@ export function decls(): { generation: number; decls: Decl[]; ready: boolean } {
   return { ...d, decls: d.decls.map(decl) };
 }
 
+/** Each key's row as last read, as the renderer gave it and as shown: a row read again with the same fields is the same
+ *  object (no texts looked up again, and the menu's own test of it is one compare). Kept for one language: when
+ *  longshot/i18n's language moves on, the shown rows are made again. */
+const lastRows = new Map<string, { readonly raw: SettingsHostRow; readonly out: Row }>();
+let lastLang: string | null = null;
+
+/** Whether two of the renderer's texts are the same key with the same values. */
+function sameText(a: SettingsHostText, b: SettingsHostText): boolean {
+  if (a === b)
+    return true;
+  if (a.key !== b.key || a.vars.length !== b.vars.length)
+    return false;
+  for (let i = 0; i < a.vars.length; i++) {
+    const x = a.vars[i], y = b.vars[i];
+    if (x === y)
+      continue;
+    if (typeof x !== "object" || typeof y !== "object" || x === undefined || y === undefined || !sameText(x, y))
+      return false;
+  }
+  return true;
+}
+
+/** Whether two rows the renderer gave read the same, field by field, its texts by their keys and values. */
+function sameRaw(a: SettingsHostRow, b: SettingsHostRow): boolean {
+  return a.value === b.value && a.shown === b.shown && a.fixed === b.fixed && sameText(a.text, b.text)
+    && sameText(a.hint, b.hint) && sameText(a.locked, b.locked);
+}
+
 export function rows(keys: readonly string[]): (Row | null)[] {
-  return raw.rows(keys).map((s, i) => row(keys[i] ?? "", s));
+  const l = lang();
+  if (l !== lastLang) {
+    lastLang = l;
+    lastRows.clear();
+  }
+  return raw.rows(keys).map((s, i) => {
+    const key = keys[i] ?? "";
+    if (s === null)
+      return null;
+    const was = lastRows.get(key);
+    if (was !== undefined && sameRaw(was.raw, s))
+      return was.out;
+    const out = row(key, s) as Row;
+    lastRows.set(key, { raw: s, out });
+    return out;
+  });
 }
 
 export function texts(...args: Parameters<typeof raw.texts>): string[] {

@@ -114,6 +114,8 @@ function shownPage(decls: readonly SettingsHostDecl[], view: View): string | nul
 
 /** Whether a row reads as it did: field by field (a row's state is flat). */
 function sameRow(a: SettingsHostRow | null, b: SettingsHostRow | null): boolean {
+  if (a === b)   // (host.rows gives a row read again with the same fields as the same object)
+    return true;
   if (a === null || b === null)
     return a === b;
   const ka = Object.keys(a) as (keyof SettingsHostRow)[];

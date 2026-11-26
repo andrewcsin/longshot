@@ -126,6 +126,37 @@ export default {
     }
   },
 
+  "a tab or page switched to is drawn whole from its first frame: never the old page's rows, nor only its buttons": async (game: Game, assert: Assert) => {
+    // (each frame after the switch shows the page before, until the menu draws again, or the new page with every row: a
+    //  frame of the new page drawn with the old page's rows showed only its buttons and lines, a flash on every switch)
+    const decls = menuDecls();
+    await started(game, decls);
+    const tabs = decls.filter((d) => d.kind === "tab");
+    const keysOf = (tab: Decl) => tab.key === "mods" ? [] : [...wantKeys(tab.key), ...(tab.key === "debug" ? ["@about"] : [])];
+    const watch = async (what: string, before: string[], after: string[]) => {
+      for (let f = 1; f <= 3; f++) {
+        await game.frames(1);
+        const drawn = drawnKeys(game);
+        if (JSON.stringify(drawn) !== JSON.stringify(before))
+          assert.deepEqual(drawn, after, `${what}, frame ${f}: the new page whole`);
+      }
+      assert.deepEqual(drawnKeys(game), after, `${what}: drawn`);
+    };
+    let at = 0;
+    for (const [i, tab] of [...tabs.entries()].slice(1)) {
+      game.ui.change({ type: "Tabs" }, i);
+      await watch(`${tabs[at]!.key} to ${tab.key}`, keysOf(tabs[at]!), keysOf(tab));
+      at = i;
+    }
+    const link = decls.find((d) => d.kind === "link" && tabs.some((t) => t.key === d.page))!;
+    game.ui.change({ type: "Tabs" }, tabs.findIndex((t) => t.key === link.page));
+    await game.frames(2);
+    game.ui.press(input(game, link.key));
+    await watch(`the page ${link.opens}`, keysOf(tabs.find((t) => t.key === link.page)!), ["@back", ...wantKeys(link.opens)]);
+    game.ui.press(input(game, "@back"));
+    await watch(`Back from ${link.opens}`, ["@back", ...wantKeys(link.opens)], keysOf(tabs.find((t) => t.key === link.page)!));
+  },
+
   "a row's texts are the renderer's, in its language: labels, choices, values, help, hints and why it is locked": async (game: Game, assert: Assert) => {
     // (the texts first: a value's text is read when its row is drawn, again when the row or the language changes)
     game.menu.setText("output_res", 0, "Nativ").setText("output_res", 1, "1080p").setText("output_res", 2, "4K");

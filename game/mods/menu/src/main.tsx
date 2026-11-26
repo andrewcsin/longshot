@@ -30,12 +30,14 @@ interface Data {
   /** The declarations read: false while the renderer is still reading them (decls answered not ready). */
   readonly ready: boolean;
   readonly decls: readonly SettingsHostDecl[];
+  /** The page whose rows these are (its id, null for none): a tab or page switched to has none read yet. */
+  readonly page: string | null;
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
   /** The rows' text, to tell a change (a line is drawn again only when its own row changed: SettingLine is memo's). */
   readonly seen: string;
 }
 
-const EMPTY: Data = { generation: -1, ready: false, decls: [], rows: new Map(), seen: "" };
+const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), seen: "" };
 
 /** A change refused: said once a kind in the log (the renderer's answer is the row's state, drawn next frame). */
 const told = new Set<string>();
@@ -73,12 +75,12 @@ function read(before: Data, view: View): Data {
   const page = shownPage(decls, view);
   const keys = [...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)), ...questionsOf(decls).map((q) => q.key)];
   const states = keys.length ? host.rows(keys) : [];
-  const seen = JSON.stringify(states);
+  const seen = JSON.stringify([page, states]);   // (the page too: another page's rows in the same states are not these)
   if (before.ready && generation === before.generation && seen === before.seen)
     return before;
   const rows = new Map<string, SettingsHostRow | null>();
   keys.forEach((k, i) => rows.set(k, states[i] ?? null));
-  return { generation, ready: true, decls, rows, seen };
+  return { generation, ready: true, decls, page, rows, seen };
 }
 
 interface RowProps {
@@ -320,15 +322,18 @@ function AboutPage() {
 
 function Menu() {
   const [view, setView] = useState<View>(START);
-  const [data, setData] = useState<Data>(EMPTY);
+  const [held, setData] = useState<Data>(EMPTY);
   const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
   useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
   // (read only while the menu is open: closed, the script costs nothing a frame)
+  // (a tab or page just switched to: its rows read now, so its first drawing has them all; drawn with the rows of the
+  //  page before, it would show a frame of only its buttons and lines, its other rows not yet read)
+  const data = held.ready && held.page !== shownPage(held.decls, view) ? read(held, view) : held;
   useFrame(() => {
     if (!menuOpen)
       return;
     const next = read(data, view);
-    if (next !== data)
+    if (next !== held)
       setData(next);
   });
   // (the same functions every render: a line whose row did not change is not drawn again)

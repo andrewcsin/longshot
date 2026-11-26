@@ -1112,6 +1112,9 @@ impl Step<'_, '_, '_> {
             let made = {
                 let step = &*self;
                 let mut read = |rel: &str| -> Option<Vec<u8>> {
+                    if let Some(file) = rel.strip_prefix("romfs:") {
+                        return rel_ok(file).then(|| step.served(file)).flatten().map(|(data, _)| data);
+                    }
                     if let Some(actor) = rel.strip_prefix("pack:") {
                         return step.served(&format!("Pack/Actor/{actor}.pack.zs")).map(|(d, _)| d);
                     }

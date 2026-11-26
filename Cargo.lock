@@ -3033,7 +3033,6 @@ dependencies = [
  "script",
  "serde_json",
  "sysmod-cheats",
- "sysmod-heart-containers",
  "sysmod-shadows",
  "sysmod-sprint-walk",
  "sysmod-voice-language",
@@ -5896,15 +5895,6 @@ dependencies = [
  "oot",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sysmod-heart-containers"
-version = "0.1.0"
-dependencies = [
- "api",
- "host-sys",
- "oot",
 ]
 
 [[package]]

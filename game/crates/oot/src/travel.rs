@@ -23,7 +23,7 @@
 //! ([`ticket_state`]).
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use guest::GuestCtx;
 use host_sys::log;
@@ -774,7 +774,7 @@ impl Traveller {
             // (the Gold Skulltula tokens, as the Inventory page counts them; the pieces of heart he found: from those
             // he holds, 0-3, his most life and the boss containers he took)
             self.tokens = pouch_count(g, "Item_Token_Gold");
-            let containers = heart_containers_taken().or_else(|| HEART_CONTAINERS_SOURCE.get().and_then(|f| f()));
+            let containers = heart_containers_taken();
             self.pieces = heart_pieces_total(max_life, containers, pouch_count(g, "Obj_Heart_Piece"));
             crate::player::progress(
                 self.tokens.and_then(|n| u32::try_from(n).ok()),
@@ -1114,15 +1114,6 @@ pub fn set_heart_containers_taken(taken: Option<i32>) {
 #[must_use]
 pub fn heart_containers_taken() -> Option<i32> {
     Some(HEART_CONTAINERS_TAKEN.load(Ordering::Relaxed)).filter(|&n| n >= 0)
-}
-
-/// The native Heart containers mod's count (`hos_oot_heart_containers_taken`), set once: asked when no mod gives one
-/// through [`set_heart_containers_taken`].
-static HEART_CONTAINERS_SOURCE: OnceLock<fn() -> Option<i32>> = OnceLock::new();
-
-/// Sets the native mod's count (on the game's thread, every 2 s); `false` when one was set.
-pub fn set_heart_containers_source(f: fn() -> Option<i32>) -> bool {
-    HEART_CONTAINERS_SOURCE.set(f).is_ok()
 }
 
 // ---- the Inventory page's counts ----

@@ -234,8 +234,12 @@ why:
 | `voice-language` | It answers an outcome site (`options.voiceWritten`), an engine callback installed at start on a worker thread that changes the game's outcome; outcome sites take no handler at run time, so no script can answer one | Outcome answers on serial outcome sites (hooks step c), if the site can be made serial; else it stays |
 | `cheats` | Its Atmosphere cheat VM writes the game's memory at once and in the VM's order (`memory_write_now`, a read seeing the run's own writes), reads the bases and the raw controller (`pad_hid`) and other mods' `cheats/*.txt`: none of it a script may do, and the VM runs every cheat's program each frame | Immediate memory writes, the bases and raw HID as public permissions; the VM's cost per frame measured in a script first |
 
-Heart containers, still Rust, waits for a stat provider; it moves to TypeScript when that lands, with a parity test,
-and its crate goes. Skip title screen is TypeScript: a capture rule at its own sites `menu.buttonWait` and
+Heart containers is TypeScript: `romfs.load` reads the eight dungeons' map files on Longshot's reader thread (zstd
+with the game's dictionaries, `bcett.byml.zsdic` for a frame that names none), its own BYML reader finds each one's
+`Obj_Heart_Container` placement id, `game.flags.placement` reads their flags every 2 s, and `player.provideStat`
+gives the count to the core's map refresh (`oot::travel`), which makes the pieces of heart from it; its BYML reader
+and count are the native ones', their tests its parity test (`test/parity.test.ts`, the native tests' cases and
+fixture). Skip title screen is TypeScript: a capture rule at its own sites `menu.buttonWait` and
 `menu.buttonWaitNoDecideAnim` takes each wait's screen name (`[[node+0xe8]&~3]`, 47 bytes), read at the next frame;
 `input.press` presses, `gfx.renderer().menuOpen` holds it, `game.state()`'s mode and `loading` say when the game runs
 and loads, `storage.saves.start()` gives the newest save and the launcher's slot; its machine is the native one's,
@@ -1677,7 +1681,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
 | `game/oot_autoload.c` | `mods/skip-title`, TypeScript over a capture rule and `input.press`; the newest save and the launcher's slot `api::save_start` (`storage.saves.start`) |
 | `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |
-| `game/oot_heart_containers.c/h` | `mods/heart-containers` |
+| `game/oot_heart_containers.c/h` | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`oot::travel`) |
 | `game/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
 | `game/oot_voice.c` | `mods/voice-language` |
 | `game/oot_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |

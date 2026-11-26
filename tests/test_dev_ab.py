@@ -123,13 +123,12 @@ class Scenes(unittest.TestCase):
                 with open(os.path.join(menu, name), encoding="utf-8") as f:
                     for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
                         rows[m.group(1)] = (m.group(2), m.group(3), name)
-        # (and the built-in Rust mods' settings, as each one's game/mods/<name>/mod.json declares them)
+        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name>/mod.json declares them)
         for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "mod.json"))):
             with open(path, encoding="utf-8") as f:
                 manifest = json.load(f)
-            if os.path.isfile(os.path.join(os.path.dirname(path), "Cargo.toml")):
-                for s in manifest.get("settings", []):
-                    rows[s["id"]] = (s["label"], s, path)
+            for s in manifest.get("settings", []):
+                rows[s["id"]] = (s["label"], s, path)
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:
             skip_title_id = re.search(r"\bHOS_OPT_SKIP_TITLE = (\d+)", f.read()).group(1)
         # (Skip title screen: the skip-title system mod's toggle, its old number HOS_OPT_SKIP_TITLE's)
@@ -161,14 +160,14 @@ class Scenes(unittest.TestCase):
         # (the bench's skip_title_screen=1 is the setting's own key, the Skip title system mod's, which presses as the game
         # waits on the title, its list and its check, heard at the two button-wait sites)
         self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))
-        with open(os.path.join(ROOT, "game", "mods", "skip-title", "src", "lib.rs"), encoding="utf-8") as f:
+        src = os.path.join(ROOT, "game", "mods", "skip-title", "src")
+        with open(os.path.join(src, "skip.ts"), encoding="utf-8") as f:
             mod = f.read()
-        self.assertIn('pub const SITES: [&str; 2] = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"];', mod)
-        self.assertIn('"skip_title_screen"', mod)
-        with open(os.path.join(ROOT, "game", "mods", "skip-title", "src", "hooks.rs"), encoding="utf-8") as f:
+        self.assertIn('export const SITES = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"] as const;', mod)
+        self.assertIn('export const KEY = "skip_title_screen";', mod)
+        with open(os.path.join(src, "machine.ts"), encoding="utf-8") as f:
             screens = f.read()
-        for name in ("Title_00", "SystemLoadList_00", "SystemSaveLoad_00"):
-            self.assertIn('=> "%s",' % name, screens)
+        self.assertIn('export const PRESS_ON = ["Title_00", "SystemLoadList_00", "SystemSaveLoad_00"] as const;', screens)
         with open(ab.__file__, encoding="utf-8") as f:
             self.assertIn("menu.buttonWait", f.read())
 

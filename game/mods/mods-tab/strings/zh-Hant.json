@@ -107,5 +107,7 @@
  "before the HUD": "HUD 之前",
  "{name} asks for:": "{name} 要求：",
  "{name} now needs:": "{name} 現在需要：",
- "{name} needs:": "{name} 需要："
+ "{name} needs:": "{name} 需要：",
+ "Open debug page": "開啟除錯頁面",
+ "Enter closes the menu and opens {name}'s debug page in play, if it has one. Its key (above) opens and closes it too; Esc closes it.": "按 Enter 關閉選單，並在遊戲中開啟 {name} 的除錯頁面（如果有）。它的按鍵（上方）也能開啟和關閉它；按 Esc 關閉。"
 }

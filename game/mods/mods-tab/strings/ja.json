@@ -107,5 +107,7 @@
  "before the HUD": "HUD の前",
  "{name} asks for:": "{name} が求めています:",
  "{name} now needs:": "{name} に新たに必要:",
- "{name} needs:": "{name} に必要:"
+ "{name} needs:": "{name} に必要:",
+ "Open debug page": "デバッグページを開く",
+ "Enter closes the menu and opens {name}'s debug page in play, if it has one. Its key (above) opens and closes it too; Esc closes it.": "Enter でメニューを閉じ、{name} のデバッグページがあればゲーム中に開きます。そのキー（上）でも開閉でき、Esc で閉じます。"
 }

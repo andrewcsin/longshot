@@ -107,5 +107,7 @@
  "before the HUD": "HUD 之前",
  "{name} asks for:": "{name} 请求：",
  "{name} now needs:": "{name} 现在需要：",
- "{name} needs:": "{name} 需要："
+ "{name} needs:": "{name} 需要：",
+ "Open debug page": "打开调试页面",
+ "Enter closes the menu and opens {name}'s debug page in play, if it has one. Its key (above) opens and closes it too; Esc closes it.": "按 Enter 关闭菜单，并在游戏中打开 {name} 的调试页面（如果有）。它的按键（上方）也能打开和关闭它；按 Esc 关闭。"
 }

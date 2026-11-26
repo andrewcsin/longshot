@@ -107,5 +107,7 @@
  "before the HUD": "vor dem HUD",
  "{name} asks for:": "{name} fragt nach:",
  "{name} now needs:": "{name} braucht jetzt:",
- "{name} needs:": "{name} braucht:"
+ "{name} needs:": "{name} braucht:",
+ "Open debug page": "Debug-Seite öffnen",
+ "Enter closes the menu and opens {name}'s debug page in play, if it has one. Its key (above) opens and closes it too; Esc closes it.": "Enter schließt das Menü und öffnet die Debug-Seite von {name} im Spiel, falls es eine hat. Ihre Taste (oben) öffnet und schließt sie auch; Esc schließt sie."
 }

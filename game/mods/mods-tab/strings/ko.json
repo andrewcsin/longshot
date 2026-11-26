@@ -107,5 +107,7 @@
  "before the HUD": "HUD 전",
  "{name} asks for:": "{name}이(가) 요청합니다:",
  "{name} now needs:": "{name}에 이제 필요:",
- "{name} needs:": "{name}에 필요:"
+ "{name} needs:": "{name}에 필요:",
+ "Open debug page": "디버그 페이지 열기",
+ "Enter closes the menu and opens {name}'s debug page in play, if it has one. Its key (above) opens and closes it too; Esc closes it.": "Enter를 누르면 메뉴가 닫히고, {name}에 디버그 페이지가 있으면 게임 중에 열립니다. 위의 키로도 열고 닫을 수 있으며, Esc로 닫습니다."
 }

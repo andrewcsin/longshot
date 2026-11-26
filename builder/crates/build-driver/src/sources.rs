@@ -593,6 +593,39 @@ pub fn tree_entries(
     tree_entries_leaving(root, tracked, version, objects, add, &LEFT_OUT)
 }
 
+/// The compiled shaders' folder (`scripts/shaders.py all`): its `STAMP` and the built-in mods' effects.
+pub const GEN_SHADERS: &str = "gen/shaders";
+
+/// `root`'s compiled shaders as (path in the tree, file), untracked and in every pack, since a player's PC compiles
+/// none of Longshot's shaders: [`GEN_SHADERS`]' files and each output its `STAMP` names (`out  <path>`: the renderer's
+/// SPIR-V headers). A tree with no `STAMP` is refused, unless it still tracks its headers (`tracked` holds
+/// `gpu/vk/shaders/clear_vert_spv.h`: a source from before they were compiled at build time).
+pub fn generated_shaders(root: &Path, tracked: &[String]) -> std::result::Result<Vec<(String, PathBuf)>, String> {
+    let dir = root.join(GEN_SHADERS);
+    let Ok(stamp) = std::fs::read_to_string(dir.join("STAMP")) else {
+        if tracked.iter().any(|t| t == "gpu/vk/shaders/clear_vert_spv.h") {
+            return Ok(Vec::new());
+        }
+        return Err(format!(
+            "{} has no STAMP: the tree's shaders are not compiled (mise run shaders: python -I -B scripts/shaders.py all)",
+            dir.display()
+        ));
+    };
+    let mut out: Vec<(String, PathBuf)> =
+        files_under(&dir)?.into_iter().map(|(rel, full)| (format!("{GEN_SHADERS}/{rel}"), full)).collect();
+    for rel in stamp.lines().filter_map(|l| l.strip_prefix("out  ")) {
+        if rel.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            return Err(format!("{GEN_SHADERS}/STAMP names {rel:.120}, not a path in the tree"));
+        }
+        let full = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+        if !full.is_file() {
+            return Err(format!("{rel} is missing (mise run shaders: python -I -B scripts/shaders.py all)"));
+        }
+        out.push((rel.to_string(), full));
+    }
+    Ok(out)
+}
+
 /// [`tree_entries`] with another list of what is left out than [`LEFT_OUT`] (`from-source`: the source's own).
 pub fn tree_entries_leaving(
     root: &Path,
@@ -612,6 +645,9 @@ pub fn tree_entries_leaving(
             continue;
         }
         put(rel.clone(), u8::from(executable_file(&full)), Body::File(full));
+    }
+    for (rel, full) in generated_shaders(root, tracked)? {
+        put(rel, 0, Body::File(full));
     }
     put("VERSION".into(), 0, Body::Bytes(format!("{version}\n").into_bytes()));
     if let Some(objects) = objects {
@@ -1061,7 +1097,38 @@ mod tests {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), f.as_bytes()).unwrap();
         }
+        // (the generated shaders, untracked)
+        for (f, body) in [
+            ("gen/shaders/STAMP", "glslang 16.6.0\nout  gpu/vk/shaders/a_spv.h\n"),
+            ("gen/shaders/mods/crt/effects/a.glsl.spv", "x"),
+            ("gpu/vk/shaders/a_spv.h", "x"),
+        ] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), body).unwrap();
+        }
         files.iter().map(|f| f.to_string()).collect()
+    }
+
+    #[test]
+    fn the_tree_carries_its_generated_shaders_and_one_without_them_is_refused() {
+        let d = scratch("gen-shaders");
+        let tracked = checkout(&d, true);
+        let names: Vec<String> =
+            tree_entries(&d, &tracked, "v", None, &[]).unwrap().into_iter().map(|e| e.path).collect();
+        for want in ["gpu/vk/shaders/a_spv.h", "gen/shaders/mods/crt/effects/a.glsl.spv", "gen/shaders/STAMP"] {
+            assert!(names.contains(&want.to_string()), "{want}: {names:?}");
+        }
+        std::fs::remove_file(d.join("gpu/vk/shaders/a_spv.h")).unwrap();
+        assert!(tree_entries(&d, &tracked, "v", None, &[]).unwrap_err().contains("a_spv.h"), "an output gone");
+        std::fs::remove_dir_all(d.join("gen")).unwrap();
+        let e = tree_entries(&d, &tracked, "v", None, &[]).unwrap_err();
+        assert!(e.contains("mise run shaders"), "{e}");
+        // (a source from before they were compiled at build time tracks its headers)
+        let mut old = tracked.clone();
+        old.push("gpu/vk/shaders/clear_vert_spv.h".into());
+        std::fs::write(d.join("gpu/vk/shaders/clear_vert_spv.h"), "x").unwrap();
+        tree_entries(&d, &old, "v", None, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

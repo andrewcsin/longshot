@@ -316,7 +316,7 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 
 | File | What it is |
 |---|---|
-| `scripts/shaders.py fsr3` | Compiles FSR 3.1's upscaler and interpolation passes into `gpu/vk/shaders` |
+| `scripts/shaders.py fsr3` | Compiles FSR 3.1's upscaler and interpolation passes into `gpu/vk/shaders` (at every build: nothing compiled is checked in) |
 | `scripts/fetch.py dlss\|fsr\|xess` | Fetch NVIDIA's, AMD's and Intel's SDK files for a local build ([setup](../setup.md#upscaler-sdks-optional)) |
 | `tests/test_temporal_history.py` | Reprojection, reset rules and every engine's reset assignment |
 | `tests/test_temporal_jitter.py` | Jitter publication, freshness and the host's per-frame cache |

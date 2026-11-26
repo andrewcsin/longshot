@@ -615,6 +615,14 @@ def main():
     times = load_times()
     bundled_mingw()
     tools = find_tools()
+    # (the checks read Longshot's compiled shaders, which nothing checks in: made here first, a no-op when
+    # gen/shaders/STAMP says they are current; scripts/shaders.py)
+    shaders = os.path.join(ROOT, "scripts", "shaders.py")
+    if tools["glslang"] and os.path.isfile(shaders):   # (a tree of a test's own, made up, has none)
+        subprocess.run([sys.executable, "-I", "-B", shaders, "all", "--glslang", tools["glslang"]], check=True,
+                       stdout=sys.stderr)   # (run_all's own output stays its own: --list, junit)
+    elif not os.path.isfile(os.path.join(ROOT, "gen", "shaders", "STAMP")):
+        print("run_all: no glslang and no gen/shaders: the shader headers are missing (mise run shaders)", file=sys.stderr)
 
     checks = []
     tests = sorted("tests/" + f for f in os.listdir(os.path.join(ROOT, "tests"))

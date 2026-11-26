@@ -304,6 +304,17 @@ def cargo():
     return c
 
 
+def gen_shaders(tree):
+    """The tree's generated shaders made current (scripts/shaders.py all: nothing when its STAMP says they are; the builder
+    refuses a tree without them), with the development folder's pinned glslang (mise run test-deps) when there is one"""
+    pinned = os.path.join(common.dev_path("tools"), "glslang-16.6.0", "bin", "glslangValidator")
+    cmd = [sys.executable, "-I", "-B", os.path.join(tree, "scripts", "shaders.py"), "all"]
+    if os.path.isfile(pinned):
+        cmd += ["--glslang", pinned]
+    if subprocess.run(cmd, cwd=tree).returncode:
+        sys.exit("scripts/shaders.py all failed for %s: the builder needs its gen/shaders" % tree)
+
+
 def builder(tree, keep):
     """longshot-builder for the checkout tree: LONGSHOT_BUILD's program, else the tree's own, compiled (cargo build --release,
     the development folder's cargo target folder: every checkout shares the crates' builds) and copied to keep, where it
@@ -311,6 +322,7 @@ def builder(tree, keep):
     (mode build), which takes the target folder's lock itself once it runs (`dev.py packs builder`), or runs directly when
     why_direct says so: the lock is never held while a slot is waited for (a running job that wants the lock, a build
     inside a job, would wait for it while this waited for that job's slot: neither ever went on)"""
+    gen_shaders(tree)
     named = os.environ.get("LONGSHOT_BUILD")
     if named:
         if not os.path.isfile(named):

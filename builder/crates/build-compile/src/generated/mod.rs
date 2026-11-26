@@ -1,7 +1,8 @@
 //! The files the build writes itself and compiles: the start-up screen's logo, the bundled fonts, ReShade's adapted
 //! preprocessor, the Windows resources ([`res`]), the version line ([`version`]) and the shader translator's stamp
-//! ([`shader_stamp`]). Each is written only when its bytes change, so an unchanged one keeps its date.
+//! ([`shader_stamp`]); and the check that the tree's generated shaders are current ([`gen_shaders`]). Each is written only when its bytes change, so an unchanged one keeps its date.
 
+pub mod gen_shaders;
 pub mod res;
 pub mod shader_stamp;
 pub mod version;

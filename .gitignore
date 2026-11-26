@@ -71,3 +71,8 @@ CppProperties.json
 
 # (the workspace at the root: game/DESIGN.md)
 /target/
+
+# (Longshot's compiled shaders, scripts/shaders.py's: nothing compiled is checked in)
+game/mods/**/*.glsl.spv
+gpu/vk/shaders/*_spv.h
+gpu/vk/host_shaders/*_spv.h

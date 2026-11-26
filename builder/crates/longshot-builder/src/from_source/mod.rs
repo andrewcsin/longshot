@@ -556,6 +556,29 @@ fn build_game_rust(
     Ok(Some(built.file))
 }
 
+/// The source's generated shaders (`scripts/shaders.py all`, with Python and glslang from the PATH): a commit's archive
+/// has none (they are untracked), and its pack needs them. A source that has them, or still checks its headers in
+/// (`build_driver::sources::generated_shaders`), is left as it is.
+fn gen_shaders(src: &Path) -> Result<()> {
+    if src.join("gen/shaders/STAMP").is_file() || !src.join("scripts/shaders.py").is_file() {
+        return Ok(());
+    }
+    if src.join("gpu/vk/shaders/clear_vert_spv.h").is_file() {
+        return Ok(());
+    }
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let status =
+        std::process::Command::new(python).args(["-I", "-B", "scripts/shaders.py", "all"]).current_dir(src).status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err(Error::player(
+            "shaders_not_generated",
+            "The source's shaders could not be compiled: a build from source needs Python and glslang \
+             (glslangValidator) on the PATH, for scripts/shaders.py all",
+        )),
+    }
+}
+
 /// The pack the new builder carries, written to `pack`: the source's tree as its own build-driver's `TREE` and
 /// `LEFT_OUT` name it (this builder's when they can't be read), `VERSION`, the third-party objects and RenHDrum's
 /// library, plus the source's tools. Each member is compressed quickly (a pack for this PC: build_driver::sources::compress_fast).
@@ -567,6 +590,7 @@ fn make_pack(
     pack: &Path,
 ) -> Result<build_driver::sources::Written> {
     use build_driver::sources;
+    gen_shaders(src)?;
     let theirs = std::fs::read_to_string(src.join("builder/crates/build-driver/src/sources.rs")).unwrap_or_default();
     let tree = pins::str_list(&theirs, "TREE").unwrap_or_else(|| sources::TREE.map(String::from).to_vec());
     let left = pins::str_list(&theirs, "LEFT_OUT").unwrap_or_else(|| sources::LEFT_OUT.map(String::from).to_vec());

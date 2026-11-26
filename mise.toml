@@ -52,6 +52,21 @@ python3 -m pip install --disable-pip-version-check --no-deps \
   zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 unicorn==2.1.4
 """
 
+[tasks.shaders]
+hide = true   # (run by dev.py, the tests and the builder's tasks themselves)
+description = "Longshot's own shaders compiled into gen/shaders/ (scripts/shaders.py all, with the pinned glslang): the renderer's SPIR-V headers and the built-in mods' effects; nothing compiled is checked in. dev.py and the builder's tasks run it themselves"
+shell = "bash -c"
+depends = ["test-deps"]
+run = """
+set -euo pipefail
+glslang="$(python3 -I scripts/dev.py paths tools)/glslang-16.6.0/bin/glslangValidator"
+if [ -x "$glslang" ]; then
+  python3 -I -B scripts/shaders.py all --glslang "$glslang"
+else
+  python3 -I -B scripts/shaders.py all
+fi
+"""
+
 [tasks.build]
 description = "Build a game folder from your own dump with this checkout's longshot-builder, through the PC's job queue (its arguments: build --game <.nup> --out <folder> ...; work folder: this checkout's in the development folder's work/ unless --work)"
 shell = "bash -c"
@@ -78,6 +93,7 @@ cargo run --release --locked -q -p longshot-builder -- dev tools install . --sys
 [tasks.rust]
 description = "The Rust workspace's checks (the builder, the game's crates), as CI runs them: rustfmt, clippy with warnings as errors, cargo test"
 shell = "bash -c"
+depends = ["shaders"]   # (the system mods' trust hash covers their compiled effects, gen/shaders)
 run = """
 set -euo pipefail
 cargo fmt --all --check
@@ -146,12 +162,13 @@ run = 'python3 -I -B tests/run_all.py --strict --changed "$@"'
 [tasks.test]
 description = "Every game-free check, --strict (arguments: run_all.py's, such as a path filter)"
 shell = "bash -c"
+depends = ["shaders"]   # (the checks read the compiled shaders: nothing compiled is checked in)
 run = 'python3 -I -B tests/run_all.py --strict "$@"'
 
 [tasks.ci]
 description = "What CI checks on every change, game-free: the pinned test tools, every check (run_all.py --strict) and the website's build and checks"
 shell = "bash -c"
-depends = ["test-deps"]
+depends = ["test-deps", "shaders"]
 run = """
 set -euo pipefail
 status=0

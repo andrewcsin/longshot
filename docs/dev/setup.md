@@ -92,8 +92,11 @@ themselves in this checkout.
 The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and the Vulkan renderer (`longshot_vk.dll`,
 `longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed. The builder itself,
 `longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the Windows
-target, `x86_64-pc-windows-gnullvm`, for `cargo clippy --target`). Compiling it also needs CMake and Ninja (`mod shaders` has glslang inside, built from source:
-[the builder](reference/builder.md#building-and-checking-the-builder)). `dev.py`'s builds and `mise run build` compile it
+target, `x86_64-pc-windows-gnullvm`, for `cargo clippy --target`). Compiling it (and the game's Rust) also needs CMake and Ninja (the
+`effect-compiler` crate has glslang inside, built from source, for the mods' screen effects:
+[the builder](reference/builder.md#building-and-checking-the-builder)). Longshot's own shaders are compiled before every
+build with the pinned glslang, which `mise run setup` (`test-deps`, Linux) downloads: `mise run shaders`
+(`scripts/shaders.py all`; dev.py runs it itself), since nothing compiled is checked in. `dev.py`'s builds and `mise run build` compile it
 for you into your development folder's `cargo/`, from the
 checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a ready-made `longshot-builder`); by hand,
 `cargo build --release -p longshot-builder`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py build` (the parts

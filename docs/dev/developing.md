@@ -655,7 +655,7 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 | `scripts/perf.py report\|threads\|renderer\|stacks\|chain\|cpu\|ab` | Read profiles, samples, recordings and A/B traces ([profiling](reference/profiling.md#tools)) |
 | `scripts/collect_bench.py [--cc clang] [--reps N]` | The write marks' walk (`collect_in`, `host/rx_backend.c`) timed game-free, as the word walk and as the vector walk (`HOS_COLLECT_VECTOR`), on mark arrays shaped like the game's: an indication only, warm caches on one thread |
 | `scripts/pipeline_tour.py` | The pipeline tour and the play profile's merge, its parts in `scripts/tours/` ([pipeline states](reference/pipeline-states.md)) |
-| `scripts/shaders.py crt\|fsr3\|host\|all [--check]` | Regenerate (or check) the checked-in SPIR-V headers; `spirv-operands` regenerates `gpu/vk/spirv_operands.h` |
+| `scripts/shaders.py all\|fsr3\|host\|builtin\|mods [--check]` (`mise run shaders`) | Compile Longshot's own shaders (the renderer's SPIR-V headers, the built-in mods' effects into `gen/shaders`; nothing compiled is checked in; dev.py's builder runs it itself), or check that they compile; `spirv-operands` regenerates `gpu/vk/spirv_operands.h` |
 | `scripts/check_third_party.py` | `third_party/` against its provenance |
 | `scripts/check_pr_description.py --file F` / `--pr N` | The pull request description check |
 | `../Tooling/scripts/forge.py`, `team_chat.py` | The forge and the team chat ([setup](setup.md#2-get-the-teams-tooling)) |

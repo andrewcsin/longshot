@@ -318,6 +318,7 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     let version = generated::version::define(&describe);
     let renderer = !matches!(o.mode, Mode::GameOnly);
     let shader_stamp = if renderer {
+        generated::gen_shaders::check(&o.root)?;
         generated::write(
             &l.made.join("longshot_logo.h"),
             generated::logo_header(&o.root.join("assets/longshot.png"))?.as_bytes(),

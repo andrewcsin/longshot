@@ -131,6 +131,10 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
+      # scripts/shaders.py)
+      - name: The generated shaders
+        run: scripts/ci_shaders.sh
       - name: The checkout's own objects
         run: scripts/ci_git_base.sh dissociate
       - name: main's tree for later runs
@@ -259,6 +263,10 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
+      # scripts/shaders.py)
+      - name: The generated shaders
+        run: scripts/ci_shaders.sh
       - name: The checkout's own objects
         run: scripts/ci_git_base.sh dissociate
       - name: main's tree for later runs
@@ -562,8 +570,8 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check --no-deps
           zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 unicorn==2.1.4
-      # (the checked-in shader headers are generated with glslang 16.6.0: a distribution's older one can lower discard
-      # differently even for unchanged GLSL)
+      # (Longshot's shaders are compiled with glslang 16.6.0 (gen/shaders, scripts/shaders.py): a distribution's older one
+      # can lower discard differently even for unchanged GLSL)
       - name: Pinned glslang 16.6.0
         run: |
           set -euo pipefail
@@ -575,6 +583,8 @@ jobs:
           tar -xzf "$tool_dir/glslang.tar.gz" -C "$tool_dir"
           "$tool_dir/bin/glslangValidator" --version | head -1
           echo "$tool_dir/bin" >> "$GITHUB_PATH"
+      - name: The generated shaders
+        run: python3 -I -B scripts/shaders.py all   # (the pinned glslang above, on the PATH)
       # (the cache's key: the compilers' versions and the shader recompiler's sources, the objects worth keeping)
       - name: Compiler cache
         id: ccache

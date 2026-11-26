@@ -1,30 +1,33 @@
-"""Compile Longshot's checked-in shaders into the SPIR-V headers gpu/vk includes, or check that the headers still match.
+"""Compile Longshot's own shaders: nothing compiled is checked in (.gitignore), every output is made here.
 
-The headers are checked in, so a clone builds without glslang; this makes them again from their sources. Player builds
-include the headers and need neither glslang nor this script.
+Every path that builds Longshot runs this before it compiles: a developer's build (`mise run shaders`, dev.py's builder),
+CI's checks and the release, whose pack carries the outputs to players (build-driver's sources.rs generated_shaders). A
+player's PC compiles none of these. The builder refuses a tree whose gen/shaders/STAMP is missing or older than its
+sources (build-compile's gen_shaders).
 
-    python -I -B scripts/shaders.py fsr3 [--check] [--glslang <exe>] [--spirv-val <exe>]
-        gpu/vk/shaders/fsr3_*_comp_spv.h: AMD's FSR 3.1 upscaler, frame interpolation and optical flow passes, from
-        third_party/fidelityfx-sdk (frame interpolation's GPU headers patched on a copy: FI_PATCHES). --spirv-val validates
-        each module too
-    python -I -B scripts/shaders.py host [--check] [--glslang <exe>]
-        gpu/vk/host_shaders/*_comp_spv.h: the renderer's texture shaders (Eglantine's, nx2), keeping each header's opening
-        comment with the shader's authors and licenses
-    python -I -B scripts/shaders.py all  [--check] [--glslang <exe>] [--spirv-val <exe>]
-        fsr3 and host, in that order
+    python -I -B scripts/shaders.py all [--check] [--glslang <exe>] [--spirv-val <exe>]
+        every set below, then gen/shaders/STAMP: glslang's version, each input's SHA-256 (`<sha256>  <path>`) and each
+        output (`out  <path>`). Nothing is written when STAMP says the outputs are current; an output of the sets'
+        folders no set makes any more is removed. --check compiles every set into a scratch folder and writes nothing:
+        each shader compiles with the pinned glslang, twice to the same bytes (and passes spirv-val when given)
+    python -I -B scripts/shaders.py fsr3|host|builtin|mods [--check] [--glslang <exe>] [--spirv-val <exe>]
+        one set (no STAMP):
+        fsr3     AMD's FSR 3.1 upscaler, frame interpolation and optical flow passes from third_party/fidelityfx-sdk
+                 (frame interpolation's GPU headers patched on a copy: FI_PATCHES): gpu/vk/shaders/fsr3_*_comp_spv.h
+        host     the renderer's texture shaders (Eglantine's, nx2): gpu/vk/host_shaders/*_comp_spv.h, each opening with
+                 its <name>.notice (the shader's authors and licenses)
+        builtin  the renderer's own passes (BUILTIN, from gpu/vk/shaders): gpu/vk/shaders/*_spv.h, whose first line names
+                 the source's SHA-256 and glslang's options
+        mods     every built-in mod's screen effect (game/mods/<name>/**/*.glsl): gen/shaders/mods/<name>/<rel>.spv, as
+                 `Longshot.exe mod shaders` compiles a mod's (a fragment shader for Vulkan 1.0 keeping its source, -g):
+                 the files the system mods' trust hash covers (schema::system_mods::shipped)
     python -I scripts/shaders.py spirv-operands <spirv.core.grammar.json> [<out>, default gpu/vk/spirv_operands.h]
         SPIR-V's core grammar (SPIRV-Headers) as a table of each opcode's operands, for code that renames ids in SPIR-V it
         did not write (gpu/vk/fsr4_tune.h)
 
---check compares instead of writing, and nothing is written until every shader of a set has compiled. glslang writes its
-own version into each header (`// 1116.6.0`), and another version may emit different but equivalent SPIR-V: --check says
-so as a note, not a failure, since it says nothing about the sources (host compares the SPIR-V words, fsr3 the whole
-header but that line). The version in the checked-in headers' first line gives their bytes exactly. The tests
-tests/test_fsr3_shaders.py and test_host_shaders.py run --check. (The CRT filter's shaders are its system mod's,
-game/mods/crt/effects, compiled by `Longshot.exe mod shaders` as any mod's.)
+The pinned glslang is mise.toml's (test-deps: 16.6.0); another version may emit different but equivalent SPIR-V.
 """
 import argparse
-import difflib
 import json
 import os
 import re
@@ -61,64 +64,175 @@ def run_glslang(cmd, what):
     helpers.run(cmd, f"{what}: glslang")
 
 
-def glslang_version(text):
-    """glslang's version line in a --vn header (`\t// 1116.6.0`), or None"""
-    found = re.search(r"^\t// (\d+\.\d+\.\d+)$", text, re.M)
-    return found.group(1) if found else None
-
-
-def other_version(name, old, new):
-    """Whether the checked-in header old and the one made now, new, whose SPIR-V differ, come from two glslang versions
-    (said on stderr: not a source mismatch) rather than from two sources"""
-    old_version, new_version = glslang_version(old), glslang_version(new)
-    if old_version == new_version:   # (a header without the version line against one with it: two versions too)
-        return False
-    old_version, new_version = old_version or "unnamed version", new_version or "unnamed version"
-    print(f"{name}: glslang {new_version} gives different SPIR-V from the checked-in {old_version}'s; not a source "
-          f"mismatch (use glslang {old_version} to compare)", file=sys.stderr)
-    return True
-
-
 def spirv_words(text):
     """The SPIR-V words of a glslang --vn header (its array, after the first brace)"""
     return re.findall(r"0x[0-9a-fA-F]{8}", text[text.index("{"):])
 
 
+OUT = ROOT / "gen/shaders"
+VK = ROOT / "gpu/vk"
+
+
+class Outputs:
+    """What a set made, kept in a scratch folder until every set has compiled (then copied under the out folder, or, with
+    check, compiled a second time and compared: two compiles of one source give the same bytes)"""
+
+    def __init__(self, tmp):
+        self.tmp = Path(tmp)
+        self.made = {}      # rel (from the root) -> scratch file
+        self.inputs = set()  # every file the sets read (STAMP)
+
+    def put(self, rel, data):
+        f = self.tmp / "made" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        (f.write_text(data, encoding="utf-8", newline="\n") if isinstance(data, str) else f.write_bytes(data))
+        if rel in self.made:
+            raise SystemExit(f"shaders.py: {rel} is made twice")
+        self.made[rel] = f
+
+    def read(self, *paths):
+        self.inputs.update(Path(p).resolve() for p in paths)
+
+
+def stamp_text(glslang, inputs):
+    """STAMP: glslang's version, then `<sha256>  <path from the root>` of each input, sorted"""
+    version = helpers.run([glslang, "--version"], "glslang --version").splitlines()[0].strip()
+    lines = [f"glslang {version}"]
+    for f in sorted(inputs):
+        lines.append(f"{helpers.sha256_file(f)}  {f.relative_to(ROOT).as_posix()}")
+    return "\n".join(lines) + "\n"
+
+
+def stamp_current(out):
+    """Whether out/STAMP names inputs that all still have its SHA-256 (the same test the builder makes)"""
+    stamp = out / "STAMP"
+    if not stamp.is_file():
+        return False
+    for line in stamp.read_text(encoding="utf-8").splitlines()[1:]:
+        digest, _, rel = line.partition("  ")
+        f = ROOT / rel
+        if digest == "out":   # (an output: there, whatever its bytes)
+            if not f.is_file():
+                return False
+            continue
+        if not f.is_file() or helpers.sha256_file(f) != digest:
+            return False
+    return True
+
+
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
-HOST_DIR = ROOT / "gpu/vk/host_shaders"
+HOST_DIR = VK / "host_shaders"
 HOST_SHADERS = ("astc_decoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
-HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them: the bytes match only with this target)
+HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them)
 
 
-def host_opening(text):
-    """A header's own comment: everything above glslang's output, which starts at its tab-indented version line"""
-    i = text.find("\t// ")
-    return text[:i] if i > 0 else ""
+def host(glslang, o):
+    for name in HOST_SHADERS:
+        comp, notice = HOST_DIR / (name + ".comp"), HOST_DIR / (name + ".notice")
+        o.read(comp, notice)
+        out = o.tmp / (name + "_comp_spv.h")
+        run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, "--vn", name.upper() + "_COMP_SPV",
+                     "-o", str(out), str(comp)], comp.name)
+        o.put(f"gpu/vk/host_shaders/{name}_comp_spv.h", notice.read_text(encoding="utf-8") + out.read_text(encoding="utf-8"))
+    return len(HOST_SHADERS)
 
 
-def host(glslang_path=None, check=False):
-    glslang = need_glslang(glslang_path)
-    bad, made = [], {}
-    with tempfile.TemporaryDirectory(prefix="host-shaders-") as tmp:
-        for name in HOST_SHADERS:
-            header = HOST_DIR / (name + "_comp_spv.h")
-            out = Path(tmp) / header.name
-            comp = HOST_DIR / (name + ".comp")
-            run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, "--vn", name.upper() + "_COMP_SPV",
-                         "-o", str(out), str(comp)], comp.name)
-            new = out.read_text(encoding="utf-8")
-            old = header.read_text(encoding="utf-8") if header.exists() else ""
-            if not check:
-                made[header] = host_opening(old) + new
-            elif spirv_words(new) != spirv_words(old) and not other_version(header.name, old, new):
-                bad.append(header.name)
-    if bad:
-        raise SystemExit("host shaders out of date with their .comp sources: %s (python -I -B scripts/shaders.py host)"
-                         % ", ".join(bad))
-    for header, text in made.items():
-        header.write_text(text, encoding="utf-8", newline="\n")
-    print(f"host shaders: {len(HOST_SHADERS)} {'match' if check else 'written'}")
+# ---- builtin: gpu/vk/shaders/*_spv.h, the renderer's own passes ----
+# (header, source in gpu/vk/shaders, glslang's target, defines). The header's array is its name in capitals.
+
+BUILTIN = (
+    ("clear_f_frag", "clear_f.frag", "vulkan1.3", ()),
+    ("clear_i_frag", "clear_i.frag", "vulkan1.3", ()),
+    ("clear_u_frag", "clear_u.frag", "vulkan1.3", ()),
+    ("clear_vert", "clear.vert", "vulkan1.3", ()),
+    ("dlss_actor_frag", "dlss_actor.frag", "vulkan1.3", ()),
+    ("dlss_actor_vert", "dlss_actor.vert", "vulkan1.3", ()),
+    ("dlss_out_comp", "dlss_out.comp", "vulkan1.3", ()),
+    ("dlss_out_rgba_comp", "dlss_out.comp", "vulkan1.3", ("DLSS_RGBA16F",)),
+    ("dlss_prep_comp", "dlss_prep.comp", "vulkan1.3", ()),
+    ("fg_copy_comp", "fg_copy.comp", "vulkan1.3", ()),
+    ("fg_flow_comp", "fg_flow.comp", "vulkan1.2", ()),
+    ("fg_hud_comp", "fg_hud.comp", "vulkan1.3", ()),
+    ("fg_hud_composite_comp", "fg_hud_composite.comp", "vulkan1.3", ()),
+    ("fg_hud_layer_comp", "fg_hud_layer.comp", "vulkan1.3", ()),
+    ("fg_luma_comp", "fg_luma.comp", "vulkan1.3", ()),
+    ("fg_median_comp", "fg_median.comp", "vulkan1.3", ()),
+    ("fg_scale_comp", "fg_scale.comp", "vulkan1.2", ()),
+    ("fg_scale_pq_comp", "fg_scale.comp", "vulkan1.2", ("FG_SCALE_PQ",)),
+    ("fg_synth_comp", "fg_synth.comp", "vulkan1.2", ()),
+    ("fsr3_prep_comp", "fsr3_prep.comp", "vulkan1.3", ()),
+    ("fx_copy_frag", "fx_copy.frag", "vulkan1.2", ()),
+    ("fx_load_comp", "fx_load.comp", "vulkan1.2", ()),
+    ("fx_store_comp", "fx_store.comp", "vulkan1.2", ()),
+    ("fx_store_rgba_comp", "fx_store.comp", "vulkan1.2", ("FX_RGBA16F",)),
+    ("fx_vert", "fx.vert", "vulkan1.2", ()),
+    ("hdr_encode_comp", "hdr_encode.comp", "vulkan1.2", ()),
+    ("hdr_nits_comp", "hdr_encode.comp", "vulkan1.2", ("HDR_NITS",)),
+    ("hdr_nits32_comp", "hdr_encode.comp", "vulkan1.2", ("HDR_NITS", "HDR_NITS32")),
+    ("hdr_pq_comp", "hdr_pq.comp", "vulkan1.2", ()),
+    ("late_fix_comp", "late_fix.comp", "vulkan1.3", ()),
+    ("model_frag", "model.frag", "vulkan1.2", ()),
+    ("model_vert", "model.vert", "vulkan1.2", ()),
+    ("movie_upscale_comp", "movie_upscale.comp", "vulkan1.3", ()),
+    ("reactive_mask_comp", "reactive_mask.comp", "vulkan1.3", ()),
+    ("shadow_stab_comp", "shadow_stab.comp", "vulkan1.3", ()),
+    ("taau_upscale_comp", "taau_upscale.comp", "vulkan1.3", ()),
+    ("taau_upscale_rgba_comp", "taau_upscale.comp", "vulkan1.3", ("TAAU_RGBA16F",)),
+    ("wb_diff_comp", "wb_diff.comp", "vulkan1.3", ()),
+    ("world_frag", "world.frag", "vulkan1.2", ()),
+    ("world_vert", "world.vert", "vulkan1.2", ()),
+)
+BUILTIN_DIR = VK / "shaders"
+
+
+def builtin_command(glslang, name, source, target, defines, out):
+    """glslang's command line for one built-in header (its first line says it, as the tests read it)"""
+    return [glslang, "-V", "--quiet", "--target-env", target, *(f"-D{d}" for d in defines), "--vn",
+            name.upper() + "_SPV", "-o", str(out), str(BUILTIN_DIR / source)]
+
+
+def builtin(glslang, o):
+    for name, source, target, defines in BUILTIN:
+        src = BUILTIN_DIR / source
+        o.read(src)
+        out = o.tmp / f"{name}_spv.h"
+        run_glslang(builtin_command(glslang, name, source, target, defines, out), source)
+        said = " ".join(["glslangValidator -V --target-env", target, *(f"-D{d}" for d in defines), "--vn",
+                         name.upper() + "_SPV"])
+        first = f"// {source} sha256 {helpers.sha256_file(src)} (scripts/shaders.py builtin: {said})\n"
+        o.put(f"gpu/vk/shaders/{name}_spv.h", first + out.read_text(encoding="utf-8"))
+    return len(BUILTIN)
+
+
+# ---- mods: gen/shaders/mods/<name>/<rel>.spv, the built-in mods' screen effects ----
+
+MODS = ROOT / "game/mods"
+
+
+def mod_shaders():
+    """(mod folder name, path in it, file) of every .glsl of game/mods (outside dot folders, node_modules and dist, as
+    `mod shaders` looks), sorted"""
+    found = []
+    for mod in sorted(p for p in MODS.iterdir() if p.is_dir()):
+        for f in sorted(mod.rglob("*.glsl")):
+            rel = f.relative_to(mod)
+            if any(part.startswith(".") or part in ("node_modules", "dist") for part in rel.parts[:-1]):
+                continue
+            found.append((mod.name, rel.as_posix(), f))
+    return found
+
+
+def mods(glslang, o):
+    shaders = mod_shaders()
+    for mod, rel, f in shaders:
+        o.read(f)
+        out = o.tmp / "mod.spv"
+        # (run beside the file, named alone: -g keeps its name and source in the module, never this PC's path)
+        helpers.run([glslang, "-V", "--quiet", "-g", "-S", "frag", "--target-env", "vulkan1.0", "-o", str(out), f.name],
+                    f"{mod}/{rel}: glslang", cwd=f.parent)
+        o.put(f"gen/shaders/mods/{mod}/{rel}.spv", out.read_bytes())
+    return len(shaders)
 
 
 # ---- fsr3: gpu/vk/shaders/fsr3_*_comp_spv.h ----
@@ -130,7 +244,6 @@ FFX_GPU = FFX_SDK / "include/FidelityFX/gpu"
 FSR3_PASSES = FFX_SDK / "shaders/fsr3upscaler"
 FI_PASSES = FFX_SDK / "shaders/frameinterpolation"
 OF_PASSES = FFX_SDK / "shaders/opticalflow"
-FSR3_OUT = ROOT / "gpu/vk/shaders"
 FSR3_TARGET_ENV = "spirv1.3"
 
 # The option set the renderer records these passes under. Each one is a promise about the inputs:
@@ -420,47 +533,20 @@ def fsr3_compile(glslang, name, source, defines, includes, out, target_env, vari
     run_glslang(cmd, source.name)
 
 
-def fsr3_without_version(text):
-    """The header's lines without glslang's own version comment (`// 1116.2.0`): two glslang builds write different ones
-    over the same SPIR-V, which is no source mismatch"""
-    return [line for line in text.splitlines()
-            if not line.strip().startswith("// ") or not line.strip()[3:].replace(".", "").isdigit()]
-
-
-def fsr3(glslang_path=None, check=False, spirv_val=None, target_env=FSR3_TARGET_ENV):
-    glslang = need_glslang(glslang_path)
-    bad, made = [], []
-    with tempfile.TemporaryDirectory(prefix="fsr3-shaders-") as tmp:
-        jobs = fsr3_jobs(tmp)
-        for name, source, defines, includes in jobs:
-            header = FSR3_OUT / f"fsr3_{name}_comp_spv.h"
-            out = Path(tmp) / header.name
-            fsr3_compile(glslang, name, source, defines, includes, out, target_env)
-            if spirv_val:
-                spv = Path(tmp) / f"{name}.spv"
-                fsr3_compile(glslang, name, source, defines, includes, spv, target_env, variable=False)
-                subprocess.run([spirv_val, str(spv)], check=True)
-            if not check:
-                made.append((out, header))
-                continue
-            have = header.read_text(encoding="utf-8") if header.exists() else ""
-            want = out.read_text(encoding="utf-8")
-            if fsr3_without_version(have) != fsr3_without_version(want):
-                bad.append(name)
-                if not have:
-                    print(f"{header.name}: missing", file=sys.stderr)
-                else:
-                    diff = difflib.unified_diff(have.splitlines(), want.splitlines(),
-                                                "checked in", "regenerated", n=0, lineterm="")
-                    print("\n".join(list(diff)[:12]), file=sys.stderr)
-        # (glslang's own bytes, copied as they are; and only once every variant has compiled)
-        for out, header in made:
-            shutil.copyfile(out, header)
-            print(f"wrote {header.relative_to(ROOT)} ({header.stat().st_size} bytes)")
-    if bad:
-        raise SystemExit(f"{len(bad)} FSR 3.1 header(s) do not match their source: {', '.join(bad)} "
-                         "(python -I -B scripts/shaders.py fsr3)")
-    print(f"fsr3 shaders: {len(jobs)} {'match' if check else 'written'}")
+def fsr3(glslang, o, spirv_val=None, target_env=FSR3_TARGET_ENV):
+    jobs = fsr3_jobs(o.tmp)
+    for name, source, defines, includes in jobs:
+        o.read(source)
+        out = o.tmp / f"fsr3_{name}_comp_spv.h"
+        fsr3_compile(glslang, name, source, defines, includes, out, target_env)
+        if spirv_val:
+            spv = o.tmp / f"{name}.spv"
+            fsr3_compile(glslang, name, source, defines, includes, spv, target_env, variable=False)
+            subprocess.run([spirv_val, str(spv)], check=True)
+        o.put(f"gpu/vk/shaders/fsr3_{name}_comp_spv.h", out.read_text(encoding="utf-8"))
+    # (the SDK's GPU headers the passes include)
+    o.read(*(f for f in FFX_GPU.rglob("*") if f.is_file()))
+    return len(jobs)
 
 
 # ---- spirv-operands: gpu/vk/spirv_operands.h ----
@@ -510,19 +596,65 @@ def spirv_operands(grammar_path, out_path):
     print(len(rows), "opcodes")
 
 
+SETS = {"fsr3": fsr3, "host": host, "builtin": builtin, "mods": mods}
+
+
+def compile_sets(names, glslang, spirv_val, tmp):
+    o = Outputs(tmp)
+    o.read(Path(__file__))   # (the recipes)
+    for name in names:
+        work = Path(tmp) / name
+        work.mkdir(parents=True)
+        o.tmp = work
+        count = SETS[name](glslang, o, spirv_val) if name == "fsr3" else SETS[name](glslang, o)
+        print(f"{name} shaders: {count} compiled")
+    return o
+
+
+# (the folders whose generated files a full run owns: a file of theirs no set makes now is removed)
+OWNED = (("gpu/vk/shaders", "*_spv.h"), ("gpu/vk/host_shaders", "*_spv.h"), ("gen/shaders/mods", "*"))
+
+
+def run_sets(names, glslang_path=None, check=False, spirv_val=None):
+    glslang = need_glslang(glslang_path)
+    if not check and names == list(SETS) and stamp_current(OUT):
+        print("gen/shaders: current (STAMP)")
+        return
+    with tempfile.TemporaryDirectory(prefix="longshot-shaders-") as tmp:
+        o = compile_sets(names, glslang, spirv_val, Path(tmp) / "a")
+        if check:
+            again = compile_sets(names, glslang, None, Path(tmp) / "b")
+            differ = [rel for rel, f in o.made.items() if f.read_bytes() != again.made[rel].read_bytes()]
+            if differ:
+                raise SystemExit("shaders.py: two compiles differ: " + ", ".join(differ))
+            print(f"{len(o.made)} shaders compile, the same bytes twice")
+            return
+        for rel, f in o.made.items():
+            dest = ROOT / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.is_file() or dest.read_bytes() != f.read_bytes():
+                part = dest.with_name(dest.name + ".part")
+                shutil.copyfile(f, part)
+                os.replace(part, dest)
+        if names == list(SETS):
+            for folder, pattern in OWNED:
+                for f in [f for f in (ROOT / folder).rglob(pattern) if f.is_file()]:
+                    if f.relative_to(ROOT).as_posix() not in o.made:
+                        f.unlink()
+            OUT.mkdir(parents=True, exist_ok=True)
+            outputs = "".join(f"out  {rel}\n" for rel in sorted(o.made))
+            (OUT / "STAMP").write_text(stamp_text(glslang, o.inputs) + outputs, encoding="utf-8", newline="\n")
+        print(f"wrote {len(o.made)} shaders")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-
-    def shader_set(name, about):
-        s = sub.add_parser(name, help=about)
+    for name in ("all", *SETS):
+        s = sub.add_parser(name, help="every set" if name == "all" else f"the {name} set")
         s.add_argument("--glslang", help="glslangValidator; found on PATH (glslangValidator, then glslang) by default")
-        s.add_argument("--check", action="store_true", help="compare with the checked-in headers instead of writing")
-        return s
-
-    for name, about in (("fsr3", "gpu/vk/shaders/fsr3_*_comp_spv.h"), ("all", "fsr3 and host")):
-        shader_set(name, about).add_argument("--spirv-val", help="spirv-val, to validate each FSR 3.1 module")
-    shader_set("host", "gpu/vk/host_shaders/*_comp_spv.h")
+        s.add_argument("--check", action="store_true", help="compile into a scratch folder only, twice, and compare")
+        s.add_argument("--spirv-val", help="spirv-val, to validate each FSR 3.1 module")
     s = sub.add_parser("spirv-operands", help="gpu/vk/spirv_operands.h from SPIR-V's core grammar")
     s.add_argument("grammar", help="SPIRV-Headers' spirv.core.grammar.json")
     s.add_argument("out", nargs="?", default=str(ROOT / "gpu/vk/spirv_operands.h"))
@@ -531,10 +663,7 @@ def main(argv=None):
     if a.cmd == "spirv-operands":
         spirv_operands(a.grammar, a.out)
         return 0
-    if a.cmd in ("fsr3", "all"):
-        fsr3(a.glslang, a.check, a.spirv_val)
-    if a.cmd in ("host", "all"):
-        host(a.glslang, a.check)
+    run_sets(list(SETS) if a.cmd == "all" else [a.cmd], a.glslang, a.check, a.spirv_val)
     return 0
 
 

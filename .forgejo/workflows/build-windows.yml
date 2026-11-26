@@ -119,6 +119,10 @@ jobs:
       # and every line's archive there with its size and SHA-256: checked here, with the runner's builder, before anything
       # is uploaded. A release uploads no tool: a line whose archive is not there yet is the Make tools workflow's to make
       # and upload. publish needs both builds, so a refusal here ships nothing)
+      # (Longshot's own shaders compiled into gen/shaders/ with the pinned glslang: nothing compiled is checked in,
+      # scripts/shaders.py)
+      - name: The generated shaders
+        run: scripts/ci_shaders.sh
       - name: The tools
         run: |
           TOOLS="$RUNNER_TEMP/host/longshot-builder dev tools"

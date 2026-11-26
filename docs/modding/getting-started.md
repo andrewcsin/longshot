@@ -25,12 +25,40 @@ the end.
   from](../user/updates-and-saves.md#the-folder-you-start-longshot-from)), is also every mod tool:
   `Longshot.exe mod <command>` makes, checks, tests, plays and packs a mod, on the game's own manifest reader, compiler
   and script engine. The guides and the examples are in Longshot's repository, on the forge.
+  [Where the launcher puts it](#where-the-launcher-puts-longshotexe) says where to find that program when the Longshot
+  Launcher installed Longshot for you.
 - **An editor**, any. One that knows TypeScript (VS Code, Zed, a JetBrains IDE) shows the API as you type, from the
   types the mod's folder carries.
 - **Optionally, TypeScript 7** (`tsgo`), for full type checks: `Longshot.exe mod check --types` runs it. It is an npm
   package (`npm install -g @typescript/native-preview`, or in the mod's folder), so it needs Node to install; once
   installed it is a native program. Nothing else needs it: the game compiles a mod's TypeScript itself, and checks no
   types.
+
+### Where the launcher puts `Longshot.exe`
+
+The Longshot Launcher keeps each version of Longshot it installs in a folder of its own, in the launcher's data folder:
+
+| System | The version's folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\LongshotLauncher\versions\<version>\` |
+| Linux | `~/.local/share/longshot/launcher/versions/<version>/` (`$XDG_DATA_HOME/longshot/launcher/...` when that is set) |
+
+A portable launcher keeps its data beside itself instead: `LongshotLauncher-data\` beside `LongshotLauncher.exe` on
+Windows, `<the AppImage>.home/` beside the AppImage on Linux. `LONGSHOT_LAUNCHER_HOME`, when set, is the data folder on
+both.
+
+In a version's folder, `Longshot.exe` (`Longshot.x86_64` on Linux) is Longshot's program, the builder (`longshot-builder`
+in Longshot's repository): it builds and starts the game, and it is the program to run `mod` commands and `mod test`
+with. The game it built is in `builds/default/`, as `bin/longshot.exe` (`bin/longshot` on Linux); mods never need that
+one.
+
+- **Which version:** the folder is named for the version (a release's or a nightly's), and each version has its own.
+  Use the one you play: Home's **Version** picker names it, and the Versions tab shows the default. A version's game and
+  its mod tools go together, so after an update, use the new version's folder.
+- **Profiles** don't change the path: every profile plays the same version folders, each profile with its own saves and
+  settings.
+- **From the launcher:** a version's card in the Versions tab has **Open folder**, which opens its game folder,
+  `builds/default/`; `Longshot.exe` is two folders up from there.
 
 ## 2. Make the mod
 

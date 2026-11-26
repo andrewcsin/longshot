@@ -128,4 +128,25 @@ export default {
     assert.equal(keys(game).length, 80, "then every line: its button and its switch");
     assert.equal(all(game, /^Mod 7/).length, 1, "a mod's name once on its line");
   },
+
+  "Open debug page: a running mod's with ui.settings, refused while it mounted none": async (game: Game, assert: Assert) => {
+    const settings = [{ name: "ui.settings" }];
+    await start(game, { mods: [...MODS.slice(0, 1),
+      { id: "local/pager", name: "Pager", page: { permissions: settings } },
+      { id: "local/plain", name: "Plain", page: {} },
+      { id: "local/asleep", name: "Asleep", live: false, page: { permissions: settings } }] });
+    await press(game, "local/pager");
+    assert.equal(game.ui2.text(key(game, "@debug-page")), "Open debug page");
+    assert.match(key(game, "@debug-page").props.help, /^Enter closes the menu and opens Pager's debug page in play/);
+    await press(game, "@debug-page");
+    assert.deepEqual(game.modsTab.edits(), [], "no edit of the loader's: the renderer opens the page");
+    assert.ok(game.logs.some((l: { text: string }) => /^edit debug: .*No debug page of that mod can be opened now/.test(l.text)),
+      "refused: Pager mounted no debug page (the game's host asks UI2)");
+    await press(game, "@back");
+    await press(game, "local/plain");
+    assert.equal(all(game, { focusKey: "@debug-page" }).length, 0, "no ui.settings: no line");
+    await press(game, "@back");
+    await press(game, "local/asleep");
+    assert.equal(all(game, { focusKey: "@debug-page" }).length, 0, "not running: no line");
+  },
 };

@@ -55,7 +55,6 @@ ALLOWED = {
         (["memset(GP(out), 0, 0x28)"], OUT),
         (["memset(tls, 0, 0x100)"], "the thread's IPC buffer, in its TLS block (the system region)"),
     ],
-    "host/mouse_native.c": [(["memcpy(GP(a), &f, 4)"], "one float of the game's camera object")],
     "host/nn_applet.c": [
         (["memcpy(GP(ARG(0)), &one, 4)", "memcpy(GP(ARG(1)), &one, 4)", "memset(GP(ARG(0)), 0, 33)", '"Player"', '"lp1"',
           "memcpy(GP(out), ct, 8)", "memset(GP(info), 0, 0x18)", '"UTC"', "memset(GP(ARG(0)), 0, 0xD0)",

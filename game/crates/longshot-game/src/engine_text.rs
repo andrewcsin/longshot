@@ -107,6 +107,9 @@ unsafe fn c_str<'a>(p: *const c_char) -> &'a str {
 mod tests {
     use super::*;
 
+    /// Texts that are the same in these languages, translated as they are.
+    const SAME_IN: &[(&str, &[&str])] = &[("Base %.0f, %s", &["es", "es-419", "fr", "it", "pt-BR"])];
+
     #[test]
     fn every_language_has_every_text_and_keeps_its_conversions() {
         let e = engine();
@@ -118,7 +121,9 @@ mod tests {
             for (k, v) in texts {
                 assert!(!v.is_empty(), "{code}: {k}");
                 assert_eq!(conv(k), conv(v), "{code}: {k:?} and {v:?}");
-                if code != "en" && k.len() > 12 && !k.starts_with('%') {
+                // (a text that is the same word in some languages: the FPS footer's Base in the Romance ones)
+                let same = SAME_IN.iter().any(|(text, langs)| text == k && langs.contains(&code.as_str()));
+                if code != "en" && k.len() > 12 && !k.starts_with('%') && !same {
                     assert_ne!(k, v, "{code}: {k:?} is not translated");
                 }
             }

@@ -386,8 +386,8 @@ patrol({
 Three declarations: a **path** is a line through a map, a **patrol** has a placed character walk it at every hour, and
 a **schedule** gives a character a day of several actions. From them Longshot makes what the game's own walkers have:
 the rail in the map's file, the placement's reference to it, and the character's schedule. Nothing moves the character
-from your script: the game's own schedule walks it, as it walks the game's villagers, so it stops to talk, steps
-around what is in its way and finds the path again by itself.
+from your script: the game's own schedule walks it, as it walks the game's villagers, so it steps around what is in
+its way and finds the path again by itself.
 
 ### A path
 
@@ -545,6 +545,9 @@ another actor's, or an actor with no schedule stops your content, and the log sa
 
 - **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
   game's own talk for each state is kept); a routine of your own for one state only is not yet.
+- **Talking to every walker.** In the adult village's test one walker stopped and talked, and two did not answer the
+  talk button while on their paths (one of them answers at its other placement, which follows no path). Why is not
+  yet known, so try the talk of the character you choose.
 - **More than one path a schedule**, sleeping, and the other settings of the game's actions (what a character does
   when Link comes near, what it holds).
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.

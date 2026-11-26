@@ -95,10 +95,11 @@ walks the Guide rail the placement names. The stage writes that action as a keys
 entry of `ConditionalSchedule` alike (`ConditionalSchedule/<n>/ActionSchedule`). Each of those schedules has an
 `EventEntry` of its own, the events of that state of the story: `OnPlayerTalk` is what the character says when
 talked to. The stage first emptied `ConditionalSchedule`, which left the default's talk in every state, and in a
-run in the adult village two of four characters then did not answer the talk button. The likely reason, not yet
-confirmed by a run: the default's talk is not one that save's state can play (Npc_Hylia_007_Adult's default is a talk
-of its group, `..._C6_GT`, while its first story schedule has a talk of its own, `..._C0_T`). So the stage changes
-the actions of every schedule and nothing else of them. `Setting` has `IsTurnToTargetFromVeryClose: false` and `WaitMovePostTalkTime: 0`, as most of
+run in the adult village two of four characters then did not answer the talk button. The default's talk may not be
+one that save's state can play (Npc_Hylia_007_Adult's default is a talk of its group, `..._C6_GT`, while its first
+story schedule has a talk of its own, `..._C0_T`), so the stage changes the actions of every schedule and nothing else
+of them. In the next run Npc_Hylia_007_Adult answered; two others still did not
+([what a game run has to confirm](#what-a-game-run-has-to-confirm)). `Setting` has `IsTurnToTargetFromVeryClose: false` and `WaitMovePostTalkTime: 0`, as most of
 the game's wanderers do, and `MovingAS: "Run"` for a run (no `MovingAS` is the actor's own walk). A run needs the
 actor's clip of it: the 15 game actors whose schedules ask for `Run` each have `Def_Move_Run` (people) or `Move_Run`
 (animals) in an animation file their Animation component names (`AnimationResources[].ModelProjectName`,
@@ -134,7 +135,6 @@ A path's points are kept at least 0.65 apart: the village tests of the hand-writ
 between points closer than its reach of one.
 
 ## Reading the merged data
-## Reading the merged data
 
 `content.read` answers from the game's data as the RomFS serves it, every mod's layer included. A call checks its names
 and queues the read (at most 64 wait, all mods together); a reader thread reads through `longshot-game`'s
@@ -167,8 +167,11 @@ Built from reading the game's files; the feature tests are its only runs in the 
   with the mod off.
 - A patrol: **seen in a run** (Windows, the adult village): the game's placed character walks to a closed path and
   around it, on a slope and round bends.
-- Talking to a walker whose story schedule was kept (the adult village's Npc_Hylia_052_Adult and Npc_Hylia_007_Adult,
-  who could not be talked to before): it stops, talks and walks on.
+- Talking to a walker. **Seen in a run** with the story schedules kept: Npc_Hylia_007_Adult, who had not answered
+  before, stops and talks. Npc_Hylia_052_Adult and Npc_Hylia_003_Adult did not answer while on their paths: for
+  Npc_Hylia_003_Adult the talk's camera starts and lets go before the first line, and its other placement in the
+  village, which follows no path, answers. Not yet known: whether those two answer at that spot on the game's own
+  routine in the same save, and whether the walk is what ends the talk.
 - A path's stops: the walker waits the seconds given (30 frames a second is read from the game's values, not measured),
   plays the animation and turns the way given; an open path is walked to its end and back.
 - A schedule: the character changes action at each start, walks to a place by itself and stands there as given; whether

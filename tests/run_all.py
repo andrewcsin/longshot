@@ -90,9 +90,9 @@ def which(*names):
     return None
 
 
-def header_dir(env, cpm_name, probe):
+def header_dir(env, cpm_name, probe, deps_name=None):
     """A headers folder: the environment variable, else the CPM cache the build reads (RX_CPM, else the checkout's
-    tools/cpm: mise run tools)"""
+    tools/cpm: mise run tools), else the pinned copy `mise run test-deps` fetches into the checkout's _deps/"""
     if os.environ.get(env):
         return os.environ[env]
     for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "tools", "cpm")):
@@ -101,6 +101,10 @@ def header_dir(env, cpm_name, probe):
             inc = os.path.join(d, sorted(os.listdir(d))[-1], "include")
             if os.path.exists(os.path.join(inc, probe)):
                 return inc
+    if deps_name:
+        inc = os.path.join(ROOT, "_deps", deps_name, "include")
+        if os.path.exists(os.path.join(inc, probe)):
+            return inc
     return None
 
 
@@ -134,8 +138,8 @@ def bundled_mingw():
 def find_tools():
     return {
         "dav1d": None if WINDOWS else dav1d_prefix(),
-        "spirv_headers": header_dir("LONGSHOT_SPIRV_HEADERS", "spirv-headers", os.path.join("spirv", "unified1", "spirv.h")),
-        "vulkan_headers": header_dir("LONGSHOT_VULKAN_HEADERS", "vulkanheaders", os.path.join("vulkan", "vulkan.h")),
+        "spirv_headers": header_dir("LONGSHOT_SPIRV_HEADERS", "spirv-headers", os.path.join("spirv", "unified1", "spirv.h"), "spirv-headers"),
+        "vulkan_headers": header_dir("LONGSHOT_VULKAN_HEADERS", "vulkanheaders", os.path.join("vulkan", "vulkan.h"), "vulkan-headers"),
         "spirv_val": which("spirv-val"),
         "glslang": which("glslangValidator", "glslang"),
         "cc": os.environ.get("CC") or which("gcc", "clang"),

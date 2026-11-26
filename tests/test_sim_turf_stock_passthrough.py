@@ -9,7 +9,8 @@ handles, and exercises:
   1. Initial creator + reader bindings at stock capacity: 0 private allocations, returns VK_NULL_HANDLE, sim_turf_bound() empty.
   2. High demand (>= 7/8 stock): promotes to a private buffer, populates sim_turf_bound(), reader sees the private buffer.
   3. 600 quiet frames (demand 0): shrinks back to stock, retires the private buffer, returns to game's own buffer.
-  4. sim_turf_sample_demand narrows its post-copy barrier to HOST_BIT / HOST_READ_BIT when mirrors.empty().
+  4. sim_turf_sample_demand narrows its post-copy barrier to HOST_BIT | COMPUTE_SHADER_BIT (with only HOST_READ_BIT
+     access, preserving the COPY -> COMPUTE WAR execution dependency) when mirrors.empty().
 """
 from __future__ import annotations
 
@@ -238,10 +239,16 @@ def main() -> None:
     args = parser.parse_args()
     draw = (args.source / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
 
-    # Verify sim_turf_sample_demand narrows post-copy barrier when mirrors.empty().
+    # Verify sim_turf_sample_demand narrows post-copy barrier when mirrors.empty() while keeping COPY -> COMPUTE WAR.
     sample_fn = block(draw, "void sim_turf_sample_demand(")
-    if "if (mirrors.empty())" not in sample_fn or "VK_PIPELINE_STAGE_2_HOST_BIT" not in sample_fn:
-        raise SystemExit("FAIL: sim_turf_sample_demand does not narrow post-copy barrier when mirrors.empty()")
+    if (
+        "if (mirrors.empty())" not in sample_fn
+        or "VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT" not in sample_fn
+        or "barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;" not in sample_fn
+    ):
+        raise SystemExit(
+            "FAIL: sim_turf_sample_demand does not narrow post-copy barrier to HOST_BIT | COMPUTE_SHADER_BIT (HOST_READ_BIT only) when mirrors.empty()"
+        )
 
     # Verify stock-passthrough fallback is guarded against RX_VK_SSBO_STRETCH and RX_VK_SSBO_WIDE.
     if "if (stretch && !d.is_written && addr && d.count == 1 && !Shader::IsSimTurfStorage(d))" not in draw:

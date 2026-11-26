@@ -7115,8 +7115,9 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     if (mirrors.empty()) {
-        // Only 4-byte demand readback copies ran: no device-memory mirror was written, so do not stall GPU commands.
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        // Only 4-byte demand readback copies ran: keep the COPY -> COMPUTE WAR execution dependency (0 compute access)
+        // alongside HOST_READ so later compute dispatches cannot overwrite the source buffer before the copy completes.
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
     } else {
         barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;

@@ -61,7 +61,10 @@ const s = styles({
   },
   switchKnob: { size: { width: 24, height: 24 }, borderRadius: 12, background: "$inkBright" },
   field: { flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" } },
-  fieldLabel: { flexGrow: 1, color: "$ink" },
+  // (a Toggle's: all the room its small switch leaves)
+  toggleLabel: { flexGrow: 1, color: "$ink" },
+  // (a Field's: its whole text first, up to half the row: its control gives way before it wraps a word a line)
+  fieldLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" }, color: "$ink" },
   // (540 wide when there is room; narrower, its control across it all, when its Field is given less)
   fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 } },
 });
@@ -195,7 +198,7 @@ export function Toggle(p: {
     <Pressable style={withStyle(s.toggle, p.style)} selected={p.value} disabled={p.disabled} label={p.label}
       help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onReset={p.onReset}
       onPress={p.onChange ? () => p.onChange?.(!p.value) : undefined}>
-      {p.label !== undefined ? <Text style={s.fieldLabel}>{p.label}</Text> : null}
+      {p.label !== undefined ? <Text style={s.toggleLabel}>{p.label}</Text> : null}
       <Box style={s.switchTrack}><Box style={s.switchKnob} /></Box>
     </Pressable>
   );

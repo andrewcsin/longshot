@@ -42,6 +42,10 @@ const st = styles({
   rows: { flexDirection: "column", gap: "$space.2", padding: { left: "$space.4", right: "$space.4", bottom: "$space.4" } },
   /** A row's Field beside a button: the room the button leaves, and no wider than that (its control gives way). */
   beside: { flexGrow: 1, minSize: { width: 0 } },
+  /** A binding's label beside its inputs: its whole text first (up to half the row), the inputs the rest. */
+  bindLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" } },
+  /** A binding's Choice or Keybind: gives way to its label. */
+  bindInput: { flexShrink: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },
@@ -243,14 +247,14 @@ function BindingRow({ d, s, ask }: RowProps) {
   const names = b.inputs.map((x) => x.name);
   return (
     <Row>
-      <Text>{d.label}</Text>
+      <Text style={st.bindLabel}>{d.label}</Text>
       {b.pad ? BIND.pad.map((slot, k) => (
-        <Choice key={`pad${slot}`} label={d.label} focusKey={`${d.key}:pad${slot}`} disabled={disabled} options={names}
+        <Choice key={`pad${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:pad${slot}`} disabled={disabled} options={names}
           value={Math.max(names.indexOf(b.pad?.[k] ?? ""), 0)}
           onChange={(i) => { const x = b.inputs[i]; if (x) bind(slot, x.code); }} />
       )) : null}
       {BIND.keys.map((slot, k) => (
-        <Keybind key={`key${slot}`} label={d.label} focusKey={`${d.key}:key${slot}`} disabled={disabled}
+        <Keybind key={`key${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:key${slot}`} disabled={disabled}
           value={b.keys[k] ?? ""} onChange={(name) => bind(slot, name === "" ? null : name)} />
       ))}
       {b.toggle !== null ? (

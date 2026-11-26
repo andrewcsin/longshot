@@ -40,6 +40,10 @@ const MODS_A_PART = 12;
 
 const look = styles({
   grow: { flexGrow: 1 },
+  /** A keybind row's label beside its two key boxes: its whole text first (up to half the row), the boxes the rest. */
+  keyLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" } },
+  /** A keybind row's key box: gives way to its label. */
+  keyBox: { flexShrink: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   small: { fontSize: "$text.small" },
@@ -325,9 +329,9 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
       // (its key, and its gamepad button: a pad Keybind takes the next button pressed)
       return (
         <Row>
-          <Text style={look.grow}>{s.label}</Text>
-          <Keybind {...props} value={v?.key ?? ""} onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />
-          <Keybind label={s.label} focusKey={`@setting:${s.id}:pad`} pad disabled={props.disabled} value={v?.pad ?? ""}
+          <Text style={look.keyLabel}>{s.label}</Text>
+          <Keybind {...props} style={look.keyBox} value={v?.key ?? ""} onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />
+          <Keybind label={s.label} focusKey={`@setting:${s.id}:pad`} style={look.keyBox} pad disabled={props.disabled} value={v?.pad ?? ""}
             onChange={(pad) => set({ key: v?.key ?? null, pad: pad === "" ? null : pad })} />
         </Row>
       );
@@ -461,12 +465,12 @@ function KeybindsPage({ cx }: { cx: Cx }) {
             // (a mod's keybind setting: rebound here, its key and its gamepad button)
             return (
               <Row key={`${k.modId}:${k.action}`}>
-                <Text style={k.clashes.length ? [look.grow, look.danger] : look.grow}>{label}</Text>
-                <Keybind label={label} {...focusOf(cx, `@keybind:${i}`, k.clashes.length ? t("It shares a key.") : "")}
+                <Text style={k.clashes.length ? [look.keyLabel, look.danger] : look.keyLabel}>{label}</Text>
+                <Keybind label={label} style={look.keyBox} {...focusOf(cx, `@keybind:${i}`, k.clashes.length ? t("It shares a key.") : "")}
                   value={k.key ?? ""} disabled={!cx.writable}
                   onChange={(key) => edit("setting", { id: rowIdOf(tab, k.modId), key: k.action,
                     value: { key: key === "" ? null : key, pad: k.pad } })} />
-                <Keybind label={label} focusKey={`@keybind:${i}:pad`} pad value={k.pad ?? ""} disabled={!cx.writable}
+                <Keybind label={label} focusKey={`@keybind:${i}:pad`} style={look.keyBox} pad value={k.pad ?? ""} disabled={!cx.writable}
                   onChange={(pad) => edit("setting", { id: rowIdOf(tab, k.modId), key: k.action,
                     value: { key: k.key, pad: pad === "" ? null : pad } })} />
               </Row>

@@ -81,7 +81,7 @@ const STYLES: [(u32, &str); 7] = [
     ),
     (MUTED, r#"{"color":"$muted"}"#),
     (FIELD, r#"{"flexDirection":"row","alignItems":"center","gap":"$space.4","minSize":{"height":"$row"}}"#),
-    (FIELD_LABEL, r#"{"flexGrow":1,"color":"$ink"}"#),
+    (FIELD_LABEL, r#"{"flexGrow":1,"flexShrink":0,"maxSize":{"width":"50%"},"color":"$ink"}"#),
 ];
 const PAGE: u32 = 1;
 const TITLE: u32 = 2;

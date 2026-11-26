@@ -356,7 +356,30 @@ pub fn stamp(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Stam
         profile: p.key(profile),
         game: p.game_in(profile).map(|g| game_stamp(&g)).unwrap_or_default(),
         mods: mods_stamp(profile, version),
+        patches: patches_stamp(profile),
     }
+}
+
+/// The ExeFS patches the build of profile `profile` takes (crate::read::manifest_mods, the enabled ones, in order):
+/// each mod's name and each patch file's name and SHA-256, hashed; empty for none. A patch added, changed, removed,
+/// switched off or moved in the order changes it, so the next start builds the game again ([`Stale::Mods`]).
+pub fn patches_stamp(profile: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let mut any = false;
+    for (name, dir, on) in crate::read::manifest_mods(Some(profile)) {
+        if !on {
+            continue;
+        }
+        for file in game_files::patches::patch_files(&dir) {
+            let Ok(bytes) = std::fs::read(dir.join("exefs").join(&file)) else { continue };
+            h.update(format!("{name}\t{file}\t").as_bytes());
+            h.update(Sha256::digest(&bytes));
+            h.update(b"\n");
+            any = true;
+        }
+    }
+    if any { build_core::key::to_hex(&h.finalize()) } else { String::new() }
 }
 
 /// Why a game folder needs an update before the game starts ([`check`]).
@@ -431,7 +454,7 @@ pub fn check(
     if now.game.is_empty() || was.game != now.game {
         return Some(Stale::Game);
     }
-    if now.mods.is_some() && was.mods != now.mods {
+    if (now.mods.is_some() && was.mods != now.mods) || was.patches != now.patches {
         return Some(Stale::Mods);
     }
     let windows = program.extension().is_some_and(|e| e == "exe");

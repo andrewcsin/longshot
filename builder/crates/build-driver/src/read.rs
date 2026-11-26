@@ -13,11 +13,63 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReadStage;
 
-/// The manifest mods of `profile` whose ExeFS patches a build takes (name, folder, on), in their order: the Mod API's
-/// layer reads them (their `mod.json`, the profile's `mods` and trust); this builder has none of its own, as
-/// [`crate::play::mods_stamp`] has no stamp. The extension point of the Mod API stack.
-pub fn manifest_mods(_profile: Option<&Path>) -> Vec<patches::Mod> {
-    Vec::new()
+/// The manifest mods of `profile` whose ExeFS patches a build takes (name, folder, on), in their order, as the game
+/// finds and orders them (game/mods.c, docs/dev/reference/mods.md "Discovery and order"): a folder with `mod.json` one
+/// to four levels below the profile's `mods/`, nothing below a mod searched; a folder named `-…` or `_…` off with
+/// everything below it, `.…` skipped; each named by its path under `mods/` (`/`-separated). The order and the switches
+/// are the profile's `mods.json` (`{"mods": [{"id": "local/<path>", "enabled": …}]}`): the mods it names first, in its
+/// order, then the others, on, by path ignoring case. A `mods.json` that isn't such a list leaves every mod on.
+pub fn manifest_mods(profile: Option<&Path>) -> Vec<patches::Mod> {
+    let Some(profile) = profile else { return Vec::new() };
+    let root = crate::play::mods(profile);
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    find_manifest_mods(&root, "", 0, &mut found);
+    let listed: Vec<(String, bool)> = std::fs::read(profile.join("mods.json"))
+        .ok()
+        .filter(|b| b.len() < 1 << 20)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("mods").and_then(|m| m.as_array()).cloned())
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| {
+                    let id = e.get("id")?.as_str()?.strip_prefix("local/")?.to_string();
+                    Some((id, e.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out: Vec<patches::Mod> = Vec::new();
+    for (id, on) in &listed {
+        if let Some(i) = found.iter().position(|(n, _)| n == id) {
+            let (name, dir) = found.remove(i);
+            out.push((name, dir, *on));
+        }
+    }
+    found.sort_by_key(|(n, _)| n.to_lowercase());
+    out.extend(found.into_iter().map(|(n, d)| (n, d, true)));
+    out
+}
+
+/// The manifest mods below `dir` (`name` its path under the mods folder), `depth` levels below it, into `out`.
+fn find_manifest_mods(dir: &Path, name: &str, depth: usize, out: &mut Vec<(String, std::path::PathBuf)>) {
+    if depth > 0 && dir.join("mod.json").is_file() {
+        out.push((name.to_string(), dir.to_path_buf()));
+        return;
+    }
+    if depth >= 4 {
+        return;
+    }
+    let Ok(listing) = std::fs::read_dir(dir) else { return };
+    let mut subs: Vec<_> = listing.flatten().filter(|e| e.path().is_dir()).collect();
+    subs.sort_by_key(std::fs::DirEntry::file_name);
+    for e in subs {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(['-', '_', '.']) {
+            continue;
+        }
+        let sub = if name.is_empty() { n } else { format!("{name}/{n}") };
+        find_manifest_mods(&e.path(), &sub, depth + 1, out);
+    }
 }
 
 impl GameFiles for ReadStage {

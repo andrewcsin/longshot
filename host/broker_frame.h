@@ -56,7 +56,8 @@ enum {
                                   kept (a grant taken back), which the confined game can read and not write; code accepted
                                   and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
                                   api::loader::trust::record, audit N7) */
-    BROKER_TYPE_LAST = 11,
+    BROKER_PADS = 12,         /* Windows only: bounded controller snapshot and motor commands (pad_broker.h) */
+    BROKER_TYPE_LAST = BROKER_PADS,
 };
 enum {
     BROKER_OK = 0,
@@ -418,6 +419,8 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
     }
     const int truncated = (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || (size_t)n >= cap;
     int r = broker_frame_parse(buf, (size_t)n, truncated, replies, f);
+    /* Controller requests are served only by the Windows broker. */
+    if (r == BROKER_PARSE_OK && !replies && f->type == BROKER_PADS) r = BROKER_PARSE_TYPE;
     if (r == BROKER_PARSE_OK && bad) r = BROKER_PARSE_FLAGS;
     if (r != BROKER_PARSE_OK && *fd >= 0) close(*fd), *fd = -1;
     return r;

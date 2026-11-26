@@ -26,6 +26,10 @@
 #include "pad_speaker.h"
 #include "hos_motion.h"
 #include "steam_pads.h"
+#ifdef _WIN32
+#include "sandbox.h"
+#include "pad_broker.h"
+#endif
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -62,7 +66,7 @@ static struct {
     uint16_t four[4];
     uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE], rh_switch_packet[HD_RUMBLE_PACKET_SIZE];
     int64_t hd_ns;
-    int motion, motion_on;
+    int motion, motion_on, motion_enabled;
     int64_t motion_retry_ns, used_ns;
     uint64_t input_sig;
     unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each (AX_LX ... AX_RY):
@@ -85,6 +89,8 @@ static SRWLOCK state_lock = SRWLOCK_INIT;
 static uint64_t state_buttons;
 static int32_t state_stick[4];
 static int state_count;
+/* A broker exchange can stall; readers must not keep using its last sample. */
+static int64_t state_sample_ns, motion_sample_ns;
 static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave gameplay input in that poll */
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
 static int state_type, state_sdl;   /* and its SDL type (the loaded SDL's numbers, 0 unknown), and that SDL (3, 2; 0 none) */
@@ -121,6 +127,15 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_h
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
+#ifdef _WIN32
+    /* Device access belongs to the broker. WGI can enumerate a Switch Pro in an
+       AppContainer without delivering its input; do not start competing local
+       controller backends here. hos_sdl.c routes the poller's calls to the broker. */
+    if (hos_pad_broker_remote()) {
+        hos_log("hid: controller support through Windows sandbox broker");
+        return 1;
+    }
+#endif
     /* poll in the background, whatever window is in front (nn_hid.c decides when input counts) */
     hos_sdl_hint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
     /* (SDL2: PlayStation pads' rumble asked for; SDL3 turns it on when a rumble is first sent) */
@@ -232,21 +247,29 @@ static void motion_poll(int64_t now, int count) {
     for (int i = 0; i < MAX_PADS; i++) {
         if (!pads[i].gc || !pads[i].motion) continue;
         any = 1;
-        if (pads[i].motion_on != want && now >= pads[i].motion_retry_ns) {
-            const int ok = hos_sdl_pad_sensor_enable(pads[i].gc, HOS_SDL_SENSOR_ACCEL, want) &
-                           hos_sdl_pad_sensor_enable(pads[i].gc, HOS_SDL_SENSOR_GYRO, want);
+        if ((pads[i].motion_on != want || (!want && pads[i].motion_enabled)) && now >= pads[i].motion_retry_ns) {
+            int ok = 1;
+            for (int t = 1; t <= 2; t++) {
+                const int bit = 1 << (t - 1);
+                if (hos_sdl_pad_sensor_enable(pads[i].gc, t, want)) {
+                    if (want) pads[i].motion_enabled |= bit; else pads[i].motion_enabled &= ~bit;
+                } else ok = 0;
+            }
             if (want && !ok) {   /* (both off again, and another try in two seconds: a pad over Bluetooth may still be
                                      starting) */
-                hos_sdl_pad_sensor_enable(pads[i].gc, HOS_SDL_SENSOR_ACCEL, 0);
-                hos_sdl_pad_sensor_enable(pads[i].gc, HOS_SDL_SENSOR_GYRO, 0);
+                for (int t = 1; t <= 2; t++)
+                    if (hos_sdl_pad_sensor_enable(pads[i].gc, t, 0)) pads[i].motion_enabled &= ~(1 << (t - 1));
                 pads[i].motion_on = 0;
                 if (!pads[i].motion_retry_ns)
                     hos_log("hid: \"%s\": its motion sensors could not be turned on yet, trying again",
                             hos_sdl_pad_name(pads[i].gc));
                 pads[i].motion_retry_ns = now + 2000000000LL;
-            } else {
+            } else if (ok) {
                 pads[i].motion_on = want;
                 pads[i].motion_retry_ns = 0;
+            } else {
+                pads[i].motion_on = 0;
+                pads[i].motion_retry_ns = now + 2000000000LL;
             }
         }
         if (want && pads[i].motion_on && (pick < 0 || pads[i].used_ns > pads[pick].used_ns)) pick = i;
@@ -265,8 +288,8 @@ static void motion_poll(int64_t now, int count) {
         if (read && !memcmp(g, last_g, sizeof g) && !memcmp(a, last_a, sizeof a)) {
             if (!same_since) same_since = now;
             else if (now - same_since > 1200000000LL && now >= rearm_ns) {
-                hos_sdl_pad_sensor_enable(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, 0);
-                hos_sdl_pad_sensor_enable(pads[pick].gc, HOS_SDL_SENSOR_GYRO, 0);
+                for (int t = 1; t <= 2; t++)
+                    if (hos_sdl_pad_sensor_enable(pads[pick].gc, t, 0)) pads[pick].motion_enabled &= ~(1 << (t - 1));
                 pads[pick].motion_on = 0;   /* (turned on again by the loop above on the next poll) */
                 hos_log("hid: \"%s\": its gyroscope and accelerometer stopped changing: motion sensors turned off "
                         "and on again", hos_sdl_pad_name(pads[pick].gc));
@@ -340,6 +363,7 @@ static void motion_poll(int64_t now, int count) {
     if (fresh) motion_count = 0;
     if (motion_count < HOS_MOTION_HISTORY) motion_count++;
     motion_live = 1;
+    motion_sample_ns = now;
     ReleaseSRWLockExclusive(&state_lock);
 }
 
@@ -362,6 +386,10 @@ static void motion_only_used(int i, int64_t now) {
 static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
+#ifdef _WIN32
+    /* Broker commands carry ordinary motors, not raw effects or device paths. */
+    if (hos_pad_broker_remote()) return 0;
+#endif
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
     return rh_load();
 }
@@ -567,7 +595,11 @@ static void pads_poll(void) {
     if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
     hos_sdl_pads_update();
         const int64_t now = hos_now_ns();
-        if (now >= next_scan) {   /* new controllers (and ones that went away) */
+        if (now >= next_scan
+#ifdef _WIN32
+            || hos_pad_broker_remote()
+#endif
+        ) {   /* new controllers (and ones that went away) */
             next_scan = now + 1000000000LL;
             for (int i = 0; i < MAX_PADS; i++)
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
@@ -578,7 +610,7 @@ static void pads_poll(void) {
                     pads[i].gc = NULL;
                     pads[i].rumble_lo = pads[i].rumble_hi = 0;
                     pads[i].rumble_ns = 0;
-                    pads[i].motion = pads[i].motion_on = 0;
+                    pads[i].motion = pads[i].motion_on = pads[i].motion_enabled = 0;
                 }
             int32_t ids[32];
             int opens[32];
@@ -607,7 +639,7 @@ static void pads_poll(void) {
                                                                  hos_sdl_pad_vendor(gc), pads[slot].product);
                 pads[slot].wireless = (int8_t)hos_sdl_pad_wireless(gc);
                 pads[slot].motion = hos_sdl_pad_has_sensor(gc, HOS_SDL_SENSOR_GYRO) && hos_sdl_pad_has_sensor(gc, HOS_SDL_SENSOR_ACCEL);
-                pads[slot].motion_on = 0;
+                pads[slot].motion_on = pads[slot].motion_enabled = 0;
                 pads[slot].motion_retry_ns = 0;
                 pads[slot].used_ns = now, pads[slot].input_sig = 0;   /* (just connected: the one about to be used) */
                 pads[slot].rested = 0;
@@ -800,14 +832,26 @@ static void pads_poll(void) {
                 const int k = pads[status_pad].vib_kind;
                 st = vibration_status(k, vibration_say(pads[status_pad].vib, k, pads[status_pad].wireless, vib_rh_for(k),
                                                        mode));
+#ifdef _WIN32
+                if (hos_pad_broker_remote() && mode == VIB_MODE_AUTO && pads[status_pad].vib == VIB_MOTORS)
+                    st = vibration_status(k, VIB_SAY_SANDBOX);
+#endif
             }
             rx_option_set(HOS_OPT_VIBRATION_STATUS, st);
         }
         motion_poll(now, count);
+#ifdef _WIN32
+        /* A sensor exchange can lose the session after the buttons were read. */
+        if (hos_pad_broker_remote()) for (int i = 0; i < MAX_PADS; i++)
+            if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
+                b = 0; memset(s, 0, sizeof s); count = 0; break;
+            }
+#endif
         AcquireSRWLockExclusive(&state_lock);
         state_buttons = b;
         memcpy(state_stick, s, sizeof s);
         state_count = count;
+        state_sample_ns = now;
         state_deck_builtin = deck_builtin;
         state_name[0] = 0;
         state_type = state_sdl = 0;
@@ -843,6 +887,16 @@ static DWORD WINAPI pad_main(void *arg) {
     for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
     return 0;
 }
+#ifdef _WIN32
+static void switch2_start_if_available(void) {
+    if (hos_sandbox_confined()) {
+        hos_log("hid: Switch 2 Pro USB driver unavailable in the Windows sandbox");
+        return;
+    }
+    void hos_switch2_start(void);
+    hos_switch2_start();
+}
+#endif
 #ifndef _WIN32
 int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 /* (linux) SDL also runs the window (host/posix/display_sdl.c), and its event queue is not for two threads. Polled
@@ -870,10 +924,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
         }
 #ifdef _WIN32
         CreateThread(NULL, 0, pad_main, NULL, 0, NULL);
-        {   /* (longshot) the Switch 2 Pro Controller over USB, which Windows and this SDL have no driver for: host/pad_switch2.c */
-            void hos_switch2_start(void);
-            hos_switch2_start();
-        }
+        switch2_start_if_available();
 #else
         if (hos_display_owns_sdl())
             InterlockedExchange(&pads_loaded, 1);   /* (the window's thread polls: hos_sdl_pads_pump) */
@@ -882,12 +933,16 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 #endif
     }
     AcquireSRWLockShared(&state_lock);
-    const int n = state_count;
-    *buttons |= state_buttons;
+    int fresh = 1;
+#ifdef _WIN32
+    if (hos_pad_broker_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
+#endif
+    const int n = fresh ? state_count : 0;
+    if (fresh) *buttons |= state_buttons;
     for (int k = 0; k < 4; k++)
-        if ((state_stick[k] < 0 ? -state_stick[k] : state_stick[k]) > (stick[k] < 0 ? -stick[k] : stick[k]))
+        if (fresh && (state_stick[k] < 0 ? -state_stick[k] : state_stick[k]) > (stick[k] < 0 ? -stick[k] : stick[k]))
             stick[k] = state_stick[k];
-    if (deck_builtin_input) *deck_builtin_input = state_deck_builtin;
+    if (deck_builtin_input) *deck_builtin_input = fresh && state_deck_builtin;
     ReleaseSRWLockShared(&state_lock);
     return n;
 }
@@ -896,7 +951,11 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
    when there are none (Motion controls off, or no pad with a gyroscope) */
 int hos_sdl_motion_history(HosMotionSample *out, int max) {
     AcquireSRWLockShared(&state_lock);
-    const int n = !motion_live ? 0 : motion_count < max ? motion_count : max;
+    int fresh = 1;
+#ifdef _WIN32
+    if (hos_pad_broker_remote()) fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
+#endif
+    const int n = !motion_live || !fresh ? 0 : motion_count < max ? motion_count : max;
     for (int i = 0; i < n; i++) out[i] = motion_hist[(motion_head - i + HOS_MOTION_HISTORY) % HOS_MOTION_HISTORY];
     ReleaseSRWLockShared(&state_lock);
     return n;

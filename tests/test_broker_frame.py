@@ -181,6 +181,10 @@ static void socketpair_frames(void) {
     static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1], big[BROKER_HEADER + BROKER_PAYLOAD_MAX + 512];
     BrokerFrame f;
     int fd = -1;
+    CHECK("controller frame accepted by shared parser", broker_frame_put(buf, sizeof buf, BROKER_PADS, NULL, 0) &&
+          broker_frame_parse(buf, BROKER_HEADER, 0, 0, &f) == BROKER_PARSE_OK);
+    CHECK("controller request sent", broker_send(sv[0], BROKER_PADS, NULL, 0, -1));
+    CHECK("Linux rejects controller request", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_TYPE);
     CHECK("nothing to read", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == 2);
     const int file = open("/dev/null", O_RDONLY | O_CLOEXEC);
     CHECK("send with an fd", broker_send(sv[0], BROKER_PERF_SEND, NULL, 0, file));
@@ -401,8 +405,8 @@ static void broker_c(const char *game_dir) {
 
 static void downloads_text(void) {
     char out[512];
-    CHECK("xdg the Downloads line", broker_xdg_download_dir("# x\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n", "/home/p", out, sizeof out) &&
-                                    !strcmp(out, "/home/p/Téléchargements"));
+    CHECK("xdg the Downloads line", broker_xdg_download_dir("# x\nXDG_DOWNLOAD_DIR=\"$HOME/TÃ©lÃ©chargements\"\n", "/home/p", out, sizeof out) &&
+                                    !strcmp(out, "/home/p/TÃ©lÃ©chargements"));
     CHECK("xdg an absolute folder", broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl/\"", "/home/p", out, sizeof out) && !strcmp(out, "/data/dl"));
     CHECK("xdg the home itself is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", "/home/p", out, sizeof out));
     CHECK("xdg a relative folder is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"dl\"", "/home/p", out, sizeof out));

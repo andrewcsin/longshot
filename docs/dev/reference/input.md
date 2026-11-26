@@ -9,7 +9,7 @@ Switch's bottom one, B). The player's bindings come from the Insert menu's Contr
 |---|---|---|
 | SDL controllers | [`host/pad_sdl.c`](../../../host/pad_sdl.c) | SDL3, else SDL2, loaded at run time. Its own thread polls every 4 ms (on Linux, the window's thread). Also motion and rumble |
 | XInput | `nn_hid.c` | Polled only while SDL has no controller open (`HOS_XINPUT=1` polls it always), on a thread of its own (`xinput_main`): every 2 ms while a pad is there, every 100 ms while none is. Never on the game's thread: asking an empty slot is slow, and the game hitched once a second for players with no controller |
-| Switch 2 Pro Controller | [`host/pad_switch2.c`](../../../host/pad_switch2.c) | Windows, USB only. Read through WinUSB and given to SDL3 as a virtual gamepad (needs SDL3) |
+| Switch 2 Pro Controller | [`host/pad_switch2.c`](../../../host/pad_switch2.c) | Windows, USB only, outside the sandbox. Read through WinUSB and given to SDL3 as a virtual gamepad (needs SDL3) |
 | Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too; while Steam's stand-in pad is open they give only their motion. The Steam Deck's built-in controls stay ignored |
 | Keyboard, captured mouse | `nn_hid.c`, [`host/mouse_native.c`](../../../host/mouse_native.c) | Only while the window has the focus. Mouse motion drives the right stick, or the camera directly with Mouse camera set to Native |
 
@@ -35,6 +35,10 @@ The game sends a value per side: a low and a high band, an amplitude and a frequ
 | Auto (default) | Through RenHDrum, every pad it plays: a DualSense's voice coils (on a cable its own sound card, over Bluetooth HID report `0x36`), a Microsoft Xbox One or Series pad's four motors, an original Nintendo Switch Pro Controller's HD rumble, a Steam Controller (2026)'s grips (HID report `0x88`, experimental in RenHDrum). Switch pads outside the RenHDrum path use Longshot's HD rumble where SDL accepts the reports. Controllers whose driver refuses the reports use their motors (`rumble_map` in `nn_hid.c`) |
 | Basic | Every pad's motors |
 | Off | Nothing |
+
+In the Windows sandbox the controller broker sends ordinary motor commands only. HD rumble, trigger motors and
+fine haptics, including a wired DualSense's voice coils, are unavailable. `HOS_HD_RUMBLE` and
+`HOS_RUMBLE_BACKEND` cannot enable those backends there; the Vibration row can still turn motors off.
 
 DualSense HD Haptics (`dualsense_hd_haptics=`, on by default, `HOS_OPT_DS_HD_HAPTICS`) is RenHDrum's for a DualSense
 it plays: its speaker taps (channel 1 of the cable's sound card, or Opus inside Bluetooth report `0x36`) and a held L2 or

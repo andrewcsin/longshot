@@ -450,7 +450,8 @@ typedef struct MkwVkHost {
     const char *(*nfc_dir)(void);
     /* (version 33) a tag on the Switch 2 Pro Controller's reader copied into that folder (host/nn_nfp.c, host/pad_switch2.c):
        start 1 begins a scan; returns 0 none, 1 looking for a tag, 2 saved (nfc_scan_name: its file's name), 3 no tag in ten
-       seconds, 4 the tag is not a figure's, 5 no such controller over USB, 6 it could not be read or written */
+       seconds, 4 the tag is not a figure's, 5 no such controller over USB, 6 it could not be read or written,
+       7 controller scanning is unavailable in the sandbox */
     int (*nfc_scan)(int start);
     const char *(*nfc_scan_name)(void);
     /* (version 34, longshot): the A/B within one run (host/hos_ab.c, HOS_AB), for the frame trace's ab_side column: the side

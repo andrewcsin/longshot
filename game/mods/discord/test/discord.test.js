@@ -12,16 +12,13 @@
 //   - other mods setting the status (setActivity, clearActivity): slots, priority, a stopped mod's slot gone, the limits,
 //     the player's modsMaySet (off until the player turns it on), the caller's discord.status, a caller with raw game
 //     data refused (spec 12.5), through caller mods in test/callers (a stand-in, test/driver, tells them what to call).
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { activity, heartsText, lines, utf8, versionParts, text } from "../src/status.ts";
 import { Frames, discordActivity, frame, imageOk, line, setActivity } from "../src/discord.ts";
 import { slotOf, winner } from "../src/mods.ts";
 import { APP, FIRST, fakeDiscord } from "./fake-discord.js";
+// (the table, as a JSON module: a test imports what a mod may, the API's modules and its own files)
+import golden from "./golden.json" with { type: "json" };
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const golden = JSON.parse(fs.readFileSync(path.join(here, "golden.json"), "utf8"));
 
 /** an options line as host/discord_activity.c discord_lines_line kept it: a 0x1e a space, cut at a whole letter */
 function hostLine(s, size) {

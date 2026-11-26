@@ -913,13 +913,15 @@ impl Loader {
         &self.rows
     }
 
-    /// Whether the mod a switch of the build's table names ([`switch`]: `local/`'s name for a mod of the emulators'
-    /// layout, else a manifest mod's id) is on at this start: its patches' bytes are set then. A mod no longer in the
-    /// mods folder is off.
+    /// Whether the mod a switch of the build's table names ([`switch`]: a manifest mod's id, the only mods whose
+    /// ExeFS patches the builder takes) is on at this start: its patches' bytes are set then. A mod no longer in the
+    /// mods folder is off, and so is an id the table names that is no manifest mod's.
     #[must_use]
-    pub fn switch_on(&self, name: &str) -> bool {
-        let row = self.row(&format!("local/{name}")).or_else(|| self.row(name).filter(|&i| self.rows[i].is_manifest()));
-        row.is_some_and(|i| self.rows[i].start_enabled && self.rows[i].held.is_none())
+    pub fn switch_on(&self, id: &str) -> bool {
+        self.row(id).is_some_and(|i| {
+            let r = &self.rows[i];
+            r.is_manifest() && r.start_enabled && r.held.is_none()
+        })
     }
 
     fn row(&self, id: &str) -> Option<usize> {
@@ -1068,7 +1070,8 @@ impl Loader {
             if disk.kind(&dir) != Some(EntryKind::Dir) {
                 continue; // (an exefs_patches set: the build does not take those)
             }
-            let name = if manifest { r.id.clone() } else { r.id.strip_prefix("local/").unwrap_or(&r.id).to_owned() };
+            // (the build's lists name a mod by its id, as the builder read it)
+            let name = r.id.clone();
             let mut files: Vec<String> = disk
                 .list(&dir)
                 .unwrap_or_default()
@@ -1146,7 +1149,7 @@ impl Loader {
         }
         // (applied files whose mod is gone: their code stays in the game until it is built again)
         for f in &lines {
-            let named = self.rows.iter().any(|r| r.id.strip_prefix("local/") == Some(f[0]) || r.id == f[0]);
+            let named = self.rows.iter().any(|r| r.id == f[0]);
             let switched = f.get(4).is_some_and(|n| n.starts_with("switch "));
             if !named && !switched && f.len() >= 4 && applies(f[3]) {
                 stale += 1;

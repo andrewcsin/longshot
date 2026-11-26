@@ -576,8 +576,8 @@ fn exefs_patches_from_the_builders_own_writer() {
         switch: None,
     };
     let files = [
-        file("fps", "a.ips", "AAAA", Kind::Code, ""),
-        file("fps", "b.pchtxt", "BBBB", Kind::Unsupported, "a write falls outside main"),
+        file("local/fps", "a.ips", "AAAA", Kind::Code, ""),
+        file("local/fps", "b.pchtxt", "BBBB", Kind::Unsupported, "a write falls outside main"),
     ];
     disk.put("/g/exefs_patches.txt", list_text(&files));
     let mut l = Loader::new(config(&disk, &[]));
@@ -602,10 +602,10 @@ fn exefs_patches_against_the_builds_list() {
     };
     let list = format!(
         "# The mods' ExeFS patch files this game was built with\n{}{}{}{}",
-        line("fps", "a.ips", "AAAA", "code", ""),
-        line("fps", "b.pchtxt", "BBBB", "unsupported", "a write falls outside main"),
-        line("old", "x.ips", "XXXX", "data", ""),
-        line("gone", "y.ips", "YYYY", "code", ""),
+        line("local/fps", "a.ips", "AAAA", "code", ""),
+        line("local/fps", "b.pchtxt", "BBBB", "unsupported", "a write falls outside main"),
+        line("local/old", "x.ips", "XXXX", "data", ""),
+        line("local/gone", "y.ips", "YYYY", "code", ""),
     );
     disk.put("/g/exefs_patches.txt", list);
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/old\",\"on\":false}]}");
@@ -625,6 +625,21 @@ fn exefs_patches_against_the_builds_list() {
     );
     let (_, note) = l.texts(l.row("local/old").unwrap(), None);
     assert_eq!(note, "Its ExeFS patches stay in the game until it is built again.");
+}
+
+/// A switch of the build's table names a mod by its id: no `local/` guessed in front of a folder's name, and only a
+/// manifest mod is a switch (the builder takes no other mod's ExeFS patches).
+#[test]
+fn a_switch_names_a_mod_by_its_id() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/p/mods/a/plain/mod.json", script_mod("a/plain", ""));
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert!(l.switch_on("a/plain"), "a manifest mod that is on");
+    assert!(!l.switch_on("fps"), "a folder's name is no id");
+    assert!(!l.switch_on("local/fps"), "a mod of the emulators' layout is no switch");
+    assert!(!l.switch_on("a/gone"), "a mod no longer in the mods folder is off");
 }
 
 #[test]
@@ -1423,7 +1438,7 @@ fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     disk.put(
         "/g/exefs_modules.txt",
         format!(
-            "# test\nfps\tsubsdk0\t{:08x}\tbuilt\t\nfps\tsubsdk1\t{:08x}\tleft\tit writes instructions\n",
+            "# test\nlocal/fps\tsubsdk0\t{:08x}\tbuilt\t\nlocal/fps\tsubsdk1\t{:08x}\tleft\tit writes instructions\n",
             fnv32(b"AAAA"),
             fnv32(b"BBBB")
         ),

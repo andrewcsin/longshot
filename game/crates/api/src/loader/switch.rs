@@ -75,7 +75,7 @@ pub const FILE_MAX: usize = 64 << 20;
 /// The build's table, read: each switch's mod, and every byte's place, value and switch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parsed {
-    /// Each switch's mod, by number (`local/`'s name for a mod of the emulators' layout, else its id).
+    /// Each switch's mod, by number: its id.
     pub mods: Vec<String>,
     /// Each byte's place (`hos_patch_write_off`).
     pub offsets: Vec<u32>,

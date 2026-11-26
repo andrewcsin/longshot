@@ -356,6 +356,39 @@ class GamescopeAndFaults(unittest.TestCase):
         self.assertEqual(b.gamescope_present_timeout({}, 30), 30)
         self.assertEqual(b.gamescope_present_timeout({"LONGSHOT_GAMESCOPE_TIMEOUT": "10"}, 30), 10)
 
+    def test_the_windowed_fallback_runs_in_the_callers_environment(self):
+        # (gamescope_env's SDL on X11 and no desktop Wayland are gamescope's only: a run relaunched windowed kept them
+        #  and SDL failed "x11 not available")
+        from unittest import mock
+        b = client_module()
+        caller = {"WAYLAND_DISPLAY": "wayland-1", "SDL_VIDEO_DRIVER": "wayland", "KEEP": "1"}
+        under = b.gamescope_env(caller)
+        self.assertNotIn("WAYLAND_DISPLAY", under)
+        self.assertEqual((under["SDL_VIDEO_DRIVER"], under["SDL_VIDEODRIVER"], under["KEEP"]), ("x11", "x11", "1"))
+        self.assertEqual(caller["SDL_VIDEO_DRIVER"], "wayland", "the caller's is left as it is")
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            (run / "manifest.lock").write_bytes(b"\0")
+            b.write_json(b.Session(run).manifest, {"schema_version": 1, "command": ["longshot"], "cwd": d,
+                                                   "environment": {"HOS_X": "1"}, "log": str(run / "log.txt"),
+                                                   "socket": "unused", "ready": "play", "ready_timeout": 5})
+            envs = []
+
+            def popen(argv, **kw):
+                envs.append((argv[0], kw["env"]))
+                return mock.Mock(pid=os.getpid(), **{"poll.return_value": 0, "wait.return_value": 0})
+
+            ready = mock.Mock(side_effect=[b.DisplayFailed("no present under gamescope within 1 s", 3), {"ok": True}])
+            with mock.patch.dict(b.os.environ, caller, clear=True), \
+                    mock.patch.object(b, "gamescope_plan", return_value=(["/usr/bin/gamescope", "--"], None)), \
+                    mock.patch.object(b.subprocess, "Popen", side_effect=popen), \
+                    mock.patch.object(b, "wait_ready", ready), mock.patch.object(b, "terminate_child"), \
+                    mock.patch.object(b, "relaunched_game", return_value=None):
+                self.assertEqual(b.supervise(run), 0)
+        self.assertEqual([a for a, _ in envs], ["/usr/bin/gamescope", "longshot"])
+        self.assertEqual(envs[0][1]["SDL_VIDEO_DRIVER"], "x11")
+        self.assertEqual(envs[1][1], dict(caller, HOS_X="1"), "the fallback: the caller's environment, as it came")
+
     def test_log_fault(self):
         b = client_module()
         with tempfile.TemporaryDirectory() as d:

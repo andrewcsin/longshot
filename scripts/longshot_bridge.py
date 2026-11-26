@@ -916,11 +916,14 @@ def supervise(folder):
         prefix, note = gamescope_plan(headless, info["command"], env)
 
         def launch(prefix, note):
+            # (under gamescope, its own environment; bare, the caller's as it came: the fallback never keeps what
+            #  gamescope_env changed)
             with open(info["log"], "ab", buffering=0) as out:
                 if note:
                     out.write(("longshot_bridge: %s\n" % note).encode())
                 at = out.tell()
-                child = subprocess.Popen(prefix + info["command"], cwd=info["cwd"], env=env, stdin=subprocess.DEVNULL,
+                child = subprocess.Popen(prefix + info["command"], cwd=info["cwd"],
+                                         env=gamescope_env(env) if prefix else env, stdin=subprocess.DEVNULL,
                                          stdout=out, stderr=subprocess.STDOUT, close_fds=True)
             return child, at
 
@@ -1177,6 +1180,15 @@ def gamescope_plan(headless, command, environ=None, which=shutil.which):
     m = re.fullmatch(r"(\d{3,5})x(\d{3,5})", env.get("LONGSHOT_GAMESCOPE_SIZE", "1920x1080"))
     w, h = m.groups() if m else ("1920", "1080")
     return [program, "--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "--"], None
+
+
+def gamescope_env(environ):
+    """The environment a game under gamescope is started with: environ (left as it is) without the desktop's Wayland
+    socket, and SDL on X11, so the game's SDL takes gamescope's Xwayland and nothing reaches the desktop. Only the run
+    under gamescope has it: the windowed fallback is started with environ itself"""
+    out = {k: v for k, v in environ.items() if k != "WAYLAND_DISPLAY"}
+    out.update(SDL_VIDEO_DRIVER="x11", SDL_VIDEODRIVER="x11")
+    return out
 
 
 def gamescope_present_timeout(environ, ready_timeout):

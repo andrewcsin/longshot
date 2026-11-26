@@ -2751,19 +2751,6 @@ void menu_restart_game() {
 void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
-/// The Microphone level line's text (menu/audio.cpp): the levels, then what the test hears, a paragraph each
-/// (mic_meter_label and mic_meter_status's words as keys and values, mtext: the menu mod translates them, a paragraph each)
-std::string mic_meter_text() {
-    const int state = mic_test_state;
-    if (!(state & 1)) return mtext::make("%s\n\n%s", mtext::Key{"Test stopped"}, mtext::Key{"Test stopped"});
-    const mtext::Of label{mtext::make("Testing: %d%% -> %d%%", std::clamp(mic_levels[0], 0, 1000) / 10,
-                                      std::clamp(mic_levels[1], 0, 1000) / 10)};
-    const char* base = !(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" : (state & 16) ? "Clipping" : "";
-    std::string status = *base ? mtext::make("%s", mtext::Key{base}) : "";
-    if (state & 4)
-        status = *base ? mtext::make("%s%s", mtext::Key{base}, mtext::Key{" (Default fallback)"}) : mtext::make("%s", mtext::Key{"Default fallback"});
-    return status.empty() ? label.text : mtext::make("%s\n\n%s", label, mtext::Of{status});
-}
 bool menu_on_tab(const char* tab) {
     // (the menu system mod's page on screen: the one whose rows it read in the last half second)
     if (!open_now.load() || page != 0 || mods_now_ns() - page_read_ns.load() > 500000000LL) return false;
@@ -4733,9 +4720,12 @@ int menu_renderer_status(LsRendererStatus* out) {
                     : family == HOS_UPSCALER_XESS ? LS_RUNNING_XESS : LS_RUNNING_NONE;
     out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 5);
     out->render_thread = (uint8_t)((menu_render_thread() ? 1 : 0) | (menu_recorder_thread() ? 2 : 0));
-    out->hdr_native = dev.hdr && opts.hdr == 2 ? 1 : 0;
+    // (hdr_native, the rest: vk_replay.cpp renderer_status)
     out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
     out->menu_open = menu_is_open() ? 1 : 0;
+    // (the menu mod's questions: the renderer still waits on them, the menu mod asks them in its words, #2434 e)
+    out->preview_seconds = output_preview_countdown > 0 ? output_preview_countdown : 0;
+    out->question = open_now.load() && page == 5 ? (output_preview_countdown > 0 ? 2 : 1) : 0;
     out->mic_state = mic_test_state;
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);

@@ -221,7 +221,6 @@ void mic_chosen() {
 }
 bool mic_testing = false; // session only, never saved or restored
 int mic_levels[2] = {}, mic_test_state = 0;
-std::string mic_meter_text();   // (vk_menu.cpp: the levels and the test's state, as the old help box's meter said them)
 
 /* Called at tick exit (vk_menu.cpp menu_tick), after every navigation/close path. Only an explicit button enables capture:
    the test stops off the Audio tab (menu_on_tab: the menu closed, another tab or a page), without the focus or with the
@@ -300,14 +299,13 @@ MENU_MODULE(audio) {
               .kind = menu::Kind::Action,
               .text = MENU_HOOK([](int v) { return std::string(tx_mic_test(v)); }),
               .on_activate = MENU_HOOK(mic_test_press)})
-        // (the live meter while the test runs: a line with a level, lo to hi, which the menu mod draws as a bar under its text;
-        // the level after the gain, per mille)
+        // (the live meter while the test runs: the menu mod draws it, its texts its own, from the renderer's status
+        // (LsRendererStatus mic_state, mic_levels); this row is only the old drawing's, until #2434 step f)
         .row({.key = "microphone_level",
               .label = "Microphone level",
               .kind = menu::Kind::Line,
               .lo = 0, .hi = 1000,
               .shown = MENU_HOOK([] { return mic_testing; }),
-              .text = MENU_HOOK([](int) { return mic_meter_text(); }),
               .slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); }),
               .live = true});
 }

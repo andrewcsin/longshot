@@ -1,9 +1,134 @@
-// What the menu shows, worked out from the renderer's declarations and rows (longshot/settings-host), apart from the
-// drawing: the values of a row, a row's help, a page's rows and sections, the questions asked first.
-// Pure, so the drawing (main.tsx) and the tests read the same rules. The rules are the C++ menu's
-// (docs/dev/reference/settings-declarations.md).
+// What the menu shows, worked out from the settings' declarations and rows (longshot/settings-host) and the menu's own
+// layout (layout.ts), apart from the drawing: the menu's tabs, pages, headings and lines in order, the values of a row,
+// a row's help, a page's rows and sections, the questions asked first. Pure, so the drawing (main.tsx) and the tests
+// read the same rules (docs/dev/reference/settings-declarations.md).
 
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
+import { OWN, PAGES, TABS } from "./layout.ts";
+import type { Entry, Panel } from "./layout.ts";
+
+/** The `mod` of a declaration the menu makes itself (a tab, a page, a heading, a link, one of its own lines). */
+export const MENU_OWN = "@menu";
+
+/** Every row key the layout names. */
+export const LAID_OUT: ReadonlySet<string> = new Set([...TABS, ...PAGES].flatMap((p) =>
+  p.entries.flatMap((e) => (typeof e === "string" ? [e] : []))));
+
+/** A declaration of the menu's own: a tab, a page, a heading, a link or a line, its label in the menu's language. */
+function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
+  label: string, opens = "", help = ""): SettingsHostDecl {
+  return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: [], opens, verb: "",
+    confirm: "", confirmTitle: "", confirmYes: "", unit: null, mod: MENU_OWN,
+    flags: { restart: false, presetExempt: false, stopsAtEnds: false, wraps: false, commitOnRelease: false,
+      hints: false, game: false, live: false } };
+}
+
+/** The lines of one tab or page: the layout's in order, each row its declaration's (a key with none is left out), then
+ *  each declaration the layout does not name whose place is this page, where its place says: after or before a row of
+ *  it, else at its section's end, else at the page's end; several at one anchor by their order (lower first). */
+function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: ReadonlyMap<string, SettingsHostDecl>,
+  tr: (english: string) => string): SettingsHostDecl[] {
+  const out: SettingsHostDecl[] = [];
+  let section = "";
+  for (const e of panel.entries as readonly Entry[]) {
+    if (typeof e === "string") {
+      const d = byKey.get(e);
+      if (d)
+        out.push({ ...d, page: panel.key, section });
+    } else if ("heading" in e) {
+      section = e.heading;
+      out.push(own("heading", e.heading, panel.key, e.heading, tr(e.label)));
+    } else if ("link" in e) {
+      out.push(own("link", e.link, panel.key, section, tr(e.label), e.opens));
+    } else {
+      const o = OWN[e.own];
+      out.push(own("line", e.own, panel.key, section, tr(o.label), "", o.help ? tr(o.help) : ""));
+    }
+  }
+  const strays = decls.filter((d) => d.page === panel.key && !LAID_OUT.has(d.key) && d.mod !== MENU_OWN)
+    .map((d, i) => ({ d, i })).sort((a, b) => (a.d.order ?? 0) - (b.d.order ?? 0) || a.i - b.i).map((x) => x.d);
+  // (each anchor's strays in their order: the next one goes after the ones placed there before it)
+  const placedAt = new Map<string, number>();
+  for (const d of strays) {
+    const anchor = d.after ? `a:${d.after}` : d.before ? `b:${d.before}` : `s:${d.section}`;
+    let at = -1;
+    if (d.after) {
+      const i = out.findIndex((x) => x.key === d.after);
+      at = i < 0 ? -1 : i + 1;
+    } else if (d.before) {
+      at = out.findIndex((x) => x.key === d.before);
+    } else if (d.section) {
+      const h = out.findIndex((x) => x.kind === "heading" && x.key === d.section);
+      if (h >= 0) {
+        let end = h + 1;
+        while (end < out.length && out[end]?.kind !== "heading")
+          end++;
+        at = end;
+      }
+    }
+    if (at < 0) {
+      at = out.length;
+    } else if (d.before) {
+      // (before the anchor, after the strays placed before it already)
+      at = Math.max(at, 0);
+    } else {
+      at += placedAt.get(anchor) ?? 0;
+    }
+    const sectionAt = (() => {
+      for (let i = Math.min(at, out.length) - 1; i >= 0; i--)
+        if (out[i]?.kind === "heading")
+          return out[i]?.key ?? "";
+      return "";
+    })();
+    out.splice(at, 0, { ...d, page: panel.key, section: sectionAt });
+    placedAt.set(anchor, (placedAt.get(anchor) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** The menu as it lays it out: its tabs and pages first, then each one's lines in order (`panelLines`), from the
+ *  settings' declarations (`decls`, keyed by .ini key) and the menu's own layout (layout.ts). `tr` puts the layout's
+ *  English in the menu's language. */
+export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string): SettingsHostDecl[] {
+  const byKey = new Map(decls.map((d) => [d.key, d]));
+  return [
+    ...TABS.map((p) => own("tab", p.key, "", "", tr(p.label))),
+    ...PAGES.map((p) => own("page", p.key, "", "", tr(p.label))),
+    ...[...TABS, ...PAGES].flatMap((p) => panelLines(p, decls, byKey, tr)),
+  ];
+}
+
+/** The Microphone level line's two texts, as the renderer's meter said them (keys in English and their values, for
+ *  t): the levels, then what the test hears (`""` none). `state`'s bits: 1 testing, 2 the microphone open, 4 the default
+ *  as a fallback, 8 samples heard, 16 clipping. */
+export function micTexts(state: number, levels: readonly [number, number]): {
+  readonly label: { key: string; vars: number[] }; readonly status: { key: string; vars: never[] }[];
+} {
+  if (!(state & 1))
+    return { label: { key: "Test stopped", vars: [] }, status: [{ key: "Test stopped", vars: [] }] };
+  const pc = (v: number) => Math.trunc(Math.min(Math.max(v, 0), 1000) / 10);
+  const base = !(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" : state & 16 ? "Clipping" : "";
+  const status: { key: string; vars: never[] }[] = base ? [{ key: base, vars: [] }] : [];
+  if (state & 4)
+    status.push({ key: base ? " (Default fallback)" : "Default fallback", vars: [] });
+  return { label: { key: "Testing: %d%% -> %d%%", vars: [pc(levels[0]), pc(levels[1])] }, status };
+}
+
+/** The renderer's question as the menu asks it (status().question): its title, its sentence (a key and its values),
+ *  the line under it, and its two buttons' words (no first, then yes); null for none. `seconds`: the preview's left;
+ *  `names`: the settings a restart applies, already in the menu's language. */
+export function questionOf(question: string, seconds: number, names: string): {
+  readonly title: string; readonly text: { key: string; vars: (number | string)[] }; readonly hint: string;
+  readonly no: string; readonly yes: string;
+} | null {
+  if (question === "keep")
+    return { title: "Keep changes?", text: { key: "Restoring in %d seconds.", vars: [seconds] }, hint: "", no: "No",
+      yes: "Yes" };
+  if (question === "restart")
+    return { title: "Restart Needed", text: { key: "Restart to apply %s?", vars: [names] },
+      hint: "Progress since your last save is lost.", no: "Later", yes: "Restart Now" };
+  return null;
+}
 
 /** The Mods tab's id among the renderer's tabs: its body is a slot the Mods tab mod (system/mods-tab) fills. */
 export const MODS_TAB = "mods";
@@ -117,16 +242,14 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
   return out;
 }
 
-/** The keys of a page's rows (the ones the renderer answers a state for). */
+/** The keys of a page's rows (the ones the game answers a state for: not the menu's own lines and links). */
 export function pageKeys(decls: readonly SettingsHostDecl[], page: string): string[] {
-  return decls.filter((d) => d.page === page && d.kind !== "heading" && d.kind !== "tab" && d.kind !== "page"
-    && d.kind !== "question").map((d) => d.key);
+  return decls.filter((d) => d.page === page && d.mod !== MENU_OWN && d.kind !== "heading" && d.kind !== "tab"
+    && d.kind !== "page" && d.kind !== "question").map((d) => d.key);
 }
 
-/** The menu's own questions (not rows: Restart Needed, Keep changes?), read every frame while the menu is open. */
-export function questionsOf(decls: readonly SettingsHostDecl[]): SettingsHostDecl[] {
-  return decls.filter((d) => d.kind === "question");
-}
+/** The Play recording page's rows that say there is something to play: while none is shown, its empty line is. */
+export const RECORDING_ROWS = ["stop_playback", "last_recording", "recording_1"] as const;
 
 /** The tabs, in order. */
 export function tabsOf(decls: readonly SettingsHostDecl[]): SettingsHostDecl[] {

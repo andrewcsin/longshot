@@ -684,6 +684,9 @@
       declare(decls) { call("menuDeclare", decls ?? []); return menu; },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
       setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
+      /** What the renderer does now (settingsHost.status): { question: "restart" | "keep" | "", previewSeconds,
+       *  micState, micLevels: [in, out] }; null: none */
+      status(st) { call("menuStatus", st ?? null); return menu; },
       /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
       setLang(code) { call("menuSetText", { key: "menu_language", value: 0x7FFF0010, text: String(code) }); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },

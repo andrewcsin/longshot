@@ -1,16 +1,18 @@
-# The module "longshot/settings-host": the Insert menu's settings as the renderer declares them, for the system mod that
-# draws the menu (game/mods/menu, TypeScript). Game side: api::services::settings_host over host_sys::renderer_settings
-# (the renderer's eight members, docs/dev/reference/settings-declarations.md); the fake game: modtool testing_game::menu. System only:
+# The module "longshot/settings-host": the game's settings for the system mod that draws the Insert menu (game/mods/menu,
+# TypeScript), which lays them out itself. Game side: api::services::settings_host over the settings service and, while
+# the renderer still has its rows (#2434 step f deletes them), host_sys::renderer_settings
+# (docs/dev/reference/settings-declarations.md); the fake game: modtool testing_game::menu. System only:
 # its permission, settings.host, is refused for a player's mod. Data only: the mod draws everything.
 
 [namespace]
 name = "settingsHost"
 module = "longshot/settings-host"
 since = "0.1"
-doc = """The Insert menu's settings as the renderer declares them: its tabs, pages, headings and rows in the menu's order \
-(`decls`), each row's state now (`rows`), the texts of its values (`texts`), and the player's changes made as the menu's \
-own keys make them (`set`, `press`, `putText`, `bind`). For Longshot's own menu (the system mod `system/menu`), which \
-draws all of it with `longshot/ui`: every text comes as a key and its values (`SettingsHostText`), which the mod shows \
+doc = """The game's settings as the Insert menu shows them: each setting's declaration (`decls`), each row's state now \
+(`rows`), the texts of its values (`texts`), the player's changes made as the menu's own keys make them (`set`, `press`, \
+`putText`, `bind`), and what the renderer does now (`status`: the question it waits on, the microphone test). For \
+Longshot's own menu (the system mod `system/menu`), which lays them out (its tabs, pages, headings and order, by each \
+setting's key) and draws all of it with `longshot/ui`: every text comes as a key and its values (`SettingsHostText`), which the mod shows \
 in the menu's language with `longshot/i18n`'s `t(text.key, text.vars)`. Needs `settings.host`, which only \
 Longshot's own system mods may hold. Each asynchronous call's Promise carries its `call` number and settles at the next \
 acquire phase."""
@@ -25,14 +27,20 @@ export interface SettingsHostText {
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
   | "line" | "binding" | "question";
-/** One declaration of the renderer's: a tab, a page, a heading or a row, in the menu's order. */
+/** One setting's declaration: a row, by its options-file key (a mod's setting's id). */
 export interface SettingsHostDecl {
-  /** A tab's or page's id, a heading's section, a row's options-file key, or `@` and its English label. */
+  /** Its options-file key, or its mod's id for the setting. */
   readonly key: string;
-  /** Its tab or page. */
+  /** The tab or page its declaration places it in (another menu's layout: Longshot's menu lays out its own). */
   readonly page: string;
-  /** Its section, by its heading's key (`""`: the page's top). */
+  /** Its section there, by its heading's key (`""`: the page's top). */
   readonly section: string;
+  /** Its mod (a renderer's row the settings do not declare yet: absent). */
+  readonly mod?: string;
+  /** The row its place puts it after or before, and its order there (lower first). */
+  readonly after?: string | null;
+  readonly before?: string | null;
+  readonly order?: number;
   readonly kind: SettingsHostKind;
   /** A key: the menu mod shows it in the menu's language (longshot/i18n). */
   readonly label: SettingsHostText;
@@ -63,6 +71,20 @@ export interface SettingsHostDecl {
     /** Its state moves every frame (the microphone's meter): read every frame it is shown, the others now and then. */
     readonly live: boolean;
   };
+}
+/** What the renderer does now (`status`). */
+export interface SettingsHostStatus {
+  /** The question the renderer waits on while the menu is open: `"restart"` (settings that apply at the next start
+   *  changed: restart now or later), `"keep"` (the Output resolution preview: keep it or go back), `""` none. Answered by
+   *  `set("@ask", 1)` (restart, keep) or `set("@ask", 0)` (later, go back). */
+  readonly question: "" | "restart" | "keep";
+  /** The Output resolution preview's seconds left before it goes back by itself (0: none). */
+  readonly previewSeconds: number;
+  /** The microphone test: its state's bits (1 testing, 2 the microphone open, 4 the default as a fallback, 8 samples
+   *  heard, 16 clipping) and its incoming and adjusted levels, 0 to 1000. */
+  readonly mic: { readonly state: number; readonly levels: readonly [number, number] };
+  readonly upscaler: SettingsHostUpscaler | null;
+  readonly menuOpen: boolean;
 }
 /** The vendor's upscaler the renderer runs now: NVIDIA DLSS (DLAA too), AMD FSR (3.1 and 4), Intel XeSS. */
 export type SettingsHostUpscaler = "dlss" | "fsr" | "xess";
@@ -183,6 +205,17 @@ params = [
 ]
 returns = { type = "bool", async = true, doc = "True once taken." }
 ts = "putText(key: string, text: string): Promise<boolean> & { readonly call: number }"
+
+[[function]]
+name = "status"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """What the renderer does now: the question it waits on (Restart Needed, or the Output resolution preview's Keep \
+changes and its seconds left), the microphone test's state and levels, the upscaler that runs, whether the menu is \
+open. One call, cheap: read each frame the menu is open."""
+returns = { type = "value", doc = "`{ question, previewSeconds, mic: { state, levels }, upscaler, menuOpen }`." }
+ts = "status(): SettingsHostStatus"
 
 [[function]]
 name = "binding"

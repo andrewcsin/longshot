@@ -117,6 +117,32 @@ pub fn set_text(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
+/// `game.menu.status({ question?, previewSeconds?, micState?, micLevels?: [in, out] })`: what the renderer does now
+/// (`settingsHost.status`), from now on; null: none (a renderer that gives no status).
+pub fn status(a: &J) -> Result<J, String> {
+    if a.is_null() {
+        host_sys::settings_link::fake_set(None, None);
+        return Ok(J::Null);
+    }
+    let levels = a.get("micLevels").and_then(J::as_array);
+    let level =
+        |i: usize| levels.and_then(|l| l.get(i)).and_then(J::as_i64).and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
+    let question = match a.get("question").and_then(J::as_str).unwrap_or("") {
+        "restart" => 1,
+        "keep" => 2,
+        _ => 0,
+    };
+    let st = host_sys::settings_link::LsRendererStatus {
+        question,
+        preview_seconds: int(a, "previewSeconds", 0),
+        mic_state: int(a, "micState", 0),
+        mic_levels: [level(0), level(1)],
+        ..Default::default()
+    };
+    host_sys::settings_link::fake_set(None, Some(st));
+    Ok(J::Null)
+}
+
 /// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`).
 #[must_use]
 pub fn asked() -> J {
@@ -149,6 +175,7 @@ fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
 
 /// A new game's tab: empty.
 pub fn reset() {
+    host_sys::settings_link::fake_set(None, None);
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 

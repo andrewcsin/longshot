@@ -1,5 +1,5 @@
-// The Insert menu, a system mod (system/menu): its tabs, pages and rows, as the renderer declares them
-// (longshot/settings-host), drawn with longshot/ui as one settings page (its root mounted on "settings"), which the
+// The Insert menu, a system mod (system/menu): its tabs, pages, headings and order its own (layout.ts, by each
+// setting's .ini key), each row as the game's settings declare it (longshot/settings-host), drawn with longshot/ui as one settings page (its root mounted on "settings"), which the
 // Insert menu hosts as its body (docs/dev/reference/settings-declarations.md). Every text is shown in the menu's language
 // (host.ts: the renderer gives each as a key and its values, longshot/i18n's t shows it from strings/<lang>.json). The renderer keeps each
 // row's effect; everything shown is drawn here: the tab strip (a Tabs, which the menu draws on its banner), a section a
@@ -9,8 +9,12 @@
 // (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods tab system mod (system/mods-tab) fills. Back
 // presses the page's "@back" (or "@no") control, else the menu goes back itself; "@close:" controls close the menu.
 //
-// Cheap while the menu is closed: nothing is read. While it is open and idle, a frame costs nothing either: the shown
-// page's rows and the questions (Restart Needed, Keep changes?) are read in one call (settingsHost.rows, one hold of the
+// The renderer's questions (Restart Needed, the Output resolution preview's Keep changes? and its countdown) and the
+// Microphone level line are the menu's own, in its words, from the renderer's status (settingsHost.status, one cheap
+// call a frame while the menu is open).
+//
+// Cheap while the menu is closed: nothing is read. While it is open and idle, a frame costs one status read: the shown
+// page's rows are read in one call (settingsHost.rows, one hold of the
 // renderer's menu lock) only when something may have changed them: a change the menu made settled, the menu opened, the
 // declarations' generation moved on (settingsHost.changed), or REREAD_S of game time passed (a change the menu did not
 // make: a key, an effect's GPU time). A live row (flags.live: the mic meter) of the shown page is read every frame, alone
@@ -28,8 +32,9 @@ import * as host from "./host.ts";   // (longshot/settings-host, its texts in th
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
-  questionsOf, swapOf, tabsOf, valuesOf } from "./view.ts";
+import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, micTexts,
+  pageKeys, pageLines, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
+import type { SettingsHostStatus } from "longshot/settings-host";
 import type { Asking, View } from "./view.ts";
 import { CREDITS, MARKS } from "./credits.ts";
 
@@ -63,9 +68,29 @@ interface Data {
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
   /** The view these rows are of: the page drawn (a tab or page switched to shows once its rows are read). */
   readonly view: View;
+  /** What the renderer does now (its question, the microphone test), read each frame: the same object while unchanged. */
+  readonly status: SettingsHostStatus;
+  /** The settings a restart applies, in the menu's language, while the renderer asks to restart. */
+  readonly restartNames: string;
 }
 
-const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), view: START };
+const NO_STATUS: SettingsHostStatus = { question: "", previewSeconds: 0, mic: { state: 0, levels: [0, 0] }, upscaler: null,
+  menuOpen: false };
+const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), view: START,
+  status: NO_STATUS, restartNames: "" };
+
+/** Whether two statuses read the same (the fields the menu draws by). */
+function sameStatus(a: SettingsHostStatus, b: SettingsHostStatus): boolean {
+  return a.question === b.question && a.previewSeconds === b.previewSeconds && a.mic.state === b.mic.state
+    && a.mic.levels[0] === b.mic.levels[0] && a.mic.levels[1] === b.mic.levels[1];
+}
+
+/** The settings a restart applies, as the renderer's question lists them, in the menu's language. */
+function restartNames(): string {
+  const s = host.raw.rows(["@ask"])[0];
+  const list = s?.text.vars[0];
+  return typeof list === "object" ? host.say(list) : typeof list === "string" ? list : "";
+}
 
 /** Game seconds between reads of the shown page's rows while nothing asks for one sooner. */
 const REREAD_S = 0.25;
@@ -127,8 +152,7 @@ function sameRow(a: SettingsHostRow | null, b: SettingsHostRow | null): boolean 
 let keysOf: { decls: readonly SettingsHostDecl[]; page: string | null; all: string[]; live: string[] } | null = null;
 function pageRead(decls: readonly SettingsHostDecl[], page: string | null): { all: string[]; live: string[] } {
   if (keysOf?.decls !== decls || keysOf.page !== page) {
-    const all = [...new Set([...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)),
-      ...questionsOf(decls).map((q) => q.key)])];
+    const all = [...new Set(page === null || page === MODS_TAB ? [] : pageKeys(decls, page))];
     const live = new Set(decls.filter((d) => d.flags.live).map((d) => d.key));
     keysOf = { decls, page, all, live: all.filter((k) => live.has(k)) };
   }
@@ -147,7 +171,7 @@ function read(before: Data, view: View, dt: number): Data {
     const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
     if (!d.ready)
       return before;
-    declsRead = { generation: d.generation, decls: d.decls };
+    declsRead = { generation: d.generation, decls: laidOut(d.decls, (english) => t(english)) };
     texts.clear();
     stale = true;   // (the rows next frame: the declarations' read is a frame's work of its own)
     return before;
@@ -160,8 +184,16 @@ function read(before: Data, view: View, dt: number): Data {
   const whole = due || switched;
   const { all, live } = pageRead(decls, page);
   const keys = whole ? all : live;
-  if (!whole && !keys.length)
-    return same();
+  // (the renderer's status every frame: its question's countdown and the microphone's levels move)
+  const read = host.status();
+  const status = sameStatus(read, before.status) ? before.status : read;
+  const restart = status.question === "restart" && (whole || status !== before.status) ? restartNames()
+    : status.question === "restart" ? before.restartNames : "";
+  if (!whole && !keys.length) {
+    if (status === before.status && restart === before.restartNames)
+      return same();
+    return { ...before, view, status, restartNames: restart };
+  }
   if (whole) {
     stale = false;
     since = 0;
@@ -177,9 +209,9 @@ function read(before: Data, view: View, dt: number): Data {
     rows.set(k, kept ? was : now);
     changed ||= !kept;
   });
-  if (!changed)
+  if (!changed && status === before.status && restart === before.restartNames)
     return same();
-  return { generation, ready: true, decls, page, rows, view };
+  return { generation, ready: true, decls, page, rows, view, status, restartNames: restart };
 }
 
 interface RowProps {
@@ -380,6 +412,31 @@ function SettingLineOf(props: RowProps): UiNode {
       return null;
   }
 }
+/** The Microphone level line: the test's levels and what it hears, in the menu's words, and the adjusted level's bar. */
+function MicLine({ d, status }: { d: SettingsHostDecl; status: SettingsHostStatus }) {
+  const m = micTexts(status.mic.state, status.mic.levels);
+  const said = (x: { key: string; vars: readonly (number | string)[] }) => t(x.key, [...x.vars]);
+  const what = m.status.map(said).join("");
+  return (
+    <Column gap="$space.1">
+      <Text>{`${d.label}: ${said(m.label)}`}</Text>
+      <Progress value={Math.min(Math.max(status.mic.levels[1], 0), 1000)} max={1000} style={st.meter} />
+      {what ? <Text style={st.muted}>{what}</Text> : null}
+    </Column>
+  );
+}
+
+/** The empty Play recording page's line: none yet, and a press records one (Record input's press). */
+function NoRecordings({ d }: { d: SettingsHostDecl }) {
+  return (
+    <Button label={d.label} focusKey={d.key} help={d.help || undefined}
+      onPress={() => settle("record_input", host.press("record_input"))}>
+      <Text>{d.label}</Text>
+      <Text style={st.muted}>{t("Record one")}</Text>
+    </Button>
+  );
+}
+
 /** A row's line, drawn again only when its declaration or its state changed by their fields (memo). */
 const SettingLine = memo(SettingLineOf);
 
@@ -394,6 +451,8 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
       out.push(<Section key={`@section:${out.length}`} title={title}>{section}</Section>);
     section = null;
   };
+  // (the Play recording page's empty line: only while nothing else on it is shown)
+  const recordings = RECORDING_ROWS.some((k) => data.rows.get(k)?.shown);
   for (const l of pageLines(data.decls, page, (k) => data.rows.get(k) ?? null)) {
     if ("heading" in l) {
       flush();
@@ -401,7 +460,11 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
       title = l.heading.label;
       continue;
     }
-    const line = <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open} />;
+    if ((l.row.key === "no_recordings" && recordings) || (l.row.key === "microphone_level" && !(data.status.mic.state & 1)))
+      continue;   // (the meter only while the test runs, as the renderer's row was)
+    const line = l.row.key === "microphone_level" ? <MicLine key={l.row.key} d={l.row} status={data.status} />
+      : l.row.key === "no_recordings" ? <NoRecordings key={l.row.key} d={l.row} />
+      : <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open} />;
     if (section)
       (section as UiNode[]).push(line);
     else
@@ -471,19 +534,18 @@ function Menu() {
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
     return <Page><Body><Text style={st.muted}>{t("Loading…")}</Text></Body></Page>;
-  const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
+  // (the renderer's question waiting (Restart Needed, Keep changes?): over everything, answered by "@ask" 0 or 1)
+  const q = questionOf(data.status.question, data.status.previewSeconds, data.restartNames);
   if (q) {
-    const s = data.rows.get(q.key);
-    const [title, no, yes] = host.texts(q.key, [DIALOG.title, 0, 1]);
     return (
       <Page>
         <Body>
-          <Section title={title || q.label}>
-            <Text>{s?.text ?? ""}</Text>
-            {s?.hint ? <Text style={st.muted}>{s.hint}</Text> : null}
+          <Section title={t(q.title)}>
+            <Text>{t(q.text.key, [...q.text.vars])}</Text>
+            {q.hint ? <Text style={st.muted}>{t(q.hint)}</Text> : null}
             <Row>
-              <Button focusKey="@no" autoFocus onPress={() => settle(q.key, host.set(q.key, 0))}>{no ?? ""}</Button>
-              <Button focusKey="@yes" onPress={() => settle(q.key, host.set(q.key, 1))}>{yes ?? ""}</Button>
+              <Button focusKey="@no" autoFocus onPress={() => settle("@ask", host.set("@ask", 0))}>{t(q.no)}</Button>
+              <Button focusKey="@yes" onPress={() => settle("@ask", host.set("@ask", 1))}>{t(q.yes)}</Button>
             </Row>
           </Section>
         </Body>

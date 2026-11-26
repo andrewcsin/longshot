@@ -87,11 +87,12 @@ input gets the slot's old input in its place (or loses it, when the slot had non
 `renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
 defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
 
-**The menu's own question.** `@ask` (`QUESTION`) is no row: it is the question the menu asks of its own (Restart
-Needed when it closes with a restart-taking change waiting, Keep changes? with the Output resolution preview's
-countdown). Its state is `shown` while it waits, `text` the question, `hint` a line under it, `value` the seconds left
-before it answers itself (0 none); `renderer_setting_text(key, MKWVK_TEXT_CONFIRM_TITLE)` is its title and `(key, 0)`,
-`(key, 1)` its answers; `renderer_setting_set(key, i)` answers (0 is Back's). The menu mod draws it over everything.
+**The renderer's question.** `@ask` (`QUESTION`) is no row: it is the question the renderer waits on (Restart Needed
+when the menu closes with a restart-taking change waiting, Keep changes? with the Output resolution preview's
+countdown). The menu mod asks it in its own words (#2434 step e), from the renderer's status (`LsRendererStatus`
+`question` 1 or 2, `preview_seconds`, `game/settings_caps.h`; `settingsHost.status()`); `@ask`'s state `text` still
+lists the settings a restart applies (its first value), and `renderer_setting_set("@ask", i)` answers (0 Later or No,
+1 Restart Now or Yes).
 
 **A dialog's words.** `renderer_setting_text(key, MKWVK_TEXT_CONFIRM_TITLE)` and `MKWVK_TEXT_CONFIRM_YES` are the title and
 yes of the dialog a row's `confirm` opens (Enable Debug Tools?, Reset bindings?), and `MKWVK_TEXT_SWAP_TITLE` and
@@ -148,12 +149,22 @@ events reach only the permission's holders.
 
 ## The menu system mod
 
-`system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) reads the declarations
-once a generation, in a frame of its own, and the shown page's rows and the questions in one `rows` call (one hold of
+`system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) lays the menu out itself
+(#2434 step e): its tabs, the pages their links open, and on each its headings, links and rows in order, each row by its
+setting's .ini key (`src/layout.ts`); a setting the layout does not name goes where its declaration's `place` says
+(after or before a row, else at its section's end, else at its page's end: `view.ts` `laidOut`). The declarations it is
+given are the settings service's (`settingsHost.decls`, one for every setting with a place: the area mods' and any
+mod's), with what only the renderer's row of the same key knows taken from it until step f (a slider's unit, the end of
+a list the renderer fills, the old dialogs' words), and the renderer's rows the settings do not declare (the
+recordings' buttons) as they are; the renderer's tabs, pages, headings, links and question are no declarations of it.
+Its own lines: the Microphone level meter (the status's `mic`, its texts the mod's, shown while the test runs) and the
+empty Play recording page's line. It reads the declarations once a generation, in a frame of its own, the renderer's
+status every frame (one cheap call: its question's countdown and the microphone move), and the shown page's rows in one
+`rows` call (one hold of
 the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the
 generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, an
-effect's GPU time). The shown page's `LIVE` rows (the mic meter) are read every frame, alone in that frame's one call,
-and only their lines drawn again. An open menu nothing changes costs nothing a frame: no call, no render, no UI op. A read that finds a row as
+effect's GPU time). The shown page's `LIVE` rows are read every frame, alone in that frame's one call, and only their
+lines drawn again. An open menu nothing changes costs one status read a frame: no row read, no render, no UI op. A read that finds a row as
 it was keeps its object, so only a changed row's line is drawn again (memo); `longshot/i18n` keeps each text's lookup
 until the language changes.
 A tab or page switched to keeps the page before whole for a frame, then is drawn whole, never with rows missing. It
@@ -166,10 +177,12 @@ line. A `BINDING` is a line of its label, a `Choice` for each gamepad input, a `
 toggle and a Reset button; an input another control uses asks its question first, Swap (chosen first) or Cancel. A row
 with a `confirm` asks it first in the page's stead. The Mods tab's body is a `Slot` named `mods`.
 
-Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) are the parity with the C++
-menu: `test/menu_rows.json` (written by `tests/test_settings_decls.py --write`) declared whole,
-each tab and page checked for every row and heading, in order, its label, its input and its focus keys; and the texts in
-the renderer's language, the values, the questions and the bindings.
+Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) check its layout against the
+renderer's rows: `test/menu_rows.json` (written by `tests/test_settings_decls.py --write`) declared whole, each tab and
+page checked for every row, heading and link of `layout.ts`, in order, its label, its input and its focus keys, every
+renderer row laid out once, and a row the layout does not name placed by its declaration; and the texts in the menu's
+language, the values, the restart question and the preview's countdown, the Microphone level line, the Play recording
+page, the bindings, and the menu's CPU cost (`menu cost:` in the log).
 
 ## The Mods tab system mod
 

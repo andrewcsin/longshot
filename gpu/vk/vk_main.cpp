@@ -771,6 +771,20 @@ bool create_device() {
     dev.sparse_images = (families[dev.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) && f.features.sparseBinding &&
                         f.features.sparseResidencyImage2D && !(getenv("RX_VK_SPARSE") && !atoi(getenv("RX_VK_SPARSE")));
     dev.sparse_buffers = (families[dev.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) && f.features.sparseBinding;
+    uint32_t dma_buf_sparse_family = UINT32_MAX;
+    if (dev.dma_buf_import && f.features.sparseBinding) {
+        // RADV can expose sparse binding on a separate queue family from graphics.
+        if (dev.sparse_buffers) dma_buf_sparse_family = dev.queue_family;
+        else {
+            for (uint32_t i = 0; i < families.size(); ++i) {
+                if (families[i].queueCount && (families[i].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT)) {
+                    dma_buf_sparse_family = i;
+                    break;
+                }
+            }
+        }
+        if (dma_buf_sparse_family != UINT32_MAX) queues(dma_buf_sparse_family, 1);
+    }
     {   // (longshot) what this PC is, learnt once, and the defaults it gets by it: device_policy.h. Most sites still ask the
         // device their own way and decide for themselves; the log's "vk: policy:" lines show what the rules give this PC
         dev.driver = fadd_driver;   // (asked above; kept, as the facts point at its driverInfo)
@@ -871,6 +885,8 @@ bool create_device() {
     // fallback, a start keeps the fallback's programs ready, and loads at create have not been shown to be as good there)
     programs_load_decide(dev.mesh_shader && !dev.mesh_fallback && !dev.task_mesh_fallback);
     vkGetDeviceQueue(dev.device, dev.queue_family, 0, &dev.queue);
+    if (dma_buf_sparse_family != UINT32_MAX)
+        vkGetDeviceQueue(dev.device, dma_buf_sparse_family, 0, &dev.dma_buf_sparse_queue);
     dev.present_queue = VK_NULL_HANDLE;
     dev.present_family = dev.queue_family;
     if (compute_family != UINT32_MAX) vkGetDeviceQueue(dev.device, compute_family, 0, &dev.present_queue), dev.present_family = compute_family;

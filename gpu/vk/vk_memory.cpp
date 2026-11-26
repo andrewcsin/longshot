@@ -339,8 +339,12 @@ bool import_dma_buf_pieces(uint64_t lo, uint64_t hi, uint64_t piece, Pool& p) {
         }
         {   // (on the queue, as the sparse textures' binds: nothing uses the new buffer yet, so no wait for earlier work)
             std::lock_guard qk(dev.present_mu);
-            queue_flush_locked();
-            res = vkQueueBindSparse(dev.queue, 1, &si, fence);
+            // The pool is published only after the bind fence signals. A separate sparse queue
+            // can bind its pages without flushing unrelated graphics work.
+            std::unique_lock present_lock(dev.present_queue_mu, std::defer_lock);
+            if (dev.dma_buf_sparse_queue == dev.queue) queue_flush_locked();
+            else if (dev.dma_buf_sparse_queue == dev.present_queue) present_lock.lock();
+            res = vkQueueBindSparse(dev.dma_buf_sparse_queue, 1, &si, fence);
         }
         if (res == VK_SUCCESS) {
             res = vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -395,10 +399,10 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
         if (dmabuf_memfd >= 0)
             logf("vk: dma-bufs of at most %llu MB (udmabuf's limit %llu MB); larger pools %s", (unsigned long long)(piece >> 20),
                  (unsigned long long)(dmabuf_limit >> 20),
-                 dev.sparse_buffers ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
+                 dev.dma_buf_sparse_queue ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
     }
     if (dmabuf_memfd < 0 || (lo & 4095) || (hi & 4095)) return false;
-    if (hi - lo > piece && !dev.sparse_buffers) return false;
+    if (hi - lo > piece && !dev.dma_buf_sparse_queue) return false;
     radv_import_headroom(hi - lo);
     if (hi - lo > piece) {
         if (!import_dma_buf_pieces(lo, hi, piece, p)) return false;

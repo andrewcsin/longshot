@@ -177,6 +177,7 @@ struct Device {
     QueueMutex presenter_queue_mu{false};
     bool present_wait = false;   // (VK_KHR_present_id + VK_KHR_present_wait enabled: the presenter waits for each present to be shown)
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_FIFO_KHR;   // (the swapchain's present mode, as made)
+    VkQueue dma_buf_sparse_queue = VK_NULL_HANDLE;   // binds new multi-piece guest memory imports
 };
 extern Device dev;
 

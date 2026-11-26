@@ -55,8 +55,11 @@ class RecompLauncherJsonTests(unittest.TestCase):
         out, profile = "{install}/builds/default", "{config}/Longshot"
         play = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
         crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
+        # (the folders' names are game_files::code_mods', the one rule the play and the tools take; play.rs uses them)
+        code_mods = (ROOT / "builder" / "crates" / "game-files" / "src" / "code_mods.rs").read_text(encoding="utf-8")
         for const in ('BUILDS: &str = "builds"', 'DEFAULT_BUILD: &str = "default"'):
-            self.assertIn(const, play)
+            self.assertIn(const, code_mods)
+        self.assertIn("pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD,", play)
         for const in ('SAVES: &str = "saves"', 'SETTINGS: &str = "settings.ini"'):
             self.assertIn(const, crate)
         # (Play starts the release's program for the same profile, which updates that folder and starts the game it

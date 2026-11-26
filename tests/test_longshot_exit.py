@@ -131,7 +131,10 @@ def sources():
             raise SystemExit(f"host/longshot_exit.h: {gone} is gone: restart_to_apply is over the channel")
     if "REBUILD_EXIT" in play or "STARTED_BY" in play:
         raise SystemExit("build_driver::play still has the exit code or the variable the channel replaced")
-    if '#define LONGSHOT_BUILDS "builds"' not in header or 'pub const BUILDS: &str = "builds";' not in play:
+    # (the builder's side: game_files::code_mods, the one rule the play and the tools take, re-exported by play.rs)
+    code_mods = (ROOT / "builder" / "crates" / "game-files" / "src" / "code_mods.rs").read_text(encoding="utf-8")
+    if '#define LONGSHOT_BUILDS "builds"' not in header or 'pub const BUILDS: &str = "builds";' not in code_mods or \
+            "pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD," not in play:
         raise SystemExit("the version folder's builds/ is not the same on both sides")
     names = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")
     for name in ("Longshot.exe", "Longshot.x86_64"):

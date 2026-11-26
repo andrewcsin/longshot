@@ -33,7 +33,7 @@ impl EngineError {
 pub enum FaultKind {
     /// It threw.
     Threw,
-    /// The interrupt stopped it: past its CPU budget, or past the wall clock's hard cap.
+    /// The interrupt stopped it: past its CPU budget, or past the wall clock's hang guard (seconds).
     Interrupted,
     /// An allocation was refused: its heap is at its limit.
     OutOfMemory,

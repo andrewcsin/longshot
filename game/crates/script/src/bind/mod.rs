@@ -20,7 +20,7 @@ use api::call::{CallCx, CallHost, Promise, Settled};
 use api::error::{ApiError, ApiResult, ErrorClass};
 use api::value::{Handle, Json};
 use api::{CallbackId, Context as Place, ModId, Value};
-use host_sys::time::now_ns;
+use host_sys::time::{now_ns, thread_cpu_ns};
 
 use crate::error::{EngineError, FaultKind};
 use crate::limits::{ARGS, CALLBACK_NS, DESCRIBE_NS, KEYED, PROMISES, SUBSCRIPTIONS};
@@ -1216,8 +1216,18 @@ pub(crate) fn promise_drop(m: &ModState, id: u64) {
 
 /// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):
 /// its result and the key its service gave it.
+///
+/// The CPU the service's own code spends in it is no budget's (crate::limits, "time": `romfs.load` reading and
+/// unpacking a file is the API's work, not the script's): counted apart, the mod's script callbacks it ran left out
+/// (theirs is the script's). The making of its result as script objects, after it, is the script's.
 fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
-    run_with(m, |svc, cx| thunk(svc, cx, vals))
+    let api0 = m.api_cpu_ns();
+    let script0 = m.script_cpu_ns();
+    let c0 = thread_cpu_ns();
+    let out = run_with(m, |svc, cx| thunk(svc, cx, vals));
+    let inner = (m.api_cpu_ns() - api0) + (m.script_cpu_ns() - script0);
+    m.api_cpu_spent(thread_cpu_ns() - c0 - inner);
+    out
 }
 
 /// A call of the services, as [`run_thunk`] makes one: with a `CallCx` of this mod and its place. A callback a

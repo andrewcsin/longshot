@@ -115,7 +115,7 @@ pub struct NameCost {
 /// Only counters: the line is made when a budget is warned about or faulted ([`cost_line`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Cost {
-    /// Its callbacks' CPU time.
+    /// Its callbacks' own CPU time: the script's, the API's calls left out (what the budgets count).
     pub cpu_ns: i64,
     /// Its callbacks' wall time.
     pub wall_ns: i64,
@@ -153,7 +153,7 @@ fn ms(ns: i64) -> f64 {
     ns as f64 / 1e6
 }
 
-/// "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), the garbage
+/// "6.1 ms of its own CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), the garbage
 /// collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults" for the cost `now` less `before` (none:
 /// from zero).
 #[must_use]
@@ -190,7 +190,7 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
         format!("{} major page faults", now.major_faults - before.major_faults)
     };
     format!(
-        "{:.1} ms of CPU, {:.1} ms on the wall clock: the API's calls {:.1} ms ({calls}{tops}), the garbage collector \
+        "{:.1} ms of its own CPU, {:.1} ms on the wall clock: the API's calls {:.1} ms ({calls}{tops}), the garbage collector \
          {:.1} ms ({gcs} run{}{gcs_s}), its own JavaScript ~{:.1} ms; {faults}",
         ms(cpu),
         ms(wall),
@@ -394,10 +394,13 @@ mod tests {
     #[test]
     fn deadlines_are_cpu_first_then_the_wall_cap() {
         let d = Deadline::CALLBACK.from(1_000, 2_000);
-        assert_eq!(d, Deadlines { cpu: 5_001_000, wall: 50_002_000 });
+        assert_eq!(d, Deadlines { cpu: 5_001_000, wall: 5_000_002_000 });
         assert_eq!(d.past(5_001_000, 3_000), Past::No);
         assert_eq!(d.past(5_001_001, 3_000), Past::Cpu);
-        assert_eq!(d.past(10, 50_002_001), Past::Wall);
+        assert_eq!(d.past(10, 5_000_002_000), Past::No);
+        assert_eq!(d.past(10, 5_000_002_001), Past::Wall);
+        // (a stall of a tenth of a second, as a paging PC makes, with no CPU spent: within them)
+        assert_eq!(d.past(1_000, 2_000 + 100_000_000), Past::No);
         assert_eq!(Deadlines::NONE.past(i64::MAX, i64::MAX), Past::No);
         assert_eq!(d.watch_at(1_000, 7), 5_000_007);
         assert_eq!(d.watch_at(9_000_000, 7), 7);
@@ -410,7 +413,7 @@ mod tests {
         c.host("actors.list", 9_800_000);
         assert_eq!(
             cost_line(&c, None),
-            "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), \
+            "6.1 ms of its own CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), \
              the garbage collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults"
         );
         let before = c.clone();
@@ -422,7 +425,7 @@ mod tests {
         c.major_faults = -1;
         assert_eq!(
             cost_line(&c, Some(&before)),
-            "1.0 ms of CPU, 2.0 ms on the wall clock: the API's calls 0.0 ms (0), the garbage collector 0.5 ms (1 run \
+            "1.0 ms of its own CPU, 2.0 ms on the wall clock: the API's calls 0.0 ms (0), the garbage collector 0.5 ms (1 run \
              and 2 of QuickJS-ng's own inside it, not timed), its own JavaScript ~1.5 ms; major page faults not counted \
              here"
         );

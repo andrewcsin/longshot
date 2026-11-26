@@ -30,7 +30,7 @@ use crate::engine::{HeapCounter, HeapStats, RuntimeHost};
 use crate::error::{EngineError, Fault, FaultKind};
 use crate::limits::{
     DESCRIBE_NS, ENTRY_NS, HEAP_LIMIT, MOD_FRAME_FAULT_NS, MOD_FRAME_WARN_NS, OVERRUN_STOP_NS, REJECTIONS_KEPT,
-    STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS,
+    STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS, wall_cap,
 };
 use crate::qjs::lend::LentRef;
 use crate::qjs::{Context, Hooks, Job, JsResult, ModuleDef, PromiseState, Thrown, Val};
@@ -237,6 +237,12 @@ pub(crate) struct ModState {
     /// The call being made is not counted in the frame (a first UI flush): no frame cut, its time not the frame's.
     pub uncounted: Cell<bool>,
     pub ts_ns: Cell<i64>,
+    /// CPU the API's own code spent in this mod's calls, all told: no budget's (`bind::api_call`).
+    api_cpu_ns: Cell<i64>,
+    /// CPU the mod's script spent, all told, the API's calls left out: each call's own, nested calls apart.
+    script_cpu_ns: Cell<i64>,
+    /// When major page faults were last logged.
+    paged_at: Cell<i64>,
     rejected: RefCell<Vec<(Val, Val)>>,
     rejected_more: Cell<u32>,
     // ---- faults and stops
@@ -315,6 +321,9 @@ impl ModState {
             depth: Cell::new(0),
             uncounted: Cell::new(false),
             ts_ns: Cell::new(0),
+            api_cpu_ns: Cell::new(0),
+            script_cpu_ns: Cell::new(0),
+            paged_at: Cell::new(0),
             rejected: RefCell::new(Vec::new()),
             rejected_more: Cell::new(0),
             faults: RefCell::new(FaultWindow::default()),
@@ -414,6 +423,28 @@ impl ModState {
         }
     }
 
+    /// The CPU the API's own code spent in this mod's calls so far, all told.
+    pub fn api_cpu_ns(&self) -> i64 {
+        self.api_cpu_ns.get()
+    }
+
+    /// An API call's own CPU (`ns`, its script callbacks left out) is no budget's: counted apart, and the running call's
+    /// CPU deadline moved on by it.
+    pub fn api_cpu_spent(&self, ns: i64) {
+        let ns = ns.max(0);
+        self.api_cpu_ns.set(self.api_cpu_ns.get().saturating_add(ns));
+        let d = self.deadlines.get();
+        if d.set() {
+            self.deadlines.set(Deadlines { cpu: d.cpu.saturating_add(ns), wall: d.wall });
+            self.watch.add_watch_at(ns);
+        }
+    }
+
+    /// The script's CPU so far, all told (an API call's own is its CPU less this and [`Self::api_cpu_ns`]'s growth).
+    pub fn script_cpu_ns(&self) -> i64 {
+        self.script_cpu_ns.get()
+    }
+
     // ---- rejections
 
     fn drop_rejections(&self) {
@@ -442,10 +473,11 @@ impl ModState {
         match self.interrupted.get() {
             Interrupt::Wall => {
                 return format!(
-                    "interrupted: it ran past the hard cap on the wall clock ({:.0} ms of CPU it may; the wall clock's \
-                     cap is {WALL_FACTOR} times that, at least {} ms)",
+                    "interrupted: it ran past the wall clock's hang guard ({:.0} s; its CPU budget is {:.0} ms, and the \
+                     guard {WALL_FACTOR} times that, at least {} s)",
+                    say_ms(wall_cap(self.budget_ns.get())) / 1000.0,
                     say_ms(self.budget_ns.get()),
-                    WALL_MIN_NS / 1_000_000
+                    WALL_MIN_NS / 1_000_000_000
                 );
             }
             Interrupt::Cpu => {
@@ -583,6 +615,8 @@ impl ModState {
         let faults0 = if outer { host_sys::time::major_faults() } else { None };
         let gc_auto0 = self.cx.gc_threshold();
         let saved_budget = self.budget_ns.get();
+        let api0 = self.api_cpu_ns.get();
+        let script0 = self.script_cpu_ns.get();
         let t0 = thread_cpu_ns();
         let w0 = now_ns();
         let saved = self.deadline_in(budget_ns);
@@ -623,7 +657,10 @@ impl ModState {
             ok = false;
         }
         self.drop_rejections();
-        let took = thread_cpu_ns() - t0;
+        // (the script's own CPU: the API's calls in it are no budget's; a nested call's script is this call's too)
+        let took = (thread_cpu_ns() - t0 - (self.api_cpu_ns.get() - api0)).max(0);
+        let own = (took - (self.script_cpu_ns.get() - script0)).max(0);
+        self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
         let wall = now_ns() - w0;
         self.depth.set(self.depth.get() - 1);
         let timed_out = self.interrupted.get() != Interrupt::No;
@@ -636,9 +673,27 @@ impl ModState {
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;
             c.wall_ns += wall;
-            match (faults0, host_sys::time::major_faults()) {
-                (Some(a), Some(b)) if c.major_faults >= 0 => c.major_faults += b - a,
-                _ => c.major_faults = -1,
+            let paged = match (faults0, host_sys::time::major_faults()) {
+                (Some(a), Some(b)) if c.major_faults >= 0 => {
+                    c.major_faults += b - a;
+                    b - a
+                }
+                _ => {
+                    c.major_faults = -1;
+                    0
+                }
+            };
+            // (the PC's paging, not the mod's doing: information, never a fault)
+            let now = now_ns();
+            if paged > 0 && now - self.paged_at.get() > WARN_EVERY_NS {
+                self.paged_at.set(now);
+                host_sys::log::info(&format!(
+                    "script runtime: {}: {paged} major page faults in one call ({at}), {:.1} ms on the wall clock for \
+                     {:.1} ms of its own CPU: the PC is paging (not counted against the mod)",
+                    self.label,
+                    say_ms(wall),
+                    say_ms(took)
+                ));
             }
             if self.cx.gc_threshold() != gc_auto0 {
                 c.auto_gcs += 1; // (QuickJS-ng ran its own, inside an allocation)
@@ -717,6 +772,7 @@ impl ModState {
         let t0 = thread_cpu_ns();
         let w0 = now_ns();
         let ts0 = self.ts_ns.get();
+        let api0 = self.api_cpu_ns.get();
         self.deadline_in(budget_ns);
         self.budget_ns.set(budget_ns);
         self.interrupted.set(Interrupt::No);
@@ -766,7 +822,8 @@ impl ModState {
         }
         self.depth.set(self.depth.get() - 1);
         // (compiling aside: the TypeScript compiler's time is no budget's)
-        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0);
+        // (compiling and the API's own code aside, as for a callback)
+        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0) - (self.api_cpu_ns.get() - api0);
         let wall = now_ns() - w0;
         self.deadline_off();
         if ok && took > budget_ns {
@@ -1178,6 +1235,7 @@ impl crate::engine::Runtime for QjsRuntime {
 mod tests {
     use super::*;
     use crate::engine::Limits;
+    use crate::limits::CALLBACK_NS;
 
     fn runtime(dir: &std::path::Path) -> Rc<ModState> {
         let shared = Shared::new(
@@ -1289,6 +1347,104 @@ mod tests {
              if (!Object.isFrozen(Array.prototype)) throw new Error('not frozen');\n",
         );
         assert_eq!(r, Ok(()), "{:?}", m.last_error.borrow());
+        m.destroy();
+    }
+
+    /// The callback `src` (a function of one argument, the native `f`), called under the 5 ms callback budget.
+    fn call_with(m: &Rc<ModState>, src: &str, f: Val) -> bool {
+        let cb = m.cx.eval_global(src, "t.js", true).expect("the callback");
+        m.call(&cb, &[f], "a test callback", CALLBACK_NS)
+    }
+
+    fn spin_cpu(ns: i64) {
+        let t0 = thread_cpu_ns();
+        while thread_cpu_ns() - t0 < ns {
+            std::hint::black_box(0u64);
+        }
+    }
+
+    #[test]
+    fn a_callback_past_its_cpu_budget_is_interrupted() {
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let none = m.cx.undefined();
+        assert!(!call_with(&m, "(function (_) { for (;;) {} })", none));
+        let e = m.last_error.borrow().clone();
+        assert!(e.contains("past the 5 ms of CPU it may"), "{e}");
+        m.destroy();
+    }
+
+    #[test]
+    fn a_stall_on_the_wall_clock_never_faults_a_callback() {
+        // (a page fault or a disk read: the thread waits off its core, 150 ms, three times the old 50 ms cap)
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let stall =
+            m.cx.new_function("stall", 0, |cx, _, _| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                Ok(cx.undefined())
+            })
+            .unwrap();
+        assert!(call_with(
+            &m,
+            "(function (stall) { stall(); let n = 0; for (let i = 0; i < 1000; i++) n += i; })",
+            stall
+        ));
+        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
+        m.destroy();
+    }
+
+    #[test]
+    fn the_wall_clock_guards_against_a_hang() {
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        // (seconds would pass first: the guard's deadline is moved to now instead, as a hang's would be reached)
+        let weak = Rc::downgrade(&m);
+        let hang =
+            m.cx.new_function("hang", 0, move |cx, _, _| {
+                if let Some(m) = weak.upgrade() {
+                    let d = m.deadlines.get();
+                    m.deadlines.set(Deadlines { cpu: d.cpu, wall: now_ns() });
+                }
+                Ok(cx.undefined())
+            })
+            .unwrap();
+        assert!(!call_with(&m, "(function (hang) { hang(); for (;;) {} })", hang));
+        let e = m.last_error.borrow().clone();
+        assert!(e.contains("the wall clock's hang guard (5 s"), "{e}");
+        m.destroy();
+    }
+
+    #[test]
+    fn the_apis_own_cpu_is_no_budgets() {
+        // (an API call that spends 20 ms of CPU of its own, as romfs.load unpacking a file: the script's budget is 5 ms)
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let weak = Rc::downgrade(&m);
+        let api =
+            m.cx.new_function("api", 0, move |cx, _, _| {
+                let t0 = thread_cpu_ns();
+                spin_cpu(20_000_000);
+                if let Some(m) = weak.upgrade() {
+                    m.api_cpu_spent(thread_cpu_ns() - t0);
+                }
+                Ok(cx.undefined())
+            })
+            .unwrap();
+        assert!(call_with(&m, "(function (api) { api(); let n = 0; for (let i = 0; i < 1000; i++) n += i; })", api));
+        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
+        assert!(m.api_cpu_ns() >= 20_000_000);
+        assert!(m.cost.borrow().cpu_ns < CALLBACK_NS, "the script's own CPU: {}", m.cost.borrow().cpu_ns);
+        // (the same CPU in the script's own native code is its own)
+        let own =
+            m.cx.new_function("own", 0, |cx, _, _| {
+                spin_cpu(20_000_000);
+                Ok(cx.undefined())
+            })
+            .unwrap();
+        assert!(!call_with(&m, "(function (own) { own(); })", own));
+        let e = m.last_error.borrow().clone();
+        assert!(e.contains("over the 5 ms a callback may"), "{e}");
         m.destroy();
     }
 

@@ -236,7 +236,8 @@ More: [phases and threads](scripting.md#when-your-code-runs-phases-and-threads),
 
 ## Budgets and faults
 
-Every mod has its own interpreter and its own budget, counted in the CPU time its script ran:
+Every mod has its own interpreter and its own budget, counted in the CPU time its script ran (never the wall clock, and
+not the API's own work for it):
 
 | Limit | Past it |
 |---|---|

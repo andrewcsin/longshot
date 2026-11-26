@@ -3,12 +3,17 @@
 //!
 //! - **heap** 64 MB a mod, counted by our allocator over every allocation of its runtime and of its workers'. Past it
 //!   the allocation fails and the script gets an out-of-memory error it cannot catch: the callback faults.
-//! - **time** Every budget is of the thread's CPU time (`host_sys::time::thread_cpu_ns`), not of the wall clock: a PC
-//!   that is loaded or swapping takes the thread off its core, and that time is not the mod's. The wall clock is only
-//!   a hard cap, for a real hang: [`WALL_FACTOR`] times the budget, at least [`WALL_MIN_NS`].
+//! - **time** Every budget is of the script's own CPU time, read on the thread's CPU clock
+//!   (`host_sys::time::thread_cpu_ns`), never of the wall clock: a PC that is loaded, paging or waiting on its disk
+//!   takes the thread off its core, and that time is not the mod's. The CPU the API's own code spends in a call the
+//!   script made (`romfs.load` reading and unpacking a file, `game.state`) is not the script's either: it is left out
+//!   of every budget, and shown in the cost line on the wall clock; the making of its result as script objects is
+//!   the script's. The wall clock is only a guard against a real
+//!   hang: [`WALL_FACTOR`] times the budget, at least [`WALL_MIN_NS`] (5 s). Major page faults are logged as
+//!   information, at most every 10 s a mod, and never fault a mod.
 //! - **callback** 5 ms. The interpreter polls the interrupt every 10,000 steps; the watchdog (crate::watchdog) has it
-//!   poll at its next step once a call's budget has passed on the wall clock. Time in one builtin or in the API's own
-//!   code is not interrupted: a callback that ran past its budget there is a fault when it returns.
+//!   poll at its next step once a call's budget has passed on the wall clock. Time in one builtin is not interrupted:
+//!   a callback that ran past its budget there is a fault when it returns.
 //! - **mod a frame** 2 ms of one mod's script in a game frame is warned about (at most every 10 s), 8 ms faults.
 //! - **all a frame** 4 ms of every mod's script together in a frame is warned about.
 //! - **faults** 3 in a minute stop the mod for the session. One call that ran more than [`OVERRUN_STOP_NS`] of CPU past
@@ -34,8 +39,8 @@ pub const WARN_EVERY_NS: i64 = 10_000_000_000;
 pub const FAULTS: usize = 3;
 /// The wall clock's hard cap, as a multiple of the CPU budget.
 pub const WALL_FACTOR: i64 = 10;
-/// The wall clock's hard cap, at least.
-pub const WALL_MIN_NS: i64 = 50_000_000;
+/// The wall clock's hard cap, at least: seconds, a guard against a hang, far past any stall of the PC's.
+pub const WALL_MIN_NS: i64 = 5_000_000_000;
 /// The heap's growth since the last collection that runs the collector at the frame's end, at least.
 pub const GC_STEP: usize = 256 << 10;
 /// The API's calls a frame's cost tells apart by name; the rest are counted as one.
@@ -115,8 +120,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wall_cap_is_ten_times_the_budget_and_at_least_50_ms() {
+    fn the_wall_cap_is_a_hang_guard_of_seconds() {
+        assert_eq!(WALL_MIN_NS, 5_000_000_000);
         assert_eq!(wall_cap(CALLBACK_NS), WALL_MIN_NS);
+        assert_eq!(wall_cap(MOD_FRAME_FAULT_NS), WALL_MIN_NS);
         assert_eq!(wall_cap(ENTRY_NS), 10_000_000_000);
         assert_eq!(wall_cap(i64::MAX), i64::MAX / 2);
     }

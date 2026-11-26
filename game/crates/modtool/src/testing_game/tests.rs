@@ -335,7 +335,7 @@ fn a_stand_in_answers_throws_hears_emits_and_stops() {
     s.write(
         "t/mod.json",
         r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
-  "dependencies": ["local/fake"] }"#,
+  "permissions": ["state.read"], "dependencies": ["local/fake"] }"#,
     );
     s.write(
         "t/src/main.js",
@@ -451,7 +451,7 @@ fn a_system_mod_inspects_the_mods_beside_it_and_its_controls_are_listed() {
     s.write(
         "insp/mod.json",
         r#"{ "id": "system/insp", "name": "Insp", "version": "0.1.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "permissions": ["mods.inspect", "mods.control"],
+  "entry": "src/main.js", "permissions": ["state.read", "mods.inspect", "mods.control"],
   "system": { "enabled": "with-mods", "required": false } }"#,
     );
     s.write(
@@ -527,7 +527,7 @@ fn a_fake_ipc_program_is_reached_and_the_rest_close_as_the_engine_closes_them() 
     s.write(
         "mod.json",
         r#"{ "id": "system/ipct", "name": "Ipc", "version": "0.1.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "permissions": ["ipc"],
+  "entry": "src/main.js", "permissions": ["ipc", "state.read"],
   "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}", "unix:/tmp/discord-ipc-{0-9}", "pipe:discord-ipc-{0-9}"],
   "system": { "enabled": "always", "required": false } }"#,
     );

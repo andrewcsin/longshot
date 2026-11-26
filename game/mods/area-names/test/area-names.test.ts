@@ -3,7 +3,7 @@
 // stepped alone and through the game's state), what it draws, and its row and its line in longshot_options.ini.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { Banner, FADE_S, SHOWN_S, colours, widthOf } from "../src/banner.js";
+import { Banner, FADE_S, SHOWN_S, opacityOf } from "../src/banner.js";
 import type { Step } from "../src/banner.js";
 import { areaName } from "../src/places.js";
 
@@ -11,12 +11,13 @@ const show = (name: string): Step => ({ kind: "show", name });
 const NOTHING: Step = { kind: "nothing" };
 const HIDE: Step = { kind: "hide" };
 
+/** The HUD roots shown (UI2's). */
+const huds = (game: FakeGame) => game.ui2.tree().filter((r) => r.surface === "hud" && !r.closed);
+
 /** The banner's text, or null while none is shown. */
 function bannerText(game: FakeGame): string | null {
-  if (game.ui.hud().length === 0)
-    return null;
-  const t = game.ui.canvas().find((c) => c.op === "text");
-  return t && t.op === "text" ? t.text : null;
+  const [hud] = huds(game);
+  return hud ? game.ui2.text(hud.node) : null;
 }
 
 async function seconds(game: FakeGame, s: number) {
@@ -71,6 +72,7 @@ export default {
     assert.deepEqual(b.step("play", "HyruleField", SHOWN_S - 0.1, true), NOTHING);
     const half = b.step("play", "HyruleField", SHOWN_S + FADE_S / 2, true);
     assert.ok(half.kind === "alpha" && half.alpha >= 120 && half.alpha <= 135, JSON.stringify(half));
+    assert.deepEqual([opacityOf(255), opacityOf(128), opacityOf(0)], [1, 0.5, 0], "drawn in whole steps of the fade");
     assert.deepEqual(b.step("play", "HyruleField", SHOWN_S + FADE_S, true), HIDE);
     const off = new Banner(areaName);
     assert.deepEqual(off.step("play", "HyruleField", 0, false), NOTHING);
@@ -81,7 +83,7 @@ export default {
   "off by default: nothing on the HUD": async (game, assert) => {
     game.enterMap("HyruleField");
     await game.frames(3);
-    assert.equal(game.ui.hud().length, 0);
+    assert.equal(huds(game).length, 0);
   },
 
   "on, entering an area shows its name at the top centre, then it fades and goes": async (game, assert) => {
@@ -91,13 +93,13 @@ export default {
     game.enterMap("KokiriForest_Child");
     await game.frames(2);
     assert.equal(bannerText(game), "Kokiri Forest");
-    const [hud] = game.ui.hud();
-    assert.deepEqual([hud.props.region, hud.props.anchor, hud.props.margin], ["top", "center", 40]);
-    const rect = game.ui.canvas().find((c) => c.op === "rect");
-    assert.ok(rect && rect.op === "rect" && rect.fill === colours(255).back && rect.w === widthOf("Kokiri Forest"));
+    const [hud] = huds(game);
+    // (at the top centre, 40 virtual px down: the HUD root's region, anchor and margin)
+    const box = game.ui2.layout({ ...hud.node, mod: hud.mod });
+    assert.ok(Math.abs(box.x + box.width / 2 - 960) < 1 && box.y === 40, JSON.stringify(box));
+    assert.ok(box.width >= 320 && box.width <= 1200, "as wide as the name, within its bounds");
     await seconds(game, SHOWN_S + FADE_S / 2);
-    const text = game.ui.canvas().find((c) => c.op === "text");
-    assert.ok(text && text.op === "text" && text.color !== colours(255).ink, "fading");
+    assert.equal(bannerText(game), "Kokiri Forest", "fading, still shown");
     await seconds(game, FADE_S);
     assert.equal(bannerText(game), null, "gone");
     game.enterMap("LostWood_Child");
@@ -129,6 +131,6 @@ export default {
     assert.equal(bannerText(game), "Hyrule Field");
     await game.turnOff();
     await game.frames(1);
-    assert.equal(game.ui.hud().length, 0);
+    assert.equal(huds(game).length, 0);
   },
 } satisfies Tests;

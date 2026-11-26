@@ -85,18 +85,10 @@ export class Banner {
 export const HEIGHT = 64;
 /** Its text's size, virtual px. */
 export const TEXT_SIZE = 34;
-/** Its background's alpha when shown whole (of 255). */
-const BACK_ALPHA = 176;
+/** The fade's steps: the banner's opacity is a whole step of 1/STEPS (so at most STEPS + 1 styles of it). */
+export const STEPS = 32;
 
-/** The banner's width for a name: about its text's, at least 320 and at most 1200 virtual px. */
-export function widthOf(name: string): number {
-  const chars = [...name].length;
-  return Math.min(1200, Math.max(320, Math.floor(chars * TEXT_SIZE * 11 / 20) + 96));
-}
-
-const hex2 = (n: number) => n.toString(16).padStart(2, "0");
-
-/** The background's and the text's colours at `alpha` (0 to 255): a dark box, the name in white. */
-export function colours(alpha: number): { back: string; ink: string } {
-  return { back: `#101010${hex2(Math.round(BACK_ALPHA * alpha / 255))}`, ink: `#ffffff${hex2(alpha)}` };
+/** Its opacity at `alpha` (0 to 255), in whole steps. */
+export function opacityOf(alpha: number): number {
+  return Math.round(Math.min(255, Math.max(0, alpha)) / 255 * STEPS) / STEPS;
 }

@@ -353,6 +353,10 @@ export class Machine {
     this.press(now, env, this.explicit && screen === 0 ? "aTap" : "a");
     if (this.waitPresses === 0)
       env.log(`skip title: A on ${PRESS_ON[screen]} at frame ${env.frame()}`);
+    else if (this.explicit && screen === 0)
+      // (each repeat of the title's tap logged: with a slot chosen, which tap the title took and which one a list
+      // nobody heard open took is read from these frames)
+      env.log(`skip title: A again on ${PRESS_ON[screen]} at frame ${env.frame()} (its ${this.waitPresses + 1}th tap)`);
     this.waitPresses++;
     this.noteCheck(screen, now, env);
     this.nextOwn = this.ownMs

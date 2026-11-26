@@ -43,6 +43,17 @@ pub struct Folder {
     pub compiled: PathBuf,
 }
 
+/// The glslang `scripts/shaders.py` compiles Longshot's shaders with (mise.toml's test-deps).
+pub const PINNED_GLSLANG: &str = "16.6.0";
+
+/// Whether a build script's `OUT_DIR` is in cargo's `game` profile (`target/[<triple>/]game/build/...`): the game's
+/// Rust, which is never built with a system mod left out of the table.
+#[must_use]
+pub fn game_profile(out_dir: &str) -> bool {
+    let parts: Vec<&str> = out_dir.split(['/', '\\']).collect();
+    parts.windows(2).any(|w| w[0] == "game" && w[1] == "build")
+}
+
 /// The generated shaders' folder of the built-in mods, in the repository (`scripts/shaders.py mods`).
 pub const COMPILED_DIR: &str = "gen/shaders/mods";
 
@@ -272,10 +283,31 @@ fn options_key(s: &str) -> bool {
 }
 
 /// Reads and checks every system mod of the repository: its id, its `"system"` object, its permissions (each one of
-/// the schema's, or `net:`), its `"ipc"`, and its tree hash.
+/// the schema's, or `net:`), its `"ipc"`, and its tree hash. A system mod whose screen effects are not compiled is an
+/// error ([`shipped`]).
 pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
+    Ok(read_leaving(schema, false)?.0)
+}
+
+/// Whether the system mod `f` has a screen effect (a `.glsl`) whose compiled `.glsl.spv` is not in
+/// [`Folder::compiled`] (the generated shaders not made: no pinned glslang).
+pub fn uncompiled(f: &Folder) -> Result<bool, SchemaError> {
+    Ok(shipped_files(&f.path)?
+        .iter()
+        .any(|rel| rel.ends_with(".glsl") && !join(&f.compiled, &format!("{rel}.spv")).is_file()))
+}
+
+/// [`read`], or with `leave_uncompiled`, every system mod that is [`uncompiled`] left out of the table (so the game
+/// trusts no folder of that name) and named in the second list, instead of an error: a tools or tests build on a PC with
+/// no pinned glslang. A game build is never made so (the api crate's build script).
+pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMods, Vec<String>), SchemaError> {
     let mut out = SystemMods::default();
+    let mut left = Vec::new();
     for folder in folders(&schema.root)? {
+        if leave_uncompiled && uncompiled(&folder)? {
+            left.push(folder.name.clone());
+            continue;
+        }
         let at = format!("{}/mod.json", folder.rel);
         let man_path = folder.path.join("mod.json");
         let text = std::fs::read_to_string(&man_path).map_err(|e| SchemaError::io(&man_path, e))?;
@@ -352,7 +384,7 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
             Some(_) => return fail(at, "\"ipc\" is a list of endpoint patterns (docs/modding/ipc.md)"),
         }
     }
-    Ok(out)
+    Ok((out, left))
 }
 
 #[cfg(test)]
@@ -399,5 +431,30 @@ mod tests {
     fn names_and_keys() {
         assert!(id_name("mod-inspector") && !id_name("Mod") && !id_name(""));
         assert!(options_key("discord_rpc") && !options_key("Discord"));
+    }
+
+    #[test]
+    fn the_game_profile_is_told_by_its_out_dir() {
+        assert!(game_profile("/w/target/game/build/api-1/out"));
+        assert!(game_profile("C:\\w\\target\\x86_64-pc-windows-gnullvm\\game\\build\\api-1\\out"));
+        assert!(!game_profile("/w/target/debug/build/api-1/out"));
+        assert!(!game_profile("/w/target/release/build/api-1/out"));
+    }
+
+    #[test]
+    fn a_mod_whose_effects_are_not_compiled_is_uncompiled_until_they_are() {
+        let d = scratch("uncompiled");
+        std::fs::create_dir_all(d.join("effects")).unwrap();
+        std::fs::write(d.join("mod.json"), "{}").unwrap();
+        std::fs::write(d.join("effects/a.glsl"), "void main() {}").unwrap();
+        let f = Folder { name: "crt".into(), rel: "game/mods/crt".into(), path: d.clone(), compiled: d.join("out") };
+        assert!(uncompiled(&f).unwrap());
+        assert!(shipped(&f).is_err(), "a game build stops");
+        std::fs::create_dir_all(d.join("out/effects")).unwrap();
+        std::fs::write(d.join("out/effects/a.glsl.spv"), "x").unwrap();
+        assert!(!uncompiled(&f).unwrap());
+        let files: Vec<String> = shipped(&f).unwrap().into_iter().map(|(r, _)| r).collect();
+        assert_eq!(files, ["effects/a.glsl", "effects/a.glsl.spv", "mod.json"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

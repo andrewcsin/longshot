@@ -20,9 +20,16 @@ fn opt(v: Option<&str>) -> String {
 /// The table of the repository's system mods, as Rust for a build script to write into `$OUT_DIR` and include:
 /// `SYSTEM_MODS` (name, tree hash, flags, legacy switch) and `SYSTEM_IPC`.
 pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
-    let mut o = render(&system_mods::read(s)?);
+    Ok(system_mods_rust_leaving(s, false)?.0)
+}
+
+/// [`system_mods_rust`], with `leave_uncompiled` as [`system_mods::read_leaving`] takes it: the table, and the system
+/// mods it leaves out (their screen effects not compiled).
+pub fn system_mods_rust_leaving(s: &Schema, leave_uncompiled: bool) -> Result<(String, Vec<String>), SchemaError> {
+    let (mods, left) = system_mods::read_leaving(s, leave_uncompiled)?;
+    let mut o = render(&mods);
     o.push_str(&render_native(&system_mods::native_folders(&s.root)?));
-    Ok(o)
+    Ok((o, left))
 }
 
 /// The built-in Rust mods' `mod.json`s, embedded (`include_str!` of each folder's), each parsed once at its first use:

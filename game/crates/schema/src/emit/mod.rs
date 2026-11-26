@@ -27,7 +27,7 @@ use std::path::Path;
 pub use dts::dts;
 pub use markdown::{guide, guide_blocks, permissions, reference};
 pub use rust::{rust, rust_permissions};
-pub use system::system_mods_rust;
+pub use system::{system_mods_rust, system_mods_rust_leaving};
 
 use crate::error::{SchemaError, fail};
 use crate::model::Schema;

@@ -52,6 +52,36 @@ def find_glslang(path=None):
     return shutil.which("glslangValidator") or shutil.which("glslang")
 
 
+PINNED = "16.6.0"   # (mise.toml's test-deps)
+NO_PINNED = 3       # (--pinned's exit status when there is none: the api crate's build script falls back)
+
+
+def pinned_glslang():
+    """The pinned glslang (PINNED), or None: LONGSHOT_GLSLANG, the development folder's (mise run test-deps), then the
+    PATH's, each only when its version is PINNED. LONGSHOT_GLSLANG=none: none (a PC without it, for the checks)"""
+    if os.environ.get("LONGSHOT_GLSLANG") == "none":
+        return None
+    candidates = [os.environ.get("LONGSHOT_GLSLANG")]
+    try:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from devtools import common   # noqa: PLC0415
+        candidates.append(os.path.join(common.dev_path("tools"), f"glslang-{PINNED}", "bin", "glslangValidator"))
+    except (ImportError, OSError, SystemExit):
+        pass
+    candidates += [shutil.which("glslangValidator"), shutil.which("glslang")]
+    for c in candidates:
+        if not c or not os.path.isfile(c):
+            continue
+        try:
+            r = subprocess.run([c, "--version"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        first = r.stdout.splitlines()[0] if r.stdout else ""
+        if r.returncode == 0 and first.endswith(f":{PINNED}"):
+            return c
+    return None
+
+
 def need_glslang(path=None):
     glslang = find_glslang(path)
     if not glslang:
@@ -654,6 +684,9 @@ def main(argv=None):
         s = sub.add_parser(name, help="every set" if name == "all" else f"the {name} set")
         s.add_argument("--glslang", help="glslangValidator; found on PATH (glslangValidator, then glslang) by default")
         s.add_argument("--check", action="store_true", help="compile into a scratch folder only, twice, and compare")
+        s.add_argument("--pinned", action="store_true",
+                       help=f"only with glslang {PINNED} (LONGSHOT_GLSLANG, the development folder's, the PATH's); "
+                            f"none: exit status {NO_PINNED}")
         s.add_argument("--spirv-val", help="spirv-val, to validate each FSR 3.1 module")
     s = sub.add_parser("spirv-operands", help="gpu/vk/spirv_operands.h from SPIR-V's core grammar")
     s.add_argument("grammar", help="SPIRV-Headers' spirv.core.grammar.json")
@@ -663,7 +696,13 @@ def main(argv=None):
     if a.cmd == "spirv-operands":
         spirv_operands(a.grammar, a.out)
         return 0
-    run_sets(list(SETS) if a.cmd == "all" else [a.cmd], a.glslang, a.check, a.spirv_val)
+    glslang = a.glslang
+    if a.pinned and not glslang:
+        glslang = pinned_glslang()
+        if not glslang:
+            print(f"shaders.py: no glslang {PINNED} (mise install, then mise run test-deps)", file=sys.stderr)
+            return NO_PINNED
+    run_sets(list(SETS) if a.cmd == "all" else [a.cmd], glslang, a.check, a.spirv_val)
     return 0
 
 

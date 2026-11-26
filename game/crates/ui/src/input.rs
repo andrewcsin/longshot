@@ -152,6 +152,13 @@ pub struct OutputC {
     pub nlabel: u32,
     /// `help`'s bytes.
     pub nhelp: u32,
+    /// The focused control's name for a host's status (the control bridge's `overlays.focus`; null none): its `label`,
+    /// else a Tabs' shown title, else its `focusKey`.
+    pub focus: *const u8,
+    /// `focus`'s bytes.
+    pub nfocus: u32,
+    /// (zero)
+    pub pad: u32,
 }
 
 impl Default for OutputC {
@@ -165,6 +172,9 @@ impl Default for OutputC {
             help: std::ptr::null(),
             nlabel: 0,
             nhelp: 0,
+            focus: std::ptr::null(),
+            nfocus: 0,
+            pad: 0,
         }
     }
 }
@@ -182,6 +192,8 @@ pub struct Output {
     pub label: Option<Arc<str>>,
     /// The focused control's `help`.
     pub help: Option<Arc<str>>,
+    /// The focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
+    pub focus: Option<Arc<str>>,
 }
 
 impl Output {
@@ -194,8 +206,9 @@ impl Output {
         let (copy, ncopy) = view(&self.copy);
         let (label, nlabel) = view(&self.label);
         let (help, nhelp) = view(&self.help);
+        let (focus, nfocus) = view(&self.focus);
         let flags = if self.copy.is_some() { self.flags | out::COPY } else { self.flags & !out::COPY };
-        OutputC { flags, ncopy, ime_rect: self.ime_rect, copy, label, help, nlabel, nhelp }
+        OutputC { flags, ncopy, ime_rect: self.ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, pad: 0 }
     }
 }
 

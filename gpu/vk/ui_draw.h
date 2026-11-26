@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 5u
+#define MKW_UI_VERSION 6u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -188,7 +188,7 @@ typedef struct MkwUiInput {
                                  then a frame's changes are handed over again (carried into newer frames), never dropped */
 } MkwUiInput;
 
-/* What the UI asks of the renderer, as of the last tick done (56 bytes). Its texts are UTF-8, not NUL-terminated, and live
+/* What the UI asks of the renderer, as of the last tick done (72 bytes). Its texts are UTF-8, not NUL-terminated, and live
    until the next game_ui_present */
 typedef struct MkwUiOutput {
     uint32_t flags;           /* MKW_UI_OUT_* */
@@ -198,6 +198,9 @@ typedef struct MkwUiOutput {
     const uint8_t *label;     /* the focused control's name (its label; NULL none): a host's help box's title */
     const uint8_t *help;      /* the focused control's help (NULL none) */
     uint32_t nlabel, nhelp;
+    const uint8_t *focus;     /* the focused control's name for a host's status: its label, else a Tabs' shown title, else
+                                 its focusKey (NULL none): the control bridge's overlays.focus */
+    uint32_t nfocus, pad;
 } MkwUiOutput;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */
@@ -222,8 +225,8 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 144 && offsetof(MkwUiInput, keys) == 48 && o
                offsetof(MkwUiInput, compose_caret) == 84 && offsetof(MkwUiInput, host_mod) == 104 &&
                offsetof(MkwUiInput, bar_rect) == 120 && offsetof(MkwUiInput, taken) == 136,
                "MkwUiInput: input.rs's InputC");
-MKW_UI_ASSERT(sizeof(MkwUiOutput) == 56 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
-               offsetof(MkwUiOutput, nlabel) == 48, "MkwUiOutput: input.rs's OutputC");
+MKW_UI_ASSERT(sizeof(MkwUiOutput) == 72 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
+               offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56, "MkwUiOutput: input.rs's OutputC");
 #undef MKW_UI_ASSERT
 #endif
 

@@ -663,7 +663,7 @@ void ui_tick() {
         const bool shown = asked_host && ui_hosted();
         std::lock_guard lk(state_mu);
         state_hosted = !shown ? std::string() : !debug_now.empty() ? debug_now : host_ask.mod;
-        state_focus = help_label;
+        state_focus.assign(out.focus ? (const char*)out.focus : "", out.focus ? out.nfocus : 0);
         state_window = (out.flags & MKW_UI_OUT_FOCUS) != 0;
     }
 }

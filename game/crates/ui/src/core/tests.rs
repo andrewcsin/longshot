@@ -232,6 +232,25 @@ fn the_screen_is_1080_high_and_wider_on_a_wide_one() {
 }
 
 #[test]
+fn the_focused_controls_name_is_its_label_else_its_tabs_shown_title_else_its_focus_key() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Tabs", {"titles": ["Video", "Audio"], "selected": 1}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let o = u.core.output();
+    assert_eq!((o.label.as_deref(), o.focus.as_deref()), (None, Some("Audio")), "a Tabs: no help box title, its tab");
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Pressable", {"focusKey": "@back"}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let o = u.core.output();
+    assert_eq!((o.label.as_deref(), o.focus.as_deref()), (None, Some("@back")));
+    let c = o.c();
+    assert_eq!(c.nfocus, 5);
+}
+
+#[test]
 fn a_fields_selection_is_copied_once_and_the_focused_controls_label_and_help_are_said() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
@@ -240,6 +259,7 @@ fn a_fields_selection_is_copied_once_and_the_focused_controls_label_and_help_are
     u.tick(&Input::default());
     let o = u.core.output();
     assert_eq!((o.label.as_deref(), o.help.as_deref()), (Some("Name"), Some("Who it is")));
+    assert_eq!(o.focus.as_deref(), Some("Name"), "the status's name: its label");
     u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
     assert!(u.core.output().flags & out::TEXT != 0, "typed into");
     let ctrl = |k: u16| Input { flags: flag::CTRL, keys: vec![k], ..Input::default() };

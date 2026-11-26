@@ -248,6 +248,14 @@ pub fn screen_for(w: u32, h: u32) -> (f32, [f32; 2]) {
     (scale, [w / scale, h / scale])
 }
 
+/// A focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
+fn focus_name(p: &crate::ops::NodeProps) -> Option<Arc<str>> {
+    p.label
+        .clone()
+        .or_else(|| p.selected_index.and_then(|i| p.options.get(usize::try_from(i).ok()?).cloned()))
+        .or_else(|| p.focus_key.clone())
+}
+
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
 }
@@ -1080,6 +1088,7 @@ impl Core {
             copy,
             label: props.as_ref().and_then(|p| p.label.clone()),
             help: props.as_ref().and_then(|p| p.help.clone()),
+            focus: props.as_ref().and_then(|p| focus_name(p)),
         };
     }
 

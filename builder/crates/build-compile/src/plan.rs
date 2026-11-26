@@ -796,7 +796,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         }
         p.units.push(vu(file_name(&src), kind, cxx, src, format!("vk_reshade_vendor_{name}.o"), f, tp));
     }
-    for name in ["compile", "files", "pipeline_cache", "preset", "runtime", "texture"] {
+    for name in ["areas", "compile", "files", "pipeline_cache", "preset", "runtime", "texture"] {
         let mut f = [vf.clone(), pgo_flags.clone(), fx_inc.to_vec()].concat();
         if name == "texture" {
             f.push(inc(&l.r("third_party/stb_image")));

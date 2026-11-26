@@ -1,5 +1,6 @@
 #include "fx_runtime.h"
 
+#include "fx_areas.h"
 #include "fx_builtin.h"
 #include "fx_files.h"
 #include "fx_pipeline_cache.h"
@@ -14,7 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <future>
@@ -29,8 +32,11 @@ std::atomic<bool> enabled{false};
 std::atomic<bool> needs_tick{false};
 std::atomic<bool> depth_requested{false};
 static std::atomic<bool> preview_bypassed{false};
+static std::atomic<uint64_t> generation{1};
 
 namespace {
+
+inline void bump_generation() { generation.fetch_add(1, std::memory_order_release); }
 
 namespace fs = std::filesystem;
 using namespace ls::reshade;
@@ -104,6 +110,19 @@ struct Buffer {
     }
 };
 
+struct UniformBlock {
+    Buffer* buffer = nullptr;
+    std::string shader;
+    std::vector<uint8_t> bytes;
+    bool dirty = false;
+};
+
+struct ParamBinding {
+    LiveParam meta;
+    size_t block_index = 0;
+    uint32_t offset = 0;
+};
+
 struct Binding {
     uint32_t binding;
     VkSampler sampler;
@@ -113,6 +132,7 @@ struct Binding {
 };
 
 struct Pass {
+    size_t technique_index = 0;
     std::vector<Binding> bindings;
     VkDescriptorSetLayout samples{};
     VkPipelineLayout layout{};
@@ -142,11 +162,24 @@ struct Program {
     Image scene_ping[2];
     bool initialized = false;
     bool depth = false;
+    bool is_builtin = false;
+    bool edited = false;
+    bool dirty_uniforms = false;
+    int preset_id = 0;
+    std::string preset_name;
+    std::string pipeline_signature;
+    FxPreset source_preset;
     uint64_t uploaded_at = 0;
     size_t resource_bytes = 0;
     VkDescriptorSetLayout uniforms{};
     VkDescriptorPool pool{};
     std::vector<std::unique_ptr<Buffer>> buffers;
+    std::vector<UniformBlock> uniform_blocks;
+    std::vector<ParamBinding> params;
+    std::vector<LiveTechnique> techniques;
+    std::vector<size_t> technique_order;
+    std::vector<size_t> saved_technique_order;
+    std::vector<bool> saved_technique_enabled;
     std::vector<std::unique_ptr<Resource>> resources;
     std::vector<std::unique_ptr<Pass>> passes;
 
@@ -173,6 +206,20 @@ struct Prepared {
 struct State {
     std::mutex mutex;
     Request request;
+    int global_preset = 0;
+    std::string global_user_file;
+    bool per_area_enabled = false;
+    bool area_exact_enabled = false;
+    bool editor_active = false;
+    bool area_changed_while_editing = false;
+    bool areas_loaded = false;
+    AreaPresetMap areas;
+    bool in_map = false;
+    int area_flags = 0;
+    std::string current_raw_map;
+    std::string current_default_key;
+    std::string current_label;
+    std::chrono::steady_clock::time_point last_area_poll{};
     std::string message;
     std::future<Prepared> work;
     std::optional<std::pair<uint64_t, Scene>> attempted;
@@ -208,6 +255,62 @@ std::string read_selection() {
     std::string name;
     if (!read_fx_file(path, name) || name.size() > 255 || name.find_first_of("/\\\r\n:") != name.npos) return {};
     return name;
+}
+
+std::string builtin_preset_name(int id) {
+    switch (id) {
+    case 0: return "Off";
+    case 1: return "Warm";
+    case 2: return "Cool";
+    case user_preset: return "User";
+    case hdr_preset: return "HDR Vibrance";
+    case depth_view_preset: return "Depth View";
+    case depth_haze_preset: return "Depth Haze";
+    default:
+        if (id >= first_clarity_preset && id <= last_builtin_preset)
+            return clarity_presets[id - first_clarity_preset].name;
+        return "Custom";
+    }
+}
+
+std::string sanitize_stem(std::string_view input) {
+    std::string out;
+    bool last_sep = false;
+    for (unsigned char ch : input) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+            out += static_cast<char>(ch);
+            last_sep = false;
+        } else if ((ch == '_' || ch == '-' || ch == ' ') && !out.empty() && !last_sep) {
+            out += '_';
+            last_sep = true;
+        }
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    if (out.empty()) out = "Custom";
+    if (out.size() > 64) out.resize(64);
+    return out;
+}
+
+std::string compute_signature(const FxPreset& preset, int preset_id, bool is_builtin) {
+    std::string sig;
+    sig += is_builtin ? "B:" : "U:";
+    if (is_builtin) {
+        const auto inc = builtin_preset(preset_id);
+        sig += std::to_string(reinterpret_cast<uintptr_t>(inc.shader));
+        sig += '|';
+    }
+    sig += preset.linear_hdr ? "HDR|" : "SDR|";
+    for (const auto& [k, v] : preset.definitions) sig += k + "=" + v + ";";
+    sig += "|";
+    for (const auto& t : preset.techniques) {
+        const std::string shader = t.shader.empty() ? t.name + ".fx" : t.shader;
+        sig += t.name + "@" + shader + ";";
+        if (auto sec = preset.shader_options.find(shader); sec != preset.shader_options.end()) {
+            if (auto def = sec->second.find("PreprocessorDefinitions"); def != sec->second.end())
+                sig += "D(" + def->second + ");";
+        }
+    }
+    return sig;
 }
 
 bool blend_or_mask(const reshadefx::pass& pass) {
@@ -257,6 +360,158 @@ bool number(std::string_view value, uint8_t* to) {
     return true;
 }
 
+bool parse_bool_word(std::string_view value, uint8_t* to) {
+    while (value.starts_with(' ') || value.starts_with('\t')) value.remove_prefix(1);
+    while (value.ends_with(' ') || value.ends_with('\t')) value.remove_suffix(1);
+    uint32_t x = 0;
+    if (value == "true" || value == "TRUE" || value == "True") x = 1;
+    else if (value == "false" || value == "FALSE" || value == "False") x = 0;
+    else {
+        int32_t n = 0;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
+        if (error != std::errc{} || end != value.data() + value.size()) return false;
+        x = n != 0 ? 1u : 0u;
+    }
+    std::memcpy(to, &x, sizeof(x));
+    return true;
+}
+
+bool parse_param_string(ParamBaseType base, uint8_t rows, std::string_view value, std::array<uint32_t, 4>& out) {
+    out = {};
+    for (size_t i = 0; i < rows; ++i) {
+        const auto comma = value.find(',');
+        if ((i + 1 == rows) != (comma == value.npos)) return false;
+        const auto item = value.substr(0, comma);
+        auto* dst = reinterpret_cast<uint8_t*>(&out[i]);
+        bool ok = false;
+        switch (base) {
+        case ParamBaseType::Bool: ok = parse_bool_word(item, dst); break;
+        case ParamBaseType::Float: ok = number<float>(item, dst); break;
+        case ParamBaseType::Int: ok = number<int32_t>(item, dst); break;
+        case ParamBaseType::UInt: ok = number<uint32_t>(item, dst); break;
+        }
+        if (!ok) return false;
+        if (comma != value.npos) value.remove_prefix(comma + 1);
+    }
+    return true;
+}
+
+std::string format_param_value(const LiveParam& p) {
+    std::string out;
+    for (uint8_t i = 0; i < p.rows; ++i) {
+        if (i) out += ',';
+        char buf[64]{};
+        switch (p.base_type) {
+        case ParamBaseType::Bool:
+            out += p.current_bits[i] ? "1" : "0";
+            break;
+        case ParamBaseType::Int: {
+            int32_t v = 0;
+            std::memcpy(&v, &p.current_bits[i], sizeof(v));
+            snprintf(buf, sizeof(buf), "%d", v);
+            out += buf;
+            break;
+        }
+        case ParamBaseType::UInt:
+            snprintf(buf, sizeof(buf), "%u", p.current_bits[i]);
+            out += buf;
+            break;
+        case ParamBaseType::Float: {
+            float v = 0.0f;
+            std::memcpy(&v, &p.current_bits[i], sizeof(v));
+            snprintf(buf, sizeof(buf), "%.6f", v);
+            std::string s(buf);
+            while (s.size() > 2 && s.back() == '0' && s[s.size() - 2] != '.') s.pop_back();
+            out += s;
+            break;
+        }
+        }
+    }
+    return out;
+}
+
+float annotation_float(const reshadefx::annotation& a, float fallback) {
+    if (a.type.is_floating_point()) return a.value.as_float[0];
+    if (a.type.is_signed()) return static_cast<float>(a.value.as_int[0]);
+    if (a.type.is_unsigned() || a.type.is_boolean()) return static_cast<float>(a.value.as_uint[0]);
+    return fallback;
+}
+
+bool annotation_bool(const reshadefx::annotation& a) {
+    if (a.type.is_floating_point()) return a.value.as_float[0] != 0.0f;
+    return a.value.as_uint[0] != 0;
+}
+
+std::vector<std::string> parse_ui_items(const std::string& raw) {
+    std::vector<std::string> items;
+    size_t start = 0;
+    while (start < raw.size()) {
+        const size_t nul = raw.find('\0', start);
+        const size_t end = nul == std::string::npos ? raw.size() : nul;
+        if (end > start) items.emplace_back(raw.substr(start, end - start));
+        if (nul == std::string::npos) break;
+        start = nul + 1;
+    }
+    return items;
+}
+
+LiveParam reflect_uniform(const reshadefx::uniform& u, const std::string& shader, size_t id,
+                          const std::span<const uint8_t> bytes) {
+    LiveParam p;
+    p.id = id;
+    p.shader = shader;
+    p.name = u.name;
+    p.label = u.name;
+    p.rows = static_cast<uint8_t>(u.type.rows);
+    if (u.type.is_boolean()) p.base_type = ParamBaseType::Bool;
+    else if (u.type.is_floating_point()) p.base_type = ParamBaseType::Float;
+    else if (u.type.is_signed()) p.base_type = ParamBaseType::Int;
+    else p.base_type = ParamBaseType::UInt;
+
+    p.ui_type = p.base_type == ParamBaseType::Bool ? ParamUiType::Input : ParamUiType::Drag;
+    p.ui_min = p.base_type == ParamBaseType::UInt ? 0.0f : -10.0f;
+    p.ui_max = 10.0f;
+    p.ui_step = p.base_type == ParamBaseType::Float ? 0.01f : 1.0f;
+    bool has_min = false, has_max = false, has_step = false;
+
+    for (const auto& a : u.annotations) {
+        if (a.name == "ui_label" && !a.value.string_data.empty()) p.label = a.value.string_data;
+        else if (a.name == "ui_category") p.category = a.value.string_data;
+        else if (a.name == "ui_tooltip") p.tooltip = a.value.string_data;
+        else if (a.name == "hidden") p.hidden = annotation_bool(a);
+        else if (a.name == "ui_min") { p.ui_min = annotation_float(a, p.ui_min); has_min = true; }
+        else if (a.name == "ui_max") { p.ui_max = annotation_float(a, p.ui_max); has_max = true; }
+        else if (a.name == "ui_step") { p.ui_step = annotation_float(a, p.ui_step); has_step = true; }
+        else if (a.name == "ui_items") p.ui_items = parse_ui_items(a.value.string_data);
+        else if (a.name == "ui_type") {
+            const auto& t = a.value.string_data;
+            if (t == "slider") p.ui_type = ParamUiType::Slider;
+            else if (t == "drag") p.ui_type = ParamUiType::Drag;
+            else if (t == "combo") p.ui_type = ParamUiType::Combo;
+            else if (t == "radio") p.ui_type = ParamUiType::Radio;
+            else if (t == "color") p.ui_type = ParamUiType::Color;
+            else if (t == "input") p.ui_type = ParamUiType::Input;
+        }
+    }
+    if ((p.ui_type == ParamUiType::Combo || p.ui_type == ParamUiType::Radio) && !p.ui_items.empty()) {
+        p.ui_min = 0.0f;
+        p.ui_max = static_cast<float>(p.ui_items.size() - 1);
+        p.ui_step = 1.0f;
+    } else if (p.ui_type == ParamUiType::Color) {
+        if (!has_min) p.ui_min = 0.0f;
+        if (!has_max) p.ui_max = 1.0f;
+        if (!has_step) p.ui_step = 0.01f;
+    } else if (!has_min && !has_max && p.base_type == ParamBaseType::Float) {
+        p.ui_min = 0.0f;
+        p.ui_max = 1.0f;
+    }
+    if (p.ui_step <= 0.0f) p.ui_step = p.base_type == ParamBaseType::Float ? 0.01f : 1.0f;
+    if (u.has_initializer_value) std::memcpy(p.default_bits.data(), u.initializer_value.as_uint, p.rows * 4);
+    std::memcpy(p.current_bits.data(), bytes.data() + u.offset, p.rows * 4);
+    p.preset_bits = p.current_bits;
+    return p;
+}
+
 bool uniform_bytes(const reshadefx::uniform& u, const FxPresetSection* values, std::span<uint8_t> bytes) {
     const auto count = u.type.rows;
     if (!u.type.is_numeric() || u.type.is_array() || u.type.is_matrix() || count < 1 || count > 4 ||
@@ -267,25 +522,21 @@ bool uniform_bytes(const reshadefx::uniform& u, const FxPresetSection* values, s
     if (!values) return true;
     const auto preset = values->find(u.name);
     if (preset == values->end()) return true;
-    std::string_view value = preset->second;
-    for (size_t i = 0; i < count; ++i) {
-        const auto comma = value.find(',');
-        if ((i + 1 == count) != (comma == value.npos)) return false;
-        const auto item = value.substr(0, comma);
-        const bool written = u.type.is_floating_point() ? number<float>(item, dst) :
-                             u.type.is_signed() ? number<int32_t>(item, dst) : number<uint32_t>(item, dst);
-        if (!written) return false;
-        dst += 4;
-        if (comma != value.npos) value.remove_prefix(comma + 1);
-    }
+    const ParamBaseType base = u.type.is_boolean() ? ParamBaseType::Bool :
+                               u.type.is_floating_point() ? ParamBaseType::Float :
+                               u.type.is_signed() ? ParamBaseType::Int : ParamBaseType::UInt;
+    std::array<uint32_t, 4> parsed{};
+    if (!parse_param_string(base, static_cast<uint8_t>(count), preset->second, parsed)) return false;
+    std::memcpy(dst, parsed.data(), count * 4);
     return true;
 }
 
-bool make_uniforms(Program& p, const FxEffect& effect, const FxPresetSection* values, VkDescriptorSet& set,
-                   std::string& error) {
+bool make_uniforms(Program& p, const FxEffect& effect, const std::string& shader, const FxPresetSection* values,
+                   VkDescriptorSet& set, std::string& error) {
     if (!effect.module.total_uniform_size) return true;
     if (effect.module.total_uniform_size > 16384) return false;
-    std::vector<uint8_t> bytes(effect.module.total_uniform_size);
+    const size_t aligned_size = (static_cast<size_t>(effect.module.total_uniform_size) + 3u) & ~size_t(3u);
+    std::vector<uint8_t> bytes(aligned_size);
     for (const auto& u : effect.module.uniforms) {
         if (!uniform_bytes(u, values, bytes)) {
             error = "Unsupported or invalid uniform " + u.name;
@@ -293,7 +544,7 @@ bool make_uniforms(Program& p, const FxEffect& effect, const FxPresetSection* va
         }
     }
     auto buffer = std::make_unique<Buffer>();
-    if (!buffer->make(bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return false;
+    if (!buffer->make(bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return false;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = p.pool;
     ai.descriptorSetCount = 1;
@@ -306,7 +557,15 @@ bool make_uniforms(Program& p, const FxEffect& effect, const FxPresetSection* va
     write.descriptorCount = 1;
     write.pBufferInfo = &info;
     vkUpdateDescriptorSets(dev.device, 1, &write, 0, nullptr);
+
+    const size_t block_index = p.uniform_blocks.size();
+    Buffer* raw = buffer.get();
     p.buffers.push_back(std::move(buffer));
+    for (const auto& u : effect.module.uniforms) {
+        auto meta = reflect_uniform(u, shader, p.params.size(), bytes);
+        p.params.push_back(ParamBinding{std::move(meta), block_index, u.offset});
+    }
+    p.uniform_blocks.push_back(UniformBlock{raw, shader, std::move(bytes), false});
     return true;
 }
 
@@ -568,13 +827,18 @@ Prepared prepare(Request request, Scene scene) {
         }
         auto program = std::make_unique<Program>();
         program->scene = scene;
+        program->is_builtin = builtin;
+        program->preset_id = request.preset;
+        program->preset_name = builtin ? builtin_preset_name(request.preset) : request.name;
+        program->source_preset = *preset;
+        program->pipeline_signature = compute_signature(*preset, request.preset, builtin);
         if (!make_targets(*program, preset->techniques.size())) {
             result.message = "Cannot make the ReShade targets on this device";
             return result;
         }
         const FxCompileOptions options{scene.width, scene.height, 60000, scene.hdr ? 2u : 1u,
                                        scene.hdr ? 10u : 28u, scene.hdr ? 16u : 8u};
-        struct Compiled { FxEffect effect; VkDescriptorSet uniforms; Resources resources; };
+        struct Compiled { FxEffect effect; VkDescriptorSet uniforms; Resources resources; std::string filename; };
         std::map<std::string, Compiled, std::less<>> compiled;
         const PipelineCache cache;
         unsigned cache_hits = 0;
@@ -599,9 +863,10 @@ Prepared prepare(Request request, Scene scene) {
                 VkDescriptorSet uniforms{};
                 const auto settings = preset->shader_options.find(filename);
                 result.message = "Cannot prepare uniforms for " + id.shader;
-                if (!make_uniforms(*program, *effect, settings == preset->shader_options.end() ? nullptr : &settings->second,
+                if (!make_uniforms(*program, *effect, filename,
+                                   settings == preset->shader_options.end() ? nullptr : &settings->second,
                                    uniforms, result.message)) return result;
-                it = compiled.emplace(id.shader, Compiled{std::move(*effect), uniforms, {}}).first;
+                it = compiled.emplace(id.shader, Compiled{std::move(*effect), uniforms, {}, filename}).first;
             }
             auto& info = it->second;
             const auto tech = std::ranges::find(info.effect.module.techniques, id.name, &reshadefx::technique::name);
@@ -609,6 +874,11 @@ Prepared prepare(Request request, Scene scene) {
                 result.message = "Missing technique " + id.name + " in " + id.shader;
                 return result;
             }
+            const size_t tech_index = program->techniques.size();
+            program->techniques.push_back(LiveTechnique{tech_index, id.name, id.shader, true});
+            program->technique_order.push_back(tech_index);
+            program->saved_technique_order.push_back(tech_index);
+            program->saved_technique_enabled.push_back(true);
             for (const auto& source : tech->passes) {
                 if (!graphics_pass(source, scene) || program->passes.size() >= 64) {
                     result.message = "Unsupported pass in " + id.name + " (requires a fullscreen graphics pass)";
@@ -619,6 +889,7 @@ Prepared prepare(Request request, Scene scene) {
                     return result;
                 }
                 auto pass = std::make_unique<Pass>();
+                pass->technique_index = tech_index;
                 pass->srgb_write = source.srgb_write_enable;
                 pass->uniforms = info.uniforms;
                 result.message = "Cannot create Vulkan pipeline for " + id.name;
@@ -673,6 +944,16 @@ void blit(VkCommandBuffer cmd, VkImage from, VkImage to, const Scene& scene) {
 }
 
 void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
+    // Skip work cleanly when every scene-writing technique has been disabled in the live editor.
+    bool any_scene_pass = false;
+    for (const auto& pass : p.passes) {
+        if (!pass->target && pass->technique_index < p.techniques.size() && p.techniques[pass->technique_index].enabled) {
+            any_scene_pass = true;
+            break;
+        }
+    }
+    if (!any_scene_pass) return;
+
     GprofSpan profile(cmd, "ReShade FX");
     if (!p.initialized) {
         std::vector<VkImageMemoryBarrier2> barriers;
@@ -706,82 +987,289 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
         logf("vk: ReShade: recording %zu pass(es) at %ux%u before the HUD (%s%s)", p.passes.size(),
              p.scene.width, p.scene.height, p.scene.hdr ? "linear HDR" : "SDR", p.depth ? ", gameplay depth" : "");
     }
+
+    // Flush any live-edited uniform blocks on the GPU timeline before passes read them.
+    if (p.dirty_uniforms) {
+        full_barrier(cmd, "ReShade uniform update");
+        for (auto& blk : p.uniform_blocks) {
+            if (!blk.dirty || !blk.buffer || blk.bytes.empty()) continue;
+            vkCmdUpdateBuffer(cmd, blk.buffer->buffer, 0, blk.bytes.size(), blk.bytes.data());
+            blk.dirty = false;
+        }
+        p.dirty_uniforms = false;
+    }
+
     full_barrier(cmd, "ReShade input");
     blit(cmd, image, p.scene_ping[0].image, p.scene);
     unsigned read = 0;
-    for (const auto& pass : p.passes) {
-        full_barrier(cmd, "ReShade pass");
-        const auto& input = p.scene_ping[read];
-        const auto& output = pass->target ? *pass->target : p.scene_ping[read ^ 1];
-        const auto width = output.width, height = output.height;
-        if (pass->copy_scene) {
-            const VkImageCopy copy{color_layers, {}, color_layers, {}, {width, height, 1}};
-            vkCmdCopyImage(cmd, input.image, VK_IMAGE_LAYOUT_GENERAL, output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-            full_barrier(cmd, "ReShade blend destination");
+    for (const size_t tech_idx : p.technique_order) {
+        if (tech_idx >= p.techniques.size() || !p.techniques[tech_idx].enabled) continue;
+        for (const auto& pass : p.passes) {
+            if (pass->technique_index != tech_idx) continue;
+            full_barrier(cmd, "ReShade pass");
+            const auto& input = p.scene_ping[read];
+            const auto& output = pass->target ? *pass->target : p.scene_ping[read ^ 1];
+            const auto width = output.width, height = output.height;
+            if (pass->copy_scene) {
+                const VkImageCopy copy{color_layers, {}, color_layers, {}, {width, height, 1}};
+                vkCmdCopyImage(cmd, input.image, VK_IMAGE_LAYOUT_GENERAL, output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+                full_barrier(cmd, "ReShade blend destination");
+            }
+            VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            attachment.imageView = pass->srgb_write ? output.srgb : output.code;
+            attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            attachment.loadOp = pass->load;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea.extent = {width, height};
+            ri.layerCount = ri.colorAttachmentCount = 1;
+            ri.pColorAttachments = &attachment;
+            vkCmdBeginRendering(cmd, &ri);
+            const VkViewport viewport{0.0f, float(height), float(width), -float(height), 0.0f, 1.0f};
+            const VkRect2D scissor{{0, 0}, {width, height}};
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->pipeline);
+            if (pass->uniforms) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 0, 1,
+                                                       &pass->uniforms, 0, nullptr);
+            std::array<VkDescriptorImageInfo, 16> images{};
+            std::array<VkWriteDescriptorSet, 16> writes{};
+            for (size_t i = 0; i < pass->bindings.size(); ++i) {
+                const auto& b = pass->bindings[i];
+                const auto& texture = b.image ? *b.image : input;
+                images[i] = {b.sampler, b.depth ? depth : b.srgb ? texture.srgb : texture.code,
+                             b.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                auto& w = writes[i];
+                w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstBinding = b.binding;
+                w.descriptorCount = 1;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w.pImageInfo = &images[i];
+            }
+            if (!pass->bindings.empty()) vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 1,
+                                                                  static_cast<uint32_t>(pass->bindings.size()), writes.data());
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRendering(cmd);
+            if (!pass->target) read ^= 1;
         }
-        VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        attachment.imageView = pass->srgb_write ? output.srgb : output.code;
-        attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        attachment.loadOp = pass->load;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        ri.renderArea.extent = {width, height};
-        ri.layerCount = ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &attachment;
-        vkCmdBeginRendering(cmd, &ri);
-        const VkViewport viewport{0.0f, float(height), float(width), -float(height), 0.0f, 1.0f};
-        const VkRect2D scissor{{0, 0}, {width, height}};
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->pipeline);
-        if (pass->uniforms) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 0, 1,
-                                                   &pass->uniforms, 0, nullptr);
-        std::array<VkDescriptorImageInfo, 16> images{};
-        std::array<VkWriteDescriptorSet, 16> writes{};
-        for (size_t i = 0; i < pass->bindings.size(); ++i) {
-            const auto& b = pass->bindings[i];
-            const auto& texture = b.image ? *b.image : input;
-            images[i] = {b.sampler, b.depth ? depth : b.srgb ? texture.srgb : texture.code,
-                         b.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-            auto& w = writes[i];
-            w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstBinding = b.binding;
-            w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.pImageInfo = &images[i];
-        }
-        if (!pass->bindings.empty()) vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 1,
-                                                              static_cast<uint32_t>(pass->bindings.size()), writes.data());
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        vkCmdEndRendering(cmd);
-        if (!pass->target) read ^= 1;
     }
     full_barrier(cmd, "ReShade output");
     blit(cmd, p.scene_ping[read].image, image, p.scene);
     full_barrier(cmd, "ReShade to game HUD");
 }
 
-}  // namespace
+void ensure_areas_loaded(State& s) {
+    if (s.areas_loaded) return;
+    s.areas = load_area_presets(user_root());
+    s.areas_loaded = true;
+}
 
-void preview_bypass(bool bypass) { preview_bypassed.store(bypass, std::memory_order_relaxed); }
+const std::string& active_area_key(const State& s) {
+    return (s.area_exact_enabled || s.current_default_key.empty()) ? s.current_raw_map : s.current_default_key;
+}
 
-static void request_preset(State& s, int preset, std::string name, bool reload, bool exact) {
+// Fast path: if the target preset compiles to the exact same shader/technique stack as s.active,
+// update uniform buffers in-place without rebuilding any Vulkan pipelines.
+bool try_uniform_fast_switch(State& s, int preset_id, const std::string& name) {
+    if (!s.active || !preset_id || s.work.valid()) return false;
+    const auto included = builtin_preset(preset_id);
+    const bool builtin = included.shader != nullptr;
+    std::string diag;
+    const auto parsed = builtin ? parse_preset(included.ini, diag)
+                                : load_preset(user_root() / "presets", fs::u8path(name), diag);
+    if (!parsed) return false;
+    if (compute_signature(*parsed, preset_id, builtin) != s.active->pipeline_signature) return false;
+
+    auto& p = *s.active;
+    std::vector<std::array<uint32_t, 4>> next_bits(p.params.size());
+    for (size_t i = 0; i < p.params.size(); ++i) {
+        const auto& param = p.params[i].meta;
+        next_bits[i] = param.default_bits;
+        auto sec = parsed->shader_options.find(param.shader);
+        if (sec != parsed->shader_options.end()) {
+            auto val = sec->second.find(param.name);
+            if (val != sec->second.end()) {
+                if (!parse_param_string(param.base_type, param.rows, val->second, next_bits[i])) return false;
+            }
+        }
+    }
+    for (size_t i = 0; i < p.params.size(); ++i) {
+        auto& pb = p.params[i];
+        pb.meta.preset_bits = next_bits[i];
+        pb.meta.current_bits = next_bits[i];
+        auto& blk = p.uniform_blocks[pb.block_index];
+        std::memcpy(blk.bytes.data() + pb.offset, next_bits[i].data(), pb.meta.rows * 4);
+        blk.dirty = true;
+    }
+    p.dirty_uniforms = !p.uniform_blocks.empty();
+    for (size_t i = 0; i < p.techniques.size(); ++i) {
+        p.techniques[i].enabled = true;
+        p.technique_order[i] = i;
+    }
+    p.saved_technique_order = p.technique_order;
+    p.saved_technique_enabled.assign(p.techniques.size(), true);
+    p.preset_id = preset_id;
+    p.is_builtin = builtin;
+    p.preset_name = builtin ? builtin_preset_name(preset_id) : name;
+    p.source_preset = *parsed;
+    p.edited = false;
+    s.request = {preset_id, name, s.request.revision + 1};
+    s.active_revision = s.request.revision;
+    s.attempted = std::pair{s.request.revision, p.scene};
+    s.message = p.scene.hdr ? "Ready for linear HDR gameplay" : "Ready for SDR gameplay";
+    enabled.store(true, std::memory_order_release);
+    bump_generation();
+    return true;
+}
+
+void request_preset(State& s, int preset, std::string name, bool reload, bool exact) {
     s.show_requested_only = exact;
     if (!reload && s.request.preset == preset && s.request.name == name) return;
+    if (!reload && !exact && try_uniform_fast_switch(s, preset, name)) {
+        logf("vk: ReShade: fast-switched uniforms to preset %d (%s)", preset,
+             s.active ? s.active->preset_name.c_str() : "");
+        return;
+    }
     s.request = {preset, std::move(name), s.request.revision + 1};
     s.message = preset ? "Waiting for the gameplay scene" : "Off";
     enabled.store(preset != 0, std::memory_order_release);
     if (!preset) depth_requested.store(false, std::memory_order_release);
     needs_tick.store(true, std::memory_order_release);
+    bump_generation();
 }
+
+void apply_effective_locked(State& s, bool reload) {
+    if (s.preview_start || s.editor_active) return;
+    int target_preset = s.global_preset;
+    std::string target_name = target_preset == user_preset ? s.global_user_file : std::string{};
+    if (s.per_area_enabled && s.in_map && !s.current_raw_map.empty()) {
+        ensure_areas_loaded(s);
+        if (const auto ov = s.areas.resolve(s.current_raw_map, s.current_default_key)) {
+            target_preset = ov->preset_id;
+            target_name = ov->preset_id == user_preset ? ov->user_file : std::string{};
+        }
+    }
+    request_preset(s, target_preset, std::move(target_name), reload, false);
+}
+
+void poll_area_locked(State& s, bool force) {
+    if (!host || host->version < 49 || !host->current_area) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now - s.last_area_poll < std::chrono::milliseconds(200)) return;
+    s.last_area_poll = now;
+
+    char raw_buf[96]{}, key_buf[96]{}, label_buf[128]{};
+    int flags = 0;
+    const bool in_map = host->current_area(raw_buf, sizeof(raw_buf), key_buf, sizeof(key_buf),
+                                           label_buf, sizeof(label_buf), &flags) != 0;
+    const bool loading = (flags & 2) != 0;
+    const bool map_changed = in_map != s.in_map || s.current_raw_map != raw_buf || s.current_default_key != key_buf;
+    const bool flags_changed = flags != s.area_flags;
+    if (!map_changed && !flags_changed) return;
+
+    s.area_flags = flags;
+    if (!in_map) {
+        s.in_map = false;
+        s.current_raw_map.clear();
+        s.current_default_key.clear();
+        s.current_label.clear();
+        bump_generation();
+        return;
+    }
+    if (loading) return;
+    s.in_map = true;
+    s.current_raw_map = raw_buf;
+    s.current_default_key = key_buf[0] ? std::string(key_buf) : std::string(raw_buf);
+    s.current_label = label_buf[0] ? std::string(label_buf) : s.current_default_key;
+    if (map_changed) {
+        bump_generation();
+        if (s.per_area_enabled && !s.preview_start) {
+            if (s.editor_active) {
+                s.area_changed_while_editing = true;
+            } else {
+                logf("vk: ReShade: area changed to %s (%s)", s.current_raw_map.c_str(), s.current_label.c_str());
+                apply_effective_locked(s, false);
+            }
+        }
+    }
+}
+
+FxPreset build_current_preset(const Program& p) {
+    FxPreset out = p.source_preset;
+    // Built-in shaders include builtin_color_space (#if BUFFER_COLOR_SPACE == 2); mark LinearHDR
+    // when exporting under active Native HDR so the exported user preset reloads in Native HDR.
+    if (p.is_builtin && p.scene.hdr) out.linear_hdr = true;
+    out.techniques.clear();
+    for (const size_t tech_idx : p.technique_order) {
+        if (tech_idx >= p.techniques.size()) continue;
+        const auto& t = p.techniques[tech_idx];
+        if (!t.enabled) continue;
+        out.techniques.push_back(FxTechnique{t.name, t.shader});
+    }
+    if (out.techniques.empty()) {
+        for (const size_t tech_idx : p.technique_order) {
+            if (tech_idx < p.techniques.size())
+                out.techniques.push_back(FxTechnique{p.techniques[tech_idx].name, p.techniques[tech_idx].shader});
+        }
+    }
+    for (const auto& pb : p.params) {
+        out.shader_options[pb.meta.shader][pb.meta.name] = format_param_value(pb.meta);
+    }
+    return out;
+}
+
+bool export_builtin_shader_files(const Program& p, std::string& error) {
+    const auto included = builtin_preset(p.preset_id);
+    if (!included.shader) return true;
+    const auto shaders_dir = user_root() / "shaders";
+    const auto source = included.source();
+    std::string written_shader;
+    for (const auto& t : p.techniques) {
+        if (t.shader.empty() || t.shader == written_shader) continue;
+        if (!write_fx_file_atomic(shaders_dir, fs::u8path(t.shader), source)) {
+            error = "Could not export built-in shader " + t.shader;
+            return false;
+        }
+        written_shader = t.shader;
+    }
+    return true;
+}
+
+std::string pick_export_filename(const State& s, const Program& p, bool bind_to_area) {
+    const auto dir = user_root() / "presets";
+    std::string stem;
+    if (bind_to_area && s.in_map && !s.current_raw_map.empty()) {
+        stem = sanitize_stem(active_area_key(s));
+    } else {
+        stem = sanitize_stem(p.preset_name) + "_Custom";
+    }
+    std::string candidate = stem + ".ini";
+    if (!bind_to_area) {
+        for (int n = 2; n < 100 && !fx_asset(dir, fs::u8path(candidate)).empty(); ++n) {
+            candidate = stem + "_" + std::to_string(n) + ".ini";
+        }
+    }
+    return candidate;
+}
+
+void write_selection_file(const std::string& name) {
+    const auto root = user_root();
+    if (fx_asset(root / "presets", fs::u8path(name)).empty()) return;
+    write_fx_file_atomic(root, "selected.txt", name);
+}
+
+}  // namespace
+
+void preview_bypass(bool bypass) { preview_bypassed.store(bypass, std::memory_order_relaxed); }
 
 void select(int preset) {
     if (preset < 0 || preset > last_builtin_preset) preset = 0;
-    if (!preset && !enabled.load(std::memory_order_acquire)) return;
-    auto name = preset == user_preset ? read_selection() : std::string{};
     auto& s = state();
     std::lock_guard lock(s.mutex);
-    request_preset(s, preset, std::move(name), true, false);
+    s.global_preset = preset;
+    if (preset == user_preset) s.global_user_file = read_selection();
+    if (!preset && !s.per_area_enabled && !enabled.load(std::memory_order_acquire)) return;
+    apply_effective_locked(s, true);
 }
 
 void preview_select(int preset, std::string user_file) {
@@ -792,26 +1280,25 @@ void preview_select(int preset, std::string user_file) {
 }
 
 void preview_end(int saved_preset) {
-    auto name = saved_preset == user_preset ? read_selection() : std::string{};
     auto& s = state();
     std::lock_guard lock(s.mutex);
+    s.global_preset = saved_preset;
+    if (saved_preset == user_preset) s.global_user_file = read_selection();
     const bool changed = s.preview_start && *s.preview_start != s.request.revision;
     s.preview_start.reset();
-    request_preset(s, saved_preset, std::move(name), false, changed);
+    s.show_requested_only = changed;
+    apply_effective_locked(s, false);
     preview_bypass(false);
 }
 
 void select_user(std::string name) {
     const auto root = user_root();
     if (fx_asset(root / "presets", fs::u8path(name)).empty()) return;
-    const auto file = root / "selected.txt";
-    const auto temporary = root / "selected.tmp";
-    std::error_code error;
-    if (fs::exists(fs::symlink_status(temporary, error))) fs::remove(temporary, error);
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out << name;
-    out.close();
-    if (out) fs::rename(temporary, file, error);
+    write_selection_file(name);
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    s.global_user_file = std::move(name);
+    bump_generation();
 }
 
 std::vector<std::string> user_presets() {
@@ -838,10 +1325,356 @@ std::string status() {
     return s.message;
 }
 
+void set_per_area(bool on) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (s.per_area_enabled == on) return;
+    s.per_area_enabled = on;
+    if (on) {
+        ensure_areas_loaded(s);
+        poll_area_locked(s, true);
+        needs_tick.store(true, std::memory_order_release);
+    }
+    bump_generation();
+    apply_effective_locked(s, false);
+}
+
+void set_area_exact(bool on) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (s.area_exact_enabled == on) return;
+    s.area_exact_enabled = on;
+    bump_generation();
+}
+
+AreaInfo current_area_info() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    poll_area_locked(s, true);
+    ensure_areas_loaded(s);
+    AreaInfo info;
+    info.in_map = s.in_map;
+    info.flags = s.area_flags;
+    info.raw_map = s.current_raw_map;
+    info.default_key = s.current_default_key;
+    info.label = s.current_label;
+    info.override_count = s.areas.size();
+    if (s.in_map && !s.current_raw_map.empty()) {
+        if (const auto exact = s.areas.exact(s.current_raw_map)) {
+            info.has_exact_override = true;
+            info.has_override = true;
+            info.override_preset = exact->preset_id;
+            info.override_file = exact->user_file;
+        } else if (const auto resolved = s.areas.resolve(s.current_raw_map, s.current_default_key)) {
+            info.has_override = true;
+            info.override_preset = resolved->preset_id;
+            info.override_file = resolved->user_file;
+        }
+    }
+    return info;
+}
+
+bool bind_current_area(int preset_id, std::string user_file) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    poll_area_locked(s, true);
+    if (!s.in_map || s.current_raw_map.empty()) return false;
+    ensure_areas_loaded(s);
+    const std::string& key = active_area_key(s);
+    if (preset_id == user_preset && user_file.empty()) user_file = read_selection();
+    s.areas.set(key, AreaPreset{preset_id, std::move(user_file)});
+    if (!save_area_presets(user_root(), s.areas)) return false;
+    s.area_changed_while_editing = false;
+    bump_generation();
+    logf("vk: ReShade: bound area %s to preset %d", key.c_str(), preset_id);
+    if (s.per_area_enabled && !s.editor_active) apply_effective_locked(s, false);
+    return true;
+}
+
+bool clear_current_area() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    poll_area_locked(s, true);
+    if (!s.in_map || s.current_raw_map.empty()) return false;
+    ensure_areas_loaded(s);
+    bool removed = s.areas.erase(s.current_raw_map);
+    if ((!s.area_exact_enabled || !removed) && !s.current_default_key.empty()) {
+        removed |= s.areas.erase(s.current_default_key);
+    }
+    if (!removed) return false;
+    if (!save_area_presets(user_root(), s.areas)) return false;
+    s.area_changed_while_editing = false;
+    bump_generation();
+    logf("vk: ReShade: cleared area override for %s", s.current_raw_map.c_str());
+    if (s.per_area_enabled && !s.editor_active) apply_effective_locked(s, false);
+    return true;
+}
+
+bool clear_all_areas() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    ensure_areas_loaded(s);
+    if (!s.areas.size()) return false;
+    s.areas.clear();
+    if (!save_area_presets(user_root(), s.areas)) return false;
+    s.area_changed_while_editing = false;
+    bump_generation();
+    logf("vk: ReShade: cleared all per-area preset overrides");
+    if (s.per_area_enabled && !s.editor_active) apply_effective_locked(s, false);
+    return true;
+}
+
+void reload_area_presets() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    s.areas = load_area_presets(user_root());
+    s.areas_loaded = true;
+    bump_generation();
+    if (s.per_area_enabled && !s.editor_active) apply_effective_locked(s, false);
+}
+
+void set_editor_active(bool on) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (s.editor_active == on) return;
+    s.editor_active = on;
+    if (on) {
+        poll_area_locked(s, true);
+        s.area_changed_while_editing = false;
+        needs_tick.store(true, std::memory_order_release);
+    } else {
+        const bool area_moved = s.area_changed_while_editing;
+        s.area_changed_while_editing = false;
+        if (area_moved && s.per_area_enabled && !s.preview_start) apply_effective_locked(s, false);
+    }
+    bump_generation();
+}
+
+void editor_select_preset(int preset, std::string user_file) {
+    if (preset < 0 || preset > last_builtin_preset) preset = 0;
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (preset == user_preset && user_file.empty()) user_file = read_selection();
+    request_preset(s, preset, std::move(user_file), false, false);
+}
+
+uint64_t live_generation() { return generation.load(std::memory_order_acquire); }
+
+LiveSnapshot live_snapshot() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    LiveSnapshot snap;
+    snap.status = s.message;
+    if (!s.active) return snap;
+    snap.active = true;
+    snap.is_builtin = s.active->is_builtin;
+    snap.dirty = s.active->edited;
+    snap.preset_id = s.active->preset_id;
+    snap.preset_name = s.active->preset_name;
+    snap.techniques.reserve(s.active->technique_order.size());
+    for (const size_t tech_idx : s.active->technique_order) {
+        if (tech_idx < s.active->techniques.size()) snap.techniques.push_back(s.active->techniques[tech_idx]);
+    }
+    snap.params.reserve(s.active->params.size());
+    for (const auto& pb : s.active->params) snap.params.push_back(pb.meta);
+    return snap;
+}
+
+bool set_param_bits(size_t param_id, std::array<uint32_t, 4> bits) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active || param_id >= s.active->params.size()) return false;
+    auto& pb = s.active->params[param_id];
+    pb.meta.current_bits = bits;
+    auto& blk = s.active->uniform_blocks[pb.block_index];
+    std::memcpy(blk.bytes.data() + pb.offset, bits.data(), pb.meta.rows * 4);
+    blk.dirty = true;
+    s.active->dirty_uniforms = true;
+    s.active->edited = true;
+    return true;
+}
+
+bool revert_param(size_t param_id) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active || param_id >= s.active->params.size()) return false;
+    auto& pb = s.active->params[param_id];
+    if (pb.meta.current_bits == pb.meta.preset_bits) return false;
+    pb.meta.current_bits = pb.meta.preset_bits;
+    auto& blk = s.active->uniform_blocks[pb.block_index];
+    std::memcpy(blk.bytes.data() + pb.offset, pb.meta.preset_bits.data(), pb.meta.rows * 4);
+    blk.dirty = true;
+    s.active->dirty_uniforms = true;
+    s.active->edited = true;
+    bump_generation();
+    return true;
+}
+
+bool revert_all_params() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active) return false;
+    for (auto& pb : s.active->params) {
+        pb.meta.current_bits = pb.meta.preset_bits;
+        auto& blk = s.active->uniform_blocks[pb.block_index];
+        std::memcpy(blk.bytes.data() + pb.offset, pb.meta.preset_bits.data(), pb.meta.rows * 4);
+        blk.dirty = true;
+    }
+    s.active->dirty_uniforms = !s.active->uniform_blocks.empty();
+    for (size_t i = 0; i < s.active->techniques.size(); ++i) {
+        s.active->techniques[i].enabled = i < s.active->saved_technique_enabled.size() ? s.active->saved_technique_enabled[i] : true;
+    }
+    if (s.active->saved_technique_order.size() == s.active->techniques.size()) {
+        s.active->technique_order = s.active->saved_technique_order;
+    } else {
+        for (size_t i = 0; i < s.active->techniques.size(); ++i) s.active->technique_order[i] = i;
+    }
+    s.active->edited = false;
+    bump_generation();
+    return true;
+}
+
+bool reset_param(size_t param_id) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active || param_id >= s.active->params.size()) return false;
+    auto& pb = s.active->params[param_id];
+    pb.meta.current_bits = pb.meta.default_bits;
+    auto& blk = s.active->uniform_blocks[pb.block_index];
+    std::memcpy(blk.bytes.data() + pb.offset, pb.meta.default_bits.data(), pb.meta.rows * 4);
+    blk.dirty = true;
+    s.active->dirty_uniforms = true;
+    s.active->edited = true;
+    bump_generation();
+    return true;
+}
+
+bool reset_all_params() {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active) return false;
+    for (auto& pb : s.active->params) {
+        pb.meta.current_bits = pb.meta.default_bits;
+        auto& blk = s.active->uniform_blocks[pb.block_index];
+        std::memcpy(blk.bytes.data() + pb.offset, pb.meta.default_bits.data(), pb.meta.rows * 4);
+        blk.dirty = true;
+    }
+    s.active->dirty_uniforms = !s.active->uniform_blocks.empty();
+    for (size_t i = 0; i < s.active->techniques.size(); ++i) {
+        s.active->techniques[i].enabled = true;
+        s.active->technique_order[i] = i;
+    }
+    s.active->edited = true;
+    bump_generation();
+    return true;
+}
+
+bool set_technique_enabled(size_t technique_id, bool on) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active || technique_id >= s.active->techniques.size()) return false;
+    s.active->techniques[technique_id].enabled = on;
+    s.active->edited = true;
+    bump_generation();
+    return true;
+}
+
+bool move_technique(size_t technique_id, int delta) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.active || !delta) return false;
+    auto& order = s.active->technique_order;
+    const auto it = std::ranges::find(order, technique_id);
+    if (it == order.end()) return false;
+    const ptrdiff_t pos = it - order.begin();
+    const ptrdiff_t next = pos + (delta > 0 ? 1 : -1);
+    if (next < 0 || next >= static_cast<ptrdiff_t>(order.size())) return false;
+    std::swap(order[static_cast<size_t>(pos)], order[static_cast<size_t>(next)]);
+    s.active->edited = true;
+    bump_generation();
+    return true;
+}
+
+SaveResult save_preset_as(std::string filename, bool bind_to_area) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    SaveResult res;
+    if (!s.active) {
+        res.message = "No active ReShade preset";
+        return res;
+    }
+    auto& p = *s.active;
+    if (filename.empty()) {
+        if (!p.is_builtin && !bind_to_area && !p.preset_name.empty()) {
+            filename = p.preset_name;
+        } else {
+            filename = pick_export_filename(s, p, bind_to_area);
+        }
+    }
+    while (!filename.empty() && filename.front() == ' ') filename.erase(filename.begin());
+    while (!filename.empty() && filename.back() == ' ') filename.pop_back();
+    if (filename.find_first_of("/\\\r\n:") != filename.npos || filename.find("..") != filename.npos) {
+        res.message = "Preset name cannot contain path characters";
+        return res;
+    }
+    if (filename.size() >= 4 && (filename.ends_with(".ini") || filename.ends_with(".INI"))) {
+        filename.resize(filename.size() - 4);
+    }
+    while (!filename.empty() && filename.back() == ' ') filename.pop_back();
+    if (filename.empty() || filename.front() == '.') {
+        res.message = "Preset name cannot contain path characters";
+        return res;
+    }
+    filename += ".ini";
+    if (p.is_builtin && !export_builtin_shader_files(p, res.message)) return res;
+
+    const auto out_preset = build_current_preset(p);
+    if (!save_preset(user_root() / "presets", fs::u8path(filename), out_preset, res.message)) return res;
+
+    p.source_preset = out_preset;
+    for (auto& pb : p.params) pb.meta.preset_bits = pb.meta.current_bits;
+    p.saved_technique_order = p.technique_order;
+    p.saved_technique_enabled.resize(p.techniques.size());
+    for (size_t i = 0; i < p.techniques.size(); ++i) p.saved_technique_enabled[i] = p.techniques[i].enabled;
+    p.edited = false;
+    p.is_builtin = false;
+    p.preset_id = user_preset;
+    p.preset_name = filename;
+    p.pipeline_signature = compute_signature(out_preset, user_preset, false);
+
+    if (bind_to_area && s.in_map && !s.current_raw_map.empty()) {
+        ensure_areas_loaded(s);
+        const std::string& key = active_area_key(s);
+        s.areas.set(key, AreaPreset{user_preset, filename});
+        save_area_presets(user_root(), s.areas);
+        s.area_changed_while_editing = false;
+        res.message = "Saved " + filename + " for " + s.current_label;
+    } else {
+        write_selection_file(filename);
+        s.global_preset = user_preset;
+        s.global_user_file = filename;
+        res.message = "Saved " + filename;
+    }
+    s.request = {user_preset, filename, s.request.revision + 1};
+    s.active_revision = s.request.revision;
+    s.attempted = std::pair{s.request.revision, p.scene};
+    bump_generation();
+    res.ok = true;
+    res.filename = filename;
+    logf("vk: ReShade: %s", res.message.c_str());
+    return res;
+}
+
+SaveResult save_current_preset(bool bind_to_area) { return save_preset_as({}, bind_to_area); }
+
 void tick() {
     auto& s = state();
     std::lock_guard lock(s.mutex);
-    if (!s.request.preset) retire(s);
+    if (s.per_area_enabled || s.editor_active) poll_area_locked(s, false);
+    if (!s.request.preset && s.active) {
+        retire(s);
+        bump_generation();
+    }
     if (s.work.valid() && s.work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto done = s.work.get();
         if (s.request.preset && done.revision == s.request.revision) {
@@ -852,6 +1685,7 @@ void tick() {
                 s.active_revision = done.revision;
                 depth_requested.store(s.active->depth, std::memory_order_release);
             }
+            bump_generation();
             logf("vk: ReShade: %s", s.message.c_str());
         }
     }
@@ -863,7 +1697,8 @@ void tick() {
             s.active->uploaded_at = 0;
         }
     }
-    needs_tick.store(s.work.valid() || !s.retired.empty() || (s.active && (s.active->uploaded_at || !s.request.preset)),
+    needs_tick.store(s.per_area_enabled || s.editor_active || s.work.valid() || !s.retired.empty() ||
+                         (s.active && (s.active->uploaded_at || !s.request.preset)),
                      std::memory_order_release);
 }
 

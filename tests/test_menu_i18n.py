@@ -96,12 +96,25 @@ class MenuI18nTests(unittest.TestCase):
 
     def test_reshade_texts_are_translated(self):
         texts = (
-            "Post-processing", "ReShade preset", "Compare ReShade Preset", "User preset file",
-            "Rescan ReShade presets", "Enabled · On", "Enabled · Off", "No user presets", "Choose a preset",
+            "Post-processing", "ReShade preset", "Compare ReShade Preset", "Edit ReShade Parameters",
+            "User preset file", "Rescan ReShade presets", "Per-area ReShade presets",
+            "Enable per-area presets", "Separate by age and state", "Assign preset to current area",
+            "Clear all area overrides", "ReShade Editor", "ReShade editor",
+            "Enabled · On", "Enabled · Off", "No user presets", "Choose a preset",
             "Warm", "Cool", "User", "HDR Vibrance", "Depth View", "Depth Haze",
+            "Export INI", "Save Area", "Save As...", "Save preset as", "Revert", "Reset All",
+            "Bind Area", "Use Global", "Bypassed", "Original (Hold)", "Techniques", "Built-in",
+            "Expand", "Collapse", "Peek",
+            "Area", "Area override", "Global preset", "Clear override", "Assign",
             "Native HDR supports built-in and LinearHDR presets. Use Expanded HDR for imported SDR presets.",
             "Preview presets. Back restores your saved selection.",
+            "Tune shader parameters and techniques live. Shortcut is rebindable in Controls (default Shift+F2).",
             "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan.",
+            "Assign ReShade presets per game area using reshade/areas.ini.",
+            "Switch presets automatically by area using reshade/areas.ini. Unassigned areas use the global preset.",
+            "Save separate presets for child, adult, and alternate map variants instead of sharing one preset per area.",
+            "Binds the current preset to the active area, or clears its override if already assigned.",
+            "Remove every saved per-area preset override from reshade/areas.ini.",
             *RESHADE_STATUS,
         )
         for text in texts:

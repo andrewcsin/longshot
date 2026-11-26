@@ -259,11 +259,11 @@ class SprintTests(unittest.TestCase):
         menu_names = test_bound_keys.block(menu, "const char* const bind_names[HOS_KEY_N]")
         self.assertEqual(re.findall(r'"(\w+)"', names), re.findall(r'"(\w+)"', menu_names),
                          "the menu writes other names than host/nn_hid.c reads")
-        self.assertEqual(re.findall(r'"(\w+)"', names)[-1], "sprint", "Sprint's lines are not pad_sprint and key_sprint")
+        self.assertIn("sprint", re.findall(r'"(\w+)"', names), "Sprint's lines are not pad_sprint and key_sprint")
         self.assertIn('{HOS_KEY_SPRINT, "Sprint"}', menu, "the Controls page has no Sprint row")
-        self.assertIn("i == HOS_KEY_SPRINT) {\n                const int alternate", menu, "the menu does not write pad_sprint")
+        self.assertRegex(menu, r"i == HOS_KEY_SPRINT\b.*?\n\s*const int alternate", "the menu does not write pad_sprint")
         api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-        self.assertIn("HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };", api,
+        self.assertIn("HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT,", api,
                       "Sprint is not the control after the HUD shortcut")
 
     def test_bindings(self):

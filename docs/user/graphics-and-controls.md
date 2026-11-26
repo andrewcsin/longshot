@@ -124,8 +124,10 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for Zelda, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | Compare ReShade Preset | Opens a compact toolbar to toggle the effect and browse presets. User adds a row for imported INI files. | — |
+| | Edit ReShade Parameters | Opens the live docked parameter and technique editor without dimming the scene. Rebindable under Controls → ReShade editor (default Shift+F2). | — |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
+| | Per-area ReShade presets | Opens the four-row per-area preset page: Enable per-area presets; Separate by age and state; Assign preset to current area; Clear all area overrides. Bindings save in `reshade/areas.ini`. | Off |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
 | | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |

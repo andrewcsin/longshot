@@ -587,13 +587,14 @@ static const char *const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs"
                                                   "minus", "left", "up", "right", "down", "move_up", "move_down",
                                                   "move_left", "move_right", "cam_up", "cam_down", "cam_left",
                                                   "cam_right", "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
-                                                  "sprint"};
+                                                  "sprint", "reshade_editor"};
 static const signed char pad_default[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
 static int is_note_row(int i) { return i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X; }
-static int has_pad(int i) { return i < HOS_SW_N || is_note_row(i) || i == HOS_KEY_TOGGLE_HUD || i == HOS_KEY_SPRINT; }
+static int is_shortcut_row(int i) { return i == HOS_KEY_TOGGLE_HUD || i == HOS_KEY_RESHADE_EDITOR; }
+static int has_pad(int i) { return i < HOS_SW_N || is_note_row(i) || is_shortcut_row(i) || i == HOS_KEY_SPRINT; }
 /* (the Switch's buttons and Sprint trade gamepad inputs by hos_bind's slot rules; the note rows and the HUD's keep theirs) */
 static int pad_swaps(int i) { return i < HOS_SW_N || i == HOS_KEY_SPRINT; }
 #ifndef VK_XBUTTON1
@@ -820,9 +821,9 @@ static void bind_one(int set, int button, int slot, int code) {
     } else {
         if (code < 0 || code > 255) return;
         if (is_note_row(button) && is_mouse_vk(code)) return;   /* (a note is a key or a pad button, never a mouse click) */
-        if (!is_note_row(button) && button != HOS_KEY_TOGGLE_HUD)
+        if (!is_note_row(button) && !is_shortcut_row(button))
             for (int i = 0; i < HOS_KEY_N; i++)
-                if (!is_note_row(i) && i != HOS_KEY_TOGGLE_HUD)
+                if (!is_note_row(i) && !is_shortcut_row(i))
                     for (int k = 0; k < 2; k++)
                         if (code && key_bind[i][k] == code) InterlockedExchange(&key_bind[i][k], 0);
         InterlockedExchange(&key_bind[button][slot], code);
@@ -867,12 +868,12 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
     binds_load();
     AcquireSRWLockExclusive(&input_bind_lock);
     /* Match the normal sharing rules. The Controls dialog authorizes removal, not a gamepad swap. */
-    const int shared = set == HOS_BIND_PAD ? !pad_swaps(button) : is_note_row(button) || button == HOS_KEY_TOGGLE_HUD;
+    const int shared = set == HOS_BIND_PAD ? !pad_swaps(button) : is_note_row(button) || is_shortcut_row(button);
     if (!shared) {
         for (int i = 0; i < HOS_KEY_N; i++) {
             if (i == button) continue;
             if (set == HOS_BIND_PAD ? pad_swaps(i) && (pad_bind[i][0] == code || pad_bind[i][1] == code)
-                                    : !is_note_row(i) && i != HOS_KEY_TOGGLE_HUD &&
+                                    : !is_note_row(i) && !is_shortcut_row(i) &&
                                       (key_bind[i][0] == code || key_bind[i][1] == code))
                 *conflicts |= UINT64_C(1) << i;
         }
@@ -954,7 +955,7 @@ int hos_reset_binding(int button) {
         for (int slot = 0; slot < 2; slot++) {
             const int key = key_bind[i][slot];
             if ((primary >= 0 && pad_swaps(i) && pad_bind[i][slot] == primary) ||
-                (key && (key == first || key == second) && !is_note_row(i) && i != HOS_KEY_TOGGLE_HUD)) {
+                (key && (key == first || key == second) && !is_note_row(i) && !is_shortcut_row(i))) {
                 ReleaseSRWLockExclusive(&pad_bind_lock);
                 ReleaseSRWLockExclusive(&input_bind_lock);
                 return 0;
@@ -995,7 +996,8 @@ static uint64_t bound_pad_buttons(uint64_t raw) {
     binds_load();
     uint64_t buttons = 0;
     AcquireSRWLockShared(&pad_bind_lock);
-    raw &= ~hud_pad_mask();
+    const int ra = sampled_pad(HOS_KEY_RESHADE_EDITOR, 0), rb = sampled_pad(HOS_KEY_RESHADE_EDITOR, 1);
+    raw &= ~(hud_pad_mask() | (ra >= 0 ? 1ULL << ra : 0) | (rb >= 0 ? 1ULL << rb : 0));
     for (int i = 0; i < HOS_SW_N; i++) {
         const int a = sampled_pad(i, 0), alt = sampled_pad(i, 1);
         if ((a >= 0 && (raw >> a & 1) && !(oc_consumed_pads >> a & 1)) ||
@@ -1278,8 +1280,9 @@ static int bound_down(int i, int mouse) {
     for (int k = 0; k < 2; k++) {
         const int vk = sampled_key(i, k);
         if (vk <= 0) continue;
-        if (i != HOS_KEY_TOGGLE_HUD &&
-            (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1)))
+        if (!is_shortcut_row(i) &&
+            (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1) ||
+             vk == sampled_key(HOS_KEY_RESHADE_EDITOR, 0) || vk == sampled_key(HOS_KEY_RESHADE_EDITOR, 1)))
             continue;
         const int m = mouse_vk_slot(vk);
         if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(vk, key)) return 1;
@@ -1301,9 +1304,11 @@ static int pad_sprint_down(void) {
     int down = 0;
     AcquireSRWLockShared(&pad_bind_lock);
     const uint64_t raw = (uint64_t)(uint32_t)pad_raw_now & ~(pad_after_menu | hud_pad_mask());
+    const int ra = sampled_pad(HOS_KEY_RESHADE_EDITOR, 0), rb = sampled_pad(HOS_KEY_RESHADE_EDITOR, 1);
+    const uint64_t usable = raw & ~((ra >= 0 ? 1ULL << ra : 0) | (rb >= 0 ? 1ULL << rb : 0));
     for (int k = 0; k < 2; k++) {
         const int p = sampled_pad(HOS_KEY_SPRINT, k);
-        if (p >= 0 && p < HOS_PAD_N && (raw >> p & 1)) down |= SPRINT_PAD | (p == HOS_PAD_LSTICK ? SPRINT_L3 : 0);
+        if (p >= 0 && p < HOS_PAD_N && (usable >> p & 1)) down |= SPRINT_PAD | (p == HOS_PAD_LSTICK ? SPRINT_L3 : 0);
     }
     ReleaseSRWLockShared(&pad_bind_lock);
     return down;
@@ -1407,7 +1412,8 @@ static void oc_notes(void) {
         return;
     }
     AcquireSRWLockShared(&pad_bind_lock);
-    const uint64_t raw = pad_raw_now & ~(pad_after_menu | hud_pad_mask());
+    const int ra = sampled_pad(HOS_KEY_RESHADE_EDITOR, 0), rb = sampled_pad(HOS_KEY_RESHADE_EDITOR, 1);
+    const uint64_t raw = pad_raw_now & ~(pad_after_menu | hud_pad_mask() | (ra >= 0 ? 1ULL << ra : 0) | (rb >= 0 ? 1ULL << rb : 0));
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         int held = bound_down(row, 0);

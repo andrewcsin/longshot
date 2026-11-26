@@ -8687,6 +8687,8 @@ bool replay_flush_upload(VkCommandBuffer cur) {
 
 bool replay_start() {
     menu_init();
+    if (opts.reshade_per_area) reshade::set_per_area(true);
+    if (opts.reshade_area_exact) reshade::set_area_exact(true);
     if (opts.reshade) reshade::select(opts.reshade);
     if (!memory_init() || !vma_init(instance_proc())) return false;
     {   // (longshot) the guest page table made now, before a shader is translated: the stages that read global memory through it

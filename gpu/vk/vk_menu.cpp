@@ -129,7 +129,8 @@ enum MenuTab {
     TAB_RECORDINGS = TAB_FPS_DEV + 1,   // (longshot: nor this, the input recordings to play, from the Debug tab: menu/input_recording.cpp)
     TAB_SIM_TURF = TAB_RECORDINGS + 1,   // (the Simulated turf page, opened by the Graphics tab's row)
     TAB_DLSS5 = TAB_SIM_TURF + 1,   // (longshot: the DLSS 5 settings page, opened by the Graphics tab's row: menu/dlss5.cpp)
-    TAB_PAGE = TAB_DLSS5 + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
+    TAB_RESHADE_AREAS = TAB_DLSS5 + 1,   // (the Per-area ReShade presets page, opened by the Graphics tab's row)
+    TAB_PAGE = TAB_RESHADE_AREAS + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
 };
 
 struct Row {
@@ -421,10 +422,10 @@ const char* (ini_key)(const Row& r);   // (spelled apart from its definition: th
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
 const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
                                            "mods",     "debug",  "motion",      "controller_speaker", "fps_details",
-                                           "recordings", "sim_turf_settings", "dlss5_settings", "controls_page"};
+                                           "recordings", "sim_turf_settings", "dlss5_settings", "reshade_areas", "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "Controller speaker",  "FPS counter details",
-                                              "Play recording", "Simulated turf", "DLSS 5 settings", "Controls"};
+                                              "Play recording", "Simulated turf", "DLSS 5 settings", "Per-area ReShade presets", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
 // when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
@@ -808,7 +809,7 @@ void outputs_sync() {
 }
 
 int cur_tab = TAB_GRAPHICS;
-int tab_selected[TAB_DLSS5 + 1] = {};   // (and the pages a row opens: Motion, Controller speaker, FPS details, recordings, Simulated turf and DLSS 5)
+int tab_selected[TAB_RESHADE_AREAS + 1] = {};   // (and the pages a row opens: Motion, Controller speaker, FPS details, recordings, Simulated turf, DLSS 5 and Per-area ReShade presets)
 bool is_motion_row(const Row& r) {
     return row_opens(r) == TAB_MOTION || (r.tab == TAB_CONTROLS && !r.value && !r.setting && !strcmp(r.name, "Motion"));
 }
@@ -819,16 +820,18 @@ bool is_fps_dev_row(const Row& r) {
 bool is_recordings_row(const Row& r) { return row_opens(r) == TAB_RECORDINGS; }
 bool is_sim_turf_row(const Row& r) { return row_opens(r) == TAB_SIM_TURF; }
 bool is_dlss5_row(const Row& r) { return row_opens(r) == TAB_DLSS5; }
+bool is_reshade_areas_row(const Row& r) { return row_opens(r) == TAB_RESHADE_AREAS; }
 /// (the page a page of the menu goes back to: Motion to Controls, FPS details to Gameplay, recordings to Debug, simulated
-/// turf settings and DLSS 5's to Graphics; -1 a tab of the strip)
+/// turf settings, DLSS 5's and per-area ReShade presets to Graphics; -1 a tab of the strip)
 int page_parent(int tab) {
-    return tab == TAB_MOTION       ? TAB_CONTROLS
-         : tab == TAB_SPEAKER      ? TAB_AUDIO
-         : tab == TAB_FPS_DEV      ? TAB_GAMEPLAY
-         : tab == TAB_RECORDINGS   ? TAB_DEBUG
-         : tab == TAB_SIM_TURF     ? TAB_GRAPHICS
-         : tab == TAB_DLSS5        ? TAB_GRAPHICS
-                                   : -1;
+    return tab == TAB_MOTION        ? TAB_CONTROLS
+         : tab == TAB_SPEAKER       ? TAB_AUDIO
+         : tab == TAB_FPS_DEV       ? TAB_GAMEPLAY
+         : tab == TAB_RECORDINGS    ? TAB_DEBUG
+         : tab == TAB_SIM_TURF      ? TAB_GRAPHICS
+         : tab == TAB_DLSS5         ? TAB_GRAPHICS
+         : tab == TAB_RESHADE_AREAS ? TAB_GRAPHICS
+                                    : -1;
 }
 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
@@ -1046,7 +1049,7 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "left", "up", "right", "down", "move_up", "move_down", "move_left",
                                            "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
-                                           "sprint"};
+                                           "sprint", "reshade_editor"};
 bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
@@ -1144,9 +1147,9 @@ void save() {
         if (!can_bind()) fputs(kept.c_str(), f);
         else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
             fprintf(f, "sprint_auto_bind=%d\n", sprint_auto);
-        for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows, the HUD's and Sprint do)
+        for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows, the HUD's, ReShade editor's and Sprint do)
             if (i < HOS_SW_N || (i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) || i == HOS_KEY_TOGGLE_HUD ||
-                i == HOS_KEY_SPRINT) {
+                i == HOS_KEY_SPRINT || i == HOS_KEY_RESHADE_EDITOR) {
                 const int alternate = host->binding(HOS_BIND_PAD, i, 1);
                 fprintf(f, "pad_%s=%d", bind_names[i], host->binding(HOS_BIND_PAD, i, 0));
                 if (alternate >= 0) fprintf(f, ",%d", alternate);
@@ -1611,7 +1614,7 @@ const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {
                             {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"},
                             {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"}, {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"},
                             {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"}, {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"},
-                            {HOS_KEY_TOGGLE_HUD, "Toggle HUD"}};
+                            {HOS_KEY_TOGGLE_HUD, "Toggle HUD"}, {HOS_KEY_RESHADE_EDITOR, "ReShade editor"}};
 constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
 // (the stick's and camera's directions and Walk: keys only; the ocarina's note rows and Sprint take a gamepad input too,
 // host/nn_hid.c)
@@ -1770,6 +1773,7 @@ std::string keys_text(int button) {
     const int a = host->binding(HOS_BIND_KEY, button, 0), b = host->binding(HOS_BIND_KEY, button, 1);
     std::string t = a ? key_name(a) : "";
     if (b) t += std::string(a ? ", " : "") + key_name(b);
+    if (t.empty() && button == HOS_KEY_RESHADE_EDITOR) return "Shift+F2";
     return t.empty() ? "None" : t;
 }
 
@@ -1811,12 +1815,12 @@ double fps_target_ms() {
     return fps_stats::target_ms_for(cap, fifo, fifo ? (display_refresh_mhz() + 500) / 1000 : 0);
 }
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)
-float scroll_at[TAB_DLSS5 + 2];   // (the first row shown, eased toward the selection: the tabs and subpages, then
+float scroll_at[TAB_RESHADE_AREAS + 2];   // (the first row shown, eased toward the selection: the tabs and subpages, then
                                    // the Controls page: kControlsSlot)
-constexpr int kControlsSlot = TAB_DLSS5 + 1;
-int wheel_rows[TAB_DLSS5 + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_DLSS5 + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (selection last brought into view)
-float scroll_want[TAB_DLSS5 + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
+constexpr int kControlsSlot = TAB_RESHADE_AREAS + 1;
+int wheel_rows[TAB_RESHADE_AREAS + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
+int scrolled_to[TAB_RESHADE_AREAS + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (selection last brought into view)
+float scroll_want[TAB_RESHADE_AREAS + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 
 ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
@@ -2893,6 +2897,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (cur_tab == TAB_SPEAKER) cur_name = "Controller speaker";
     if (cur_tab == TAB_SIM_TURF) cur_name = "Simulated turf";
     if (cur_tab == TAB_DLSS5) cur_name = "DLSS 5 settings";
+    if (cur_tab == TAB_RESHADE_AREAS) cur_name = "Per-area ReShade presets";
     const float header_y = by0 + 13 * s;
     ui::text_mid(c, c.f.heading, 14 * s, bx0 + 16 * s, header_y, ui::kGoldHi, cur_name);
 
@@ -3543,6 +3548,11 @@ void draw_menu(ui::Ctx& c) {
     if (reshade_menu::comparing()) {
         menu_ox = 0;
         reshade_menu::draw_comparison(c, hits);
+        return;
+    }
+    if (reshade_menu::editing_params()) {
+        menu_ox = 0;
+        reshade_menu::draw_editor(c, hits);
         return;
     }
     if (!(tune_mode && page == 0)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);   // (the game behind, dimmed)
@@ -4806,7 +4816,7 @@ void menu_option_set(int id, int value) {
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && (row_shown(i) || rows[i].value == &opts.resolution); }
 void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion",
-                                       "audio", "gameplay", "debug", "graphics", "graphics", "controls"};
+                                       "audio", "gameplay", "debug", "graphics", "graphics", "graphics", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     row_sync(r);
@@ -5338,13 +5348,16 @@ void menu_tick() {
             next = next[n] == ',' ? next + n + 1 : nullptr;
         }
     }
-    // (longshot) the text field that has the keyboard (editing): what was typed since the last frame, in order, and a paste asked
-    // with the controller's paste button; the host is told whether one has it, so that the window takes text only then
+    // (longshot) the text field that has the keyboard (editing or ReShade Save As...): what was typed since the last frame, in
+    // order, and a paste asked with the controller's paste button; the host is told whether one has it, so that the window takes
+    // text only then
     uint32_t typed[64];
     int typed_n = 0;
-    const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text) typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
-    if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
+    const bool editor_text = open_now.load() && reshade_menu::editor_wants_text();
+    const bool text_active = editing || editor_text;
+    const bool pasting = text_active && open_now.load() && pad(pad_paste);
+    if (host && host->take_text) typed_n = host->take_text(!text_active ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
+    if (text_active && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
     // (the keyboard's Enter or Esc that ended an edit, as the menu's own press too: its queued press or its key state can come a
     // frame after the text's, and would open the field again or close the menu. Not taken until both keys are up, 50 ms on)
@@ -5388,11 +5401,66 @@ void menu_tick() {
     const bool esc_opens = opts.menu_shortcut == 2 && press[5] && !open_now.load();
     if (esc_opens) press[5] = false;
     const bool comparing = open_now.load() && reshade_menu::comparing();
+    const bool editing_rs = open_now.load() && reshade_menu::editing_params();
     if (comparing && (press[0] || press[6] || press[17])) {
         press[5] = true;
         press[0] = press[6] = press[17] = false;
     }
-    const bool home_debug = !comparing && press[15] && (!open_now.load() || (quick_debug && page == 0));
+    if (editing_rs && (press[0] || press[6] || press[17])) {
+        reshade_menu::close_editor();
+        open_now = false;
+        page = 0;
+        changed = true;
+        press[0] = press[6] = press[17] = false;
+    }
+    // Rebindable ReShade parameter editor shortcut: Controls binding (keyboard or gamepad), or Shift+F2 when unbound.
+    bool reshade_shortcut = false;
+    {
+        static bool rs_key_held[2] = {};
+        static bool rs_f2_held = false;
+        const int k0 = host && host->binding ? host->binding(HOS_BIND_KEY, HOS_KEY_RESHADE_EDITOR, 0) : 0;
+        const int k1 = host && host->binding ? host->binding(HOS_BIND_KEY, HOS_KEY_RESHADE_EDITOR, 1) : 0;
+        const int p0 = host && host->binding ? host->binding(HOS_BIND_PAD, HOS_KEY_RESHADE_EDITOR, 0) : -1;
+        const int p1 = host && host->binding ? host->binding(HOS_BIND_PAD, HOS_KEY_RESHADE_EDITOR, 1) : -1;
+        if (k0 > 0 || k1 > 0) {
+            const int ks[2] = {k0, k1};
+            for (int slot = 0; slot < 2; ++slot) {
+                const int vk = ks[slot];
+                const bool down = vk > 0 && mine && (GetAsyncKeyState(vk) & 0x8000) != 0;
+                const bool queued = vk > 0 && host && host->take_key_press && host->take_key_press(vk);
+                if (vk > 0 && (host && host->take_key_press ? (mine && queued) : (down && !rs_key_held[slot])))
+                    reshade_shortcut = true;
+                rs_key_held[slot] = down;
+            }
+            rs_f2_held = false;
+        } else {
+            const bool f2_down = mine && (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
+            const bool shift_down = mine && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            const bool f2_queued = host && host->take_key_press && host->take_key_press(VK_F2);
+            const bool f2_edge = host && host->take_key_press ? (mine && f2_queued) : (f2_down && !rs_f2_held);
+            if (f2_edge && shift_down) reshade_shortcut = true;
+            rs_f2_held = f2_down;
+            rs_key_held[0] = rs_key_held[1] = false;
+        }
+        if ((p0 >= 0 && pad(p0)) || (p1 >= 0 && pad(p1))) reshade_shortcut = true;
+    }
+    if (reshade_shortcut && !comparing && !editing && !editor_text && !listening && !debug_warning && page != 5) {
+        if (open_now.load() && reshade_menu::editing_params()) {
+            reshade_menu::close_editor();
+            open_now = false;
+            page = 0;
+        } else {
+            const bool was_open = open_now.load();
+            quick_debug = false;
+            tune_mode = false;
+            open_now = true;
+            page = 0;
+            reshade_menu::open_editor(was_open);
+        }
+        changed = true;
+        press[5] = press[7] = false;
+    }
+    const bool home_debug = !comparing && !reshade_menu::editing_params() && press[15] && (!open_now.load() || (quick_debug && page == 0));
     if ((press[17] || home_debug) && !editing && !listening && !debug_warning && page != 5) {
         if (home_debug) press[15] = false;
         if (open_now.load() && quick_debug && page == 0) press[5] = true;
@@ -5446,6 +5514,36 @@ void menu_tick() {
         const int vertical = int(press[2] || tab_right) - int(press[1] || tab_left);
         const bool cancel = press[5] || (mouse && (ptr.pressed & HOS_MOUSE_RIGHT));
         changed |= reshade_menu::update_comparison(horizontal, vertical, press[7], cancel, click);
+    } else if (open_now.load() && reshade_menu::editing_params()) {
+        const auto click = mouse && (ptr.pressed & HOS_MOUSE_LEFT) ? hits.at((float)mx, (float)my) : menu_hit::Hit{};
+        // While Save As... text prompt is open, keyboard arrows/Enter/Esc arrive via typed[] (host->take_text);
+        // only forward gamepad navigation so keyboard keys are never applied twice.
+        const int horizontal = editor_text
+            ? (int(listening != 1 && (pad(HOS_PAD_RIGHT) || (press[4] && ((raw >> HOS_PAD_RIGHT) & 1)))) -
+               int(listening != 1 && (pad(HOS_PAD_LEFT) || (press[3] && ((raw >> HOS_PAD_LEFT) & 1)))))
+            : (int(press[4]) - int(press[3]));
+        const int vertical = editor_text
+            ? (int(listening != 1 && (pad(HOS_PAD_DOWN) || (press[2] && ((raw >> HOS_PAD_DOWN) & 1)))) -
+               int(listening != 1 && (pad(HOS_PAD_UP) || (press[1] && ((raw >> HOS_PAD_UP) & 1)))))
+            : (int(press[2]) - int(press[1]));
+        const bool confirm = editor_text ? (listening != 1 && pad(pad_confirm)) : press[7];
+        const bool cancel = editor_text
+            ? ((listening != 1 && pad(pad_back)) || (mouse && (ptr.pressed & HOS_MOUSE_RIGHT)))
+            : (press[5] || (mouse && (ptr.pressed & HOS_MOUSE_RIGHT)));
+        const bool fast = (mine && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                          (listening != 1 && ((raw >> HOS_PAD_RSHOULDER) & 1) != 0);
+        const bool peek_original = !editor_text && ((mine && (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0) ||
+                                                    (listening != 1 && ((raw >> HOS_PAD_LTRIGGER) & 1) != 0));
+        const bool reset_param = press[8] || (!editor_text && listening != 1 && pad(pad_paste));
+        const bool pad_add_char = editor_text && listening != 1 && pad(HOS_PAD_RSHOULDER);
+        const bool pad_del_char = editor_text && listening != 1 && pad(HOS_PAD_LSHOULDER);
+        bool close_overlay = false;
+        const int prev_rs = opts.reshade, prev_pa = opts.reshade_per_area;
+        changed |= reshade_menu::update_editor(horizontal, vertical, confirm, cancel, reset_param, fast, peek_original,
+                                               ptr.wheel, click, mouse && (ptr.held & HOS_MOUSE_LEFT) != 0, (float)mx,
+                                               hits, typed, typed_n, pad_add_char, pad_del_char, &close_overlay);
+        if (close_overlay) open_now = false, page = 0;
+        if (opts.reshade != prev_rs || opts.reshade_per_area != prev_pa) save();
     } else if (open_now.load() && debug_warning) {
         if (press[3] || press[4]) debug_warning_choice = 1 - debug_warning_choice, changed = true;
         if (mouse) {
@@ -5785,6 +5883,7 @@ void menu_tick() {
         if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
+        if (press[5] && cur_tab == TAB_RESHADE_AREAS) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_MODS && mods_grab >= 0) mods_grab = -1, press[5] = false, changed = true;   // (puts the mod down)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
@@ -5793,6 +5892,7 @@ void menu_tick() {
         else if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
+        else if (press[5] && cur_tab == TAB_RESHADE_AREAS) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         else if (press[5] && restart_ask()) page = 5, ask_sel = 0, changed = true;   // (the restart question first)
         else if (press[5]) open_now = false, tune_mode = false, quick_debug = false;
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
@@ -5802,6 +5902,7 @@ void menu_tick() {
         if ((tab_left || tab_right) && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO;
         if ((tab_left || tab_right) && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS;
         if ((tab_left || tab_right) && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS;
+        if ((tab_left || tab_right) && cur_tab == TAB_RESHADE_AREAS) cur_tab = TAB_GRAPHICS;
         if (tab_left || tab_right) {   // (the tabs shown: the Mods tab only with mods)
             if (drag_state.active()) {
                 if (!drag_state.deferred) save();
@@ -5863,6 +5964,7 @@ void menu_tick() {
             else if (press[7] && is_speaker_row(r)) cur_tab = TAB_SPEAKER, tab_selected[TAB_SPEAKER] = 0, press[7] = false, changed = true;
             else if (press[7] && is_sim_turf_row(r)) cur_tab = TAB_SIM_TURF, tab_selected[TAB_SIM_TURF] = 0, press[7] = false, changed = true;
             else if (press[7] && is_dlss5_row(r)) cur_tab = TAB_DLSS5, tab_selected[TAB_DLSS5] = 0, press[7] = false, changed = true;
+            else if (press[7] && is_reshade_areas_row(r)) cur_tab = TAB_RESHADE_AREAS, tab_selected[TAB_RESHADE_AREAS] = 0, press[7] = false, changed = true;
             else if (press[7] && r.setting && r.setting->on_activate &&   // (#1633: a module's button, unless locked)
                      !(r.setting->locked && r.setting->locked()))
                 r.setting->on_activate(), press[7] = false, changed = true;

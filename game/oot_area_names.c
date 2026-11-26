@@ -124,3 +124,22 @@ int hos_oot_area_name(const char *map, char *out, size_t cap) {
     out[o] = 0;
     return 1;
 }
+
+int game_area_info(const char *map, char *default_key, size_t key_cap, char *label, size_t label_cap) {
+    if (default_key && key_cap) default_key[0] = 0;
+    if (label && label_cap) label[0] = 0;
+    if (!map || !*map) return 0;
+    char key[96];
+    snprintf(key, sizeof key, "%s", map);
+    strip(key, "_MQ");   /* Master Quest shares presets with the normal area */
+    const char *exact = lookup(key);
+    if (!exact) {
+        strip(key, "_Alternative");
+        if (!lookup(key)) {
+            if (!strip(key, "_Child")) strip(key, "_Adult");
+        }
+    }
+    if (default_key && key_cap) snprintf(default_key, key_cap, "%s", key);
+    if (label && label_cap) hos_oot_area_name(map, label, label_cap);
+    return 1;
+}

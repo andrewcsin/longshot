@@ -2,6 +2,7 @@
 // never initialize the game, the Vulkan renderer, menu persistence or game-provided fonts.
 #include "gpu/vk/vk_menu.cpp"
 #include "gpu/vk/vk_fsr4.h"   // (Fsr4Model, for the FSR 4 model row's stand-ins below)
+#include "gpu/vk/reshade/fx_runtime.h"   // (LiveSnapshot, AreaInfo, SaveResult for the ReShade stand-ins below)
 #include <SDL.h>
 #include <png.h>
 #include <imgui_internal.h>
@@ -62,7 +63,7 @@ int framegen_capped(int framegen, int) { return framegen; }
 int fsr4_model_env() { return -1; }
 bool fsr4_lite_available() { return false; }
 void fsr4_set_model(Fsr4Model) {}
-// No ReShade runtime (gpu/vk/menu/reshade.cpp's rows): Off, no user presets, nothing to preview
+// No ReShade runtime (gpu/vk/menu/reshade.cpp's rows): Off, no user presets, no per-area overrides or live editor
 namespace reshade {
 void select(int) {}
 void preview_bypass(bool) {}
@@ -72,6 +73,26 @@ void select_user(std::string) {}
 std::vector<std::string> user_presets() { return {}; }
 std::string user_selection() { return {}; }
 std::string status() { return {}; }
+void set_per_area(bool) {}
+void set_area_exact(bool) {}
+AreaInfo current_area_info() { return {}; }
+bool bind_current_area(int, std::string) { return false; }
+bool clear_current_area() { return false; }
+bool clear_all_areas() { return false; }
+void reload_area_presets() {}
+void set_editor_active(bool) {}
+void editor_select_preset(int, std::string) {}
+uint64_t live_generation() { return 0; }
+LiveSnapshot live_snapshot() { return {}; }
+bool set_param_bits(size_t, std::array<uint32_t, 4>) { return false; }
+bool revert_param(size_t) { return false; }
+bool revert_all_params() { return false; }
+bool reset_param(size_t) { return false; }
+bool reset_all_params() { return false; }
+bool set_technique_enabled(size_t, bool) { return false; }
+bool move_technique(size_t, int) { return false; }
+SaveResult save_preset_as(std::string, bool) { return {}; }
+SaveResult save_current_preset(bool) { return {}; }
 }   // namespace reshade
 bool fsr4_built() { return false; }
 FsrWhy fsr4_why() { return FSR_NOT_BUILT; }

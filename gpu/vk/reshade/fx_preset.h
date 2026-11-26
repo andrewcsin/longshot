@@ -23,6 +23,9 @@ struct FxPreset {
 std::optional<FxPreset> parse_preset(std::string_view text, std::string& diagnostics);
 std::optional<FxPreset> load_preset(const std::filesystem::path& root, const std::filesystem::path& name,
                                     std::string& diagnostics);
+std::string serialize_preset(const FxPreset& preset);
+bool save_preset(const std::filesystem::path& root, const std::filesystem::path& name, const FxPreset& preset,
+                 std::string& diagnostics);
 FxDefinitions preset_definitions(const FxPreset& preset, std::string_view shader);
 
 }  // namespace ls::reshade

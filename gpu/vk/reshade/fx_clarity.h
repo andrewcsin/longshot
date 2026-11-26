@@ -44,16 +44,16 @@ inline constexpr auto clarity_presets = std::to_array<ClarityPreset>({
 inline constexpr const char* clarity_fx = R"FX(
 texture BackBuffer : COLOR;
 sampler BackBufferSampler { Texture = BackBuffer; };
-uniform float Exposure = 1.0;
-uniform float2 Levels = float2(0.0, 255.0);
-uniform float3 Lift = float3(1.0, 1.0, 1.0);
-uniform float3 Gamma = float3(1.0, 1.0, 1.0);
-uniform float3 Gain = float3(1.0, 1.0, 1.0);
-uniform float Contrast = 0.0;
-uniform float Saturation = 1.0;
-uniform float Vibrance = 0.0;
-uniform float Film = 0.0;
-uniform float Sharpness = 0.0;
+uniform float Exposure < ui_type = "slider"; ui_label = "Exposure"; ui_category = "Tone"; ui_min = 0.5; ui_max = 1.6; ui_step = 0.01; > = 1.0;
+uniform float2 Levels < ui_type = "slider"; ui_label = "Levels (Black / White)"; ui_category = "Tone"; ui_min = 0.0; ui_max = 320.0; ui_step = 1.0; > = float2(0.0, 255.0);
+uniform float3 Lift < ui_type = "slider"; ui_label = "Lift (RGB)"; ui_category = "Color Balance"; ui_min = 0.5; ui_max = 1.5; ui_step = 0.005; > = float3(1.0, 1.0, 1.0);
+uniform float3 Gamma < ui_type = "slider"; ui_label = "Gamma (RGB)"; ui_category = "Color Balance"; ui_min = 0.5; ui_max = 1.5; ui_step = 0.005; > = float3(1.0, 1.0, 1.0);
+uniform float3 Gain < ui_type = "slider"; ui_label = "Gain (RGB)"; ui_category = "Color Balance"; ui_min = 0.5; ui_max = 1.5; ui_step = 0.005; > = float3(1.0, 1.0, 1.0);
+uniform float Contrast < ui_type = "slider"; ui_label = "Contrast"; ui_category = "Tone"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01; > = 0.0;
+uniform float Saturation < ui_type = "slider"; ui_label = "Saturation"; ui_category = "Color"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01; > = 1.0;
+uniform float Vibrance < ui_type = "slider"; ui_label = "Vibrance"; ui_category = "Color"; ui_min = -1.0; ui_max = 1.5; ui_step = 0.01; > = 0.0;
+uniform float Film < ui_type = "slider"; ui_label = "Film Curve"; ui_category = "Tone"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; > = 0.0;
+uniform float Sharpness < ui_type = "slider"; ui_label = "Sharpness"; ui_category = "Detail"; ui_min = 0.0; ui_max = 1.5; ui_step = 0.01; > = 0.0;
 
 void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
 {

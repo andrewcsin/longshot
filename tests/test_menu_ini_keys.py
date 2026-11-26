@@ -150,6 +150,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "quality_preset": "&opts.preset",
     "queue_submits_line": "&opts.fps_dev_show[9]",
     "render_passes_line": "&opts.fps_dev_show[4]",
+    "reshade_area_exact": "&opts.reshade_area_exact",
+    "reshade_per_area": "&opts.reshade_per_area",
     "reshade_preset": "&opts.reshade",
     "reshade_user_pick": "&user_pick",
     "resolution": "&opts.resolution",

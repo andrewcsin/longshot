@@ -3,6 +3,15 @@
 #include <algorithm>
 #include <fstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace ls::reshade {
 
 namespace fs = std::filesystem;
@@ -45,6 +54,51 @@ fs::path fx_asset(const fs::path& root, const fs::path& name) {
     if (!asset_name(name)) return {};
     const FxFileScope scope(std::span(&root, 1));
     return file_in_scope(root / name);
+}
+
+fs::path fx_writable_asset(const fs::path& root, const fs::path& name) {
+    if (!asset_name(name) || name.has_parent_path()) return {};
+    std::error_code error;
+    fs::create_directories(root, error);
+    const fs::path base = fs::canonical(root, error);
+    if (error || base.empty()) return {};
+    const fs::path target = (base / name).lexically_normal();
+    if (!within(base, target) || target.parent_path() != base) return {};
+    const auto status = fs::symlink_status(target, error);
+    if (!error && fs::is_symlink(status)) return {};
+    return target;
+}
+
+bool write_fx_file_atomic(const fs::path& root, const fs::path& name, std::string_view data) {
+    const auto target = fx_writable_asset(root, name);
+    if (target.empty()) return false;
+    auto tmp_name = name;
+#ifdef _WIN32
+    tmp_name += L".tmp." + std::to_wstring(GetCurrentProcessId());
+#else
+    tmp_name += ".tmp." + std::to_string(static_cast<long long>(getpid()));
+#endif
+    const auto temporary = fx_writable_asset(root, tmp_name);
+    if (temporary.empty()) return false;
+    std::error_code error;
+    if (fs::exists(fs::symlink_status(temporary, error))) fs::remove(temporary, error);
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        out.flush();
+        if (!out) return false;
+    }
+#ifdef _WIN32
+    if (MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(temporary.c_str());
+    return false;
+#else
+    fs::rename(temporary, target, error);
+    if (!error) return true;
+    fs::remove(temporary, error);
+    return false;
+#endif
 }
 
 fs::path fx_shader(const fs::path& root, const fs::path& name, bool& ambiguous) {

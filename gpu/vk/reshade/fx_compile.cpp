@@ -24,7 +24,7 @@ struct EffectCache {
     std::mutex mutex;
     std::list<CachedEffect> entries;
 };
-constexpr size_t cache_entries = 8;
+constexpr size_t cache_entries = 32;
 constexpr size_t max_cached_source = 256 * 1024;
 
 static std::optional<FxEffect> compile(const std::filesystem::path& path, std::optional<std::string> source,

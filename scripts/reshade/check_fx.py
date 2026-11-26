@@ -44,8 +44,9 @@ def main():
             command += ["-municode", "-static", "-include", "share.h"]
         for include in (bridge, upstream, args.spirv_headers, root / "third_party" / "stb_image"):
             command += ["-I", str(include)]
-        subprocess.run([*command, "-o", exe, probe_source / "fx_probe.cpp", bridge / "fx_compile.cpp",
-                        bridge / "fx_files.cpp", bridge / "fx_preset.cpp", bridge / "fx_texture.cpp", *sources], check=True)
+        subprocess.run([*command, "-o", exe, probe_source / "fx_probe.cpp", bridge / "fx_areas.cpp",
+                        bridge / "fx_compile.cpp", bridge / "fx_files.cpp", bridge / "fx_preset.cpp",
+                        bridge / "fx_texture.cpp", *sources], check=True)
 
         fixtures = {
             "Daltonize.fx": {"technique Daltonize 1", "uniform Type", "bindings 1 1"},
@@ -90,6 +91,11 @@ def main():
         if result.returncode:
             raise SystemExit(f"Built-in effects failed: {result.stderr}")
         print("Built-in presets compile their fullscreen shader and supply the expected uniforms")
+
+        result = subprocess.run([exe, "--areas-and-save"], text=True, capture_output=True, encoding="utf-8")
+        if result.returncode:
+            raise SystemExit(f"Area presets / INI save / HDR export checks failed: {result.stderr}")
+        print("Area presets, INI save round-trip, HDR export, and path confinement verified")
 
         example = probe_source / "examples" / "TintedHighlights.fx"
         result = subprocess.run([exe, example], check=True, text=True, capture_output=True, encoding="utf-8")

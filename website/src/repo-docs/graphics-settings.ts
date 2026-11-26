@@ -308,9 +308,13 @@ export function readGraphicsSettings(page, menu) {
       row.kind === 'menu::Kind::Action' && row.activate === 'MENU_HOOK(reset_hud_placement)';
     const reshadeAction = row.value === 'nullptr' && row.kind === 'menu::Kind::Action' &&
       ((row.key === 'reshade_compare' && row.name === 'Compare ReShade Preset' && row.activate === 'MENU_HOOK(start_comparison)') ||
+       (row.key === 'reshade_edit' && row.name === 'Edit ReShade Parameters' && row.activate === 'MENU_HOOK(start_editor_from_menu)') ||
        (row.key === 'reshade_rescan' && row.name === 'Rescan ReShade presets' && row.activate === 'MENU_HOOK(scan_presets)'));
     const reshadeFile = row.key === 'reshade_user_pick' && row.name === 'User preset file' && row.value === '&user_pick' &&
       row.text === 'MENU_HOOK(filename)';
+    // (gpu/vk/menu/reshade.cpp: the row that opens the Per-area ReShade presets page, whose bindings reshade/areas.ini keeps)
+    const reshadeAreasPage = row.key === '@Per-area ReShade presets' && row.name === 'Per-area ReShade presets' &&
+      row.value === 'nullptr' && row.kind === 'menu::Kind::Page' && row.opens === 'reshade_areas';
     // (gpu/vk/menu/sim_turf.cpp: the row that opens the area's simulated-turf page, whose values sim_turf_settings.ini keeps)
     const simTurfPage = row.key === '@Simulated turf' && row.name === 'Simulated turf' && row.value === 'nullptr' &&
       row.kind === 'menu::Kind::Page' && row.opens === 'sim_turf_settings';
@@ -324,8 +328,8 @@ export function readGraphicsSettings(page, menu) {
       row.kind === 'menu::Kind::Toggle') ||
       (row.key === 'frame_generation_multiplier' && row.name === 'Frame generation multiplier' && row.value === '&fg_mult_ui' &&
       row.kind === 'menu::Kind::Slider');
-    if (!row.value.startsWith('&opts.') && !row.textField && !row.monitorSelector && !hudReset && !reshadeAction && !reshadeFile && !simTurfPage &&
-        !dlss5Page && !uiMirror && !row.gameRow)
+    if (!row.value.startsWith('&opts.') && !row.textField && !row.monitorSelector && !hudReset && !reshadeAction && !reshadeFile && !reshadeAreasPage &&
+        !simTurfPage && !dlss5Page && !uiMirror && !row.gameRow)
       throw new Error(`table/menu graphics coverage mismatch at ${row.name}`);
     if (row.section !== groups.at(-1).section) {
       if (!titles.has(row.section) || groups.some(group => group.section === row.section)) throw new Error(`table/menu graphics order mismatch at ${row.name}`);

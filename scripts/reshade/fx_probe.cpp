@@ -1,3 +1,4 @@
+#include "fx_areas.h"
 #include "fx_builtin.h"
 #include "fx_compile.h"
 #include "fx_preset.h"
@@ -10,6 +11,56 @@ using reshadefx::shader_type;
 static constexpr ls::reshade::FxCompileOptions options{1920, 1080, 60000, 1, 28, 8};
 
 static int probe(const std::filesystem::path& path) {
+    if (path == "--areas-and-save") {
+        using namespace ls::reshade;
+        AreaPresetMap map;
+        map.set("KokiriForest", {7, {}});
+        map.set("Market_Adult", {3, "MarketRuins.ini"});
+        map.set("InsideTheDekuTree", {0, {}});
+        if (map.size() != 3) return 1;
+        const auto text = serialize_area_presets(map);
+        const auto parsed = parse_area_presets(text);
+        // Exact raw_map takes precedence over canonical default_key; default_key acts as fallback.
+        if (!parsed.resolve("KokiriForest_Child", "KokiriForest") ||
+            parsed.resolve("KokiriForest_Child", "KokiriForest")->preset_id != 7) return 1;
+        if (!parsed.resolve("Market_Adult", "Market_Adult") ||
+            parsed.resolve("Market_Adult", "Market_Adult")->user_file != "MarketRuins.ini") return 1;
+        if (parsed.resolve("Market_Child", "Market").has_value()) return 1;
+        if (!parsed.resolve("InsideTheDekuTree_MQ", "InsideTheDekuTree") ||
+            parsed.resolve("InsideTheDekuTree_MQ", "InsideTheDekuTree")->preset_id != 0) return 1;
+        AreaPresetMap override_test = parsed;
+        override_test.set("KokiriForest_Adult", {2, {}});
+        if (override_test.resolve("KokiriForest_Adult", "KokiriForest")->preset_id != 2) return 1;
+        if (override_test.resolve("KokiriForest_Child", "KokiriForest")->preset_id != 7) return 1;
+        override_test.clear();
+        if (override_test.size() != 0) return 1;
+
+        // Native HDR built-in export round-trip: LinearHDR must reload cleanly under Native HDR.
+        std::string diag;
+        FxPreset preset;
+        preset.linear_hdr = true;
+        preset.techniques = {{"LongshotClarity", "LongshotClarity.fx"}};
+        preset.definitions = {{"MODE", "2"}};
+        preset.shader_options["LongshotClarity.fx"]["Exposure"] = "1.15";
+        preset.shader_options["LongshotClarity.fx"]["Levels"] = "4,240";
+        const auto ini = serialize_preset(preset);
+        const auto roundtrip = parse_preset(ini, diag);
+        if (!roundtrip || !roundtrip->linear_hdr || roundtrip->techniques.size() != 1 ||
+            roundtrip->shader_options.at("LongshotClarity.fx").at("Exposure") != "1.15") return 1;
+        if (!mkwvk::reshade::supports_color_space(true, roundtrip->linear_hdr, false)) return 1;
+
+        const auto tmp = std::filesystem::temp_directory_path() / "longshot_fx_areas_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        if (!save_area_presets(tmp, map)) return 1;
+        const auto reloaded = load_area_presets(tmp);
+        if (!reloaded.resolve("KokiriForest", "KokiriForest") ||
+            reloaded.resolve("KokiriForest", "KokiriForest")->preset_id != 7) return 1;
+        if (!save_preset(tmp / "presets", "Custom.ini", preset, diag)) return 1;
+        if (save_preset(tmp / "presets", "../escape.ini", preset, diag)) return 1;
+        std::filesystem::remove_all(tmp, ec);
+        return 0;
+    }
     if (path == "--builtins") {
         using namespace ls::reshade;
         std::string error;

@@ -177,6 +177,8 @@ struct Options {
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int microphone_gain = 100; // software capture gain, 0..400%; leaves the system's input volume alone
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
+    int reshade_per_area = 0;      // (longshot) switch ReShade presets automatically by active area (reshade/areas.ini)
+    int reshade_area_exact = 0;    // (longshot) save per-area bindings using exact map/age/state keys instead of canonical area keys
 };
 extern Options opts;
 // (longshot, issue #1563) the Keyboard row published for the window thread's reads (vk_replay.cpp's option callback): the

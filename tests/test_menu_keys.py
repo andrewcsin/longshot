@@ -166,6 +166,7 @@ int main(int argc, char** argv) {
     ini_file = argv[1];
     test_keyboard();
     test_esc();
+    test_reshade_shortcut();
     test_saved();
     CHECK(next_control_selection(3, kCtlToggle, 1) == 6);   // two disabled Toggle cells
     CHECK(next_control_selection(6, kCtlToggle, -1) == 3);
@@ -205,7 +206,7 @@ int main(int argc, char** argv) {
 KEYBOARD = r'''
 enum {
     VK_INSERT = 0x2d, VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27,
-    VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_RETURN = 0x0d, VK_DELETE = 0x2e, VK_BACK = 8,
+    VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_F2 = 0x71, VK_SHIFT = 0x10, VK_RETURN = 0x0d, VK_DELETE = 0x2e, VK_BACK = 8,
     VK_TAB = 9, VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_HOME = 0x24, VK_END = 0x23, VK_F10 = 0x79
 };
 using HWND = int;
@@ -217,7 +218,7 @@ static DWORD GetFileAttributesA(const char*) { return INVALID_FILE_ATTRIBUTES; }
 static DWORD GetLastError() { return 0; }
 static bool MoveFileExA(const char* from, const char* to, DWORD) { std::remove(to); return std::rename(from, to) == 0; }
 #endif
-static int down_key, queued_key;
+static int down_key, down_key2, queued_key;
 static bool focused, pad_last;
 // The key-poll extraction contains its lifetime guard. Full mic state is checked in test_microphone_test_gain.py.
 static int mic_lifetime_calls;
@@ -228,7 +229,7 @@ static Options opts;
 static HWND GetForegroundWindow() { return 1; }
 static DWORD GetCurrentProcessId() { return 1; }
 static void GetWindowThreadProcessId(HWND, DWORD* pid) { *pid = focused ? 1 : 2; }
-static int GetAsyncKeyState(int key) { return key == down_key ? 0x8000 : 0; }
+static int GetAsyncKeyState(int key) { return (key && (key == down_key || key == down_key2)) ? 0x8000 : 0; }
 static bool take_key_press(int key) {
     if (key != queued_key) return false;
     queued_key = 0;
@@ -236,14 +237,21 @@ static bool take_key_press(int key) {
 }
 static int host_sprint_toggle;
 static int binding_a = 'E', binding_b = 'V';
+static int binding_rs_key = 0, binding_rs_pad = -1;
 static void bind_test(int set, int button, int, int value) {
     if (set == HOS_BIND_SPRINT_TOGGLE) host_sprint_toggle = value;
     if (set == HOS_BIND_PAD && button == -1) binding_a = 'E', binding_b = 'V';
 }
 static int binding_test(int set, int button, int slot) {
     if (set == HOS_BIND_SPRINT_TOGGLE) return host_sprint_toggle;
-    if (set == HOS_BIND_KEY && slot == 0) return button == HOS_SW_A ? binding_a : button == HOS_SW_B ? binding_b : 0;
-    return -1;
+    if (set == HOS_BIND_KEY && slot == 0) {
+        if (button == HOS_SW_A) return binding_a;
+        if (button == HOS_SW_B) return binding_b;
+        if (button == HOS_KEY_RESHADE_EDITOR) return binding_rs_key;
+        return 0;
+    }
+    if (set == HOS_BIND_PAD && slot == 0 && button == HOS_KEY_RESHADE_EDITOR) return binding_rs_pad;
+    return set == HOS_BIND_KEY ? 0 : -1;
 }
 static int reset_binding_test(int button) {
     CHECK(button == HOS_SW_A);
@@ -316,7 +324,14 @@ static void test_keyboard() {
 static std::atomic<bool> open_now;
 static int page, ask_sel, listening;
 static bool quick_debug, debug_warning, editing, tab_left, tab_right;
-namespace reshade_menu { static bool comparing() { return false; } }
+namespace reshade_menu {
+static bool rs_open = false, rs_wants_text = false;
+static bool comparing() { return false; }
+static bool editing_params() { return rs_open; }
+static bool editor_wants_text() { return rs_open && rs_wants_text; }
+static void open_editor(bool) { rs_open = true; }
+static void close_editor() { rs_open = false; rs_wants_text = false; }
+}
 static constexpr int TAB_DEBUG = 1;
 static int cur_tab, tab_selected[2];
 [[maybe_unused]] static int warp_warning_action;
@@ -340,29 +355,37 @@ static bool can_monitors() { return false; }
 static void refresh_nfc() {}
 // TX_MENU_SHORTCUT
 
-// One tick with key pressed (0: none) and the options o, the menu open before it or not: whether it is open after. *back:
-// the Esc press left for menu_tick's pages below (back a page, or close the menu)
-static bool tick_key(const Options& o, int key, bool queued, bool open_before, bool* back) {
+static int pad_pressed_btn = -1;
+static bool tick_key_ex(const Options& o, int key, int key2, bool queued, bool open_before, bool* back, bool check_toggle = true) {
     opts = o;
     focused = true;
     host = queued ? &queue_host : nullptr;
     down_key = queued ? 0 : key;
+    down_key2 = key2;
     queued_key = queued ? key : 0;
     // KEY_POLL
     open_now = open_before;
     page = 0, listening = 0, changed = false, tune_mode = false;
     const bool tune_down = compact_key_held;
+    const bool editor_text = open_now.load() && reshade_menu::editor_wants_text();
     MkwVkPointer ptr{};
     auto later = [] {};
+    auto pad = [](int b) { return b >= 0 && b == pad_pressed_btn; };
     // ESC_BLOCK
-    CHECK(changed == (open_now.load() != open_before) && page == 0 && listening == 0);
-    // (a menu Esc opens is the full menu, or the compact bar with its key held, as with Insert and F1)
-    CHECK(tune_mode == (open_now.load() && !open_before && compact_key_held));
+    if (check_toggle) {
+        CHECK(changed == (open_now.load() != open_before) && page == 0 && listening == 0);
+        // (a menu Esc opens is the full menu, or the compact bar with its key held, as with Insert and F1)
+        CHECK(tune_mode == (open_now.load() && !open_before && compact_key_held));
+    }
     (void)ask_sel;
     (void)tab_left;
     (void)cur_tab;
+    down_key2 = 0;
     *back = press[5];
     return open_now.load();
+}
+static bool tick_key(const Options& o, int key, bool queued, bool open_before, bool* back) {
+    return tick_key_ex(o, key, 0, queued, open_before, back, true);
 }
 // Esc pressed and let go
 static bool esc(const Options& o, bool queued, bool open_before, bool* back) {
@@ -370,6 +393,52 @@ static bool esc(const Options& o, bool queued, bool open_before, bool* back) {
     bool none = true;
     CHECK(tick_key(o, 0, queued, open, &none) == open && !none);
     return open;
+}
+
+static void test_reshade_shortcut() {
+    const Options fresh{};
+    bool back = false;
+    binding_rs_key = 0;
+    binding_rs_pad = -1;
+    pad_pressed_btn = -1;
+    reshade_menu::rs_open = false;
+    reshade_menu::rs_wants_text = false;
+
+    // Plain F2 without Shift does not open the editor.
+    CHECK(!tick_key_ex(fresh, VK_F2, 0, true, false, &back, false));
+    CHECK(!reshade_menu::rs_open);
+    // Shift+F2 opens the editor when unbound.
+    CHECK(tick_key_ex(fresh, VK_F2, VK_SHIFT, true, false, &back, false));
+    CHECK(reshade_menu::rs_open);
+    // While Save As text input is active, shortcut does not close the editor.
+    reshade_menu::rs_wants_text = true;
+    CHECK(tick_key_ex(fresh, VK_F2, VK_SHIFT, true, true, &back, false));
+    CHECK(reshade_menu::rs_open);
+    // Shift+F2 closes the editor once text input ends.
+    reshade_menu::rs_wants_text = false;
+    CHECK(!tick_key_ex(fresh, VK_F2, VK_SHIFT, true, true, &back, false));
+    CHECK(!reshade_menu::rs_open);
+
+    // Custom keyboard rebind replaces Shift+F2 fallback.
+    binding_rs_key = 0x72;   // VK_F3 (not a fixed menu key)
+    CHECK(!tick_key_ex(fresh, VK_F2, VK_SHIFT, true, false, &back, false));
+    CHECK(!reshade_menu::rs_open);
+    CHECK(tick_key_ex(fresh, 0x72, 0, true, false, &back, false));
+    CHECK(reshade_menu::rs_open);
+    CHECK(!tick_key_ex(fresh, 0x72, 0, true, true, &back, false));
+    CHECK(!reshade_menu::rs_open);
+
+    // Custom gamepad binding opens and closes the editor.
+    binding_rs_key = 0;
+    binding_rs_pad = 10;
+    pad_pressed_btn = 10;
+    CHECK(tick_key_ex(fresh, 0, 0, true, false, &back, false));
+    CHECK(reshade_menu::rs_open);
+    CHECK(!tick_key_ex(fresh, 0, 0, true, true, &back, false));
+    CHECK(!reshade_menu::rs_open);
+    pad_pressed_btn = -1;
+    binding_rs_pad = -1;
+    std::puts("PASS: ReShade editor shortcut supports default Shift+F2, custom keybinds, gamepad binds, and text-input guard");
 }
 
 static void test_esc() {
@@ -434,6 +503,8 @@ static bool gpu_card_missing;
 static bool can_bind() { return host && host->binding; }
 static void logf(const char*, ...) {}
 static void apply_sprint_layout(bool) {}
+namespace i18n { static const char* game_language_choice() { return nullptr; } }
+[[maybe_unused]] static int pause_background_now = 0;
 // SAVE
 static void reset_controls() {
     // RESET_CONTROLS

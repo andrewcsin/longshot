@@ -47,6 +47,7 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
 
 /* ---- the control bridge's game commands (host/control.c) and the input recordings' (host/input_movie.c) */
 int game_current_map(char *out, size_t cap);                          /* the map Link is in, and his age */
+int game_area_info(const char *map, char *default_key, size_t key_cap, char *label, size_t label_cap); /* canonical area key + English label */
 int game_state(int *event, int *loading, int *child);                 /* an event playing, a map loading, the child */
 int game_destination(int index, const char **child, const char **adult);   /* a teleport's destination by index */
 int game_teleport_ask(int index);                                     /* a teleport asked for: its ticket, or 0 */

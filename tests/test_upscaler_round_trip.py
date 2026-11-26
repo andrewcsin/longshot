@@ -148,7 +148,7 @@ void mic_tell_host() {}
 void refresh_mics() {}
 int rumble_step(int v) { return v; }
 constexpr int HOS_KEY_N = 1, HOS_SW_N = 1, HOS_SW_PLUS = 10, HOS_SW_MINUS = 11, HOS_BIND_PAD = 0, HOS_BIND_KEY = 1, HOS_BIND_SPRINT_AUTO = 2;
-constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1, HOS_KEY_TOGGLE_HUD = 1, HOS_KEY_SPRINT = 1;   /* outside the stub's one row */
+constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1, HOS_KEY_TOGGLE_HUD = 1, HOS_KEY_SPRINT = 1, HOS_KEY_RESHADE_EDITOR = 1;   /* outside the stub's one row */
 const char* bind_names[1] = {"a"};
 struct Host { int (*binding)(int, int, int); float (*aspect_ratio)(); void (*audio_output_select)(const char*);
               void (*monitor_select)(const char*); } *host = nullptr;
@@ -167,6 +167,8 @@ bool gpu_card_missing = false;
 ::auto_settings::Choice auto_choice{};
 ::auto_settings::Tuning auto_tuning{};
 void logf(const char*, ...) {}
+namespace i18n { static const char* game_language_choice() { return nullptr; } }
+[[maybe_unused]] static int pause_background_now = 0;
 /* SAVE */
 void restart() {
     opts = Options{};

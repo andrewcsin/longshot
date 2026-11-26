@@ -42,8 +42,8 @@ float3 GradeOutput(float3 graded, float3 original) { return graded; }
 inline constexpr const char* color_fx = R"FX(
 texture BackBuffer : COLOR;
 sampler BackBufferSampler { Texture = BackBuffer; };
-uniform float3 Tint = float3(1.0, 1.0, 1.0);
-uniform float Saturation = 1.0;
+uniform float3 Tint < ui_type = "color"; ui_label = "Color Tint"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01; > = float3(1.0, 1.0, 1.0);
+uniform float Saturation < ui_type = "slider"; ui_label = "Saturation"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01; > = 1.0;
 
 void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
 {
@@ -74,6 +74,7 @@ inline constexpr const char* color_presets[] = {
 inline constexpr const char* hdr_fx = R"FX(
 texture Scene : COLOR;
 sampler SceneSampler { Texture = Scene; };
+uniform float Vibrance < ui_type = "slider"; ui_label = "HDR Vibrance"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.01; > = 0.12;
 
 void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
 {
@@ -86,7 +87,7 @@ float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     float4 color = tex2D(SceneSampler, uv);
     float luma = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
     float lowest = min(color.r, min(color.g, color.b));
-    float amount = min(0.12, max(0.0, lowest) / max(luma - lowest, 0.00001));
+    float amount = min(Vibrance, max(0.0, lowest) / max(luma - lowest, 0.00001));
     color.rgb += (color.rgb - luma.xxx) * amount;
     return color;
 }
@@ -102,6 +103,10 @@ texture Scene : COLOR;
 texture SceneDepth : DEPTH;
 sampler SceneSampler { Texture = Scene; };
 sampler DepthSampler { Texture = SceneDepth; MinFilter = POINT; MagFilter = POINT; };
+uniform float DepthPower < ui_type = "slider"; ui_label = "Depth Contrast"; ui_category = "Depth View"; ui_min = 1.0; ui_max = 60.0; ui_step = 0.5; > = 20.0;
+uniform float3 HazeColor < ui_type = "color"; ui_label = "Haze Color"; ui_category = "Depth Haze"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; > = float3(0.57, 0.68, 0.77);
+uniform float HazeStrength < ui_type = "slider"; ui_label = "Haze Strength"; ui_category = "Depth Haze"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01; > = 0.19;
+uniform float HazeStart < ui_type = "slider"; ui_label = "Haze Start"; ui_category = "Depth Haze"; ui_min = 0.90; ui_max = 0.999; ui_step = 0.001; > = 0.985;
 
 void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
 {
@@ -112,7 +117,7 @@ void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out fl
 float4 DepthView(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float d = tex2D(DepthSampler, uv).r;
-    float shade = pow(saturate(d), 20.0);
+    float shade = pow(saturate(d), DepthPower);
     return float4(shade, shade, shade, 1.0);
 }
 
@@ -120,7 +125,7 @@ float4 DepthHaze(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 {
     float d = tex2D(DepthSampler, uv).r;
     float4 scene = tex2D(SceneSampler, uv);
-    float3 grade = lerp(GradeInput(scene.rgb), float3(0.57, 0.68, 0.77), 0.19 * smoothstep(0.985, 1.0, d));
+    float3 grade = lerp(GradeInput(scene.rgb), HazeColor, HazeStrength * smoothstep(HazeStart, 1.0, d));
     scene.rgb = GradeOutput(grade, scene.rgb);
     return scene;
 }
@@ -141,9 +146,9 @@ inline constexpr bool supports_color_space(bool native_hdr, bool linear_hdr, boo
 
 inline BuiltinPreset builtin_preset(int choice) {
     if (choice == 1 || choice == 2) return {color_fx, color_presets[choice - 1]};
-    if (choice == hdr_preset) return {hdr_fx, "LongshotColorSpace=LinearHDR\nTechniques=LongshotHDRVibrance@LongshotHDR.fx\n"};
-    if (choice == depth_view_preset) return {depth_fx, "Techniques=LongshotDepthView@LongshotDepth.fx\n"};
-    if (choice == depth_haze_preset) return {depth_fx, "Techniques=LongshotDepthHaze@LongshotDepth.fx\n"};
+    if (choice == hdr_preset) return {hdr_fx, "LongshotColorSpace=LinearHDR\nTechniques=LongshotHDRVibrance@LongshotHDR.fx\n[LongshotHDR.fx]\nVibrance=0.12\n"};
+    if (choice == depth_view_preset) return {depth_fx, "Techniques=LongshotDepthView@LongshotDepth.fx\n[LongshotDepth.fx]\nDepthPower=20.0\n"};
+    if (choice == depth_haze_preset) return {depth_fx, "Techniques=LongshotDepthHaze@LongshotDepth.fx\n[LongshotDepth.fx]\nHazeColor=0.57,0.68,0.77\nHazeStrength=0.19\nHazeStart=0.985\n"};
     if (choice < first_clarity_preset || choice > last_builtin_preset) return {nullptr, {}};
     const auto& preset = clarity_presets[choice - first_clarity_preset];
     return {clarity_fx, std::string("Techniques=LongshotClarity@LongshotClarity.fx\n[LongshotClarity.fx]\n") + preset.settings};

@@ -11,6 +11,48 @@ effect. Use Up and Down to move between rows and Left and Right to browse preset
 reach **User**, a third row lets you browse the imported INI files. **Back** returns to Graphics and restores the
 saved preset and user file.
 
+## Live parameter editor
+
+Open **Edit ReShade Parameters** from **Graphics → Post-processing**, or press the **ReShade editor** shortcut during
+gameplay (default **Shift+F2**; shown in **Controls → ReShade editor** and rebindable to any keyboard key or controller
+button).
+
+The docked panel leaves the gameplay scene undimmed and is fully navigable with keyboard, controller, or mouse so you
+can adjust uniform sliders, color channels, toggles, combos, and technique enable/order live without recompiling
+shaders. Automatic area switching pauses while the editor is open so you can tune a preset uninterrupted:
+
+- **Save / Export INI:** Saves edits to the active user `.ini`. Built-in presets are never modified in place; saving a
+  built-in exports a standalone user `.ini` into `reshade/presets` (and its `.fx` into `reshade/shaders`), preserving
+  `LongshotColorSpace=LinearHDR` when exported under Native HDR.
+- **Save Area:** Exports/saves the active preset for the current area and binds it in `reshade/areas.ini`.
+- **Save As...:** Prompts inline for a custom `.ini` filename (keyboard, clipboard paste, or controller input).
+- **Revert / Reset All / Del:** **Revert** restores all unsaved edits back to the loaded preset's saved `.ini` values;
+  **Reset All** resets every parameter to raw `.fx` shader defaults. Pressing **Del** (or controller Clear) on a slider
+  reverts it to the preset's saved value first, and resets to the raw `.fx` default on a second press.
+- **Hold to Peek & Collapsible Sections:** Hold **Space** (or controller **LT**) to peek at the unfiltered scene without
+  leaving your slider, and click or confirm any section header to collapse/expand large shader categories.
+
+## Per-area presets
+
+Open **Per-area ReShade presets** under **Graphics → Post-processing** to configure automatic per-area preset switching:
+
+- **Enable per-area presets:** Switches presets automatically when moving between areas using `reshade/areas.ini` beside
+  `longshot_options.ini`. Unassigned areas fall back to the global **ReShade preset**.
+- **Separate by age and state:** Saves bindings under exact map/age/state keys (such as `KokiriForest_Child` vs
+  `KokiriForest_Adult`) instead of sharing one canonical key per area. Areas that visually transform across ages (such
+  as Market Ruins `Market_Adult` or frozen Zora's Domain `ZoraDomain_Adult_Alternative`) always keep distinct keys.
+- **Assign preset to current area / Clear all area overrides:** Manage bindings directly from the menu.
+
+```ini
+[Areas]
+KokiriForest=builtin:7
+Market_Adult=user:MarketRuins.ini
+InsideTheDekuTree=off
+```
+
+Exact map keys take precedence over canonical area keys. Switching between presets that share the same shader stack
+updates uniform buffers in place without rebuilding Vulkan pipelines.
+
 ## Clarity for Zelda
 
 Clarity is a collection of looks from the community Breath of the Wild graphics pack. Longshot adapts the grades to

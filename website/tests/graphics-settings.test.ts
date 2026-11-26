@@ -137,9 +137,11 @@ test('missing tables, incomplete cells, added/removed/reordered rows stop public
 
 test('ReShade actions and user selector are accounted for', () => {
   const settings = readGraphicsSettings(page, menu).flatMap(group => group.settings);
-  for (const name of ['Compare ReShade Preset', 'User preset file', 'Rescan ReShade presets'])
+  for (const name of ['Compare ReShade Preset', 'Edit ReShade Parameters', 'User preset file', 'Rescan ReShade presets', 'Per-area ReShade presets'])
     assert(settings.some(setting => setting.name === name));
   assert.throws(() => readGraphicsSettings(page, menu.replace('MENU_HOOK(scan_presets)', 'MENU_HOOK(other_action)')), /coverage mismatch at Rescan ReShade presets/);
+  assert.throws(() => readGraphicsSettings(page, menu.replace('MENU_HOOK(start_editor_from_menu)', 'MENU_HOOK(other_action)')), /coverage mismatch at Edit ReShade Parameters/);
+  assert.throws(() => readGraphicsSettings(page, menu.replace('.opens = "reshade_areas"', '.opens = "other_page"')), /coverage mismatch at Per-area ReShade presets/);
   assert.throws(() => readGraphicsSettings(page.replaceAll('with User selected', 'when selected'), menu), /no condition for User preset file/);
 });
 

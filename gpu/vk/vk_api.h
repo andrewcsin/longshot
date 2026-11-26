@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 56   /* (49: shared keyboard policy; 56: turf actor position and statistics) */
+#define MKWVK_API_VERSION 57   /* (49: shared keyboard policy; 56: turf actor position and statistics; 57: current_area, HOS_KEY_RESHADE_EDITOR) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -176,7 +176,8 @@ enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_
    which sets the game's dash input in Link's flags (game/oot_sprint.c: the game's run after a roll) */
 enum { HOS_KEY_MOVE_UP = HOS_SW_N, HOS_KEY_MOVE_DOWN, HOS_KEY_MOVE_LEFT, HOS_KEY_MOVE_RIGHT, HOS_KEY_CAM_UP,
        HOS_KEY_CAM_DOWN, HOS_KEY_CAM_LEFT, HOS_KEY_CAM_RIGHT, HOS_KEY_OC_NOTE_L, HOS_KEY_OC_NOTE_R,
-       HOS_KEY_OC_NOTE_A, HOS_KEY_OC_NOTE_Y, HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };
+       HOS_KEY_OC_NOTE_A, HOS_KEY_OC_NOTE_Y, HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT,
+       HOS_KEY_RESHADE_EDITOR, HOS_KEY_N };
 
 /* (longshot) the mouse over the window while it is free (not captured): the Insert menu's (host/display.c,
    host/posix/display_sdl.c). x and y: the cursor in the window's pixels, of a window width x height pixels (the
@@ -419,6 +420,10 @@ typedef struct MkwVkHost {
     /* (version 56) Link's current world position, in game units. Returns zero before play
        and when the actor has not been updated recently. Independent of the active camera. */
     int (*turf_actor_position)(float position[3]);
+    /* (version 57, longshot) active map name (raw_map), canonical area key (default_key), English area label,
+       and state flags (bit 0 = event, bit 1 = loading, bit 2 = child) for per-area ReShade presets.
+       Returns 1 when in a loaded map, 0 on title/file select. */
+    int (*current_area)(char *raw_map, int raw_cap, char *default_key, int key_cap, char *label, int label_cap, int *flags);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

@@ -509,6 +509,23 @@ static uintptr_t host_vulkan_loader_proc(void) {
 }
 #endif
 
+static int host_current_area(char *raw_map, int raw_cap, char *default_key, int key_cap, char *label, int label_cap,
+                             int *flags) {
+    if (raw_map && raw_cap > 0) raw_map[0] = 0;
+    if (default_key && key_cap > 0) default_key[0] = 0;
+    if (label && label_cap > 0) label[0] = 0;
+    if (flags) *flags = 0;
+    char raw[96] = "";
+    const int known = game_current_map(raw, sizeof raw);
+    int event = 0, loading = 0, child = 1;
+    const int have_state = game_state(&event, &loading, &child);
+    if (flags && have_state) *flags = (event ? 1 : 0) | (loading ? 2 : 0) | (child ? 4 : 0);
+    if (!known || !raw[0]) return 0;
+    if (raw_map && raw_cap > 0) snprintf(raw_map, (size_t)raw_cap, "%s", raw);
+    game_area_info(raw, default_key, key_cap > 0 ? (size_t)key_cap : 0, label, label_cap > 0 ? (size_t)label_cap : 0);
+    return 1;
+}
+
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
     nvn_gpu_write, host_collect, host_free_pages, host_mark_written, hos_ticks, hos_now_ns, nvn_tex_layout,
@@ -541,6 +558,7 @@ static const MkwVkHost vk_host = {
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
     hos_keyboard_counts,   /* (version 49, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     game_turf_actor_position,
+    host_current_area,   /* (version 57, longshot: active area map/label/flags for per-area ReShade presets) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

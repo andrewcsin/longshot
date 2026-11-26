@@ -127,4 +127,58 @@ FxDefinitions preset_definitions(const FxPreset& preset, std::string_view shader
     return result;
 }
 
+static std::string escape_list_item(std::string_view item) {
+    std::string out;
+    out.reserve(item.size());
+    for (char c : item) {
+        out += c;
+        if (c == ',') out += ',';
+    }
+    return out;
+}
+
+std::string serialize_preset(const FxPreset& preset) {
+    std::string out;
+    if (preset.linear_hdr) out += "LongshotColorSpace=LinearHDR\n";
+    if (!preset.definitions.empty()) {
+        out += "PreprocessorDefinitions=";
+        for (size_t i = 0; i < preset.definitions.size(); ++i) {
+            if (i) out += ',';
+            out += escape_list_item(preset.definitions[i].first + "=" + preset.definitions[i].second);
+        }
+        out += '\n';
+    }
+    std::string tech_list;
+    for (size_t i = 0; i < preset.techniques.size(); ++i) {
+        if (i) tech_list += ',';
+        const auto& t = preset.techniques[i];
+        tech_list += escape_list_item(t.shader.empty() ? t.name : t.name + "@" + t.shader);
+    }
+    out += "Techniques=" + tech_list + "\n";
+    if (preset.techniques.size() > 1) out += "TechniqueSorting=" + tech_list + "\n";
+    for (const auto& [section, values] : preset.shader_options) {
+        if (section.empty() || values.empty()) continue;
+        out += "\n[" + section + "]\n";
+        for (const auto& [key, val] : values) {
+            if (!key.empty()) out += key + "=" + val + "\n";
+        }
+    }
+    return out;
+}
+
+bool save_preset(const std::filesystem::path& root, const std::filesystem::path& name, const FxPreset& preset,
+                 std::string& diagnostics) {
+    diagnostics.clear();
+    if (name.extension() != ".ini") {
+        diagnostics = "ReShade presets must end in .ini";
+        return false;
+    }
+    const auto text = serialize_preset(preset);
+    if (!write_fx_file_atomic(root, name, text)) {
+        diagnostics = "Could not save the ReShade preset";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace ls::reshade

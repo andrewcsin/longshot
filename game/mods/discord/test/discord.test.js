@@ -210,7 +210,10 @@ export default {
     assert.ok(times.length >= 4 && times.length <= 6, JSON.stringify(times));
     for (let i = 1; i < times.length; i++)
       assert.ok(times[i] - times[i - 1] >= 15 - EPS, JSON.stringify(times));
-    await seconds(game, 20);   // (quiet: nothing new)
+    // (quiet: nothing new, for 15 s past the last send. The loop's last send can come up to 15 s after it ends: the
+    // hearts repeat every 8 s, so a look every 2 s can find the one sent again when a hold ends. Hence 35 s)
+    await seconds(game, 35);
+    assert.ok(game.time - d.activities.at(-1).time >= 15, JSON.stringify(d.activities.map((a) => a.time)));
     const before = d.activities.length;
     game.setPlayer({ life: 2 });
     await seconds(game, 3);   // (within a look, 2 s)

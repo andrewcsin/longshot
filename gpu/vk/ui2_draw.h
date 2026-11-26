@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI2_VERSION 2u
+#define MKW_UI2_VERSION 3u
 
 /* a quad's kind */
 #define MKW_UI2_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -44,12 +44,25 @@
 #define MKW_UI2_IN_SHIFT 8u
 #define MKW_UI2_IN_CTRL 16u
 #define MKW_UI2_IN_OLD_FOCUS 32u  /* an old-UI mod window (vk_modui.cpp) has the focus: it keeps the input */
+#define MKW_UI2_IN_HOSTED 64u     /* the input is the hosted page's (host_*): the Insert menu's, given to it */
+/* a root group's kind */
+#define MKW_UI2_ROOT_SCREEN 0u    /* over the picture: a HUD root, a window */
+#define MKW_UI2_ROOT_WORLD 1u     /* a World root: placed at its point on the picture, scaled about it, faded; or in the scene */
+#define MKW_UI2_ROOT_HOSTED 2u    /* the page the renderer hosts: drawn by the host where it asked (host_rect) */
+/* a World root's occlusion */
+#define MKW_UI2_OCCLUDE_NONE 0u
+#define MKW_UI2_OCCLUDE_HIDE 1u
+#define MKW_UI2_OCCLUDE_FADE 2u
+#define MKW_UI2_OCCLUDE_DEPTH 3u
 /* what the UI asks back */
 #define MKW_UI2_OUT_FOCUS 1u          /* a UI2 window has the focus: its keys, controller and typed text */
 #define MKW_UI2_OUT_TEXT 2u           /* a text field is typed into: the window's text input on, ime_rect where */
 #define MKW_UI2_OUT_PASS_INPUT 4u     /* the focused window leaves the game its keys and controller (passInput) */
 #define MKW_UI2_OUT_POINTER_OVER 8u   /* the pointer is over a UI2 window: a click there is the UI's */
 #define MKW_UI2_OUT_ANIMATING 16u     /* something animates: tick again next present */
+#define MKW_UI2_OUT_COPY 32u          /* a field's selection copied or cut: copy goes on the system's clipboard (once) */
+#define MKW_UI2_OUT_BACK 64u          /* the hosted page did not take Back: the host goes back (the menu closes; once) */
+#define MKW_UI2_OUT_CLOSE 128u        /* a hosted page's "@close" control was pressed: the host closes (once) */
 /* the mouse's buttons */
 #define MKW_UI2_BUTTON_LEFT 1u
 #define MKW_UI2_BUTTON_RIGHT 2u
@@ -110,7 +123,24 @@ typedef struct MkwUi2Image {
     const uint8_t *rgba;      /* width * height * 4 bytes, premultiplied, sRGB-encoded (fresh only, else NULL) */
 } MkwUi2Image;
 
-/* One frame (136 bytes): the renderer's from game_ui2_present until its next call */
+/* One root's batches (and its slots' fillers'), and how they are placed (88 bytes) */
+typedef struct MkwUi2Root {
+    uint32_t first, count;    /* its batches */
+    uint32_t kind;            /* MKW_UI2_ROOT_* */
+    uint32_t occlude;         /* a World root's MKW_UI2_OCCLUDE_* */
+    uint64_t key;             /* its mod's serial << 32 | its root's id: the same root from frame to frame */
+    float anchor[2];          /* a World root's point as the UI placed it, pixels: its batches are drawn about it */
+    float frac[2];            /* its point on the game's picture, 0 to 1: where the renderer moves anchor to */
+    float rect[4];            /* its painted box, pixels */
+    float point[3];           /* a World root's point in the world, metres */
+    float metres;             /* its height in the world (0: its own size on the screen) */
+    float scale;              /* its batches scaled by this about anchor (1: as they are) */
+    float alpha;              /* its fade, 0 to 1 */
+    float depth;              /* metres along the view */
+    uint32_t pad;
+} MkwUi2Root;
+
+/* One frame (144 bytes): the renderer's from game_ui2_present until its next call */
 typedef struct MkwUi2Frame {
     uint32_t version;         /* MKW_UI2_VERSION */
     uint32_t width, height;   /* the target it was laid out for */
@@ -126,10 +156,11 @@ typedef struct MkwUi2Frame {
     const MkwUi2Image *images;
     const uint32_t *dropped_images;
     uint32_t nquads, nvertices, nindices, nclips, nbatches, npages, ndropped_pages, nimages, ndropped_images;
-    uint32_t pad;
+    uint32_t nroots;
+    const MkwUi2Root *roots;  /* every batch in one root group, in order */
 } MkwUi2Frame;
 
-/* One present's input (88 bytes) */
+/* One present's input (120 bytes) */
 typedef struct MkwUi2Input {
     uint32_t version;         /* MKW_UI2_VERSION */
     uint32_t flags;           /* MKW_UI2_IN_* */
@@ -146,13 +177,22 @@ typedef struct MkwUi2Input {
     const uint8_t *compose;   /* the IME's composition, UTF-8 (ncompose 0: none) */
     uint32_t nkeys, ntext, ncompose;
     int32_t compose_caret;    /* bytes into compose, -1 its end */
+    float host_rect[4];       /* the page the renderer hosts (host_surface not 0): where, pixels */
+    const uint8_t *host_mod;  /* whose: its mod's id, UTF-8, nhost_mod bytes */
+    uint32_t nhost_mod;
+    uint32_t host_surface;    /* 0 none, 1 the mod's settings page, 2 its debug page */
 } MkwUi2Input;
 
-/* What the UI asks of the renderer, as of the last tick done (24 bytes) */
+/* What the UI asks of the renderer, as of the last tick done (56 bytes). Its texts are UTF-8, not NUL-terminated, and live
+   until the next game_ui2_present */
 typedef struct MkwUi2Output {
     uint32_t flags;           /* MKW_UI2_OUT_* */
-    uint32_t pad;
+    uint32_t ncopy;
     float ime_rect[4];        /* the caret's box while typing: left, top, right, bottom */
+    const uint8_t *copy;      /* MKW_UI2_OUT_COPY: the text for the clipboard (else NULL) */
+    const uint8_t *label;     /* the focused control's name (its label; NULL none): a host's help box's title */
+    const uint8_t *help;      /* the focused control's help (NULL none) */
+    uint32_t nlabel, nhelp;
 } MkwUi2Output;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */
@@ -169,11 +209,15 @@ MKW_UI2_ASSERT(sizeof(MkwUi2Vertex) == 24 && sizeof(MkwUi2Clip) == 48 && sizeof(
 MKW_UI2_ASSERT(sizeof(MkwUi2Page) == 48 && offsetof(MkwUi2Page, pixels) == 32 && offsetof(MkwUi2Page, fresh) == 40,
                "MkwUi2Page: draw.rs's Page");
 MKW_UI2_ASSERT(sizeof(MkwUi2Image) == 24 && offsetof(MkwUi2Image, rgba) == 16, "MkwUi2Image: draw.rs's Image");
-MKW_UI2_ASSERT(sizeof(MkwUi2Frame) == 136 && offsetof(MkwUi2Frame, quads) == 24 && offsetof(MkwUi2Frame, dropped_images) == 88 &&
-               offsetof(MkwUi2Frame, nquads) == 96 && offsetof(MkwUi2Frame, pad) == 132, "MkwUi2Frame: draw.rs's FrameC");
-MKW_UI2_ASSERT(sizeof(MkwUi2Input) == 88 && offsetof(MkwUi2Input, keys) == 48 && offsetof(MkwUi2Input, nkeys) == 72 &&
-               offsetof(MkwUi2Input, compose_caret) == 84, "MkwUi2Input: input.rs's InputC");
-MKW_UI2_ASSERT(sizeof(MkwUi2Output) == 24 && offsetof(MkwUi2Output, ime_rect) == 8, "MkwUi2Output: input.rs's OutputC");
+MKW_UI2_ASSERT(sizeof(MkwUi2Frame) == 144 && offsetof(MkwUi2Frame, quads) == 24 && offsetof(MkwUi2Frame, dropped_images) == 88 &&
+               offsetof(MkwUi2Frame, nquads) == 96 && offsetof(MkwUi2Frame, roots) == 136, "MkwUi2Frame: draw.rs's FrameC");
+MKW_UI2_ASSERT(sizeof(MkwUi2Root) == 88 && offsetof(MkwUi2Root, key) == 16 && offsetof(MkwUi2Root, pad) == 84,
+               "MkwUi2Root: draw.rs's RootGroup");
+MKW_UI2_ASSERT(sizeof(MkwUi2Input) == 120 && offsetof(MkwUi2Input, keys) == 48 && offsetof(MkwUi2Input, nkeys) == 72 &&
+               offsetof(MkwUi2Input, compose_caret) == 84 && offsetof(MkwUi2Input, host_mod) == 104,
+               "MkwUi2Input: input.rs's InputC");
+MKW_UI2_ASSERT(sizeof(MkwUi2Output) == 56 && offsetof(MkwUi2Output, ime_rect) == 8 && offsetof(MkwUi2Output, copy) == 24 &&
+               offsetof(MkwUi2Output, nlabel) == 48, "MkwUi2Output: input.rs's OutputC");
 #undef MKW_UI2_ASSERT
 #endif
 

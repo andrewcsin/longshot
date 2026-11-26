@@ -663,6 +663,12 @@ impl Editor {
         &self.text
     }
 
+    /// The selection's text (none while it is a caret, or composing).
+    #[must_use]
+    pub fn selected_text(&self) -> Option<&str> {
+        if self.editor.is_composing() { None } else { self.editor.selected_text() }
+    }
+
     /// Its style.
     #[must_use]
     pub fn style(&self) -> &TextStyle {

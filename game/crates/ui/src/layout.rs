@@ -99,6 +99,8 @@ pub struct LayoutCx<'a> {
     pub state: &'a dyn Fn(u32) -> u8,
     /// The tab a Tabs shows.
     pub tab: &'a dyn Fn(u32, &NodeProps) -> u32,
+    /// A Slot's fillers' size as last laid out (none yet: nothing).
+    pub slot: &'a dyn Fn(u32) -> Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -286,6 +288,14 @@ impl Build<'_, '_, '_, '_> {
             }
             Kind::ButtonPrompt => measure = Some(Measure::Fixed(mine.font_size * 1.6, mine.font_size * 1.5)),
             Kind::Canvas => measure = Some(Measure::Fixed(0.0, 0.0)),
+            Kind::Slot => {
+                // (as tall as its fillers are, as wide as its parent gives it: they are laid out in its width)
+                if s.size.width.is_auto() {
+                    s.size.width = Dimension::percent(1.0);
+                }
+                let [_, h] = (self.cx.slot)(id).unwrap_or([0.0; 2]);
+                measure = Some(Measure::Fixed(0.0, h));
+            }
             Kind::Window => {
                 s.padding.top = top_plus(&s, TITLE_BAR);
                 if s.size.width.is_auto() {

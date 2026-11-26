@@ -4,7 +4,7 @@ use super::*;
 use crate::input::nav as navb;
 use crate::shadow::{Grants, Shadow};
 
-const ALL: Grants = Grants { hud: true, window: true, settings: true };
+const ALL: Grants = Grants { hud: true, window: true, settings: true, world: true };
 
 struct Ui {
     core: Core,
@@ -18,7 +18,7 @@ impl Ui {
 
     fn commit(&mut self, b: Value) {
         let changes = self.shadow.commit(&b, ALL, &|_| Ok(())).expect("a batch the main thread keeps");
-        self.core.apply(Msg::Batch { mod_serial: 1, name: Arc::from("Test"), changes });
+        self.core.apply(Msg::Batch { mod_serial: 1, id: Arc::from("test"), name: Arc::from("Test"), changes });
     }
 
     fn tick(&mut self, i: &Input) -> Option<Frame> {
@@ -185,4 +185,92 @@ fn the_screen_is_1080_high_and_wider_on_a_wide_one() {
     let (s, v) = screen_for(3440, 1440);
     assert!((s - 1440.0 / 1080.0).abs() < 1e-5);
     assert!(v[0] > 1920.0);
+}
+
+#[test]
+fn a_fields_selection_is_copied_once_and_the_focused_controls_label_and_help_are_said() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "TextInput", {"value": "hello world", "label": "Name", "help": "Who it is", "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let o = u.core.output();
+    assert_eq!((o.label.as_deref(), o.help.as_deref()), (Some("Name"), Some("Who it is")));
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert!(u.core.output().flags & out::TEXT != 0, "typed into");
+    let ctrl = |k: u16| Input { flags: flag::CTRL, keys: vec![k], ..Input::default() };
+    u.tick(&ctrl(vk::A));
+    u.tick(&ctrl(vk::C));
+    let o = u.core.output();
+    assert_eq!(o.copy.as_deref(), Some("hello world"));
+    assert!(o.c().flags & out::COPY != 0 && o.c().ncopy == 11);
+    assert_eq!(u.core.output().copy, None, "said once");
+    u.tick(&ctrl(vk::X));
+    assert_eq!(u.core.output().copy.as_deref(), Some("hello world"), "cut");
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Text(String::new())),
+        "the cut emptied it: {evs:?}"
+    );
+}
+
+#[test]
+fn a_world_root_shows_where_the_main_thread_placed_it_in_a_group_of_its_own() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 100, "height": 20}}],
+        ["create", 1, "World", {"at": {"x": 1, "y": 2, "z": 3}, "occlude": "fade", "style": 1}],
+        ["mount", 1, "world", null]]));
+    assert!(u.tick(&Input::default()).is_none_or(|f| f.roots.is_empty()), "not placed yet: not shown");
+    let place = WorldPlace { fx: 0.5, fy: 0.5, depth: 4.0, alpha: 0.75, metres_px: 0.0, point: [1.0, 2.0, 3.0] };
+    u.core.apply(Msg::World { mod_serial: 1, id: 1, place: Some(place) });
+    let f = u.tick(&Input::default()).expect("a frame");
+    let g = f.roots.first().expect("its group");
+    assert_eq!((g.kind, g.occlude, g.alpha), (root::WORLD, u32::from(crate::ops::occlude::FADE), 0.75));
+    assert_eq!(g.anchor, [960.0, 540.0]);
+    assert_eq!(u.core.layout_of(1, 1).map(|r| [r[0], r[1]]), Some([910.0, 520.0]), "centred above its point");
+    u.core.apply(Msg::World { mod_serial: 1, id: 1, place: None });
+    assert!(u.tick(&Input::default()).expect("a frame without it").roots.is_empty());
+}
+
+#[test]
+fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Pressable", {"onPress": true}], ["create", 3, "Slot", {"name": "body"}],
+        ["style", 1, {"size": {"height": 40}}], ["set", 2, {"style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
+    let mut other = Shadow::default();
+    let b = json!([["style", 1, {"size": {"height": 30}}], ["create", 5, "Box", null],
+        ["create", 6, "Pressable", {"onPress": true, "style": 1}], ["insert", 5, 6, 0],
+        ["mount", 5, "slot", {"hash": hash}]]);
+    let changes = other.commit(&b, ALL, &|_| Ok(())).unwrap();
+    u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+    for _ in 0..3 {
+        u.tick(&Input::default());
+    }
+    assert_eq!(u.core.focused().1, Some((1, 2)));
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((2, 6)), "into the filler's control");
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert!(u.core.take_events().iter().any(|e| e.mod_serial == 2 && e.node == 6 && e.kind == Ev::Press));
+    let slot = u.core.layout_of(1, 3).unwrap();
+    assert_eq!(slot[3], 30.0, "as tall as what fills it");
+}
+
+#[test]
+fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Pressable", {"onPress": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let host = Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1 });
+    let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
+    let f = u.tick(&menu(0)).expect("a frame");
+    assert!(f.roots.iter().any(|g| g.kind == root::HOSTED));
+    assert_eq!(u.core.layout_of(1, 1).map(|r| [r[0], r[1]]), Some([100.0, 100.0]), "laid into its rect");
+    u.tick(&menu(0));
+    assert_eq!(u.core.focused(), (Some((1, 1)), Some((1, 2))));
+    u.tick(&menu(navb::BACK));
+    assert!(u.core.output().flags & out::BACK != 0, "no @back control: the menu goes back");
+    assert!(u.core.output().flags & out::BACK == 0, "said once");
 }

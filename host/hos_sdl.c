@@ -31,6 +31,7 @@ static struct {
         *GetDesktopDisplayMode, *Vulkan_CreateSurface, *PixelSize, *GetKeyboardState, *GetMouseState, *WaitEventTimeout,
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
     void *StartTextInput, *StopTextInput, *GetClipboardText;   /* (longshot: the menu's text fields; optional) */
+    void *SetTextInputArea, *SetClipboardText;   /* (longshot: UI2's input method and copy; optional) */
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
@@ -113,6 +114,8 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
     *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
     *(FARPROC *)&f.GetClipboardText = GetProcAddress(m, "SDL_GetClipboardText");
+    *(FARPROC *)&f.SetTextInputArea = GetProcAddress(m, three ? "SDL_SetTextInputArea" : "SDL_SetTextInputRect");
+    *(FARPROC *)&f.SetClipboardText = GetProcAddress(m, "SDL_SetClipboardText");
     GET(GetDisplayName,"SDL_GetDisplayName");
     GET(GetCurrentVideoDriver,"SDL_GetCurrentVideoDriver");
     GET(GetWindowPosition,"SDL_GetWindowPosition");
@@ -388,6 +391,20 @@ void hos_sdl_text_input(void *window, int on) {
     else ((void (*)(void))fn)();
 }
 char *hos_sdl_clipboard(void) { return f.GetClipboardText ? CALL(char *(*)(void), GetClipboardText)() : NULL; }
+void hos_sdl_text_area(void *window, const float frac[4]) {
+    if (!f.SetTextInputArea || !f.GetWindowSize) return;
+    int w = 0, h = 0;
+    hos_sdl_window_size(window, &w, &h);
+    struct { int x, y, w, h; } r = {(int)(frac[0] * (float)w), (int)(frac[1] * (float)h), 0, 0};   /* (SDL_Rect) */
+    r.w = (int)((frac[2] - frac[0]) * (float)w) + 1, r.h = (int)((frac[3] - frac[1]) * (float)h) + 1;
+    if (version == 3) CALL(_Bool (*)(void *, const void *, int), SetTextInputArea)(window, &r, 0);
+    else CALL(void (*)(const void *), SetTextInputArea)(&r);
+}
+void hos_sdl_set_clipboard(const char *utf8) {
+    if (!f.SetClipboardText || !utf8) return;
+    if (version == 3) CALL(_Bool (*)(const char *), SetClipboardText)(utf8);
+    else CALL(int (*)(const char *), SetClipboardText)(utf8);
+}
 void hos_sdl_free(void *p) {
     if (p && f.Free) CALL(void (*)(void *), Free)(p);
 }
@@ -441,6 +458,14 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
             event_text(e, t);
             break;
         }
+        case 0x302: {   /* (SDL_TextEditingEvent: the text's pointer at 24, start at 32) */
+            const char *t;
+            memcpy(&t, raw + 24, sizeof t), memcpy(i, raw + 32, 4);
+            e->type = HOS_SDL_EV_EDIT;
+            event_text(e, t);
+            e->edit_start = i[0];
+            break;
+        }
         case 0x20c: e->type = HOS_SDL_EV_MOUSE_ENTER; break;
         case 0x400:   /* (SDL_MouseMotionEvent: x and y at 28 and 32, xrel and yrel at 36 and 40, floats) */
             e->type = HOS_SDL_EV_MOUSE_MOTION;
@@ -479,6 +504,14 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
         e->type = HOS_SDL_EV_TEXT;
         event_text(e, (const char *)raw + 12);
         break;
+    case 0x302: {   /* (SDL_TextEditingEvent: the text itself at 12, 32 bytes; start at 44) */
+        char t[33];
+        memcpy(t, raw + 12, 32), t[32] = 0;
+        e->type = HOS_SDL_EV_EDIT;
+        event_text(e, t);
+        memcpy(i, raw + 44, 4), e->edit_start = i[0];
+        break;
+    }
     case 0x400:   /* (SDL_MouseMotionEvent: x and y at 20 and 24, xrel and yrel at 28 and 32, whole pixels) */
         e->type = HOS_SDL_EV_MOUSE_MOTION;
         memcpy(i, raw + 20, 8), e->x = (float)i[0], e->y = (float)i[1];

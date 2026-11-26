@@ -17,6 +17,7 @@ void hos_input_clear_toggles(void);
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <imm.h>   /* (longshot: UI2's text fields, the input method's composition; imm32.dll loaded when first needed) */
 #include "hos_paths.h"   /* (hos_game_title: the game's own name, from its folder) */
 #include "../gpu/render/rx.h"
 void rx_close_asked(void);   /* host/rx_backend.c */
@@ -420,6 +421,112 @@ static void paste_clipboard(HWND w) {
 void hos_display_paste(void) {
     if (hwnd) PostMessageA(hwnd, WM_APP + 12, 0, 0);
 }
+/* (longshot, UI2's text fields: rx_backend.c's version 66) the input method's composition read as the player types it
+   (shown in the field, not in the input method's own window), what it gives typed (as code points: the window is an ANSI
+   one, whose WM_CHAR drops a double-byte character), its windows placed by the field's caret, and the clipboard written */
+void hos_text_compose(const char *utf8, int caret_chars);
+int hos_text_area(float out[4]);
+char *hos_clipboard_take(void);
+void hos_display_text_area(void) {
+    if (hwnd) PostMessageA(hwnd, WM_APP + 14, 0, 0);
+}
+void hos_display_clipboard(void) {
+    if (hwnd) PostMessageA(hwnd, WM_APP + 15, 0, 0);
+}
+static struct {
+    int tried;
+    HIMC(WINAPI *get)(HWND);
+    BOOL(WINAPI *release)(HWND, HIMC);
+    LONG(WINAPI *string)(HIMC, DWORD, LPVOID, DWORD);
+    BOOL(WINAPI *window)(HIMC, LPCOMPOSITIONFORM);
+    BOOL(WINAPI *candidate)(HIMC, LPCANDIDATEFORM);
+} imm;
+static int imm_ready(void) {
+    if (!imm.tried) {
+        imm.tried = 1;
+        HMODULE m = LoadLibraryExA("imm32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (m) {
+            *(FARPROC *)&imm.get = GetProcAddress(m, "ImmGetContext");
+            *(FARPROC *)&imm.release = GetProcAddress(m, "ImmReleaseContext");
+            *(FARPROC *)&imm.string = GetProcAddress(m, "ImmGetCompositionStringW");
+            *(FARPROC *)&imm.window = GetProcAddress(m, "ImmSetCompositionWindow");
+            *(FARPROC *)&imm.candidate = GetProcAddress(m, "ImmSetCandidateWindow");
+        }
+    }
+    return imm.get && imm.release && imm.string;
+}
+/* one of the composition's strings (GCS_COMPSTR, GCS_RESULTSTR) as UTF-8 into out (cut at a character), its length in
+   UTF-16 units into *units */
+static void imm_text(HIMC c, DWORD which, char *out, int max, int *units) {
+    WCHAR w[128];
+    const LONG bytes = imm.string(c, which, w, sizeof w);
+    const int n = bytes > 0 ? (int)(bytes / 2) : 0;
+    *units = n;
+    const int got = n ? WideCharToMultiByte(CP_UTF8, 0, w, n, out, max - 1, NULL, NULL) : 0;
+    out[got > 0 ? got : 0] = 0;
+}
+/* WM_IME_COMPOSITION while a field has the keyboard: 1 when it was taken (the composition the field's; the result typed) */
+static int ime_composition(HWND w, LPARAM lp) {
+    if (!hos_text_focus() || !imm_ready()) return 0;
+    HIMC c = imm.get(w);
+    if (!c) return 0;
+    char text[256];
+    int units = 0;
+    if (lp & GCS_RESULTSTR) {
+        WCHAR r[128];
+        const LONG bytes = imm.string(c, GCS_RESULTSTR, r, sizeof r);
+        for (int i = 0, n = bytes > 0 ? (int)(bytes / 2) : 0; i < n; i++) {
+            uint32_t ch = r[i];
+            if (ch >= 0xD800 && ch < 0xDC00 && i + 1 < n && r[i + 1] >= 0xDC00 && r[i + 1] < 0xE000)
+                ch = 0x10000 + ((ch - 0xD800) << 10) + (r[++i] - 0xDC00);
+            hos_text_put(ch);
+        }
+        hos_text_compose(NULL, -1);
+    }
+    if (lp & GCS_COMPSTR) {
+        imm_text(c, GCS_COMPSTR, text, sizeof text, &units);
+        const LONG at = (lp & GCS_CURSORPOS) ? imm.string(c, GCS_CURSORPOS, NULL, 0) : -1;
+        hos_text_compose(text, at >= 0 && at <= units ? (int)at : -1);   /* (UTF-16 units: a character each, but for a pair) */
+    }
+    imm.release(w, c);
+    return 1;
+}
+/* WM_APP + 14: the input method's composition and candidate windows by the field's caret */
+static void ime_place(HWND w) {
+    float f[4];
+    if (!hos_text_area(f) || !imm_ready() || !imm.window) return;
+    RECT r;
+    GetClientRect(w, &r);
+    const LONG cw = r.right - r.left, ch = r.bottom - r.top;
+    HIMC c = imm.get(w);
+    if (!c) return;
+    COMPOSITIONFORM cf = {CFS_POINT, {(LONG)(f[0] * cw), (LONG)(f[3] * ch)}, {0, 0, 0, 0}};
+    imm.window(c, &cf);
+    if (imm.candidate) {
+        CANDIDATEFORM cand = {0, CFS_EXCLUDE, {(LONG)(f[0] * cw), (LONG)(f[3] * ch)},
+                              {(LONG)(f[0] * cw), (LONG)(f[1] * ch), (LONG)(f[2] * cw) + 1, (LONG)(f[3] * ch)}};
+        imm.candidate(c, &cand);
+    }
+    imm.release(w, c);
+}
+/* WM_APP + 15: the text UI2 copied on the clipboard, as UTF-16 */
+static void clipboard_write(HWND w) {
+    char *t = hos_clipboard_take();
+    const int n = t ? MultiByteToWideChar(CP_UTF8, 0, t, -1, NULL, 0) : 0;
+    HGLOBAL g = n > 0 ? GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(WCHAR)) : NULL;
+    WCHAR *wt = g ? (WCHAR *)GlobalLock(g) : NULL;
+    if (wt) {
+        MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, n);
+        GlobalUnlock(g);
+        if (OpenClipboard(w)) {
+            EmptyClipboard();
+            if (SetClipboardData(CF_UNICODETEXT, g)) g = NULL;   /* (the system's now) */
+            CloseClipboard();
+        }
+    }
+    if (g) GlobalFree(g);
+    free(t);
+}
 
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -541,7 +648,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!(lp & (1 << 30))) paste_clipboard(w);
             }
             else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END || wp == VK_BACK || wp == VK_DELETE ||
-                     wp == VK_RETURN || wp == VK_ESCAPE)
+                     wp == VK_RETURN || wp == VK_ESCAPE ||
+                     ((wp == 'A' || wp == 'C' || wp == 'X') && GetKeyState(VK_CONTROL) < 0))   /* (UI2's select all, copy, cut) */
                 hos_text_put(HOS_TEXT_KEY | (uint32_t)wp);
         }
         return 0;
@@ -577,6 +685,21 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 12:   /* (longshot: the Insert menu's Paste, MkwVkHost.take_text) */
         paste_clipboard(w);
         return 0;
+    case WM_APP + 14:   /* (longshot: UI2's field's caret moved, MkwVkHost.text_area) */
+        ime_place(w);
+        return 0;
+    case WM_APP + 15:   /* (longshot: UI2's copy, MkwVkHost.clipboard_put) */
+        clipboard_write(w);
+        return 0;
+    case WM_IME_SETCONTEXT:   /* (longshot: a field shows the composition itself, so the input method's own window is not drawn) */
+        if (hos_text_focus()) lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
+        break;
+    case WM_IME_COMPOSITION:
+        if (ime_composition(w, lp)) return 0;
+        break;
+    case WM_IME_ENDCOMPOSITION:
+        hos_text_compose(NULL, -1);
+        break;
     case WM_DPICHANGED:
         if (!fullscreen) {
             const RECT *s = (const RECT *)lp;

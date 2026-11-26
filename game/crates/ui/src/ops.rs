@@ -43,10 +43,14 @@ pub enum Kind {
     Window,
     /// Panels, one shown, with a strip of titles.
     Tabs,
+    /// A World root: its children over a point of the world (the main thread places it each frame).
+    World,
+    /// A place other mods' roots (and the mod's own) fill, by its name: its own children first, then theirs.
+    Slot,
 }
 
 impl Kind {
-    const ALL: [(&'static str, Kind); 15] = [
+    const ALL: [(&'static str, Kind); 17] = [
         ("Box", Kind::Box),
         ("Text", Kind::Text),
         ("Image", Kind::Image),
@@ -62,6 +66,8 @@ impl Kind {
         ("ButtonPrompt", Kind::ButtonPrompt),
         ("Window", Kind::Window),
         ("Tabs", Kind::Tabs),
+        ("World", Kind::World),
+        ("Slot", Kind::Slot),
     ];
 
     /// By its name in a `create` op.
@@ -79,7 +85,10 @@ impl Kind {
     /// It holds children.
     #[must_use]
     pub fn has_children(self) -> bool {
-        matches!(self, Kind::Box | Kind::Pressable | Kind::List | Kind::Scroll | Kind::Window | Kind::Tabs)
+        matches!(
+            self,
+            Kind::Box | Kind::Pressable | Kind::List | Kind::Scroll | Kind::Window | Kind::Tabs | Kind::World
+        )
     }
 
     /// The focus reaches it.
@@ -135,6 +144,17 @@ pub enum Surface {
         region: u8,
         /// Shown while the game hides its own HUD.
         alone: bool,
+        /// Its place across the cell: 0 start, 1 centre, 2 end (default: the cell's own, the region's column).
+        anchor: Option<u8>,
+        /// Virtual px from the screen's edges (default 32).
+        margin: u16,
+    },
+    /// A World root (its root a `World`): over its point of the world, as the main thread places it.
+    World,
+    /// Into the slot of this hash ([`slot_hash`] of its owner's mod id and its name).
+    Slot {
+        /// The slot's.
+        hash: u64,
     },
     /// A window; it takes the focus when it opens if `focus`.
     Window {
@@ -152,7 +172,8 @@ impl Surface {
     #[must_use]
     pub fn permission(self) -> &'static str {
         match self {
-            Surface::Hud { .. } => "ui.hud",
+            Surface::Hud { .. } | Surface::Slot { .. } => "ui.hud",
+            Surface::World => "gfx.world",
             Surface::Window { .. } => "ui.window",
             Surface::Settings | Surface::Debug => "ui.settings",
         }
@@ -234,12 +255,22 @@ pub struct NodeProps {
     /// A List's or a Tabs' selected index.
     pub selected_index: Option<u32>,
     pub help: Option<Arc<str>>,
+    /// An input's name: the host's help box's title (the Insert menu's), and what a screen reader would say.
+    pub label: Option<Arc<str>>,
     pub focus_key: Option<Arc<str>>,
     pub auto_focus: bool,
     pub max_lines: Option<u32>,
     pub src: Option<Arc<str>>,
     pub fit: Fit,
     pub icon: Option<u16>,
+    /// An Image's or an Icon's pixels multiplied by this colour (none: as they are; an Icon's built-in shape: its ink).
+    pub tint: Option<crate::style::Color>,
+    /// A World's.
+    pub world: WorldProps,
+    /// A Slot's name.
+    pub slot: Option<Arc<str>>,
+    /// A ModPage's: the mod whose settings page fills it (a Slot with `of`).
+    pub slot_of: Option<Arc<str>>,
     pub count: u32,
     pub item_size: f32,
     pub first: u32,
@@ -332,6 +363,78 @@ pub fn style_list(v: &Value) -> R<Arc<[u32]>> {
 /// The largest id.
 pub const MAX_ID: u32 = 0x7FFF_FFFF;
 
+/// An Icon's `src` for the game's icon of an item: this, then the item's name (no path of a mod's file has a ':').
+pub const ITEM_PREFIX: &str = "item:";
+
+/// A slot's hash: its owner's mod id and its name (FNV-1a over both, a 0 between), what a slot's filler and the slot
+/// itself are matched by.
+#[must_use]
+pub fn slot_hash(owner: &str, name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in owner.bytes().chain([0]).chain(name.bytes()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Where a World root stands: a point of the world (metres), or an actor the main thread follows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WorldAt {
+    /// A point.
+    Point([f64; 3]),
+    /// An actor, by its handle's id and generation.
+    Actor {
+        /// Its id.
+        id: u32,
+        /// Its generation.
+        generation: u32,
+    },
+}
+
+/// A World root's props.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldProps {
+    /// Where.
+    pub at: Option<WorldAt>,
+    /// Metres from it.
+    pub offset: [f32; 3],
+    /// Shown within this many metres of the camera.
+    pub max_distance: f32,
+    /// Faded over its last metres (none: a fifth of `max_distance`).
+    pub fade: Option<f32>,
+    /// Behind the scene: [`occlude`].
+    pub occlude: u8,
+    /// Its height in the world, metres (0: its own size on the screen).
+    pub metres: f32,
+}
+
+impl Default for WorldProps {
+    fn default() -> Self {
+        Self { at: None, offset: [0.0; 3], max_distance: 30.0, fade: None, occlude: occlude::HIDE, metres: 0.0 }
+    }
+}
+
+/// A World root behind the scene (`MKW_UI2_OCCLUDE_*`).
+pub mod occlude {
+    /// Drawn anyway.
+    pub const NONE: u8 = 0;
+    /// Hidden.
+    pub const HIDE: u8 = 1;
+    /// Dimmed to under a third.
+    pub const FADE: u8 = 2;
+    /// Drawn in the scene, each pixel tested against its depth.
+    pub const DEPTH: u8 = 3;
+}
+
+fn vec3(v: &Value, what: &str) -> R<[f64; 3]> {
+    let o = v.as_object().ok_or_else(|| format!("{what} is {{ x, y, z }}, metres"))?;
+    let mut out = [0.0; 3];
+    for (i, k) in ["x", "y", "z"].iter().enumerate() {
+        out[i] = o.get(*k).map_or(Err(format!("{what} is {{ x, y, z }}, metres")), |x| number(x, what, -1e7, 1e7))?;
+    }
+    Ok(out)
+}
+
 /// Each `on*` prop's [`want`] bit and the kinds that take it (`None`: every kind).
 fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
     use Kind as K;
@@ -389,6 +492,10 @@ impl NodeProps {
                     input()?;
                     self.help = if off { None } else { Some(text(v, k, 1024)?) };
                 }
+                "label" => {
+                    input()?;
+                    self.label = if off { None } else { Some(text(v, k, 256)?) };
+                }
                 "focusKey" => {
                     input()?;
                     self.focus_key = if off { None } else { Some(text(v, k, 128)?) };
@@ -430,6 +537,87 @@ impl NodeProps {
                             "none" => Fit::None,
                             _ => Fit::Contain,
                         }
+                    };
+                }
+                "at" => {
+                    only(&[K::World])?;
+                    self.world.at = if off {
+                        None
+                    } else if let Some(a) = v.get("actor") {
+                        let id = a.get("id").map_or(Err("at's actor is { id, generation }".to_string()), |x| {
+                            int(x, "at's actor's id", 1, MAX_ID)
+                        })?;
+                        let generation =
+                            a.get("generation").map_or(Err("at's actor is { id, generation }".to_string()), |x| {
+                                int(x, "at's actor's generation", 0, u32::MAX)
+                            })?;
+                        Some(WorldAt::Actor { id, generation })
+                    } else {
+                        Some(WorldAt::Point(vec3(v, "at")?))
+                    };
+                }
+                "offset" => {
+                    only(&[K::World])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let o = if off { [0.0; 3] } else { vec3(v, "offset")?.map(|x| x as f32) };
+                    self.world.offset = o;
+                }
+                "maxDistance" => {
+                    only(&[K::World])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let d = if off { 30.0 } else { number(v, k, 0.0, 1000.0)? as f32 };
+                    self.world.max_distance = d;
+                }
+                "fade" => {
+                    only(&[K::World])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let f = if off { None } else { Some(number(v, k, 0.0, 1000.0)? as f32) };
+                    self.world.fade = f;
+                }
+                "occlude" => {
+                    only(&[K::World])?;
+                    self.world.occlude = match v {
+                        Value::Null | Value::Bool(true) => occlude::HIDE,
+                        Value::Bool(false) => occlude::NONE,
+                        _ => match word(v, k, &["hide", "fade", "none", "depth"])? {
+                            "fade" => occlude::FADE,
+                            "none" => occlude::NONE,
+                            "depth" => occlude::DEPTH,
+                            _ => occlude::HIDE,
+                        },
+                    };
+                }
+                "metres" => {
+                    only(&[K::World])?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let m = if off { 0.0 } else { number(v, k, 0.05, 100.0)? as f32 };
+                    self.world.metres = m;
+                }
+                "name" if kind == K::Slot => {
+                    self.slot = if off { None } else { Some(text(v, k, 64)?) };
+                }
+                "of" => {
+                    only(&[K::Slot])?;
+                    self.slot_of = if off { None } else { Some(text(v, k, 128)?) };
+                }
+                "item" => {
+                    // (the game's own icon of an item, an image the main thread reads: its src is "item:" and the name)
+                    only(&[K::Icon])?;
+                    self.src = if off {
+                        None
+                    } else {
+                        let s: Arc<str> = Arc::from(format!("{ITEM_PREFIX}{}", text(v, k, 63)?));
+                        src(&s).map_err(|e| format!("item: {e}"))?;
+                        Some(s)
+                    };
+                }
+                "tint" => {
+                    only(&[K::Image, K::Icon])?;
+                    self.tint = if off {
+                        None
+                    } else {
+                        let t = v.as_str().ok_or("tint is a colour: \"#rrggbb\", \"#rrggbbaa\" or a token")?;
+                        Some(crate::style::parse_color(t)?)
                     };
                 }
                 "name" => {
@@ -676,10 +864,11 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
         Some(_) => return Err("its options are an object or null".into()),
     };
     let allowed: &[&str] = match name.as_str() {
-        Some("hud") => &["region", "hideWithGame"],
+        Some("hud") => &["region", "hideWithGame", "id", "title", "anchor", "margin"],
         Some("window") => &["focus"],
-        Some("settings" | "debug") => &[],
-        _ => return Err("its surface is \"hud\", \"window\", \"settings\" or \"debug\"".into()),
+        Some("settings" | "debug" | "world") => &[],
+        Some("slot") => &["hash"],
+        _ => return Err("its surface is \"hud\", \"window\", \"settings\", \"debug\", \"world\" or \"slot\"".into()),
     };
     if let Some(o) = o {
         for k in o.keys() {
@@ -699,6 +888,26 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
                 }
             },
             alone: get("hideWithGame").map(|v| boolean(v, "hideWithGame")).transpose()? == Some(false),
+            anchor: match get("anchor") {
+                None | Some(Value::Null) => None,
+                Some(a) => Some(match word(a, "anchor", &["start", "center", "end"])? {
+                    "start" => 0,
+                    "center" => 1,
+                    _ => 2,
+                }),
+            },
+            margin: match get("margin") {
+                None | Some(Value::Null) => 32,
+                Some(m) => u16::try_from(int(m, "margin", 0, 512)?).unwrap_or(32),
+            },
+        },
+        Some("world") => Surface::World,
+        Some("slot") => Surface::Slot {
+            // (the main thread's: the slot's owner and name made one number before the batch is checked)
+            hash: get("hash")
+                .and_then(Value::as_str)
+                .and_then(|h| u64::from_str_radix(h, 16).ok())
+                .ok_or("a slot mount's hash is the main thread's")?,
         },
         Some("window") => {
             Surface::Window { focus: get("focus").map(|v| boolean(v, "focus")).transpose()?.unwrap_or(false) }
@@ -853,7 +1062,7 @@ mod tests {
             ["mount", 2, "hud", {"region": "top-right"}]]);
         let ops = parse(&b).unwrap();
         assert_eq!(ops.len(), 4);
-        assert_eq!(ops[3], Op::Mount(2, Surface::Hud { region: 2, alone: false }));
+        assert_eq!(ops[3], Op::Mount(2, Surface::Hud { region: 2, alone: false, anchor: None, margin: 32 }));
         let bad = json!([["create", 1, "Box", null], ["create", 2, "Div", null]]);
         let e = parse(&bad).unwrap_err();
         assert_eq!((e.at, e.op), (1, "create"));

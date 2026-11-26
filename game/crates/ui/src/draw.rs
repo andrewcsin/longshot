@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI2_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A quad's kind (`MKW_UI2_QUAD_*`).
 pub mod quad {
@@ -34,6 +34,52 @@ pub mod batch {
     pub const QUADS: u32 = 0;
     /// `count` indices from `first` into the vertices: triangles of [`super::Vertex`].
     pub const MESH: u32 = 1;
+}
+
+/// A root group's kind (`MKW_UI2_ROOT_*`): where the renderer draws its batches.
+pub mod root {
+    /// Over the game's picture: a HUD root, a window.
+    pub const SCREEN: u32 = 0;
+    /// A World root: over the picture at its point (moved to where the renderer's picture puts that point, scaled about
+    /// it, faded by its alpha and its occlusion), or drawn in the scene (occlude "depth").
+    pub const WORLD: u32 = 1;
+    /// A page the renderer hosts (the Insert menu's body, a mod's settings or debug page): drawn by the host, where it
+    /// asked (`MkwUi2Input.host_rect`).
+    pub const HOSTED: u32 = 2;
+}
+
+/// `MkwUi2Root` (88 bytes): one root's batches (and its slots' fillers'), and how the renderer places them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RootGroup {
+    /// Its first batch.
+    pub first: u32,
+    /// Its batches.
+    pub count: u32,
+    /// [`root`].
+    pub kind: u32,
+    /// A World root's [`crate::ops::occlude`].
+    pub occlude: u32,
+    /// The mod's serial (high 32 bits) and the root's id: the same root's key from frame to frame.
+    pub key: u64,
+    /// A World root's point as the UI placed it, pixels (`frac` times the target's size): its batches are drawn about it.
+    pub anchor: [f32; 2],
+    /// A World root's point on the game's picture, 0 to 1 (the renderer moves `anchor` to where its picture shows it).
+    pub frac: [f32; 2],
+    /// The root's painted box, pixels: left, top, right, bottom.
+    pub rect: [f32; 4],
+    /// A World root's point in the world, metres.
+    pub point: [f32; 3],
+    /// Its `metres` (0: its own size on the screen).
+    pub metres: f32,
+    /// What its batches are scaled by about `anchor` (a World root's `metres`, smaller the farther it is; else 1).
+    pub scale: f32,
+    /// Its fade (0 to 1): a World root's by its distance.
+    pub alpha: f32,
+    /// A World root's metres along the view (farther ones come first).
+    pub depth: f32,
+    /// Reserved, 0.
+    pub pad: u32,
 }
 
 /// A texture of a batch (`MkwUi2Batch.texture`): 0 none, an atlas page's id with [`PAGE_BIT`], else an image's id.
@@ -224,8 +270,10 @@ pub struct FrameC {
     pub nimages: u32,
     /// Images let go.
     pub ndropped_images: u32,
-    /// Reserved, 0.
-    pub pad: u32,
+    /// Root groups.
+    pub nroots: u32,
+    /// The root groups: every batch in one, in order.
+    pub roots: *const RootGroup,
 }
 
 /// A texture a quad or a mesh samples.
@@ -405,6 +453,8 @@ pub struct Frame {
     pub images: Vec<ImageInfo>,
     /// Images let go since the last frame taken.
     pub dropped_images: Vec<u32>,
+    /// Its roots' groups, in order.
+    pub roots: Vec<RootGroup>,
 }
 
 /// A frame's C view: [`FrameC`] and the arrays it points to that are not the frame's own. Valid while the frame it
@@ -431,6 +481,11 @@ impl FrameView {
 impl Frame {
     /// A root's list appended, its clips and indices renumbered.
     pub fn push_list(&mut self, l: &DrawList) {
+        self.push_list_in(l, None);
+    }
+
+    /// A root's list appended inside `cut` (pixels: a slot's view), when given: each clip of its own cut to it too.
+    pub fn push_list_in(&mut self, l: &DrawList, cut: Option<[f32; 4]>) {
         if self.list.clips.is_empty() {
             self.list.clips.push(Clip::default());
         }
@@ -438,8 +493,17 @@ impl Frame {
         let quad0 = u32::try_from(self.list.quads.len()).unwrap_or(u32::MAX);
         let vert0 = u32::try_from(self.list.vertices.len()).unwrap_or(u32::MAX);
         let idx0 = u32::try_from(self.list.indices.len()).unwrap_or(u32::MAX);
-        let re = |c: u32| if c == 0 { 0 } else { c.saturating_add(clip0) };
-        self.list.clips.extend(l.clips.iter().skip(1).copied());
+        let mut re0 = 0;
+        if let Some(r) = cut {
+            self.list.clips.push(Clip { rect: r, round: r, radii: [0.0; 4] });
+            re0 = clip0 + 1;
+        }
+        let clip0 = clip0 + u32::from(cut.is_some());
+        let re = |c: u32| if c == 0 { re0 } else { c.saturating_add(clip0) };
+        self.list.clips.extend(l.clips.iter().skip(1).map(|c| match cut {
+            Some(r) => Clip { rect: intersect(c.rect, r), ..*c },
+            None => *c,
+        }));
         self.list.quads.extend(l.quads.iter().map(|q| Quad { clip: re(q.clip), ..*q }));
         self.list.vertices.extend_from_slice(&l.vertices);
         self.list.indices.extend(l.indices.iter().map(|i| i.saturating_add(vert0)));
@@ -507,7 +571,8 @@ impl Frame {
             ndropped_pages: n(self.dropped_pages.len()),
             nimages: n(images.len()),
             ndropped_images: n(self.dropped_images.len()),
-            pad: 0,
+            nroots: n(self.roots.len()),
+            roots: self.roots.as_ptr(),
         };
         FrameView { c, pages, images }
     }
@@ -525,7 +590,14 @@ mod tests {
         assert_eq!(size_of::<Batch>(), 20);
         assert_eq!(size_of::<Page>(), 48);
         assert_eq!(size_of::<Image>(), 24);
-        assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4);
+        assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
+        assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
+        assert_eq!(size_of::<RootGroup>(), 88);
+        assert_eq!(size_of::<crate::input::InputC>(), 120);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, host_mod), 104);
+        assert_eq!(size_of::<crate::input::OutputC>(), 56);
+        assert_eq!(std::mem::offset_of!(crate::input::OutputC, copy), 24);
+        assert_eq!(std::mem::offset_of!(crate::input::OutputC, nlabel), 48);
     }
 
     #[test]

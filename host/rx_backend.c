@@ -417,6 +417,8 @@ static int host_ab_value(const char *name, int normal) { return hos_ab_value(nam
    takes them out at its frames, in order. Nothing is kept while no field has the keyboard, and the window then takes no text
    (SDL's text input stopped: no input method's window over the game) */
 void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard's first line put in, on the window's thread */
+void hos_display_text_area(void);   /* (version 66, the same files: the input method's windows placed again, hos_text_area) */
+void hos_display_clipboard(void);   /* (version 66: the clipboard written, hos_clipboard_take) */
 enum { TEXT_QUEUE = 256 };
 static SRWLOCK text_lock = SRWLOCK_INIT;
 static uint32_t text_queue[TEXT_QUEUE];
@@ -446,15 +448,91 @@ void hos_text_put_utf8(const char *s, int first_line) {
         hos_text_put(c);
     }
 }
+/* (version 66) the input method's composition, as the window's thread last had it (UTF-8; its caret in bytes, -1 its end) */
+static char text_compose[256];
+static int text_compose_n, text_compose_caret = -1;
 static int host_take_text(int focus, uint32_t *out, int max) {
     InterlockedExchange(&text_focus, focus != HOS_TEXT_OFF);
     if (focus == HOS_TEXT_PASTE) hos_display_paste();
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);
-    if (focus == HOS_TEXT_OFF) text_n = 0;
+    if (focus == HOS_TEXT_OFF) text_n = 0, text_compose_n = 0, text_compose_caret = -1;
     for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE) out[n] = text_queue[text_first];
     ReleaseSRWLockExclusive(&text_lock);
     return n;
+}
+/* the window's thread: the input method's composition now (UTF-8, "" or NULL none), its caret caret_chars characters in (-1
+   its end); cut at a character to fit */
+void hos_text_compose(const char *utf8, int caret_chars) {
+    size_t n = utf8 ? strlen(utf8) : 0;
+    if (n >= sizeof text_compose) {
+        n = sizeof text_compose - 1;
+        while (n && ((unsigned char)utf8[n] & 0xc0) == 0x80) n--;
+    }
+    int caret = -1;
+    if (caret_chars >= 0) {   /* (characters to bytes) */
+        size_t at = 0;
+        for (int k = 0; k < caret_chars && at < n; k++)
+            do at++; while (at < n && ((unsigned char)utf8[at] & 0xc0) == 0x80);
+        caret = (int)at;
+    }
+    AcquireSRWLockExclusive(&text_lock);
+    if (hos_text_focus()) {
+        if (n) memcpy(text_compose, utf8, n);
+        text_compose_n = (int)n, text_compose_caret = caret;
+    }
+    ReleaseSRWLockExclusive(&text_lock);
+}
+static int host_text_compose(char *out, int max, int *caret) {
+    AcquireSRWLockExclusive(&text_lock);
+    int n = text_compose_n < max ? text_compose_n : 0;   /* (out of room: none, rather than a piece) */
+    if (n && out) memcpy(out, text_compose, (size_t)n);
+    if (caret) *caret = n ? text_compose_caret : -1;
+    ReleaseSRWLockExclusive(&text_lock);
+    return n;
+}
+/* (version 66) where a field's caret is, as fractions of the window's picture: the window's thread places the input method's
+   windows there (hos_text_area) */
+static float text_area_at[4];
+static LONG text_area_serial, text_area_read;
+static void host_text_area(const float r[4], uint32_t width, uint32_t height) {
+    if (!r || !width || !height) return;
+    const float f[4] = {r[0] / (float)width, r[1] / (float)height, r[2] / (float)width, r[3] / (float)height};
+    AcquireSRWLockExclusive(&text_lock);
+    const int same = !memcmp(f, text_area_at, sizeof f);
+    if (!same) memcpy(text_area_at, f, sizeof f), text_area_serial++;
+    ReleaseSRWLockExclusive(&text_lock);
+    if (!same) hos_display_text_area();
+}
+/* the window's thread: 1 and the caret's place (fractions of the client area) when it moved since the last call */
+int hos_text_area(float out[4]) {
+    AcquireSRWLockExclusive(&text_lock);
+    const int moved = text_area_read != text_area_serial;
+    if (moved) memcpy(out, text_area_at, sizeof text_area_at), text_area_read = text_area_serial;
+    ReleaseSRWLockExclusive(&text_lock);
+    return moved;
+}
+/* (version 66) text for the system's clipboard, copied: the window's thread writes it (hos_clipboard_take) */
+static char *clipboard_next;
+static void host_clipboard_put(const char *utf8, size_t len) {
+    if (!utf8 || !len || len > (1u << 20)) return;
+    char *c = (char *)malloc(len + 1);
+    if (!c) return;
+    memcpy(c, utf8, len), c[len] = 0;
+    AcquireSRWLockExclusive(&text_lock);
+    char *old = clipboard_next;
+    clipboard_next = c;
+    ReleaseSRWLockExclusive(&text_lock);
+    free(old);
+    hos_display_clipboard();
+}
+/* the window's thread: the text to put on the clipboard (NUL-terminated UTF-8, the caller's to free), NULL none */
+char *hos_clipboard_take(void) {
+    AcquireSRWLockExclusive(&text_lock);
+    char *c = clipboard_next;
+    clipboard_next = NULL;
+    ReleaseSRWLockExclusive(&text_lock);
+    return c;
 }
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
@@ -537,6 +615,7 @@ static const MkwVkHost vk_host = {
     game_world_models,                    /* (version 56, longshot: the world layer's models) */
     game_ui2_present, game_ui2_theme, game_ui2_font,   /* (version 64, longshot: UI2, game/game.h over game/crates/ui) */
     game_engine_text,                     /* (version 65, longshot: the engine's own texts, game/game.h) */
+    host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI2's input method and clipboard) */
 };
 
 /* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds

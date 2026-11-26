@@ -67,6 +67,22 @@ pub fn path_ok(p: &str) -> Result<(), String> {
 /// A thumbnail's `src`: this, then its number (no path of a mod's file has a ':').
 pub const CAPTURE_PREFIX: &str = "capture:";
 
+/// Whether `src` is one UI2 takes: a PNG of the mod's folder ([`path_ok`]), a thumbnail's ([`CAPTURE_PREFIX`] and its
+/// number), or an item's icon (`item:` and its name, [`item_ok`]: an Icon's `item`).
+pub fn ui2_src_ok(src: &str) -> Result<(), String> {
+    if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
+        return item_ok(n);
+    }
+    if let Some(n) = src.strip_prefix(CAPTURE_PREFIX) {
+        return if !n.is_empty() && n.len() <= 20 && n.bytes().all(|c| c.is_ascii_digit()) {
+            Ok(())
+        } else {
+            Err(format!("\"{}\" is not a thumbnail's src", src.chars().take(40).collect::<String>()))
+        };
+    }
+    path_ok(src)
+}
+
 /// Whether `name` is an item's name as `<Icon item>` takes it (an actor's of the game's: letters, digits and '_', 1 to
 /// 63 bytes); `Err` says why not.
 pub fn item_ok(name: &str) -> Result<(), String> {
@@ -243,6 +259,9 @@ impl ImageSet {
     /// a path of the mod's folder, or a thumbnail's ([`CAPTURE_PREFIX`]). `Err`: a path [`path_ok`] refuses, or a new
     /// image past [`IMAGES`].
     pub fn get(&mut self, src: &str) -> Result<u32, String> {
+        if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
+            return self.item(n);
+        }
         if let Some(n) = src.strip_prefix(CAPTURE_PREFIX) {
             if n.is_empty() || n.len() > 20 || !n.bytes().all(|c| c.is_ascii_digit()) {
                 return Err(format!("\"{}\" is not a thumbnail's src", src.chars().take(40).collect::<String>()));

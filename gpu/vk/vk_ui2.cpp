@@ -19,8 +19,10 @@
 //      mesh's triangles with their own colours. Each is cut to its clip's scissor, and to the clip's rounded rect by
 //      tessellation when it reaches one of its corners (the polygon cut by Sutherland-Hodgman, its uv and colours carried
 //      along). Colours are made ImGui's (sRGB, straight alpha), so the HDR and sRGB paths are ImGui's own.
-// Not done in the spike: the headless shots (menu_record_image), the Colour vision mod's correction (it applies, as ImGui's
-// vertex colours do), the IME's composition and its window's place (the host gives neither).
+// While a field is typed into, the input method's composition comes from the host (MkwVkHost.text_compose, version 66) and its
+// windows are placed by the field's caret (text_area); a field's selection copied or cut goes on the clipboard (clipboard_put).
+// Headless (no window), the UI is ticked with no input at the shots' size and drawn into each shot by menu_record_image, as
+// the overlays are. Not done: the Colour vision mod's correction (it applies, as ImGui's vertex colours do).
 #include "vk_ui2.h"
 
 #include <algorithm>
@@ -41,6 +43,9 @@
 #include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
 #include "vk_modui.h"       // (the old mods' UI: its focus, and the pointer it read this present)
+#include "vk_world_depth.h"  // (World roots tested against the scene's depth)
+#include "vk_world_layer.h"  // (World roots drawn in the scene: occlude "depth")
+#include "world_depth.h"
 
 namespace mkwvk {
 namespace {
@@ -51,6 +56,8 @@ bool switched_on() {
     return on;
 }
 bool usable() { return switched_on() && host && host->version >= 64 && host->ui2_present; }
+/// The host's input method and clipboard (version 66): the composition, the caret's place, a copy
+bool ime_usable() { return host && host->version >= 66 && host->text_compose && host->text_area && host->clipboard_put; }
 
 // ---- the frame of this present, and what the UI asked ----
 
@@ -66,7 +73,18 @@ bool text_on = false;    // (take_text is given HOS_TEXT_ON: the window's text i
 int theme_told = -1;
 bool fonts_told = false;
 int64_t rep_since[4], rep_next[4];   // (the D-pad held: repeated after 0.35 s, 12 a second, as the menu's)
-bool told_offscreen = false, told_version = false, told_room = false;
+bool told_version = false, told_room = false;
+uint32_t shot_size[2] = {1920, 1080};   // (headless: the size the shots are drawn at, menu_record_image's last)
+float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
+// (the page the Insert menu hosts, as its last draw asked: ui2_host; and what the page asked back since the menu read it)
+struct HostAsk {
+    float rect[4] = {0, 0, 0, 0};
+    std::string mod;
+    uint32_t surface = 0;
+} host_ask;
+std::atomic<uint32_t> host_asks{0};
+std::string help_label, help_text;
+std::atomic<uint32_t> host_nav{0};   // (actions handed over for the hosted page: ui2_host_nav, the menu's script)
 
 // ---- the textures: a page's or an image's, by its id ----
 
@@ -458,10 +476,6 @@ bool ui2_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI2_O
 
 void ui2_tick() {
     if (!usable()) return;
-    if (dev.offscreen) {   // (headless: the shots are drawn by menu_record_image, which draws no UI2)
-        if (!told_offscreen) told_offscreen = true, logf("vk: UI2: not drawn without a window (the headless shots have none)");
-        return;
-    }
     tell_fonts();
     if (theme_told != opts.menu_theme && host->ui2_theme) host->ui2_theme(opts.menu_theme), theme_told = opts.menu_theme;
     const uint32_t last = asked.load(std::memory_order_relaxed);
@@ -472,6 +486,8 @@ void ui2_tick() {
     last_tick = now;
     std::vector<uint16_t> keys;
     std::string typed;
+    char compose[256];
+    int compose_caret = -1, ncompose = 0;
     const auto glyphs = [] {
         if (!pad_last) return 0u;
         switch (host->prompt_face ? host->prompt_face() : -1) {
@@ -482,7 +498,20 @@ void ui2_tick() {
         default: return 0u;
         }
     };
-    if (menu_is_open()) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
+    // (the menu open over a page of the UI's it hosts: the menu's input is the page's)
+    const bool asked_host = menu_is_open() && host_ask.surface && !host_ask.mod.empty();
+    const bool hosting = asked_host && ui2_hosted();
+    if (asked_host) {
+        std::memcpy(in.host_rect, host_ask.rect, sizeof in.host_rect);
+        in.host_mod = (const uint8_t*)host_ask.mod.data(), in.nhost_mod = (uint32_t)host_ask.mod.size();
+        in.host_surface = host_ask.surface;
+    }
+    if (!menu_is_open()) host_ask = HostAsk{};   // (asked again by the menu's next draw)
+    if (dev.offscreen) {
+        // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
+        if (menu_is_open()) in.flags = MKW_UI2_IN_MENU_OPEN | (hosting ? MKW_UI2_IN_HOSTED : 0u);
+        if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's: a headless run's only input)
+    } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
         in.flags = MKW_UI2_IN_MENU_OPEN;
         if (text_on && host->take_text) {
             uint32_t drop[64];
@@ -507,7 +536,8 @@ void ui2_tick() {
         }
         in.released = held_buttons & ~in.buttons;
         held_buttons = in.buttons;
-        if (modui_own_focus()) in.flags |= MKW_UI2_IN_OLD_FOCUS;   // (an old window has the input: it keeps it)
+        if (hosting) in.flags |= MKW_UI2_IN_MENU_OPEN | MKW_UI2_IN_HOSTED;
+        else if (modui_own_focus()) in.flags |= MKW_UI2_IN_OLD_FOCUS;   // (an old window has the input: it keeps it)
         // (the keyboard's state as the system has it, only while a window of the game's is in front, as modui_tick)
         HWND fg = GetForegroundWindow();
         DWORD fg_pid = 0;
@@ -515,7 +545,7 @@ void ui2_tick() {
         const bool front = fg && fg_pid == GetCurrentProcessId();
         if (front && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) in.flags |= MKW_UI2_IN_SHIFT;
         if (front && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) in.flags |= MKW_UI2_IN_CTRL;
-        const bool ours = (last & MKW_UI2_OUT_FOCUS) && !(in.flags & MKW_UI2_IN_OLD_FOCUS);
+        const bool ours = hosting || ((last & MKW_UI2_OUT_FOCUS) && !(in.flags & MKW_UI2_IN_OLD_FOCUS));
         const bool pass = ours && (last & MKW_UI2_OUT_PASS_INPUT) && !(last & MKW_UI2_OUT_TEXT);
         const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
         pad_held = raw;
@@ -548,6 +578,8 @@ void ui2_tick() {
                         utf8_put(typed, c);
                 }
                 if (n) pad_last = false;
+                // (the input method's composition, drawn in the field; its caret)
+                if (ime_usable()) ncompose = host->text_compose(compose, (int)sizeof compose, &compose_caret);
             } else if (host->take_key_press) {
                 // the keys: taken from the window's queue, so neither the menu nor the game sees them (but F1 and Insert,
                 // the menu's own, and the modifiers, read above)
@@ -566,6 +598,8 @@ void ui2_tick() {
                     case VK_PRIOR: in.nav |= MKW_UI2_NAV_TAB_PREV; break;
                     case VK_NEXT: in.nav |= MKW_UI2_NAV_TAB_NEXT; break;
                     case VK_DELETE: in.nav |= MKW_UI2_NAV_RESET; break;
+                    case 'Q': if (hosting) in.nav |= MKW_UI2_NAV_TAB_PREV; break;   // (the menu's tab keys)
+                    case 'E': if (hosting) in.nav |= MKW_UI2_NAV_TAB_NEXT; break;
                     default: break;
                     }
                 }
@@ -575,18 +609,34 @@ void ui2_tick() {
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
         }
+        if (hosting) in.nav |= host_nav.exchange(0);
         if (pad_last) in.flags |= MKW_UI2_IN_PAD;
     }
     in.glyphs = glyphs();
     in.keys = keys.data(), in.nkeys = (uint32_t)keys.size();
     in.text = (const uint8_t*)typed.data(), in.ntext = (uint32_t)typed.size();
+    in.compose = ncompose > 0 ? (const uint8_t*)compose : nullptr, in.ncompose = (uint32_t)std::max(ncompose, 0);
+    in.compose_caret = ncompose > 0 ? compose_caret : -1;
     MkwUi2Output out{};
-    frame = host->ui2_present(&in, dev.swap_extent.width, dev.swap_extent.height, &out);
+    const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
+    frame = host->ui2_present(&in, tw, th, &out);
+    if (ime_usable()) {
+        // (the input method's windows by the field's caret, when it moved; the selection copied, on the clipboard)
+        if ((out.flags & MKW_UI2_OUT_TEXT) && memcmp(out.ime_rect, ime_told, sizeof ime_told) != 0) {
+            memcpy(ime_told, out.ime_rect, sizeof ime_told);
+            host->text_area(out.ime_rect, tw, th);
+        }
+        if ((out.flags & MKW_UI2_OUT_COPY) && out.copy && out.ncopy) host->clipboard_put((const char*)out.copy, out.ncopy);
+    }
     if (frame && frame->version != MKW_UI2_VERSION) {
         if (!told_version) told_version = true, logf("vk: UI2: the game side's frames are version %u, this renderer's %u: not drawn", frame->version, MKW_UI2_VERSION);
         frame = nullptr;
     }
     asked.store(out.flags, std::memory_order_relaxed);
+    if (out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) host_asks.fetch_or(out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE));
+    // (the focused control's name and help, for the menu's help box: copied, the texts live until the next present)
+    help_label.assign(out.label ? (const char*)out.label : "", out.label ? out.nlabel : 0);
+    help_text.assign(out.help ? (const char*)out.help : "", out.help ? out.nhelp : 0);
 }
 
 bool ui2_shown() {
@@ -595,13 +645,15 @@ bool ui2_shown() {
 }
 
 // doc: docs/dev/reference/ui2-draw-list.md#a-renderers-checklist (only what changed is uploaded; the lists again when same)
-void ui2_draw(ImDrawList* dl) {
-    if (!usable() || dev.offscreen || !dl) return;
-    const MkwUi2Frame* f = frame;
-    if (!f) return;
-    if (!f->same || f->serial != serial_taken) take_textures(*f);   // (a `same` frame says nothing new of them)
-    serial_taken = f->serial;
-    for (uint32_t i = 0; i < f->nbatches; i++) {
+void ui2_shot_size(uint32_t w, uint32_t h) {
+    if (w && h) shot_size[0] = w, shot_size[1] = h;
+}
+
+namespace {
+
+/// Batches first to first + count drawn into dl
+void draw_batches(ImDrawList* dl, const MkwUi2Frame* f, uint32_t first, uint32_t count) {
+    for (uint32_t i = first; i < first + count && i < f->nbatches; i++) {
         const MkwUi2Batch& b = f->batches[i];
         if (b.kind == MKW_UI2_BATCH_MESH) {
             push_clip(dl, *f, b.clip);
@@ -622,6 +674,235 @@ void ui2_draw(ImDrawList* dl) {
         }
         if (clip != UINT32_MAX) dl->PopClipRect();
     }
+}
+
+/// What dl got from vertex v0 and command c0 on moved: each point p to to + (p - from) * k, and its alpha times a
+void transform_since(ImDrawList* dl, int v0, int c0, ImVec2 from, ImVec2 to, float k, float a) {
+    const auto at = [&](float x, float y) { return ImVec2(to.x + (x - from.x) * k, to.y + (y - from.y) * k); };
+    if (k != 1.0f || from.x != to.x || from.y != to.y) {
+        for (int v = v0; v < dl->VtxBuffer.Size; v++) dl->VtxBuffer[v].pos = at(dl->VtxBuffer[v].pos.x, dl->VtxBuffer[v].pos.y);
+        for (int i = c0; i < dl->CmdBuffer.Size; i++) {   // (its own clips: what it drew stays inside them)
+            ImVec4& r = dl->CmdBuffer[i].ClipRect;
+            const ImVec2 p0 = at(r.x, r.y), p1 = at(r.z, r.w);
+            r = ImVec4(p0.x, p0.y, p1.x, p1.y);
+        }
+    }
+    if (a < 0.999f)
+        for (int v = v0; v < dl->VtxBuffer.Size; v++) {
+            ImU32& col = dl->VtxBuffer[v].col;
+            const ImU32 al = (ImU32)((float)((col >> IM_COL32_A_SHIFT) & 0xff) * a + 0.5f);
+            col = (col & ~IM_COL32_A_MASK) | (al << IM_COL32_A_SHIFT);
+        }
+}
+
+/// The game's picture in the window (pixels), as the present places it (letterboxed to its aspect): a World root's
+/// point is a fraction of it (as modui_layout.cpp picture_rect)
+void picture_rect(float w, float h, float aspect, float out[4]) {
+    if (!(aspect > 0) || !(aspect < 1e3f)) aspect = 16.0f / 9.0f;
+    out[0] = 0, out[1] = 0, out[2] = w, out[3] = h;
+    if (!(w > 0) || !(h > 0)) return;
+    if (w / h > aspect) {
+        const float pw = std::floor(h * aspect + 0.5f);
+        out[0] = std::floor((w - pw) * 0.5f), out[2] = pw;
+        return;
+    }
+    const float ph = std::floor(w / aspect + 0.5f);
+    out[1] = std::floor((h - ph) * 0.5f), out[3] = ph;
+}
+
+// ---- World roots behind the scene (vk_world_depth.h, as vk_modui.cpp's), and drawn in it (occlude "depth": the world
+// layer's atlas, a cell each, vk_world_layer.h). Until the old mods' UI goes, both publish each present they have such roots:
+// the later (this) wins ----
+
+struct Occlusion {
+    float share = 1.0f, factor = 0.0f;   // (its point's taps the scene does not hide; its alpha's factor, eased)
+    bool known = false;
+    uint64_t since = 0, seen = 0;
+};
+std::unordered_map<uint64_t, Occlusion> occlusion;   // (a root group's key)
+uint64_t presents = 0;
+constexpr uint64_t kOcclusionUnknown = 12;   // (presents with no copy read before a root is drawn as shown)
+int64_t world_last = 0;
+
+struct SceneLabel {
+    world_layer::Atlas::Cell cell;
+    uint64_t seen = 0;
+};
+world_layer::Atlas scene_atlas;
+std::unordered_map<uint64_t, SceneLabel> scene_labels;
+std::vector<world_layer::Label> scene_out;
+ImDrawList* scene_list = nullptr;
+uint64_t scene_gen = 0, scene_gen_drawn = 0, scene_gen_queued = 0, scene_last = 0;
+constexpr uint64_t kSceneKeep = 600;
+bool scene_published = false;
+
+/// A World group of occlude "depth" drawn into its cell of the labels' atlas and listed where it stands. False: no cell
+/// (the atlas full): drawn over the picture instead, tested at its point as "hide"
+bool scene_label(const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], const WorldLabelAtlas& atlas) {
+    namespace wl = world_layer;
+    const float tw = g.rect[2] - g.rect[0], th = g.rect[3] - g.rect[1];
+    if (!(tw >= 1) || !(th >= 1)) return true;
+    SceneLabel& L = scene_labels[g.key];
+    if (!wl::Atlas::keeps(L.cell, (int)std::ceil(tw), (int)std::ceil(th))) {
+        scene_atlas.give(L.cell, presents);
+        L.cell = scene_atlas.take((int)std::ceil(tw), (int)std::ceil(th), presents);
+    }
+    if (!L.cell.ok()) {
+        scene_labels.erase(g.key);
+        static bool told = false;
+        if (!told) told = true, logf("vk: UI2: a World root drawn in the scene found no room in the labels' atlas: drawn over the picture");
+        return false;
+    }
+    L.seen = presents;
+    const float cx = (float)(L.cell.x + wl::Atlas::kPad), cy = (float)(L.cell.y + wl::Atlas::kPad);
+    const int v0 = scene_list->VtxBuffer.Size, c0 = scene_list->CmdBuffer.Size;
+    draw_batches(scene_list, f, g.first, g.count);
+    transform_since(scene_list, v0, c0, ImVec2(g.rect[0], g.rect[1]), ImVec2(cx, cy), 1.0f, 1.0f);
+    wl::Label l{};
+    std::memcpy(l.point, g.point, sizeof l.point);
+    l.in_metres = g.metres > 0;
+    l.height = l.in_metres ? g.metres : wl::label_px_1080(th, 1.0f, pic[3]);
+    l.aspect = tw / th;
+    l.uv[0] = cx / (float)atlas.w, l.uv[1] = cy / (float)atlas.h, l.uv[2] = (cx + tw) / (float)atlas.w, l.uv[3] = (cy + th) / (float)atlas.h;
+    l.alpha = std::clamp(g.alpha, 0.0f, 1.0f), l.depth = g.depth;
+    scene_out.push_back(l);
+    return true;
+}
+
+/// The frame's World groups: those tested at their point handed to the recording, the newest copy read into their shares
+void occlusion_tick(const MkwUi2Frame* f, bool scene_ok) {
+    static std::vector<WorldAnchor> anchors;
+    anchors.clear();
+    for (uint32_t i = 0; i < f->nroots && f->roots; i++) {
+        const MkwUi2Root& g = f->roots[i];
+        if (g.kind != MKW_UI2_ROOT_WORLD || g.occlude == MKW_UI2_OCCLUDE_NONE) continue;
+        if (g.occlude == MKW_UI2_OCCLUDE_DEPTH && scene_ok) continue;   // (each pixel tested in the scene)
+        const auto mode = g.occlude == MKW_UI2_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
+        anchors.push_back(WorldAnchor{g.key, g.frac[0], g.frac[1], g.depth, (uint8_t)mode});
+        Occlusion& o = occlusion[g.key];
+        if (!o.seen) o.since = presents;
+        o.seen = presents;
+    }
+    if (!anchors.empty() || !occlusion.empty()) world_depth_publish(anchors);
+    static std::vector<std::pair<uint64_t, float>> got;
+    if (!occlusion.empty() && world_depth_collect(got))
+        for (const auto& [k, share] : got)
+            if (const auto it = occlusion.find(k); it != occlusion.end()) it->second.share = share, it->second.known = true;
+    for (auto it = occlusion.begin(); it != occlusion.end();)
+        if (it->second.seen != presents) it = occlusion.erase(it);
+        else ++it;
+}
+
+/// The World group g drawn over the picture: at its point on the window's picture, scaled about it, faded
+void draw_world(ImDrawList* dl, const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], float dt) {
+    float k = 1.0f;
+    if (g.occlude != MKW_UI2_OCCLUDE_NONE)
+        if (const auto it = occlusion.find(g.key); it != occlusion.end()) {
+            Occlusion& o = it->second;
+            const float share = o.known ? o.share : presents - o.since > kOcclusionUnknown ? 1.0f : 0.0f;
+            const auto mode = g.occlude == MKW_UI2_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
+            o.factor = world_depth::ease(o.factor, world_depth::target(mode, share), dt);
+            k = o.factor;
+        }
+    const float a = std::clamp(g.alpha, 0.0f, 1.0f) * k;
+    if (a < 0.004f || !(g.scale > 0)) return;
+    const int v0 = dl->VtxBuffer.Size, c0 = dl->CmdBuffer.Size;
+    draw_batches(dl, f, g.first, g.count);
+    const ImVec2 to(pic[0] + g.frac[0] * pic[2], pic[1] + g.frac[1] * pic[3]);
+    transform_since(dl, v0, c0, ImVec2(g.anchor[0], g.anchor[1]), to, g.scale, a);
+}
+
+}  // namespace
+
+void ui2_draw(ImDrawList* dl) {
+    if (!usable() || !dl) return;
+    const MkwUi2Frame* f = frame;
+    if (!f) return;
+    if (!f->same || f->serial != serial_taken) take_textures(*f);   // (a `same` frame says nothing new of them)
+    serial_taken = f->serial;
+    presents++;
+    const int64_t now = prof_now();
+    const float dt = world_last ? (float)std::min((now - world_last) / 1e9, 0.25) : 0.0f;
+    world_last = now;
+    bool world = false, depth = false;
+    for (uint32_t i = 0; i < f->nroots && f->roots; i++)
+        if (f->roots[i].kind == MKW_UI2_ROOT_WORLD) world = true, depth |= f->roots[i].occlude == MKW_UI2_OCCLUDE_DEPTH;
+    // (the labels drawn in the scene: the world layer's atlas, a cell each)
+    WorldLabelAtlas atlas{};
+    bool scene = false;
+    if (depth) {
+        if (scene_gen_queued && ui::offscreen_drawn()) scene_gen_drawn = scene_gen_queued;
+        scene_gen_queued = 0;
+        scene = world_labels_atlas(ui::overlay_format(), &atlas);
+        if (scene) {
+            if (atlas.generation != scene_gen) scene_labels.clear(), scene_atlas.clear(), scene_gen = atlas.generation;
+            if (!scene_list) scene_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+            scene_list->_ResetForNewFrame();
+            scene_list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+            scene_list->PushClipRect(ImVec2(0, 0), ImVec2((float)atlas.w, (float)atlas.h), false);
+            scene_out.clear();
+            scene_last = presents;
+        }
+    }
+    if (world || !occlusion.empty()) occlusion_tick(f, scene);
+    float pic[4];
+    picture_rect((float)f->width, (float)f->height, host->aspect_ratio ? host->aspect_ratio() : 0.0f, pic);
+    if (!f->nroots || !f->roots) {
+        draw_batches(dl, f, 0, f->nbatches);
+    } else {
+        for (uint32_t i = 0; i < f->nroots; i++) {
+            const MkwUi2Root& g = f->roots[i];
+            if (g.kind == MKW_UI2_ROOT_HOSTED) continue;   // (the host draws it: ui2_draw_hosted)
+            if (g.kind != MKW_UI2_ROOT_WORLD) {
+                draw_batches(dl, f, g.first, g.count);
+                continue;
+            }
+            if (scene && g.occlude == MKW_UI2_OCCLUDE_DEPTH && scene_label(f, g, pic, atlas)) continue;
+            draw_world(dl, f, g, pic, dt);
+        }
+    }
+    if (scene) {
+        for (auto it = scene_labels.begin(); it != scene_labels.end();)
+            if (it->second.seen != presents) scene_atlas.give(it->second.cell, presents), it = scene_labels.erase(it);
+            else ++it;
+        const bool fresh = scene_gen_drawn != atlas.generation;
+        if (!scene_out.empty()) ui::offscreen(scene_list, atlas.image, atlas.view, atlas.w, atlas.h, fresh), scene_gen_queued = atlas.generation;
+        world_labels_publish(scene_out.data(), fresh ? 0 : scene_out.size(), atlas.generation);
+        scene_published = true;
+    } else if (scene_published) {
+        world_labels_publish(nullptr, 0, 0), scene_published = false;
+        if (scene_last && presents - scene_last >= kSceneKeep) {
+            world_labels_release();
+            scene_labels.clear(), scene_atlas.clear();
+            scene_gen = scene_gen_drawn = scene_gen_queued = scene_last = 0;
+        }
+    }
+}
+
+void ui2_host(const float rect[4], const char* mod, uint32_t surface) {
+    if (!rect || !mod) return;
+    std::memcpy(host_ask.rect, rect, sizeof host_ask.rect);
+    host_ask.mod = mod, host_ask.surface = surface;
+}
+
+uint32_t ui2_take_host_asks() { return host_asks.exchange(0); }
+
+void ui2_host_nav(uint32_t nav) { host_nav.fetch_or(nav); }
+
+const std::string& ui2_help_label() { return help_label; }
+const std::string& ui2_help_text() { return help_text; }
+
+bool ui2_hosted() {
+    const MkwUi2Frame* f = usable() ? frame : nullptr;
+    for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
+        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED) return true;
+    return false;
+}
+
+void ui2_draw_hosted(ImDrawList* dl) {
+    const MkwUi2Frame* f = usable() && dl ? frame : nullptr;
+    for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
+        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
 }
 
 }  // namespace mkwvk

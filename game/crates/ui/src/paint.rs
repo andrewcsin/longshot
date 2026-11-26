@@ -17,6 +17,8 @@ use crate::widgets::{Key, Widgets, list_range};
 /// A control the input can reach, where it was drawn.
 #[derive(Debug, Clone)]
 pub struct Hit {
+    /// Its mod's serial.
+    pub serial: u32,
     /// Its mod's node id.
     pub id: u32,
     /// Its kind.
@@ -27,9 +29,12 @@ pub struct Hit {
     pub visible: [f32; 4],
     /// Its props.
     pub props: Arc<NodeProps>,
-    /// The Scroll or List it scrolls in, innermost first.
-    pub scrollers: Vec<u32>,
+    /// The Scrolls and Lists it scrolls in, innermost first (a slot filler's: then its slot's).
+    pub scrollers: Vec<Key>,
 }
+
+/// A Slot as painted: its id, its box and what of it shows (pixels), and the Scrolls it is in.
+pub type SlotPlace = (u32, [f32; 4], [f32; 4], Vec<Key>);
 
 /// What a root painted, besides its list.
 #[derive(Debug, Default)]
@@ -44,6 +49,8 @@ pub struct Painted {
     pub sizes: Vec<(u32, [f32; 2])>,
     /// Each Scroll's and List's view and content heights, virtual px (to hold its offset to its ends).
     pub extents: Vec<(u32, [f32; 2], [f32; 2])>,
+    /// Each Slot: its id, its box and what of it shows (pixels), and the Scrolls it is in.
+    pub slots: Vec<SlotPlace>,
 }
 
 /// What painting reads.
@@ -135,7 +142,7 @@ impl P<'_, '_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[u32]) {
+    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
         let Some(n) = self.lay.nodes.get(i).cloned() else { return };
         let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, .. } = n;
         if c.layout.display == taffy::style::Display::None {
@@ -185,11 +192,12 @@ impl P<'_, '_> {
         if kind.focusable() || matches!(kind, Kind::Scroll | Kind::List | Kind::Canvas) {
             let mut visible = r;
             for sid in scrollers {
-                if let Some(h) = self.out.hits.iter().find(|h| h.id == *sid) {
+                if let Some(h) = self.out.hits.iter().find(|h| (h.serial, h.id) == *sid) {
                     visible = crate::draw::intersect(visible, h.visible);
                 }
             }
             self.out.hits.push(Hit {
+                serial: self.doc.serial,
                 id,
                 kind,
                 rect: r,
@@ -214,22 +222,22 @@ impl P<'_, '_> {
                     );
                 }
             }
-            Kind::Image => {
+            Kind::Image | Kind::Icon if kind == Kind::Image || props.src.is_some() => {
+                // (an Icon of an item: the game's picture of it, in the icon's square)
                 let img = props.src.as_ref().and_then(|src| self.doc.images.get(src));
+                let fit = if kind == Kind::Icon { Fit::Contain } else { props.fit };
+                let tint = props.tint.map_or([a, a, a, a], |t| fade(theme.color(t), a));
                 match img {
                     Some(im) if im.width > 0 && im.height > 0 => {
                         #[allow(clippy::cast_precision_loss)]
                         let (iw, ih) = (im.width as f32, im.height as f32);
                         let (bw, bh) = (r[2] - r[0], r[3] - r[1]);
-                        let (dw, dh) = match props.fit {
+                        let (dw, dh) = match fit {
                             Fit::Fill => (bw, bh),
                             Fit::None => (iw * s, ih * s),
                             Fit::Contain | Fit::Cover => {
-                                let k = if props.fit == Fit::Contain {
-                                    (bw / iw).min(bh / ih)
-                                } else {
-                                    (bw / iw).max(bh / ih)
-                                };
+                                let k =
+                                    if fit == Fit::Contain { (bw / iw).min(bh / ih) } else { (bw / iw).max(bh / ih) };
                                 (iw * k, ih * k)
                             }
                         };
@@ -240,7 +248,7 @@ impl P<'_, '_> {
                             Quad {
                                 rect: rect(dx, dy, dx + dw, dy + dh),
                                 uv: [0.0, 0.0, 1.0, 1.0],
-                                color: [a, a, a, a],
+                                color: tint,
                                 radii,
                                 kind: quad::IMAGE,
                                 clip: cut,
@@ -249,11 +257,28 @@ impl P<'_, '_> {
                             Texture::Image(im.id),
                         );
                     }
+                    // (its place while it loads, or when it cannot be read; an item's icon an empty place)
+                    _ if kind == Kind::Icon => {}
                     _ => self.shape(r, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip),
                 }
             }
+            Kind::Slot => {
+                let mut visible = r;
+                for sk in scrollers {
+                    if let Some(h) = self.out.hits.iter().find(|h| (h.serial, h.id) == *sk) {
+                        visible = crate::draw::intersect(visible, h.visible);
+                    }
+                }
+                if let Some(c) = self.out.list.clips.get(clip as usize)
+                    && clip != 0
+                {
+                    visible = crate::draw::intersect(visible, c.rect);
+                }
+                self.out.slots.push((id, r, visible, scrollers.to_vec()));
+            }
             Kind::Icon => {
                 if let Some(ix) = props.icon {
+                    let ink = props.tint.map_or(ink, |t| fade(theme.color(t), a));
                     crate::icons::paint(usize::from(ix), r, ink, clip, &mut self.out.list);
                 }
             }
@@ -448,7 +473,7 @@ impl P<'_, '_> {
         if scrolls {
             let off = self.cx.widgets.scroll.get(&key).copied().unwrap_or([0.0; 2]);
             shift2 = [shift[0] + off[0], shift[1] + off[1]];
-            inner.insert(0, id);
+            inner.insert(0, key);
             if let Some(h) = self.out.hits.iter_mut().rev().find(|h| h.id == id) {
                 h.visible = crate::draw::intersect(h.visible, inside);
             }

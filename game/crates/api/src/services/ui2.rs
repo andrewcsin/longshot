@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sites::MainThread;
-use game_ui::core::Msg;
+use game_ui::core::{Msg, WorldPlace};
 use game_ui::events::{Event, Payload};
+use game_ui::ops::{Surface, WorldAt};
 use game_ui::shadow::{Grants, Shadow};
 use game_ui::style::{Computed, Inherited, Resolver, Theme};
 
@@ -51,6 +52,65 @@ pub struct Ui2Mod {
     /// Its images' srcs and ids, and whether the UI thread has each one's pixels.
     srcs: HashMap<Arc<str>, (u32, bool)>,
     live_key: Option<LiveKey>,
+    /// Its HUD roots' names and titles (their mounts' `id` and `title`), by root.
+    hud: BTreeMap<u32, HudName>,
+    /// The World places told the UI thread, by root.
+    world_sent: HashMap<u32, Option<WorldPlace>>,
+    /// The player's HUD places told the UI thread, by root.
+    places_sent: HashMap<u32, (Option<u8>, bool)>,
+}
+
+/// A HUD root's mount's `id` and `title`.
+type HudName = (Option<Arc<str>>, Option<Arc<str>>);
+
+/// A World root's place this frame changed enough to tell.
+fn moved(a: Option<WorldPlace>, b: Option<WorldPlace>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            (a.fx - b.fx).abs() > 1e-5
+                || (a.fy - b.fy).abs() > 1e-5
+                || (a.alpha - b.alpha).abs() > 0.004
+                || (a.depth - b.depth).abs() > 0.01
+                || (a.metres_px - b.metres_px).abs() > 0.25
+        }
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+/// A batch's mounts made what the Shadow checks: a slot's owner and name made its hash; a HUD root's `id` and
+/// `title` kept aside (`hud`). The ops' shapes are the Shadow's to check: what is not a mount of these is left.
+fn mounts_read(batch: &mut serde_json::Value, hud: &mut BTreeMap<u32, HudName>) {
+    use serde_json::Value as J;
+    let Some(ops) = batch.as_array_mut() else { return };
+    for op in ops {
+        let Some(a) = op.as_array_mut() else { continue };
+        if a.first().and_then(J::as_str) != Some("mount") || a.len() != 4 {
+            continue;
+        }
+        let id = a[1].as_u64().and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+        match a[2].as_str() {
+            Some("slot") => {
+                let (owner, name) = match a[3].as_object() {
+                    Some(o) => (o.get("mod").and_then(J::as_str), o.get("name").and_then(J::as_str)),
+                    None => (None, None),
+                };
+                if let (Some(m), Some(n)) = (owner, name) {
+                    let hash = format!("{:x}", game_ui::ops::slot_hash(m, n));
+                    a[3] = serde_json::json!({ "hash": hash });
+                } else {
+                    a[3] = serde_json::json!({ "mod": null }); // (refused: a slot mount names its slot's mod and name)
+                }
+            }
+            Some("hud") => {
+                let text = |k: &str| {
+                    a[3].get(k).and_then(J::as_str).filter(|t| !t.is_empty() && t.len() <= 64).map(Arc::<str>::from)
+                };
+                hud.insert(id, (text("id"), text("title")));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// UI2's state on the main thread.
@@ -103,6 +163,7 @@ impl Services {
             hud: self.holds(id, "ui.hud"),
             window: self.holds(id, "ui.window"),
             settings: self.holds(id, "ui.settings"),
+            world: self.holds(id, "gfx.world"),
         }
     }
 
@@ -154,14 +215,16 @@ impl Services {
         if let Err(e) = crate::json::check(text.as_bytes(), rules) {
             return refused(cx, &e.to_string());
         }
-        let Ok(batch) = serde_json::from_str::<serde_json::Value>(text) else {
+        let Ok(mut batch) = serde_json::from_str::<serde_json::Value>(text) else {
             return refused(cx, "the batch is not JSON");
         };
         let grants = self.ui2_grants(&id);
         let (serial, changes) = {
             let mut g = self.ui2.borrow_mut();
             let Some(u) = g.mods.get_mut(&id) else { return Ok(false) };
-            match u.shadow.commit(&batch, grants, &|s| images::path_ok(s)) {
+            let mut hud = u.hud.clone();
+            mounts_read(&mut batch, &mut hud);
+            match u.shadow.commit(&batch, grants, &|s| images::ui2_src_ok(s)) {
                 Ok(c) => {
                     for ch in &c {
                         match ch {
@@ -171,6 +234,13 @@ impl Services {
                             _ => {}
                         }
                     }
+                    // (the HUD roots' names of those mounted on the HUD now)
+                    let shown: std::collections::BTreeSet<u32> =
+                        u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
+                    hud.retain(|i, _| shown.contains(i));
+                    u.hud = hud;
+                    u.world_sent.retain(|i, _| u.shadow.props(*i).is_some());
+                    u.places_sent.retain(|i, _| shown.contains(i));
                     (u.serial, c)
                 }
                 Err(e) => {
@@ -183,7 +253,7 @@ impl Services {
         let name: Arc<str> =
             self.manifests.borrow().get(&id).map_or_else(|| Arc::from(id.as_str()), |m| Arc::from(m.name.as_str()));
         if let Some(sink) = self.ui2_sink() {
-            sink.send(Msg::Batch { mod_serial: serial, name, changes });
+            sink.send(Msg::Batch { mod_serial: serial, id: Arc::from(id.as_str()), name, changes });
         }
         Ok(true)
     }
@@ -291,6 +361,118 @@ impl Services {
         Ok((f64::from(w), f64::from(h)))
     }
 
+    /// A mod's HUD roots as the Mods tab's HUD layout lists them: each one's key (its mount's `id`, else `#` and its
+    /// place among the mod's HUD roots, `#1` the first mounted), its title, and its own region.
+    pub(crate) fn ui2_hud_roots(&self, id: &ModId) -> Vec<(String, Option<String>, u8)> {
+        let g = self.ui2.borrow();
+        let Some(u) = g.mods.get(id) else { return Vec::new() };
+        let mut roots: Vec<(u32, u8)> = u
+            .shadow
+            .mounts()
+            .filter_map(|(i, s)| match s {
+                Surface::Hud { region, .. } => Some((i, region)),
+                _ => None,
+            })
+            .collect();
+        roots.sort_unstable();
+        roots
+            .iter()
+            .enumerate()
+            .map(|(n, (i, region))| {
+                let (key, title) = u.hud.get(i).cloned().unwrap_or_default();
+                let key = key.map_or_else(|| format!("#{}", n + 1), |k| k.to_string());
+                (key, title.map(|t| t.to_string()), *region)
+            })
+            .collect()
+    }
+
+    /// Each mod's World roots placed for this frame (their point, or their actor's, through the frame's view), and
+    /// its HUD roots' places the player chose: what changed told the UI thread.
+    #[allow(clippy::cast_possible_truncation)]
+    fn ui2_world_and_places(&self, main: &MainThread, sink: &Arc<dyn Ui2Sink>) {
+        let ids: Vec<ModId> = self.ui2.borrow().mods.keys().cloned().collect();
+        for id in &ids {
+            let follows = self.holds(id, "actors.read");
+            let places = self.hud_layout(id);
+            let keys: BTreeMap<u32, String> = {
+                let mut n = 0;
+                let g = self.ui2.borrow();
+                let Some(u) = g.mods.get(id) else { continue };
+                let mut roots: Vec<u32> =
+                    u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
+                roots.sort_unstable();
+                roots
+                    .into_iter()
+                    .map(|i| {
+                        n += 1;
+                        let key =
+                            u.hud.get(&i).and_then(|h| h.0.clone()).map_or_else(|| format!("#{n}"), |k| k.to_string());
+                        (i, key)
+                    })
+                    .collect()
+            };
+            let worlds: Vec<(u32, game_ui::ops::WorldProps)> = {
+                let g = self.ui2.borrow();
+                let Some(u) = g.mods.get(id) else { continue };
+                u.shadow
+                    .mounts()
+                    .filter(|(_, s)| *s == Surface::World)
+                    .filter_map(|(i, _)| u.shadow.props(i).map(|p| (i, p.world)))
+                    .collect()
+            };
+            let mut out = Vec::new();
+            for (root, w) in worlds {
+                let at = match w.at {
+                    Some(WorldAt::Point(p)) => Some(p),
+                    Some(WorldAt::Actor { id: a, generation }) if follows => {
+                        oot::actors::find(main, oot::actors::Handle { id: a, generation })
+                            .and_then(|a| a.pos)
+                            .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+                    }
+                    _ => None,
+                };
+                let far = f64::from(w.max_distance);
+                let fade = f64::from(w.fade.unwrap_or(w.max_distance * 0.2));
+                let place = at.and_then(|p| {
+                    let o = w.offset;
+                    let point = [p[0] + f64::from(o[0]), p[1] + f64::from(o[1]), p[2] + f64::from(o[2])];
+                    let pr = self.project(point)?;
+                    let on = pr.in_front && (-0.1..=1.1).contains(&pr.fx) && (-0.1..=1.2).contains(&pr.fy);
+                    if !on || pr.distance > far {
+                        return None;
+                    }
+                    let alpha = if fade > 0.0 { ((far - pr.distance) / fade).min(1.0) as f32 } else { 1.0 };
+                    (alpha > 0.004).then(|| WorldPlace {
+                        fx: pr.fx as f32,
+                        fy: pr.fy as f32,
+                        depth: pr.depth as f32,
+                        alpha,
+                        metres_px: if w.metres > 0.0 { (f64::from(w.metres) * pr.px_per_metre) as f32 } else { 0.0 },
+                        point: point.map(|x| x as f32),
+                    })
+                });
+                out.push((root, place));
+            }
+            let mut g = self.ui2.borrow_mut();
+            let Some(u) = g.mods.get_mut(id) else { continue };
+            for (root, place) in out {
+                let was = u.world_sent.get(&root).copied().flatten();
+                if !u.world_sent.contains_key(&root) || moved(was, place) {
+                    u.world_sent.insert(root, place);
+                    sink.send(Msg::World { mod_serial: u.serial, id: root, place });
+                }
+            }
+            for (root, key) in keys {
+                let p = places.get(&key).copied().unwrap_or_default();
+                let now = (p.region, p.hidden);
+                if u.places_sent.get(&root).copied().unwrap_or((None, false)) != now {
+                    u.places_sent.insert(root, now);
+                    sink.send(Msg::HudPlace { mod_serial: u.serial, id: root, region: now.0, hidden: now.1 });
+                }
+            }
+        }
+    }
+
     /// A mod's UI2 given back (its stop): the UI thread told.
     pub fn ui2_gone(&self, id: &ModId) {
         let gone = self.ui2.borrow_mut().mods.remove(id);
@@ -367,11 +549,12 @@ impl Services {
     }
 
     /// At the frame's end: the images decoded since handed to the UI thread, and the game's HUD followed.
-    pub fn ui2_frame_end(&mut self, _main: &MainThread) {
+    pub fn ui2_frame_end(&mut self, main: &MainThread) {
         let Some(sink) = self.ui2_sink() else { return };
         if self.ui2.borrow().mods.is_empty() {
             return;
         }
+        self.ui2_world_and_places(main, &sink);
         let disk = Arc::clone(&self.disk);
         let icons = self.hosts().icons;
         let ids: Vec<ModId> = self.ui2.borrow().mods.keys().cloned().collect();

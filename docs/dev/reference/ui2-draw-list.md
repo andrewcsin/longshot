@@ -20,7 +20,7 @@ colours carried along; a border's band piece by piece, unfringed). The colours a
 this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
 swap, against the same frames.
 
-`MKW_UI2_VERSION` is 2 (2: a border's width a side). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI2_VERSION` is 3 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -60,6 +60,21 @@ const struct MkwUi2Frame *game_ui2_present(const struct MkwUi2Input *in, uint32_
 Every rect is `left, top, right, bottom`. **Colours** are four floats: linear light with Rec. 709 primaries,
 **premultiplied** by alpha, 1.0 the paper white (an SDR display's white; an HDR display shows it at the player's paper
 white). Every colour of the frame is already multiplied by the opacity of the nodes it is inside.
+
+### Root groups
+
+`MkwUi2Root { first, count, kind, occlude, key, anchor, frac, rect, point, metres, scale, alpha, depth, pad }` (88
+bytes): every batch is in one group, the groups in order (`nroots` 0: draw the batches as they are, as one).
+
+- `MKW_UI2_ROOT_SCREEN` (0): a HUD root or a window, drawn over the picture as it is.
+- `MKW_UI2_ROOT_WORLD` (1): a World root, painted with its point at `anchor` (`frac` times the frame's size). Draw it
+  moved so that point is at `frac` of the renderer's own picture (letterboxed to the game's aspect), scaled by `scale`
+  about it, its alpha times `alpha` and its occlusion's factor: `occlude` `HIDE` or `FADE` test the scene's depth at
+  its point (`point`, `depth`; the Vulkan renderer's `vk_world_depth.h`), eased; `DEPTH` draws it in the scene (the
+  world layer's labels, `rect`'s pixels into a cell of their atlas, `metres` high in the world or as high as it is
+  drawn); `NONE` draws it anyway. Farther ones come first. `key` is the same root's from frame to frame.
+- `MKW_UI2_ROOT_HOSTED` (2): the page the renderer asked to host (`host_*` of the input), drawn by the host where it
+  asked (the Insert menu's body), not with the rest.
 
 ### Batches
 
@@ -215,29 +230,39 @@ drawn with a white texel or skipped; say so in the log once.
 
   The paper white is the Insert menu's HDR white (`opts.hdr_white`, 80 to 400 nits). Blending happens in the target's
   encoding (gamma, or PQ), as the old overlays' did; an sRGB view blends in linear light.
-- **Not in the spike**: the headless shots (`menu_record_image`: no UI2).
+- **Headless** (no window): the UI is ticked with no input at the shots' size and drawn into each shot as the overlays are
+  (`menu_record_image`).
 
 ## Input, and what the UI asks
 
-`MkwUi2Input` (88 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
+`MkwUi2Input` (120 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
 the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, an old-UI mod window
 focused), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI2_BUTTON_*`), `nav` (the menu's
 actions this present, `MKW_UI2_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
 the shoulders and PageUp/PageDown, Delete; a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
-`compose_caret` (an IME's composition; the Vulkan renderer's host gives none yet).
+`host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
+page, 2, laid into that rect), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
+`MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
+`WM_IME_COMPOSITION`).
 
-- While the **Insert menu is open** the renderer sets `MKW_UI2_IN_MENU_OPEN` and gives nothing else.
+- While the **Insert menu is open** the renderer sets `MKW_UI2_IN_MENU_OPEN` and gives nothing else, unless the page it
+  hosts shows: then `MKW_UI2_IN_HOSTED` too, and the menu's keys, controller, typed text and pointer are the page's.
 - While an **old-UI window has the focus** it sets `MKW_UI2_IN_OLD_FOCUS` and gives no keys; the UI gives up its focus.
 - The keys, the controller and typed text are given **only while the last `out` said `MKW_UI2_OUT_FOCUS`** (and not
   `PASS_INPUT`), taken from the window's queue so neither the game nor the menu sees them (F1 and Insert stay the
   menu's). While `MKW_UI2_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
-  `keys`; Ctrl+V pastes) and its text input is on.
+  `keys`, Ctrl+A, Ctrl+C and Ctrl+X among them; Ctrl+V pastes) and its text input is on; the input method's windows
+  are placed by `ime_rect` (`MkwVkHost.text_area`), and the field draws the composition itself.
 - The pointer is given whenever it is over the window; `MKW_UI2_OUT_POINTER_OVER` says a click there is the UI's.
 
-`MkwUi2Output { flags, pad, ime_rect }` (24 bytes): `MKW_UI2_OUT_FOCUS` (the game gets no input:
-`modui_captures_input` counts it), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT` (the focused
-window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no input).
+`MkwUi2Output { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp }` (56 bytes): `MKW_UI2_OUT_FOCUS` (the game
+gets no input: `modui_captures_input` counts it), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
+(the focused window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no
+input), `COPY` (the player copied or cut a field's selection: put `copy`, `ncopy` bytes of UTF-8, on the system's
+clipboard, `MkwVkHost.clipboard_put`; said once). `BACK` and `CLOSE` are the hosted page's, once each: Back it did not take, a `@close` control pressed (the menu closes). `label` and `help` are the focused control's own (its `label` and
+`help` props, UTF-8, NULL none), for a host that shows them (the Insert menu's help box). The texts live until the next
+`game_ui2_present`.
 
 ## Idle frames
 

@@ -9,7 +9,7 @@ modules are `longshot/ui/next`, `longshot/ui/next/jsx-runtime` and `longshot/ui/
 > game today) its commits throw `NotAvailableError` and nothing of it runs. It is built beside `longshot/ui`, which is
 > unchanged and is what to use for a mod you ship. Its surface is not frozen: the mod API has not shipped, and UI2 will
 > replace `longshot/ui` (the plan is [game/DESIGN.md](../../game/DESIGN.md), "The mods' UI in Rust"). Not in it yet:
-> `World` labels, slots, `Compare` and `ModPage`.
+> `Compare`.
 
 ## A first HUD and window
 
@@ -46,9 +46,12 @@ const tools = mount(
 );
 ```
 
-A HUD root, the settings page and any root that is not a `Window` say their surface in `mount()`'s options
-(`surface: "hud"`, `"settings"`); a `Window` is a window unless it says `"debug"` (a [debug page](ui.md#a-debug-page)).
-Permissions are `longshot/ui`'s: `ui.hud`, `ui.window`, `ui.settings`.
+A HUD root, the settings page and any root that is not a `Window` or a `World` say their surface in `mount()`'s options
+(`surface: "hud"`, `"settings"`, `"slot"`); a `Window` is a window unless it says `"debug"` (a
+[debug page](ui.md#a-debug-page)), and a `World` goes on the world. A HUD root's options: `region`, `id` and `title`
+(its name and label in the Mods tab's HUD layout, where the player may move it to another region or hide it), `anchor`
+and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and its name). Permissions are
+`longshot/ui`'s: `ui.hud`, `ui.window`, `ui.settings`, and `gfx.world` for a `World`.
 
 ## The primitives
 
@@ -56,15 +59,18 @@ Permissions are `longshot/ui`'s: `ui.hud`, `ui.window`, `ui.settings`.
 |---|---|
 | `Box` | a flex (or grid) container; everything a box looks like is its style |
 | `Text` | text (its children), shaped by the game: complex scripts, bidirectional text, emoji; `maxLines` cuts it with an ellipsis |
-| `Image`, `Icon` | a PNG of the mod's folder (`src`, `fit`); a built-in icon (`name`) in the text's colour and size |
+| `Image`, `Icon` | a PNG of the mod's folder (`src`, `fit`, `tint`); a built-in icon (`name`) in the text's colour and size, or the game's picture of an item (`item`: `"Item_Bomb"`), `tint` either's |
 | `Pressable` | what the focus reaches and the player presses (`onPress`), with any children; its states are its styles' |
 | `List` | a virtualised list: `items` (or `count`), `itemSize`, `render(item, index)`, `keyOf`, `selected`, `onPress`, `onChange`, `onRange` |
-| `Slider`, `Choice`, `Keybind`, `TextInput` | the inputs: controlled (`value`, `onChange`), each with `disabled`, `help`, `focusKey`, `autoFocus`, `onFocus`, `onBlur`, `onReset` |
+| `Slider`, `Choice`, `Keybind`, `TextInput` | the inputs: controlled (`value`, `onChange`), each with `disabled`, `label`, `help`, `focusKey`, `autoFocus`, `onFocus`, `onBlur`, `onReset` |
 | `Scroll` | its children scrolled (`axis`: `"block"`, `"inline"`, `"both"`; `follow: "end"` for a log) |
 | `Canvas` | free drawing, `onDraw(d)` as [longshot/ui's](ui.md#free-drawing-canvas), its colours tokens too (`"$accent"`) |
 | `ButtonPrompt` | the player's controller's glyph for an action, or a key cap (`action`, `keyName`) |
 | `Window` | a window: `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `onClose`, `onMove`, `onResize` |
 | `Tabs` | `titles` and its panels as children, the `selected` one shown (`onChange`; without `selected` it keeps its own) |
+| `World` | a label over a point of the world: `at` (a point, or an actor the game follows), `offset`, `maxDistance`, `fade`, `occlude` (`"hide"`, `"fade"`, `"none"`, `"depth"`: drawn in the scene), `metres`; display only |
+| `Slot` | a place other mods fill by its `name` (`mount(el, { surface: "slot", mod, name })`), as tall as they are; their controls join its window's focus |
+| `ModPage` | another mod's settings page drawn in its place (`of`: its id), with its own events |
 
 The game does the behaviour of each in Rust: hovering and pressing, dragging a slider or a window, typing into a text
 field (with the IME's composition), scrolling, the focus. The mod hears what the player did as events, as with

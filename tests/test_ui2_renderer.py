@@ -42,7 +42,7 @@ class Checks:
 def check_header_compiles(cxx, tmp, c):
     """ui2_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
     src = tmp / "ui2_draw_check.c"
-    src.write_text('#include "ui2_draw.h"\nint main(void) { return MKW_UI2_VERSION == 2u ? 0 : 1; }\n', encoding="utf-8")
+    src.write_text('#include "ui2_draw.h"\nint main(void) { return MKW_UI2_VERSION == 3u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)
@@ -88,9 +88,13 @@ def check_wiring(c):
     c.true("vk_api.h: version 64's three members together in MkwVkHost, after version 56's",
            in_order(host_members(api), ["game_world_models", "ui2_present", "ui2_theme", "ui2_font"]))
     c.true("vk_api.h: MKWVK_API_VERSION 64 or later", api_version(api) >= 64)
+    c.true("vk_api.h: version 66's input method and clipboard together, after version 65's",
+           in_order(host_members(api), ["engine_text", "text_compose", "text_area", "clipboard_put"]))
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     c.true("host/rx_backend.c: vk_host has them in the same place",
            in_order(host_table(backend), ["game_world_models", "game_ui2_present", "game_ui2_theme", "game_ui2_font"]))
+    c.true("host/rx_backend.c: version 66's in the same place",
+           in_order(host_table(backend), ["game_engine_text", "host_text_compose", "host_text_area", "host_clipboard_put"]))
     game = (ROOT / "game/game.h").read_text(encoding="utf-8")
     for decl in ("const struct MkwUi2Frame *game_ui2_present(", "void game_ui2_theme(int theme);",
                  "void game_ui2_font(const unsigned char *data, size_t len);"):

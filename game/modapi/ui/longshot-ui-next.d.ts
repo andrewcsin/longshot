@@ -6,6 +6,7 @@
 
 declare module "longshot/ui/next" {
   import type { Event, Frame, Handle, SettingId, SettingValue } from "longshot";
+  import type { Actor, ActorEvent, ActorInfo } from "longshot";
   import type { Draw, IconName, PointerEvent, Projected, WorldPoint } from "longshot/ui";
 
   /** A key: what tells siblings apart across renders (`key={item.id}`). */
@@ -144,6 +145,8 @@ declare module "longshot/ui/next" {
   /** What every input takes. */
   export interface InputProps extends NodeProps {
     disabled?: boolean;
+    /** Its name (256 bytes): the help box's title while it has the focus (the Insert menu's), and a screen reader's. */
+    label?: string;
     /** Shown while it has the focus (the window's help line). */
     help?: string;
     /** Its name for the focus: the same control across renders keeps the focus. */
@@ -159,10 +162,12 @@ declare module "longshot/ui/next" {
   /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
   export function Text(props: NodeProps & { maxLines?: number; children?: string | number | boolean | null | undefined |
     readonly (string | number | boolean | null | undefined)[] }): UiNode;
-  /** A PNG of the mod's folder. */
-  export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none" }): UiNode;
-  /** A built-in icon, in the text's colour and size. */
-  export function Icon(props: NodeProps & { name: IconName }): UiNode;
+  /** A PNG of the mod's folder (or a thumbnail's src, longshot/capture's), its pixels times tint ("#ffffff": as it is). */
+  export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none"; tint?: Color }): UiNode;
+  /** A built-in icon (name), in the text's colour (or tint) and size; or the game's own picture of an item (item, its name
+   *  as items.held() gives it: "Item_Bomb"), in that square, tinted only when tint is given. */
+  export function Icon(props: NodeProps & ({ name: IconName; item?: never } | { item: string; name?: never }) &
+    { tint?: Color }): UiNode;
   /** What the focus reaches and the player presses: any children. Its states (hover, focus, press, selected, disabled)
    *  are its styles' and its children's. */
   export function Pressable(props: InputProps & ChildrenProps & { selected?: boolean; onPress?: () => void }): UiNode;
@@ -206,6 +211,20 @@ declare module "longshot/ui/next" {
     onClose?: () => void; onMove?: (at: { x: number; y: number }) => void;
     onResize?: (size: { width: number; height: number }) => void;
   }): UiNode;
+  /** A label over a point of the world (gfx.world): mounted on the "world" surface (at most 64 a mod), centred above
+   *  where at is on the screen this frame (a point, or an actor the game follows: actors.read), offset metres from it,
+   *  shown within maxDistance metres (30) and faded over the last fade metres (a fifth of it); behind the scene's own
+   *  depth, occlude "hide" (the default) hides it, "fade" dims it, "none" draws it, "depth" draws it in the scene, each
+   *  pixel tested. With metres, it is that high in the world, smaller the farther it is. Display only. */
+  export function World(props: NodeProps & ChildrenProps & {
+    at: WorldPoint | Actor | ActorInfo | ActorEvent | string; offset?: WorldPoint; maxDistance?: number; fade?: number;
+    occlude?: "hide" | "fade" | "none" | "depth" | boolean; metres?: number;
+  }): UiNode;
+  /** A place other mods (and this one) fill by its name, with mount(element, { surface: "slot", mod: "<this mod's id>",
+   *  name }): as wide as its parent gives it, as tall as what fills it; their controls are in its window's focus. */
+  export function Slot(props: NodeProps & { name: string }): UiNode;
+  /** Another mod's settings page (its "settings" root), drawn here with its own events (ui.settings): the Mods tab's. */
+  export function ModPage(props: { of: string; style?: StyleRef }): UiNode;
   /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
   export function Tabs(props: NodeProps & ChildrenProps & { titles: readonly string[]; selected?: number;
     onChange?: (index: number) => void }): UiNode;
@@ -218,9 +237,18 @@ declare module "longshot/ui/next" {
   export interface MountOptions {
     /** Where it goes: a HUD root (any element), a window or a debug page (a Window), or the settings page. A Window
      *  root is a window by default; anything else names its surface. */
-    surface?: "hud" | "window" | "settings" | "debug";
-    /** A HUD root's cell of the screen. */
+    surface?: "hud" | "window" | "settings" | "debug" | "world" | "slot";
+    /** A HUD root's cell of the screen (the player may move it to another, or hide it: the Mods tab's HUD layout). */
     region?: "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
+    /** A HUD root's name among the mod's (the player's place for it is kept by it), and what the HUD layout calls it. */
+    id?: string;
+    title?: string;
+    /** A HUD root's place across its cell (default its column's), and its virtual px from the screen's edges (32). */
+    anchor?: "start" | "center" | "end";
+    margin?: number;
+    /** A slot's owner (its mod's id) and name. */
+    mod?: string;
+    name?: string;
     open?: boolean;
     focus?: boolean;
     hideWithGame?: boolean;

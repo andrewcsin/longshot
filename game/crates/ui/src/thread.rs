@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use crate::core::{Core, Msg};
 use crate::draw::Frame;
 use crate::events::Event;
-use crate::input::{Input, OutputC};
+use crate::input::{Input, Output};
 
 #[derive(Default)]
 struct Shared {
@@ -21,7 +21,7 @@ struct Shared {
     /// The newest finished frame, not yet taken.
     done: Option<Frame>,
     events: Vec<Event>,
-    out: OutputC,
+    out: Output,
     stop: bool,
     dropped: u64,
 }
@@ -65,12 +65,14 @@ impl UiThread {
 
     /// One present: its input handed over, and the newest frame (the last one again, `same`, when none is new;
     /// `None` before the first). The frame is the caller's until its next call.
-    pub fn present(&mut self, input: Input, width: u32, height: u32) -> (Option<&Frame>, OutputC) {
+    pub fn present(&mut self, input: Input, width: u32, height: u32) -> (Option<&Frame>, Output) {
         let (mx, cv) = &*self.shared;
         let (fresh, out) = {
             let mut g = lock(mx);
             g.input = Some((input, width, height));
-            (g.done.take(), g.out)
+            let mut out = g.out.clone();
+            out.copy = g.out.copy.take(); // (a copy asked for once)
+            (g.done.take(), out)
         };
         cv.notify_one();
         match fresh {
@@ -153,7 +155,11 @@ fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
             g.events.extend(events);
         }
         g.dropped += std::mem::take(&mut core.dropped);
-        g.out = core.output();
+        let mut out = core.output();
+        if out.copy.is_none() {
+            out.copy = g.out.copy.take(); // (one not taken yet by a present is kept)
+        }
+        g.out = out;
     }
 }
 

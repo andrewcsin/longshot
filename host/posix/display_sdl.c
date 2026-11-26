@@ -134,6 +134,14 @@ static void keys_update(void) {
    only while one has it (hos_text_focus), so no input method opens over the game; its editing keys, repeats too; paste ---- */
 static volatile int paste_asked;
 void hos_display_paste(void) { __atomic_store_n(&paste_asked, 1, __ATOMIC_RELEASE); }   /* (the menu's Paste: on this thread) */
+/* (longshot, UI2's text fields: rx_backend.c's version 66) the input method's windows by the caret, and the clipboard written,
+   both done on this thread at its next turn */
+static volatile int text_area_asked, clipboard_asked;
+void hos_display_text_area(void) { __atomic_store_n(&text_area_asked, 1, __ATOMIC_RELEASE); }
+void hos_display_clipboard(void) { __atomic_store_n(&clipboard_asked, 1, __ATOMIC_RELEASE); }
+int hos_text_area(float out[4]);
+char *hos_clipboard_take(void);
+void hos_text_compose(const char *utf8, int caret_chars);
 static void paste_clipboard(void) {   /* (the clipboard's first line, as typed) */
     char *t = hos_sdl_clipboard();
     hos_text_put_utf8(t, 1);
@@ -144,6 +152,10 @@ static void text_key(const HosSdlEvent *e) {
                                                        {76, VK_DELETE}, {40, VK_RETURN}, {88, VK_RETURN}, {41, VK_ESCAPE}};
     if ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))) {   /* (Ctrl+V, Shift+Insert) */
         if (!e->repeat) paste_clipboard();
+        return;
+    }
+    if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300)) {   /* (UI2's select all, copy, cut) */
+        if (!e->repeat) hos_text_put(HOS_TEXT_KEY | (uint32_t)(e->key - 'a' + 'A'));
         return;
     }
     for (size_t i = 0; i < sizeof keys / sizeof keys[0] && !(e->mod & 0x300); i++)   /* (not with Alt: Alt+Enter is fullscreen) */
@@ -491,6 +503,10 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_TEXT:
                     hos_text_put_utf8(e.text, 0);
+                    hos_text_compose(NULL, -1);   /* (what was composed is typed: no composition left) */
+                    break;
+                case HOS_SDL_EV_EDIT:
+                    hos_text_compose(e.text, e.edit_start);
                     break;
                 }
                 pointer_update(0, 0);
@@ -498,6 +514,15 @@ void hos_display_loop(void) {
         }
         if (hos_text_focus() != text_on) hos_sdl_text_input(window, text_on = hos_text_focus());
         if (__atomic_exchange_n(&paste_asked, 0, __ATOMIC_ACQ_REL)) paste_clipboard();
+        if (__atomic_exchange_n(&text_area_asked, 0, __ATOMIC_ACQ_REL)) {
+            float r[4];
+            if (hos_text_area(r)) hos_sdl_text_area(window, r);
+        }
+        if (__atomic_exchange_n(&clipboard_asked, 0, __ATOMIC_ACQ_REL)) {
+            char *c = hos_clipboard_take();
+            hos_sdl_set_clipboard(c);
+            free(c);
+        }
         const int asked = __atomic_exchange_n(&fullscreen_asked, -1, __ATOMIC_ACQ_REL);
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);

@@ -40,13 +40,17 @@ void hos_sdl_icon(void *window, const char *png);   /* (SDL 3.4's PNG loader: no
    given back with hos_sdl_free) */
 void hos_sdl_text_input(void *window, int on);
 char *hos_sdl_clipboard(void);
+/* (longshot) the input method's windows placed by a field's caret (left, top, right, bottom as fractions of the window), and
+   the clipboard's text set (UTF-8); nothing on an SDL without them */
+void hos_sdl_text_area(void *window, const float frac[4]);
+void hos_sdl_set_clipboard(const char *utf8);
 void hos_sdl_free(void *p);
 
 /* ---- events, as the window's loop wants them ---- */
 enum {
     HOS_SDL_EV_OTHER, HOS_SDL_EV_QUIT, HOS_SDL_EV_CLOSE, HOS_SDL_EV_RESIZED, HOS_SDL_EV_FOCUS_GAINED,
     HOS_SDL_EV_FOCUS_LOST, HOS_SDL_EV_MOUSE_LEAVE, HOS_SDL_EV_KEY_DOWN, HOS_SDL_EV_MOUSE_DOWN, HOS_SDL_EV_MOUSE_MOTION,
-    HOS_SDL_EV_MOUSE_UP, HOS_SDL_EV_MOUSE_WHEEL, HOS_SDL_EV_MOUSE_ENTER, HOS_SDL_EV_TEXT
+    HOS_SDL_EV_MOUSE_UP, HOS_SDL_EV_MOUSE_WHEEL, HOS_SDL_EV_MOUSE_ENTER, HOS_SDL_EV_TEXT, HOS_SDL_EV_EDIT
 };
 typedef struct {
     int type;
@@ -57,7 +61,8 @@ typedef struct {
     float x, y;             /* (mouse motion, down and up: the cursor in the window, hos_sdl_window_size's units) */
     int button;             /* (mouse down and up: 1 left, 2 middle, 3 right, as SDL numbers them) */
     float wheel;            /* (mouse wheel: notches, up or away from the player positive) */
-    char text[32];          /* (text: what was typed, UTF-8, cut at a character's end to fit) */
+    char text[32];          /* (text: what was typed, UTF-8, cut at a character's end to fit; edit: the composition) */
+    int edit_start;         /* (edit: the composition's caret, characters in; -1 not given) */
 } HosSdlEvent;
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */
 int hos_sdl_poll_event(HosSdlEvent *e);

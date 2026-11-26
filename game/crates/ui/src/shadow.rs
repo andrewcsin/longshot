@@ -21,6 +21,8 @@ pub struct Grants {
     pub window: bool,
     /// `ui.settings`: its settings page and debug page.
     pub settings: bool,
+    /// `gfx.world`: its World roots.
+    pub world: bool,
 }
 
 impl Grants {
@@ -29,6 +31,8 @@ impl Grants {
             Surface::Hud { .. } => self.hud,
             Surface::Window { .. } => self.window,
             Surface::Settings | Surface::Debug => self.settings,
+            Surface::World => self.world,
+            Surface::Slot { .. } => self.hud || self.window || self.settings,
         }
     }
 }
@@ -68,6 +72,12 @@ impl Shadow {
     /// Its roots mounted and their surfaces.
     pub fn mounts(&self) -> impl Iterator<Item = (u32, Surface)> + '_ {
         self.nodes.iter().filter_map(|(id, n)| n.mount.map(|m| (*id, m)))
+    }
+
+    /// A node's props (the main thread's World roots are placed from them).
+    #[must_use]
+    pub fn props(&self, id: u32) -> Option<&Arc<NodeProps>> {
+        self.nodes.get(&id).map(|n| &n.props)
     }
 
     /// The image files its Images and canvases name.
@@ -296,12 +306,19 @@ impl Shadow {
                 if matches!(surface, Surface::Window { .. }) && n.kind != Kind::Window {
                     return Err("a window's root is a Window".into());
                 }
+                if (surface == Surface::World) != (n.kind == Kind::World) {
+                    return Err(
+                        "a World is mounted on the \"world\" surface, and that surface's root is a World".into()
+                    );
+                }
                 let count = |f: &dyn Fn(Surface) -> bool| self.mounts().filter(|(m, s)| *m != id && f(*s)).count();
                 let (most, many) = match surface {
                     Surface::Window { .. } => (caps::WINDOWS, count(&|s| matches!(s, Surface::Window { .. }))),
                     Surface::Hud { .. } => (caps::HUD_ROOTS, count(&|s| matches!(s, Surface::Hud { .. }))),
                     Surface::Settings => (1, count(&|s| s == Surface::Settings)),
                     Surface::Debug => (1, count(&|s| s == Surface::Debug)),
+                    Surface::World => (caps::WORLD_ROOTS, count(&|s| s == Surface::World)),
+                    Surface::Slot { .. } => (caps::SLOT_FILLS, count(&|s| matches!(s, Surface::Slot { .. }))),
                 };
                 if many >= most {
                     return Err(format!("a mod has at most {most} {} mounted", surface_name(surface)));
@@ -342,6 +359,8 @@ fn surface_name(s: Surface) -> &'static str {
     match s {
         Surface::Hud { .. } => "HUD",
         Surface::Window { .. } => "window",
+        Surface::World => "World root",
+        Surface::Slot { .. } => "slot filler",
         Surface::Settings => "settings page",
         Surface::Debug => "debug page",
     }
@@ -352,7 +371,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const ALL: Grants = Grants { hud: true, window: true, settings: true };
+    const ALL: Grants = Grants { hud: true, window: true, settings: true, world: true };
 
     fn ok(_: &str) -> R {
         Ok(())

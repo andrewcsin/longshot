@@ -19,7 +19,7 @@ use game_ui::input::{Input, nav};
 use game_ui::shadow::{Grants, Shadow};
 use serde_json::{Value, json};
 
-const ALL: Grants = Grants { hud: true, window: true, settings: true };
+const ALL: Grants = Grants { hud: true, window: true, settings: true, world: true };
 
 struct Ui {
     core: Core,
@@ -34,7 +34,7 @@ impl Ui {
 
     fn commit(&mut self, b: &Value) {
         let changes = self.shadow.commit(b, ALL, &|_| Ok(())).expect("a batch the main thread keeps");
-        self.core.apply(Msg::Batch { mod_serial: 1, name: Arc::from("Metrics"), changes });
+        self.core.apply(Msg::Batch { mod_serial: 1, id: Arc::from("metrics"), name: Arc::from("Metrics"), changes });
     }
 
     fn tick(&mut self, i: &Input) -> Option<game_ui::draw::Frame> {

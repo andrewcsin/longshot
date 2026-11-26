@@ -680,7 +680,8 @@ impl Services {
         let entries = self.builtin_entries("hud");
         let mut out = Vec::new();
         for id in order.iter().filter(|id| self.runs(id)) {
-            let roots = self.ui_hud_roots(id);
+            let mut roots = self.ui_hud_roots(id);
+            roots.extend(self.ui2_hud_roots(id));
             if roots.is_empty() {
                 continue;
             }

@@ -15,7 +15,7 @@ use api::services::ui2::Ui2Sink;
 use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
-use game_ui::input::{Input, InputC, OutputC};
+use game_ui::input::{Input, InputC, Output, OutputC};
 use game_ui::thread::UiThread;
 
 /// Whether UI2 is on for this run (`LONGSHOT_UI2=1`; off by default).
@@ -70,6 +70,8 @@ impl Ui2Sink for Sink {
 thread_local! {
     /// The frame's C view the renderer reads until its next present (the presenting thread's alone).
     static VIEW: RefCell<Option<FrameView>> = const { RefCell::new(None) };
+    /// What the UI asked, whose texts the output's C view points into until the next present.
+    static ASKED: RefCell<Output> = RefCell::new(Output::default());
 }
 
 /// `n` items of `p`, or none for a null or empty one.
@@ -92,8 +94,14 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 /// `c`'s pointers are null or point to their counts' bytes or keys.
 unsafe fn input_of(c: &InputC) -> Input {
     // SAFETY: the caller's.
-    let (keys, text, compose) =
-        unsafe { (slice(c.keys, c.nkeys), slice(c.text, c.ntext), slice(c.compose, c.ncompose)) };
+    let (keys, text, compose, host_mod) = unsafe {
+        (slice(c.keys, c.nkeys), slice(c.text, c.ntext), slice(c.compose, c.ncompose), slice(c.host_mod, c.nhost_mod))
+    };
+    let host = (c.host_surface != 0 && !host_mod.is_empty()).then(|| game_ui::core::Host {
+        rect: c.host_rect,
+        mod_id: String::from_utf8_lossy(host_mod).into_owned(),
+        surface: c.host_surface,
+    });
     Input {
         flags: c.flags,
         pointer: c.pointer,
@@ -108,6 +116,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         text: String::from_utf8_lossy(text).into_owned(),
         compose: String::from_utf8_lossy(compose).into_owned(),
         compose_caret: usize::try_from(c.compose_caret).ok(),
+        host,
     }
 }
 
@@ -133,12 +142,17 @@ pub unsafe extern "C" fn game_ui2_present(
     });
     let mut g = t.lock().unwrap_or_else(PoisonError::into_inner);
     let (frame, o) = g.present(inp, width, height);
-    if !out.is_null() {
-        // SAFETY: the caller's: writable.
-        unsafe { out.write(o) };
-    }
     let view = frame.map(game_ui::draw::Frame::view);
     drop(g);
+    let c = ASKED.with(|a| {
+        let mut a = a.borrow_mut();
+        *a = o;
+        a.c()
+    });
+    if !out.is_null() {
+        // SAFETY: the caller's: writable. Its texts point into ASKED, kept until the next call.
+        unsafe { out.write(c) };
+    }
     VIEW.with(|v| {
         let mut v = v.borrow_mut();
         *v = view;

@@ -45,6 +45,8 @@ pub struct ModDoc {
     pub serial: u32,
     /// Its name, for its windows' title bars.
     pub name: Arc<str>,
+    /// Its mod's id (slots are named by it).
+    pub id: Arc<str>,
     /// Its nodes by its ids.
     pub nodes: HashMap<u32, Node>,
     /// Its styles.
@@ -59,11 +61,32 @@ pub struct ModDoc {
     pub all_dirty: bool,
 }
 
+/// A doc's slots: (hash, Slot id) of its named ones, (mod id, Slot id) of its ModPages.
+pub type Slots = (Vec<(u64, u32)>, Vec<(Arc<str>, u32)>);
+
 impl ModDoc {
     /// A mod's new tree.
     #[must_use]
     pub fn new(serial: u32, name: Arc<str>) -> Self {
         Self { serial, name, ..Self::default() }
+    }
+
+    /// Its Slot nodes' hashes ([`crate::ops::slot_hash`] of the mod's id and the slot's name) and ids, and its ModPage
+    /// slots' (a Slot with `of`: another mod's settings page) mod ids and ids.
+    #[must_use]
+    pub fn slots(&self) -> Slots {
+        let (mut named, mut pages) = (Vec::new(), Vec::new());
+        for (id, n) in &self.nodes {
+            if n.kind != crate::ops::Kind::Slot {
+                continue;
+            }
+            if let Some(of) = &n.props.slot_of {
+                pages.push((Arc::clone(of), *id));
+            } else if let Some(name) = &n.props.slot {
+                named.push((crate::ops::slot_hash(&self.id, name), *id));
+            }
+        }
+        (named, pages)
     }
 
     /// The root of `id`'s tree.
@@ -193,7 +216,7 @@ mod tests {
     #[test]
     fn the_ui_threads_tree_follows_the_main_threads() {
         let mut s = Shadow::default();
-        let all = Grants { hud: true, window: true, settings: true };
+        let all = Grants { hud: true, window: true, settings: true, world: true };
         let ch = s
             .commit(
                 &json!([

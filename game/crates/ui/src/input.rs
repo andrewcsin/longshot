@@ -1,6 +1,8 @@
 //! What the renderer hands the UI each present (`MkwUi2Input`, `gpu/vk/ui2_draw.h`) and what the UI says back
 //! (`MkwUi2Output`), and the same as plain Rust ([`Input`]) for the UI thread and the tests.
 
+use std::sync::Arc;
+
 /// `MKW_UI2_NAV_*`: the menu's own actions, from the keys and the controller as the Insert menu reads them
 /// (`gpu/vk/vk_menu_keys.h`): each bit set the present it was pressed (the renderer repeats a held one as the menu
 /// does).
@@ -39,6 +41,8 @@ pub mod flag {
     pub const CTRL: u32 = 16;
     /// The old UI (`vk_modui.cpp`) has a window with the focus: it keeps the input.
     pub const OLD_FOCUS: u32 = 32;
+    /// The input is the hosted page's (`host_*`): the Insert menu's keys, controller, typed text and pointer.
+    pub const HOSTED: u32 = 64;
 }
 
 /// `MKW_UI2_OUT_*`: what the UI asks of the renderer after a present.
@@ -53,6 +57,14 @@ pub mod out {
     pub const POINTER_OVER: u32 = 8;
     /// Something animates (a caret, a drag, a scroll easing): tick again next present even with no input.
     pub const ANIMATING: u32 = 16;
+    /// The player copied (Ctrl+C) or cut (Ctrl+X) a field's selection: `copy` goes on the system's clipboard. Once.
+    pub const COPY: u32 = 32;
+    /// The hosted page did not take Back (no `@back` or `@no` control): the host goes back itself (the menu closes).
+    /// Once.
+    pub const BACK: u32 = 64;
+    /// A control of the hosted page whose `focusKey` is `@close` or starts `@close:` was pressed: the host closes (the
+    /// menu, over a strip it opened). Once.
+    pub const CLOSE: u32 = 128;
 }
 
 /// `MKW_UI2_BUTTON_*`: the mouse's buttons.
@@ -103,18 +115,82 @@ pub struct InputC {
     pub ncompose: u32,
     /// The caret inside the composition, bytes (-1: at its end).
     pub compose_caret: i32,
+    /// The page the renderer hosts (`host_surface` not 0): where, pixels (left, top, right, bottom).
+    pub host_rect: [f32; 4],
+    /// Whose: its mod's id, UTF-8 (`nhost_mod` bytes).
+    pub host_mod: *const u8,
+    /// `host_mod`'s bytes.
+    pub nhost_mod: u32,
+    /// 0 none, 1 the mod's settings page, 2 its debug page.
+    pub host_surface: u32,
 }
 
-/// `MkwUi2Output`: what the UI asks of the renderer, as of the last tick done.
+/// `MkwUi2Output`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
+/// NUL-terminated, and live until the renderer's next `game_ui2_present` (the caller keeps them: [`Output`]).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct OutputC {
     /// [`out`].
     pub flags: u32,
-    /// Reserved, 0.
-    pub pad: u32,
+    /// `copy`'s bytes.
+    pub ncopy: u32,
     /// The caret's box while typing (for the IME's candidates), pixels: left, top, right, bottom.
     pub ime_rect: [f32; 4],
+    /// [`out::COPY`]: the text for the clipboard (else null).
+    pub copy: *const u8,
+    /// The focused control's name (its `label`; null none): the Insert menu's help box's title.
+    pub label: *const u8,
+    /// Its help (null none).
+    pub help: *const u8,
+    /// `label`'s bytes.
+    pub nlabel: u32,
+    /// `help`'s bytes.
+    pub nhelp: u32,
+}
+
+impl Default for OutputC {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            ncopy: 0,
+            ime_rect: [0.0; 4],
+            copy: std::ptr::null(),
+            label: std::ptr::null(),
+            help: std::ptr::null(),
+            nlabel: 0,
+            nhelp: 0,
+        }
+    }
+}
+
+/// What the UI asks of the renderer, as of the last tick done (its C view is [`OutputC`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Output {
+    /// [`out`].
+    pub flags: u32,
+    /// The caret's box while typing, pixels: left, top, right, bottom.
+    pub ime_rect: [f32; 4],
+    /// [`out::COPY`]'s text: given once.
+    pub copy: Option<Arc<str>>,
+    /// The focused control's `label`.
+    pub label: Option<Arc<str>>,
+    /// The focused control's `help`.
+    pub help: Option<Arc<str>>,
+}
+
+impl Output {
+    /// Its C view, pointing into it (valid while it lives unchanged).
+    #[must_use]
+    pub fn c(&self) -> OutputC {
+        let view = |t: &Option<Arc<str>>| {
+            t.as_ref().map_or((std::ptr::null(), 0), |t| (t.as_ptr(), u32::try_from(t.len()).unwrap_or(0)))
+        };
+        let (copy, ncopy) = view(&self.copy);
+        let (label, nlabel) = view(&self.label);
+        let (help, nhelp) = view(&self.help);
+        let flags = if self.copy.is_some() { self.flags | out::COPY } else { self.flags & !out::COPY };
+        OutputC { flags, ncopy, ime_rect: self.ime_rect, copy, label, help, nlabel, nhelp }
+    }
 }
 
 /// One present's input, as the UI reads it.
@@ -146,6 +222,8 @@ pub struct Input {
     pub compose: String,
     /// Likewise.
     pub compose_caret: Option<usize>,
+    /// The page the renderer hosts this present.
+    pub host: Option<crate::core::Host>,
 }
 
 impl Input {
@@ -162,6 +240,7 @@ impl Input {
             && self.pointer == last.pointer
             && self.buttons == last.buttons
             && self.flags == last.flags
+            && self.host == last.host
     }
 
     /// Held: a [`flag`].

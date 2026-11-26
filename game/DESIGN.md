@@ -1346,7 +1346,7 @@ reconciler sends its trees again. Ids are 1 to 2^31 - 1, the mod's.
 | `["insert", parent, id, before]` | `id` made a child of `parent` before `before` (0: last) |
 | `["remove", id]` | the node and what is under it gone (unmounted first) |
 | `["reset"]` | every node and style of the mod's gone |
-| `["mount", id, surface, opts]` | a root on `"hud"` (`{region, hideWithGame}`), `"window"` (its root a `Window`; `{focus}`), `"settings"` or `"debug"` |
+| `["mount", id, surface, opts]` | a root on `"hud"` (`{region, hideWithGame, id, title, anchor, margin}`), `"window"` (its root a `Window`; `{focus}`), `"settings"`, `"debug"`, `"world"` (its root a `World`) or `"slot"` (`{mod, name}`, made `{hash}` by the main thread before the batch is checked) |
 | `["unmount", id]` | off its surface |
 | `["draw", id, commands]` | a Canvas's commands, whole (today's channel's, colours may be tokens) |
 
@@ -1370,8 +1370,24 @@ primitives are Rust's; the kit (`Button`, `Toggle`, `Row`, `Card` ...) is TypeSc
 | `ButtonPrompt` | `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`), `keyName` | none |
 | `Window` | `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `onClose`, `onMove`, `onResize` | any |
 | `Tabs` | `titles` (texts), `selected`, `onChange` | its panels, one shown |
+| `World` | `at` (`{x, y, z}` or `{actor: {id, generation}}`), `offset`, `maxDistance`, `fade`, `occlude`, `metres` | any |
+| `Slot` | `name` (other mods fill it), or `of` (a ModPage: that mod's settings root fills it) | none: its fillers', laid out in its width, as tall as they are |
 
-"The input props": `disabled`, `help`, `focusKey`, `autoFocus`, `onFocus`, `onBlur`, `onReset`. A `List` is
+`Image` and `Icon` take `tint`; `Icon` takes `item` (the game's picture of an item, an image the main thread reads:
+its `src` is `item:` and the name). **World roots** are placed by the main thread each frame (its projection of the
+point, the actor followed with `actors.read`, `Msg::World`) and painted centred above it; the frame gives each root's
+batches a group (`MkwUi2Root`) the renderer places: a World root at its point on the renderer's picture, scaled about
+it for `metres`, faded by its distance and by the depth test at its point (`vk_world_depth.h`), or drawn in the scene
+into the world layer's atlas (`occlude: "depth"`). **Slots**: a filler root is laid out in its slot's width and painted
+where its owner painted the slot (cut to what of it shows); its controls join the owner's window's focus. **The hosted
+page**: the renderer asks each present for a mod's settings or debug root laid into a rect (`MkwUi2Input.host_*`; the
+Insert menu's body is `system/menu`'s), draws its group where it asked, and while it shows gives it the menu's input
+(`MKW_UI2_IN_HOSTED`); Back it does not take (no `@back` or `@no` control) and its `@close` controls come back as
+`MKW_UI2_OUT_BACK` and `MKW_UI2_OUT_CLOSE`. The HUD layout page's places (the player's region, or hidden) are sent by
+the main thread (`Msg::HudPlace`) by each HUD root's key (its mount's `id`, else `#n`).
+
+"The input props": `disabled`, `label` (its name: the Insert menu's help box's title while it has the focus), `help`,
+`focusKey`, `autoFocus`, `onFocus`, `onBlur`, `onReset`. A `List` is
 virtualised by the reconciler and the UI thread together: the UI thread says which items show (`range`, `{first,
 last}`, with some to spare), the `List` component renders those alone, and each child is laid out at its index times
 `itemSize`.
@@ -1450,11 +1466,10 @@ step over a 20 x 10 grid; CJK and Arabic lines drawn by the reference renderer; 
 
 Not in the spike; in this order, each a step of the same track:
 
-1. **The offscreen and user-texture paths first**: World labels drawn in the scene (`occlude="depth"`, the world layer's
-   atlas, `vk_imgui.cpp` `offscreen`) and the thumbnails and item icons (`ui::user_texture`) taken by UI2's frame (an
-   offscreen target per frame; images by id), so nothing of the old UI is needed by them.
-2. **The surfaces the old UI has and UI2 lacks**: `World` roots (placed by the game side's projection, as today), slots,
-   the settings page inside the Mods tab and the debug page (the Insert menu gives UI2 a rect and the input), the HUD
+1. **The offscreen and user-texture paths first** (done): World labels drawn in the scene (the world layer's atlas, a
+   cell each), thumbnails and item icons as UI2's images by id, and the headless shots drawing UI2 (`menu_record_image`).
+2. **The surfaces the old UI has and UI2 lacks** (done): `World` roots, slots and `ModPage`, the hosted page (the
+   Insert menu's body and a mod's settings page inside the Mods tab; the debug page hosts the same way), the HUD
    layout page's places.
 3. **The menu mods ported** (`game/mods/menu`, `game/mods/mods-tab`, the inspector) onto `longshot/ui/next` and its kit,
    with their tests in `mod test` (`game.ui2`). The Mods tab's first open spreads its first render over frames, so no

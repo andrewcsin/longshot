@@ -1204,10 +1204,11 @@
 
   // ---- mounts ----
 
-  const SURFACE_OF = NEXT ? { Window: "window" }
+  const SURFACE_OF = NEXT ? { Window: "window", World: "world" }
     : { Hud: "hud", Window: "window", SettingsPage: "settings", DebugPage: "debug", World: "world" };
-  const SURFACES = NEXT ? ["hud", "window", "settings", "debug"] : ["hud", "window", "settings", "debug", "world", "slot"];
-  const MOUNT_OPTS = NEXT ? ["surface", "open", "focus", "hideWithGame", "region"]
+  const SURFACES = ["hud", "window", "settings", "debug", "world", "slot"];
+  const MOUNT_OPTS = NEXT ? ["surface", "open", "focus", "hideWithGame", "region", "id", "title", "anchor", "margin", "mod",
+    "name"]
     : ["surface", "mod", "name", "open", "focus", "hideWithGame"];
   const REGIONS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 
@@ -1215,13 +1216,18 @@
     const o = {};
     if (NEXT) {   // (the next channel's: a HUD root's region is the mount's, its root any element)
       if (r.surface === "hud") {
-        if (r.opts.region !== undefined)
-          o.region = r.opts.region;
+        for (const k of ["region", "id", "title", "anchor", "margin"])
+          if (r.opts[k] !== undefined)
+            o[k] = r.opts[k];
         if (r.opts.hideWithGame === false)
           o.hideWithGame = false;
       }
       if (r.surface === "window" && r.opts.focus !== undefined)
         o.focus = !!r.opts.focus;
+      if (r.surface === "slot") {   // (the main thread makes the two one hash)
+        o.mod = r.opts.mod;
+        o.name = r.opts.name;
+      }
       return o;
     }
     if (r.surface === "hud") {
@@ -1267,7 +1273,7 @@
       return;
     const f = nodes.get(id);
     if (NEXT) {   // (the surface is the mount's; a window's and a debug page's root is a Window, and only theirs)
-      const surface = r.opts.surface || (f.host === "Window" ? "window" : null);
+      const surface = r.opts.surface || SURFACE_OF[f.host] || null;
       if (!surface)
         throw uiError(new ErrorC("its root is a " + f.host + ": say where it goes, mount(element, { surface: \"hud\" }) "
           + "(or \"settings\"); a window's root is a Window"), f, "cannot be mounted");
@@ -1275,6 +1281,9 @@
       if (windowed !== (f.host === "Window"))
         throw uiError(new ErrorC(windowed ? "a " + surface + "'s root is a Window (it was a " + f.host + ")"
           : "a Window is mounted as a window or a debug page, not on the " + surface), f, "cannot be mounted");
+      if ((surface === "world") !== (f.host === "World"))
+        throw uiError(new ErrorC(surface === "world" ? "a World root is a World (it was a " + f.host + ")"
+          : "a World is mounted on the world, not on the " + surface), f, "cannot be mounted");
       needSurface(surface, f.host);
       r.surface = surface;
       syncMount(r);
@@ -1395,7 +1404,7 @@
     }
     wire();
     const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame,
-      region: o.region },
+      region: o.region, id: o.id, title: o.title, anchor: o.anchor, margin: o.margin },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false, debugOpen: false };
     r.fiber = newFiber(ROOT_F, null, "", null, null);
     r.fiber.root = r;
@@ -1691,7 +1700,8 @@
       "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
     E[name] = hostElement(name);
   const HostTabs = hostElement("Tabs"), HostList = hostElement("List"), HostCanvas = hostElement("Canvas"),
-    HostButtonPrompt = NEXT ? null : hostElement("ButtonPrompt"), HostWorld = NEXT ? null : hostElement("World");
+    HostButtonPrompt = NEXT ? null : hostElement("ButtonPrompt"), HostWorld = hostElement("World"),
+    HostSlot = NEXT ? hostElement("Slot") : null;
 
   const internal = (fn, label) => {
     fn.internal = true;
@@ -1952,6 +1962,32 @@
     return element(SLOT_AS[as], p, null);
   }
   internal(Slot, "Slot");
+
+  /** (the next channel's) Slot: a place other mods (and this one) fill by its name, with
+   *  mount(element, { surface: "slot", mod: "<this mod's id>", name }): as wide as its parent gives it, as tall as
+   *  what fills it */
+  function NextSlot(props) {
+    if (typeof props.name !== "string" || !props.name)
+      throw new TypeErrorC("<Slot> needs its name");
+    const p = {};
+    for (const k of keysOf(props))
+      if (k !== "children")
+        p[k] = props[k];
+    return element(HostSlot, p, null);
+  }
+  internal(NextSlot, "Slot");
+
+  /** (the next channel's) ModPage: another mod's settings page (its "settings" root) drawn in its place, with its own
+   *  events (ui.settings; the Mods tab's) */
+  function NextModPage(props) {
+    if (typeof props.of !== "string" || !props.of)
+      throw new TypeErrorC("<ModPage> needs of: the mod whose page it shows");
+    const p = { of: props.of };
+    if (props.style !== undefined)
+      p.style = props.style;
+    return element(HostSlot, p, null);
+  }
+  internal(NextModPage, "ModPage");
 
   // ---- Canvas: a draw list made in JavaScript when the canvas renders (spec 11.2) ----
 
@@ -2254,7 +2290,7 @@
       useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
       Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
       Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
-      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs,
+      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage,
       hideGameHud, project,
     };
     for (const k of keysOf(next))

@@ -42,6 +42,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_modui.h"   // (the mods' UI: its HUD and windows, under the menu)
+#include "ui2_draw.h"   // ((longshot) MKW_UI2_OUT_*: what the hosted page asks
 #include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the old one and the menu, LONGSHOT_UI2)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui.h"
@@ -1866,6 +1867,30 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     const char* hint = typing ? (edit_why ? edit_why : "Type it: Enter sets it, Esc puts it back.") : mods_settings_note;
     if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
     const float top = hh + 24 * s;
+    // ((longshot) UI2: system/menu's settings page laid out by the game side into the body's rect, from the next present;
+    // once it shows, the page is UI2's and so is the menu's input: vk_ui2.cpp ui2_tick)
+    const float body[4] = {cx0 + 24 * s, top, cx1 - 24 * s, bottom};
+    ui2_host(body, kHostedMod, 1);
+    if (ui2_hosted()) {
+        c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
+        ui2_draw_hosted(c.d);
+        c.d->PopClipRect();
+        const std::string& t2 = ui2_help_label();
+        const std::string& h2 = ui2_help_text();
+        const char* hint2 = ui2_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
+        const char* tt = t2.empty() ? nullptr : t2.c_str();
+        const char* ht = h2.empty() ? nullptr : h2.c_str();
+        if ((tt || ht || hint2) && narrow)
+            help_box(c, hx0, hx1, bottom + 8 * s, tt, ht, hint2, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
+        else if (tt || ht || hint2)
+            help_box(c, hx0, hx1, kHelpCentre, tt, ht, hint2, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
+        const ui::Prompt typing_list[] = {{ui::kConfirm, "Set"}, {ui::kBack, "Put back"}};
+        const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
+                                          {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
+        if (ui2_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
+        else ui::prompt_bar(c, prompt_list, 5);
+        return;
+    }
     c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
     float content = 0;
     modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
@@ -2007,9 +2032,13 @@ void draw_options(ui::Ctx& c) {
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    if (hosted_mod()) {
+    if (hosted_mod() || ui2_hosted()) {
         menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
+    }
+    {   // ((longshot) UI2's page asked for before it first shows)
+        const float body[4] = {cx0 + 24 * s, hh + 24 * s, cx1 - 24 * s, c.h - c.safe};
+        ui2_host(body, kHostedMod, 1);
     }
     // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
     ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
@@ -4153,6 +4182,14 @@ void menu_tick() {
             for (const auto& k : edit_keys)
                 if (editing && !strcmp(key, k.name)) scripted.push_back(HOS_TEXT_KEY | (uint32_t)k.vk);
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
+            if (ui2_hosted()) {   // ((longshot) UI2's hosted page takes its input itself: the script's keys handed to it)
+                static const struct { const char* name; uint32_t nav; } navs[] = {
+                    {"UP", MKW_UI2_NAV_UP}, {"DOWN", MKW_UI2_NAV_DOWN}, {"LEFT", MKW_UI2_NAV_LEFT}, {"RIGHT", MKW_UI2_NAV_RIGHT},
+                    {"ENTER", MKW_UI2_NAV_CONFIRM}, {"ESC", MKW_UI2_NAV_BACK}, {"TABL", MKW_UI2_NAV_TAB_PREV},
+                    {"TABR", MKW_UI2_NAV_TAB_NEXT}, {"PADS", MKW_UI2_NAV_CONFIRM}, {"PADE", MKW_UI2_NAV_BACK}};
+                for (const auto& k : navs)
+                    if (!strcmp(key, k.name)) ui2_host_nav(k.nav);
+            }
             static const char* pads[] = {"PADS", "PADE", "PADW", "PADN"};
             for (int p = 0; p < 4; p++)
                 if (!strcmp(key, pads[p]) && open_now.load() && !host_listening) {
@@ -4169,7 +4206,7 @@ void menu_tick() {
     uint32_t typed[64];
     int typed_n = 0;
     const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text && (editing || !modui_owns_text()))   // (a mod window's field has the keyboard: its own)
+    if (host && host->take_text && (editing || (!modui_owns_text() && !ui2_owns_text())))   // (a mod window's field has the keyboard: its own)
         typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
     if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
@@ -4289,10 +4326,19 @@ void menu_tick() {
         // (the body drawn by the mods' UI: its keys are the tree's, menu_host_tick; the restart question is its "@ask", whose
         // answer comes as decl_answer, Back being Later)
         const int wheel = ptr.wheel;   // (the page's scroll alone: it changes no value)
-        if (menu_host_tick(press, tab_left, tab_right, wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
+        if (ui2_hosted()) {
+            // ((longshot) UI2's page has the input (vk_ui2.cpp took it): Back is the menu's only when the page did not
+            // take it, or a "@close" control closes the menu)
+            const uint32_t asks = ui2_take_host_asks();
+            for (int k : {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12}) press[k] = false;   // (not 6, F1: the menu's own)
+            press[5] = (asks & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) != 0;
             changed = true;
-        for (int k : {1, 2, 3, 4, 7}) press[k] = false;
-        if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;   // (as Esc, when the tree did not take it)
+        } else {
+            if (menu_host_tick(press, tab_left, tab_right, wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
+                changed = true;
+            for (int k : {1, 2, 3, 4, 7}) press[k] = false;
+            if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;   // (as Esc, when the tree did not take it)
+        }
         if (page == 5) {
             if (press[5] && decl_answer < 0) decl_answer = 0;
             const int answer = decl_answer;
@@ -4411,9 +4457,12 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
     const bool mods = modui_shown();
-    if (!open && !fps && !mods) return;
+    ui2_shot_size(w, h);
+    const bool ui2 = ui2_shown();   // ((longshot) UI2's frame, laid out at this size)
+    if (!open && !fps && !mods && !ui2) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (ui2) ui2_draw(c.d);
     if (mods) modui_draw(c, open);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);

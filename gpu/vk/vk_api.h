@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 65   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 66   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -28,7 +28,8 @@ extern "C" {
                                   effect's before/after line, GamePass.split; 62: GAME_OUT_RGBA32F and GamePass.hdr 2,
                                   nits in full floats; 63: the Insert menu's own drawing gone: mod_keys and mods_state
                                   in the Mods tab's seven members' place, no game_cheat_action; 64: UI2, ui2_present,
-                                  ui2_theme and ui2_font, last; 65: engine_text) */
+                                  ui2_theme and ui2_font; 65: engine_text; 66: UI2's input method and clipboard,
+                                  text_compose, text_area and clipboard_put, last) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -571,6 +572,14 @@ typedef struct MkwVkHost {
        valid for the run. What the renderer draws itself: the start-up screen, the FPS counter, the menu frame's prompts.
        Any thread */
     const char *(*engine_text)(const char *lang, const char *english);
+    /* (version 66, longshot) UI2's text fields (gpu/vk/vk_ui2.cpp), while take_text is given HOS_TEXT_ON: text_compose, the
+       input method's composition being typed (UTF-8 into out, at most max bytes, cut at a character; its caret in bytes into
+       *caret, -1 its end): its length, 0 none. text_area: where the field's caret is (left, top, right, bottom in pixels of
+       a target width x height), for the input method's windows. clipboard_put: len bytes of UTF-8 (copied) on the system's
+       clipboard (a field's selection copied or cut). Each on the thread that presents; the window's thread does the rest */
+    int (*text_compose)(char *out, int max, int *caret);
+    void (*text_area)(const float rect[4], uint32_t width, uint32_t height);
+    void (*clipboard_put)(const char *utf8, size_t len);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

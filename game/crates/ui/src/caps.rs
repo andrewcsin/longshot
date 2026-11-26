@@ -23,6 +23,10 @@ pub const DEPTH: usize = 64;
 pub const WINDOWS: usize = 4;
 /// HUD roots a mod has mounted.
 pub const HUD_ROOTS: usize = 8;
+/// World roots a mod.
+pub const WORLD_ROOTS: usize = 64;
+/// Roots a mod mounts into slots.
+pub const SLOT_FILLS: usize = 16;
 /// A Choice's options, a Tabs' titles.
 pub const OPTIONS: usize = 64;
 /// One option's text, bytes.

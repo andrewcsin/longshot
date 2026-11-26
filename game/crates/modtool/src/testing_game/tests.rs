@@ -260,6 +260,8 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
   },
 };"#,
     );
+    // (a Window needs ui.settings: the debug page's mod asks for it)
+    s.write("mod.json", MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#));
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
 }
@@ -553,9 +555,11 @@ update.on(() => {
   if (n !== 2)
     return;
   const s = inspect();
-  log.info(JSON.stringify({ total: s.totalMs, native: s.nativeMs, running: s.running, faults: s.faults,
-    mods: s.mods.map((m) => [m.id, m.name, m.state, m.system, m.frameMs, m.budgetUsed, m.canRestart, m.canReload,
-      m.claims, m.native]) }));
+  // (a line each: a log line is cut at 239 bytes)
+  log.info(JSON.stringify({ total: s.totalMs, native: s.nativeMs, running: s.running, faults: s.faults }));
+  for (const m of s.mods)
+    log.info(JSON.stringify([m.id, m.name, m.state, m.system, m.frameMs, m.budgetUsed, m.canRestart, m.canReload,
+      m.claims, m.native]));
   log.info(JSON.stringify(logs("mooki/b")));
   setEnabled("mooki/a", false);
   restart("mooki/b");
@@ -576,12 +580,14 @@ update.on(() => {
     await game.frames(1);
     b.stop();
     await game.frames(2);
-    const [snap, blog] = game.logs.map((l) => l.text).filter((t) => /^[[{]/.test(t)).map((t) => JSON.parse(t));
+    const [snap, ...rest] = game.logs.map((l) => l.text).filter((t) => /^[[{]/.test(t)).map((t) => JSON.parse(t));
+    const mods = rest.slice(0, 3), blog = rest[3];
     const native = { frameMs: 0.5, averageMs: 0, maxMs: 0, sitesMs: 0.25, siteCalls: 0, totalMs: 0, on: true };
-    assert.deepEqual(snap, { total: 2, native: 0.75, running: 2, faults: 2, mods: [
+    assert.deepEqual(snap, { total: 2, native: 0.75, running: 2, faults: 2 });
+    assert.deepEqual(mods, [
       ["system/insp", "Insp", "running", true, 0, 0, false, false, [], null],
       ["mooki/a", "A", "running", false, 2, 0.25, false, false, ["camera"], native],
-      ["mooki/b", "mooki/b", "stopped", false, 0, 0, true, false, [], null]] });
+      ["mooki/b", "mooki/b", "stopped", false, 0, 0, true, false, [], null]]);
     assert.deepEqual(blog, [{ frame: 7, level: "warn", text: "b1" }]);
     assert.deepEqual(game.controls, [{ op: "setEnabled", id: "mooki/a", on: false }, { op: "restart", id: "mooki/b" }]);
   },

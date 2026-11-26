@@ -563,17 +563,22 @@ function ModsTab() {
   const [tab, setTab] = useState<ModsHostTab>(() => host.tab());
   const [state, setState] = useState(() => host.state());
   const [st, set] = useState<State>(START);
-  useEvent(host.stateChanged, () => {
-    setTab(host.tab());
-    setState(host.state());
-  });
-  useEvent(host.profileChanged, () => setTab(host.tab()));
+  // (a change is read at the next frame, once for all the changes heard since: the list changes many times as the mods
+  //  start, and a read of it is the most the tab's script costs; the host gives the same answer again cheaply)
+  const [stale, setStale] = useState(false);
+  useEvent(host.stateChanged, () => setStale(true));
+  useEvent(host.profileChanged, () => setStale(true));
   // (the list's first drawing a part a frame, then whole)
   const [budget, setBudget] = useState(1);
   const parts = partsOf(tab);
   useFrame(() => {
     if (budget < parts)
       setBudget(budget + 1);
+    if (stale) {
+      setStale(false);
+      setTab(host.tab());
+      setState(host.state());
+    }
   });
   const cx: Cx = { tab, st, set, writable: state.channel };
   if (tab.prompt)

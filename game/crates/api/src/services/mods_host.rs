@@ -44,6 +44,22 @@ pub(crate) struct ModsHostService {
     changed: u64,
     rebuild: Vec<String>,
     channel: Option<bool>,
+    /// The last `tab()` answer and what it was made from: asked again with nothing changed, it is given again (the
+    /// Mods tab reads it on every change of the list, and making it is the most a frame of the tab's script costs).
+    tab: Option<TabMemo>,
+}
+
+/// A `tab()` answer and what it was made from.
+pub(crate) struct TabMemo {
+    snap: Arc<TabSnapshot>,
+    builder: bool,
+    safe_start: u8,
+    cheats: Vec<CheatLine>,
+    /// The tab without its pages' screen effects, and each mod's page's id (none: no page).
+    base: J,
+    pages: Vec<Option<String>>,
+    effects: Vec<Vec<J>>,
+    out: Json,
 }
 
 /// A page's status by its name.
@@ -411,17 +427,48 @@ impl ModsHostApi for Services {
             return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, &[]));
         };
         let snap = h.snapshot(host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0);
-        let mut t = tab_json(&snap, h.builder(), h.safe_start(), &h.cheats());
-        // (each page's screen effects: the renderer's, by the mod's manifest id)
+        let (builder, safe_start, cheats) = (h.builder(), h.safe_start(), h.cheats());
+        let mut sv = self.mods_host.borrow_mut();
+        let memo = sv.tab.take().filter(|m| {
+            (Arc::ptr_eq(&m.snap, &snap) || *m.snap == *snap)
+                && m.builder == builder
+                && m.safe_start == safe_start
+                && m.cheats == cheats
+        });
+        let (base, pages) = match memo {
+            Some(m) => {
+                // (each page's screen effects: the renderer's, by the mod's manifest id; they change as it runs)
+                let effects: Vec<Vec<J>> =
+                    m.pages.iter().map(|p| p.as_deref().map_or_else(Vec::new, effects_of)).collect();
+                if effects == m.effects {
+                    let out = m.out.clone();
+                    sv.tab = Some(m);
+                    return Ok(out);
+                }
+                (m.base, m.pages)
+            }
+            None => {
+                let base = tab_json(&snap, builder, safe_start, &cheats);
+                let pages = base.get("mods").and_then(J::as_array).map_or_else(Vec::new, |mods| {
+                    mods.iter()
+                        .map(|m| m.get("page").and_then(|p| p.get("id")).and_then(J::as_str).map(str::to_owned))
+                        .collect()
+                });
+                (base, pages)
+            }
+        };
+        let effects: Vec<Vec<J>> = pages.iter().map(|p| p.as_deref().map_or_else(Vec::new, effects_of)).collect();
+        let mut t = base.clone();
         if let Some(mods) = t.get_mut("mods").and_then(J::as_array_mut) {
-            for m in mods {
+            for (m, e) in mods.iter_mut().zip(&effects) {
                 if let Some(page) = m.get_mut("page").and_then(J::as_object_mut) {
-                    let id = page.get("id").and_then(J::as_str).unwrap_or_default().to_owned();
-                    page.insert("effects".into(), J::Array(effects_of(&id)));
+                    page.insert("effects".into(), J::Array(e.clone()));
                 }
             }
         }
-        Json::from_value(&t)
+        let out = Json::from_value(&t)?;
+        sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, base, pages, effects, out: out.clone() });
+        Ok(out)
     }
 
     fn set_mods(&self, _cx: &mut CallCx<'_>, mods: &Json, promise: Promise) -> ApiResult<()> {

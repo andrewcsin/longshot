@@ -4,10 +4,10 @@
 // against the resolver by tests/mod_vectors/resolve.json; tests/test_mod_examples.py checks those cases use these
 // manifests).
 
-import type { FakeGame, Tests } from "longshot/testing";
+import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
-const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
-const withLib = (game: FakeGame): FakeGame => game.addMod("../lib");
+const texts = (game: FakeGame | AddedFakeMod): string[] => game.logs.map((l) => l.text);
+const withLib = (game: FakeGame): AddedFakeMod => game.addMod("../lib");
 
 export default {
   "runs after the library, which it names in its dependencies": async (game, assert) => {

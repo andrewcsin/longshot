@@ -1,6 +1,6 @@
 // Colour vision's row and its output effect, as data: what main.ts makes of the setting (and its tests check).
 
-import type { OutputEffectOptions } from "longshot";
+import type { OutputEffectOptions } from "longshot/gfx";
 
 /** The modes, as the row shows them (0 Off). */
 export const MODES = ["Off", "Protan (red-green)", "Deutan (red-green)", "Tritan (blue-yellow)"];

@@ -33,8 +33,10 @@ export function texts(...args: Parameters<typeof raw.texts>): string[] {
   return raw.texts(...args).map(tr);
 }
 
-export function binding(...args: Parameters<typeof raw.binding>): SettingsHostBinding {
+export function binding(...args: Parameters<typeof raw.binding>): SettingsHostBinding | null {
   const b = raw.binding(...args);
+  if (b === null)
+    return null;
   return { ...b, pad: b.pad && [tr(b.pad[0]), tr(b.pad[1])], keys: [tr(b.keys[0]), tr(b.keys[1])],
     toggle: b.toggle === null ? null : tr(b.toggle), swapTitle: tr(b.swapTitle), swapYes: tr(b.swapYes),
     inputs: b.inputs.map((i) => ({ ...i, name: tr(i.name) })) };

@@ -1,6 +1,6 @@
 // The CRT filter's rows and its output effect, as data: what main.ts makes of the settings (and its tests check).
 
-import type { OutputEffectOptions } from "longshot";
+import type { OutputEffectOptions } from "longshot/gfx";
 
 /** The filters, as the row shows them (0 Off). */
 export const FILTERS = ["Off", "Lottes aperture grille", "Lottes consumer TV", "Hyllian Fast", "zfast CRT"];

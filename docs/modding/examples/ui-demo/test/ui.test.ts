@@ -3,7 +3,7 @@
 
 import type { Tests } from "longshot/testing";
 
-type Node = { kind: string; text?: string; children?: Node[] };
+type Node = { kind: string; text?: string; children?: readonly Node[] };
 type Root = { surface: string; closed: boolean; node: Node };
 
 /** Every node of the mounted roots' trees, depth first */

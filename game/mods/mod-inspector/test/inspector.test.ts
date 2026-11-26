@@ -336,9 +336,10 @@ export default {
       { frame: 11, level: "info", text: "hello" }, { frame: 12, level: "error", text: "boom" }] });
     await open(game);
     await choose(game, 1);
-    assert.deepEqual(game.ui.look("10  debug: tick").color, game.ui.color("$muted"));
-    assert.deepEqual(game.ui.look("11  hello").color, game.ui.color("$ink"));
-    assert.deepEqual(game.ui.look("12  error: boom").color, game.ui.color("$danger"));
+    // (the Text's own look: a text given as the target is the control it is in, here the log's List)
+    assert.deepEqual(game.ui.look(game.ui.find("10  debug: tick")).color, game.ui.color("$muted"));
+    assert.deepEqual(game.ui.look(game.ui.find("11  hello")).color, game.ui.color("$ink"));
+    assert.deepEqual(game.ui.look(game.ui.find("12  error: boom")).color, game.ui.color("$danger"));
     await set(game, { kind: "Choice", label: "Show" }, 3);
     assert.equal(game.ui.query("11  hello"), null);
     assert.ok(game.ui.query("12  error: boom"));

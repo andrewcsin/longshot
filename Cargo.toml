@@ -70,6 +70,8 @@ sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 toml = "1.1"
 ruzstd = "=0.8.3"
+# (build-driver: the pack a release's program carries, read from its own file, mapped)
+memmap2 = "=0.9.12"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 sha2 = "=0.10.9"
 # (release: the release key's ECDSA P-256 signature of SHA256SUMS checked, pure Rust)
@@ -111,9 +113,14 @@ overflow-checks = true
 # --profile dist -p longshot-builder`.
 [profile.dist]
 inherits = "release"
-lto = "fat"
-codegen-units = 1
-# (the line tables are most of the program's size: gone; the symbols stay, so a panic's backtrace names functions)
+# (thin, not fat: the same game build time (a cold build 2:14 against 2:15), the program 2.5 times faster to build
+# (63 s against 155 s on a 7900X; the release's server runner has 2 cores); 34.7 MB against 25.9 MB)
+lto = "thin"
+codegen-units = 16
+# (no debug info generated: the line tables were most of the program's size, and making them most of its compile, which
+# strip = "debuginfo" then threw away. The symbols stay, so a panic's backtrace names its functions (no files or lines);
+# strip = "debuginfo" still takes out what the standard library comes with)
+debug = false
 strip = "debuginfo"
 
 # What links into the game (longshot-rs's liblongshot_rs.a): the release build, a panic stopping the game at once

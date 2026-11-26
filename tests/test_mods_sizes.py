@@ -248,7 +248,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         put(m / "03-added/romfs/New/D.bgyml.zs", raw_frame(bytes(700)))
         put(m / "-off/romfs/Model/A.bfres.zs", raw_frame(bytes(99999)))       # (off by its name: never seen)
         # (the list as the builder writes it: built.pchtxt applied as code, new.ips not in it)
-        listed = subprocess.run([a.cargo, "run", "-q", "--release", "-p", "game-files", "--example", "mods", "--",
+        listed = subprocess.run([a.cargo, "run", "-q", "-p", "game-files", "--example", "mods", "--",
                                  "exefs-list", "01-first", str(m / "01-first/exefs/built.pchtxt"), "code", ""],
                                 cwd=ROOT, capture_output=True, check=True).stdout
         (game / "exefs_patches.txt").write_bytes(listed)
@@ -269,7 +269,10 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
         run("none", bare)
+        # (the game folder padded so its romfs folder's path is 60 bytes or more whatever the scratch folder's is: a short
+        # one, such as /tmp's, left the host path of the file below within MAX_PATH)
         long_game = tmp / "long"
+        long_game = tmp / ("long" + "-" * max(0, 60 - len(str(long_game / "mods/04-long/romfs"))))
         put(long_game / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
         put(long_game / "mods/04-long/romfs/New/D.bgyml.zs", raw_frame(bytes(700)))
         # (a RomFS path of 4,040 bytes, 19 folders and a file: it fits MAX_PATH (4096 here), and so does its last

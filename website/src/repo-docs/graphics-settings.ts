@@ -20,6 +20,9 @@ export const BADGES = [
   { test: /shown only on AMD GPUs/i, label: 'AMD GPUs only', shown: true },
   { test: /shown where DLSS runs/i, label: 'Where DLSS runs', shown: true },
   { test: /\bshown with NVIDIA DLSS\b/i, label: 'With NVIDIA DLSS', shown: true },
+  { test: /\bshown only with NVIDIA's `nvngx_dlssnr\.dll`/i, label: 'With a DLSS 5 file', shown: true },
+  { test: /\bshown while DLSS 5 is On\b/i, label: 'While DLSS 5 is On', shown: true },
+  { test: /\bonly on an RTX 50 card with both DLSS 5 files\b/i, label: 'RTX 50 with both DLSS 5 files', shown: true },
   { test: /\bshown while Frame generation is on\b/i, label: 'While Frame generation is on', shown: true },
   { test: /\bshown while Dynamic resolution is Off\b/i, label: 'While Dynamic resolution is Off', shown: true },
   { test: /\bshown unless the Upscaler fixes the render size\b/i, label: 'Unless the Upscaler fixes the render size', shown: true },
@@ -312,14 +315,19 @@ export function readGraphicsSettings(page, menu) {
     // (gpu/vk/menu/sim_turf.cpp: the row that opens the area's simulated-turf page, whose values sim_turf_settings.ini keeps)
     const simTurfPage = row.key === '@Simulated turf' && row.name === 'Simulated turf' && row.value === 'nullptr' &&
       row.kind === 'menu::Kind::Page' && row.opens === 'sim_turf_settings';
+    // (gpu/vk/menu/dlss5.cpp: the row that opens the DLSS 5 settings page, whose rows the Graphics table names on its line)
+    const dlss5Page = row.key === '@DLSS 5 settings' && row.name === 'DLSS 5 settings' && row.value === 'nullptr' &&
+      row.kind === 'menu::Kind::Page' && row.opens === 'dlss5_settings';
     // (Dynamic resolution, gpu/vk/menu/upscaler.cpp, and Frame generation multiplier, framegen.cpp: views of opts.resolution
-    // and opts.framegen, which they set; they save nothing themselves)
+    // and opts.framegen, which they set; they save nothing themselves. DLSS 5 preset, dlss5.cpp, a choice row: a view of the
+    // DLSS 5 settings page's opts.dlss5_* rows, Default when they hold its values, which it sets; it saves nothing itself)
     const uiMirror = (row.key === 'dynamic_resolution' && row.name === 'Dynamic resolution' && row.value === '&dyn_res_ui' &&
       row.kind === 'menu::Kind::Toggle') ||
       (row.key === 'frame_generation_multiplier' && row.name === 'Frame generation multiplier' && row.value === '&fg_mult_ui' &&
-      row.kind === 'menu::Kind::Slider');
+      row.kind === 'menu::Kind::Slider') ||
+      (row.key === 'dlss5_preset' && row.name === 'DLSS 5 preset' && row.value === '&preset_ui' && row.kind === undefined);
     if (!row.value.startsWith('&opts.') && !row.textField && !row.monitorSelector && !hudReset && !reshadeAction && !reshadeFile && !simTurfPage &&
-        !uiMirror && !row.gameRow)
+        !dlss5Page && !uiMirror && !row.gameRow)
       throw new Error(`table/menu graphics coverage mismatch at ${row.name}`);
     if (row.section !== groups.at(-1).section) {
       if (!titles.has(row.section) || groups.some(group => group.section === row.section)) throw new Error(`table/menu graphics order mismatch at ${row.name}`);

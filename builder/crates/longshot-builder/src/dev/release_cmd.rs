@@ -1,20 +1,32 @@
 //! `longshot-builder dev release`: a release's packaging (docs/dev/reference/releases.md; CI's build-linux.yml,
-//! build-windows.yml and release.yml run it with the runner's own longshot-builder).
+//! build-windows.yml and release.yml run it with build-linux.yml's own longshot-builder, before its pack is attached).
 //!
 //! ```text
 //! sources --out <pack> --version <name> [--root <checkout>] [--third-party-objects <folder>]
-//!         [--add <path in the tree>=<file> ...] [--tool <name>=<folder> ...] [--tools <folder> ...]
+//!         [--add <path in the tree>=<file> ...] [--tool <name>=<folder> ...] [--tools <folder> ...] [--reuse <pack>]
 //!                      the pack a release's longshot-builder carries (build_driver::sources' writer, its format there):
 //!                      the checkout's tracked tree, VERSION, the third-party objects, the files added (RenHDrum's
 //!                      library), each tool (--tools: each folder of a bundle's tools/), every member compressed
-//!                      apart by the zstd program, so the same files give the same bytes
+//!                      apart by the zstd program, several at once (one zstd each, as many as the PC's threads), so the
+//!                      same files give the same bytes. --reuse: the last release's pack (last-objects keeps it, its
+//!                      signature checked): each member of it whose key is this one's (its raw bytes, the zstd program
+//!                      and its arguments) is taken as it is, not compressed again; a pack that can't be read is said,
+//!                      and everything compressed
 //! unpack <pack> <folder>
 //!                      a pack's files written into a folder, checked, as the program reads them
+//! attach <program> <pack> --out <file>
+//!                      the program a release ships: <program> (a linked longshot-builder that carries none) with the
+//!                      pack appended and its trailer after it (build_driver::sources' format), read back and checked
 //! dry-run <program> --work <folder> [--root <tree>] [--cache <folder>] [--clean]
 //!                      a player's build's dry run over a tree, with and without AMD FSR 4, checked: every file it
 //!                      compiles there, no unit missing, every third-party object taken from the tools' set.
 //!                      <program>: a release's longshot-builder (its own tree: --clean, nothing of this environment
 //!                      but PATH and HOME, first its `sources`, timed), or one that carries nothing with --root
+//! last-objects --version <tag> --platform <p> --out <folder> [--api <url>] [--repo <o/n>]
+//!                      the third-party objects of the channel's newest release with the platform's files, its signed
+//!                      SHA256SUMS checked first (release_objects.rs), into <folder>/objects/third_party_objects: the
+//!                      set `compile --third-party-objects` takes the objects of this build's keys from
+//!                      (LONGSHOT_THIRD_PARTY_OBJECTS). Nothing there when none could be had: said, never a failure
 //! fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>] [--api <url>] [--repo <o/n>]
 //!             [--keep N]
 //!                      the last releases' full files of a channel (a nightly's: and the latest stable's), to make
@@ -42,9 +54,12 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage: longshot-builder dev release sources --out <pack> --version <name> [--root <checkout>]
                          [--third-party-objects <folder>] [--add <path>=<file> ...] [--tool <name>=<folder> ...]
-                         [--tools <folder> ...]
+                         [--tools <folder> ...] [--reuse <pack>]
        longshot-builder dev release unpack <pack> <folder>
+       longshot-builder dev release attach <program> <pack> --out <file>
        longshot-builder dev release dry-run <program> --work <folder> [--root <tree>] [--cache <folder>] [--clean]
+       longshot-builder dev release last-objects --version <tag> --platform <p> --out <folder> [--api <url>]
+                         [--repo <owner/name>]
        longshot-builder dev release fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>]
                          [--api <url>] [--repo <owner/name>] [--keep N]
        longshot-builder dev release deltas <full file> --version <tag> --channel nightly|stable --platform <p>
@@ -54,10 +69,17 @@ const USAGE: &str = "usage: longshot-builder dev release sources --out <pack> --
        longshot-builder dev release recomplauncher <full file> [--out <folder>] [--root <checkout>]";
 
 /// Each command: its words after the command, the options it must have, the others it takes (`--clean` a flag).
-const COMMANDS: [(&str, usize, &[&str], &[&str]); 7] = [
-    ("sources", 0, &["--out", "--version"], &["--root", "--third-party-objects", "--add", "--tool", "--tools"]),
+const COMMANDS: [(&str, usize, &[&str], &[&str]); 9] = [
+    (
+        "sources",
+        0,
+        &["--out", "--version"],
+        &["--root", "--third-party-objects", "--add", "--tool", "--tools", "--reuse"],
+    ),
     ("unpack", 2, &[], &[]),
+    ("attach", 2, &["--out"], &[]),
     ("dry-run", 1, &["--work"], &["--root", "--cache", "--clean"]),
+    ("last-objects", 0, &["--version", "--platform", "--out"], &["--api", "--repo"]),
     ("fetch-bases", 0, &["--platform", "--channel", "--out"], &["--not", "--api", "--repo", "--keep"]),
     ("deltas", 1, &["--version", "--channel", "--platform", "--out"], &["--bases", "--stamps"]),
     ("files", 1, &["--version", "--platform", "--work"], &["--runner", "--api", "--repo"]),
@@ -173,15 +195,44 @@ fn sources_cmd(a: &Args) -> Result<(), String> {
         tools.extend(names.into_iter().map(|n| (n.clone(), Path::new(bundle).join(n))));
     }
     let out = Path::new(a.one("--out").unwrap_or(""));
-    let w = sources::write(out, &tree, &tools, &sources::compress)?;
+    let reuse = match a.one("--reuse") {
+        None => Vec::new(),
+        Some(p) => match std::fs::read(p)
+            .map_err(|e| e.to_string())
+            .and_then(|b| sources::reusable(&b).map_err(|e| e.to_string()))
+        {
+            Ok(m) => m,
+            Err(e) if !Path::new(p).exists() => {
+                say(format!("no last pack at {p} ({e}): every member is compressed"));
+                Vec::new()
+            }
+            Err(e) => {
+                say(format!("::warning::the last pack {p} could not be read ({e}): every member is compressed"));
+                Vec::new()
+            }
+        },
+    };
+    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let p = sources::Packing {
+        zstd: &sources::compress,
+        settings: Some(sources::release_settings()?),
+        reuse: &reuse,
+        jobs,
+    };
+    let started = std::time::Instant::now();
+    let w = sources::write_with(out, &tree, &tools, &p)?;
     say(format!(
-        "{}: {} members, {} files, {} MB, {} MB compressed, sha256 {}",
+        "{}: {} members, {} files, {} MB, {} MB compressed, sha256 {}; {} members ({} MB) taken from the last pack, the \
+         rest compressed {jobs} at once, in {:.1} s",
         out.display(),
         w.members,
         w.files,
         w.raw >> 20,
         w.size >> 20,
-        w.sha256
+        w.sha256,
+        w.reused,
+        w.reused_raw >> 20,
+        started.elapsed().as_secs_f64()
     ));
     Ok(())
 }
@@ -190,6 +241,41 @@ fn unpack_cmd(a: &Args) -> Result<(), String> {
     let pack = std::fs::read(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
     let n = sources::unpack_into(&pack, Path::new(&a.words[1])).map_err(|e| e.to_string())?;
     say(format!("{n} files into {}", a.words[1]));
+    Ok(())
+}
+
+/// `attach`: the program with the pack appended, written through `<out>.new` (executable), then read back from the
+/// file as the program reads itself: its pack found by its trailer, its SHA-256 and its table checked.
+fn attach_cmd(a: &Args) -> Result<(), String> {
+    let (program, pack) = (Path::new(&a.words[0]), Path::new(&a.words[1]));
+    let out = Path::new(a.one("--out").unwrap_or(""));
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let bytes = sources::attach(&read(program)?, &read(pack)?).map_err(|e| format!("{}: {e}", program.display()))?;
+    if let Some(dir) = std::path::absolute(out).ok().as_deref().and_then(Path::parent) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut new = out.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    std::fs::write(&new, &bytes).map_err(|e| format!("{}: {e}", new.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", new.display()))?;
+    }
+    std::fs::rename(&new, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let back = read(out)?;
+    let carried = sources::verify(&back).map_err(|e| format!("{}: {e}", out.display()))?;
+    let release =
+        sources::carried_release(carried).map_or_else(|| "no VERSION".into(), |(r, h)| format!("{r}, source {h}"));
+    say(format!(
+        "{}: {} bytes, the pack's {} MB at {} ({release})",
+        out.display(),
+        back.len(),
+        carried.len() >> 20,
+        back.len() - carried.len() - sources::TRAILER_LEN
+    ));
     Ok(())
 }
 
@@ -429,7 +515,45 @@ fn run_parsed(a: &Args) -> Result<(), String> {
     match a.command.as_str() {
         "sources" => sources_cmd(a),
         "unpack" => unpack_cmd(a),
+        "attach" => attach_cmd(a),
         "dry-run" => dry_run_cmd(a),
+        "last-objects" => {
+            use super::release_objects as ro;
+            let bytes = |url: &str, most: u64| {
+                let dir = Path::new(a.one("--out").unwrap_or("."));
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let to = dir.join(format!(".download-{}", std::process::id()));
+                let got = build_driver::tools::store::download(url, &to, most)
+                    .and_then(|()| std::fs::read(&to).map_err(|e| format!("{}: {e}", to.display())));
+                let _ = std::fs::remove_file(&to);
+                got
+            };
+            let curl = Net::curl();
+            let mirror = mirror();
+            let api = a.one("--api").unwrap_or(rd::API);
+            // (the full file through FORGEJO_UPLOAD_API's server first, as fetch-bases takes it, then the public address)
+            let file = |url: &str, to: &Path, sha: &str, size: u64| {
+                if let Some(m) = mirror.as_deref().and_then(|m| rd::through(url, api, m))
+                    && (curl.file)(&m, to, sha, size).is_ok()
+                {
+                    return Ok(());
+                }
+                (curl.file)(url, to, sha, size)
+            };
+            let net = ro::Net { json: curl.json, bytes: &bytes, file: &file };
+            let l = ro::Last {
+                platform: a.one("--platform").unwrap_or(""),
+                version: a.one("--version").unwrap_or(""),
+                out: Path::new(a.one("--out").unwrap_or(".")),
+                api,
+                repo: a.one("--repo").unwrap_or(rd::REPO),
+            };
+            let keys = release::trust::keys(&|k| std::env::var(k).ok());
+            if let Some((tag, dir)) = ro::last_objects(&l, &net, &keys, &mut say) {
+                say(format!("{tag}'s set: {}", dir.display()));
+            }
+            Ok(())
+        }
         "fetch-bases" => {
             let mirror = mirror();
             let keep = a.one("--keep").map_or(rd::KEEP, |k| k.parse().unwrap_or(rd::KEEP));

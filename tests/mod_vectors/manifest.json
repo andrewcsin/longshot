@@ -547,7 +547,7 @@
    }
   },
   {
-   "name": "the permissions of texture packs, content patches, sessions, save flags, provided files and ExeFS code",
+   "name": "the permissions of texture packs, content patches, save flags and ExeFS code",
    "valid": true,
    "manifest": {
     "id": "mooki/hd-grass",
@@ -556,9 +556,7 @@
     "permissions": [
      "gfx.textures",
      "content.patch",
-     "session",
      "save.flags",
-     "romfs.provide",
      "exefs"
     ]
    }
@@ -2456,7 +2454,7 @@
    }
   },
   {
-   "name": "raw game data and a room",
+   "name": "raw game data and the home network",
    "valid": false,
    "field": "permissions",
    "manifest": {
@@ -2468,7 +2466,7 @@
     "entry": "main.js",
     "optionalPermissions": [
      "romfs.read",
-     "session"
+     "net.lan"
     ]
    }
   },

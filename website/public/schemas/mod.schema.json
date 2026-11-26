@@ -307,8 +307,7 @@
                                 "net:*",
                                 "net.lan",
                                 "ipc",
-                                "discord.status",
-                                "session"
+                                "discord.status"
                               ]
                             },
                             {
@@ -333,8 +332,7 @@
                                 "net:*",
                                 "net.lan",
                                 "ipc",
-                                "discord.status",
-                                "session"
+                                "discord.status"
                               ]
                             },
                             {
@@ -736,16 +734,8 @@
             "description": "Can change the game's data in checked ways"
           },
           {
-            "const": "session",
-            "description": "Can send messages to the players in your room"
-          },
-          {
             "const": "save.flags",
             "description": "Can change what your game saves and how"
-          },
-          {
-            "const": "romfs.provide",
-            "description": "Can make game files while the game runs"
           },
           {
             "const": "exefs",
@@ -918,16 +908,8 @@
             "description": "Can change the game's data in checked ways"
           },
           {
-            "const": "session",
-            "description": "Can send messages to the players in your room"
-          },
-          {
             "const": "save.flags",
             "description": "Can change what your game saves and how"
-          },
-          {
-            "const": "romfs.provide",
-            "description": "Can make game files while the game runs"
           },
           {
             "const": "exefs",

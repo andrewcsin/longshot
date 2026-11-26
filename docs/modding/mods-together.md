@@ -246,10 +246,10 @@ claim, or else declares it (or `null`), and `claims()` lists the claims this mod
 
 ## Game data stays on the PC
 
-Raw game data (`romfs.read`, `memory.read`) and a way off the PC (any `net` permission, `net.lan`, `session`, `ipc`,
+Raw game data (`romfs.read`, `memory.read`) and a way off the PC (any `net` permission, `net.lan`, `ipc`,
 `discord.status`) are never held by one mod: such a manifest is refused. `ipc` counts because the program at the other
 end (Discord) can send on what it is given, `discord.status` because what it sets shows on the player's Discord
-profile, and `session` because what it sends reaches the other players of a room. And a mod holding raw game data (in either permission list) never sends anything to a mod granted a way off
+profile. And a mod holding raw game data (in either permission list) never sends anything to a mod granted a way off
 the PC (spec 12.5): its answers and its errors alike are refused (`ModCallError`, reason
 `refused`, with no text or field of the callee's), a call from it to such a mod is refused, its events are not delivered
 to such a mod, and its registry entries are not listed to one. The raw permissions are the

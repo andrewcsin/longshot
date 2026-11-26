@@ -222,18 +222,16 @@ permission table](permissions.md)); the game's manifest reader takes those and n
 |---|---|
 | `state.read`, `actors.read`, `items.read`, `input.read`, `content.read` | read what happens in the game |
 | `ui.hud`, `ui.window`, `ui.settings`, `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
-| `session` | messages with players in your room |
 | `discord.status` | put its own lines in your Discord status, which your friends see (through Longshot's Discord status, [system mods](system-mods.md#other-mods-and-the-discord-status)) |
 | `state.write`, `actors.write`, `actors.spawn`, `actors.remove`, `items.grant`, `input.write`, `camera.write`, `gfx.shader`, `content.add` | change the game |
 | `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). Scheme `wss` or `https` only: `ws:` and `http:` are refused. A lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
-| `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
+| `net:*`, `net.lan` | any server / your home network |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |
 | `mods.inspect`, `mods.control`, `ipc` | [system mods only](system-mods.md#system-only-permissions): a manifest may name them, and the loader keeps every other mod that does off |
 
 An unknown permission refuses the manifest (`ui.windows` too: the `ui.` ones are the three above): a mod never silently
-runs without something it asked for, and never asks for one the player is not told of. `session` and `romfs.provide`
-are asked and granted as any other, and nothing uses them yet; `exefs` lets the build apply the mod's own `exefs/`
+runs without something it asked for, and never asks for one the player is not told of. `exefs` lets the build apply the mod's own `exefs/`
 patches (below) (`content.patch` is
 [`patch`](content.md#typed-patches)'s; `save.flags` is a content module's [saved flags](content.md#saved-flags)').
 

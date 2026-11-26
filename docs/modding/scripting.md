@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `50b3907406d396eb`).
+This guide describes API **0.1** (schema sha256 `ec3ad3d0f17ca916`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -588,9 +588,7 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `discord.status` | Can change your Discord status, which your Discord friends see | medium |
 | `gfx.textures` | Can change how the game looks with its own pictures | low |
 | `content.patch` | Can change the game's data in checked ways | low |
-| `session` | Can send messages to the players in your room | medium |
 | `save.flags` | Can change what your game saves and how | high |
-| `romfs.provide` | Can make game files while the game runs | high |
 | `exefs` | Changes the game's own code. Full access to the running game: only for mods you trust | unsafe |
 | `settings.host` | Can change every setting of the Insert menu | high, [system mods only](system-mods.md#system-only-permissions) |
 | `mods.host` | Can switch your mods on and off, change their settings and permissions, and restart the game | high, [system mods only](system-mods.md#system-only-permissions) |

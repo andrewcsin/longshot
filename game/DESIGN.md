@@ -701,7 +701,7 @@ for the engine's threads (at most 2 s, `bnet_shutdown`): the game side has no sh
 `fake` an in-memory engine a test scripts.
 
 **The sandbox's rule.** A manifest holding raw game data (`memory.read`, `romfs.read`) with a way off the PC (`net:`,
-`net.lan`, `session`, `ipc`, `discord.status`) is refused by the manifest reader (as now); values never cross from a
+`net.lan`, `ipc`, `discord.status`) is refused by the manifest reader (as now); values never cross from a
 raw mod to a net mod (§1); the broker's engine, reading each mod's `mod.json` itself, grants such a manifest nothing.
 A confined game reaches the network only through the broker.
 

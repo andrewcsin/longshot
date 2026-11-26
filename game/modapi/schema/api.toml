@@ -641,7 +641,7 @@ since = "0.1"
 system = true
 
 # ---- the unsafe tier (spec 8.3, 12.4, 12.5; docs/modding/unsafe.md) ----
-# Raw game data (romfs.read, memory.read) is never held with net: or session (api::manifest refuses the manifest).
+# Raw game data (romfs.read, memory.read) is never held with net: (api::manifest refuses the manifest).
 
 [[permission]]
 name = "romfs.read"
@@ -717,15 +717,6 @@ since = "0.1"
 # call (docs/modding/content.md#typed-patches). A mod's patches/ folder needs no permission.
 
 [[permission]]
-name = "session"
-risk = "medium"
-told = "Can send messages to the players in your room"
-since = "0.1"
-off_pc = true
-host = "none yet: the manifest reader (api::manifest) takes it and counts it a way off the PC"
-# (spec 12.4.) Messages with the players of a room: not built yet. A way off the PC for spec 12.5 (api::manifest).
-
-[[permission]]
 name = "save.flags"
 risk = "high"
 told = "Can change what your game saves and how"
@@ -736,14 +727,6 @@ host = "content.flag's saved bool64 flags and a patch's (api::services::content'
 # save moved (docs/dev/reference/content.md#new-flags-in-the-games-list). Saved flags of the other kinds, which move the
 # save's offsets, are not built. A mod's own save flags are storage.save.flags, under storage
 # (docs/modding/storage.md#save-flags).
-
-[[permission]]
-name = "romfs.provide"
-risk = "high"
-told = "Can make game files while the game runs"
-since = "0.1"
-host = "none yet: the manifest reader (api::manifest) takes it"
-# (spec 12.4.) Game files a mod makes at run time: not built yet.
 
 [[permission]]
 name = "exefs"

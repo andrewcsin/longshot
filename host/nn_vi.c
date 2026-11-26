@@ -320,7 +320,7 @@ static void scan_dt(long long presents) {
    own limit holds it at 60). HOS_REALTIME_STEP=0: the shipping whole steps. The step is the game side's (game/game.h
    game_presented, game/crates/oot's video), called from realtime_step below; the host keeps the pacing and the
    renderer's rows (the dynamic resolution, the scene format). */
-volatile int hos_fixed_resolution = 0;   /* (the hook sites dynres.* and render.fixedScale* read these: host/render_sites.c) */
+volatile int hos_fixed_resolution = 0;   /* (the hook sites dynres.* and render.fixedScale* read these: game/crates/oot's render) */
 volatile uint32_t hos_fixed_scale_bits = 0x3f800000;   /* (HOS_RES_SCALE: the fixed path's scale) */
 volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fields the 3D reads, +8 +16 +168) */
 volatile int hos_scene_rgba16f = 0;   /* (the scene buffer RGBA16F, not R11G11B10F, f_80672260: the hook site render.sceneFormat; HDR set to

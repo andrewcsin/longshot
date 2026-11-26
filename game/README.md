@@ -118,9 +118,9 @@ What stands in for something not in this tree yet, or binds what will move:
   when the sandbox and the network engine were ported apart): it is always there now, and the guard can go.
 - `hos_site_callee` is a C thread-local the lifted code writes, the game module's (`builder/rt/a64_rt.c`: Windows
   cannot import thread-local data); the chains read and set it through `hos_site_callee_get` and `_set`.
-- `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
-  the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
-  `game_host.h`.
+- `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`),
+  declared in `game_host.h`. The renderer's sites (the scene format, dynamic resolution, the fixed scale) are Rust,
+  `oot::render`, reading and writing the host's state through `host_sys::render` (`host/nn_vi.c`'s variables).
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named

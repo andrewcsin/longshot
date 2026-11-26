@@ -307,7 +307,7 @@ the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with
 
 - **A hook site's callback** is run behind the hook as the lift lowers it: `tests/sitehooks.py`'s `line(x)` in the
   fixture, its `objects()` linked, `RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]`; the site itself from
-  `tests/sitecheck.py` (`site()`, `callback()`, `slot()`). `tests/test_oot_shadow.py` is a short one to start from.
+  `tests/sitecheck.py` (`site()`, `slot()`). `tests/test_oot_shadow.py` is a short one to start from.
 - **Check the behaviour**, not the text of the new line: what the function returns, writes or calls. A fix behind a
   switch is tested both ways. Keep it to seconds, on Linux and Windows where it can run.
 

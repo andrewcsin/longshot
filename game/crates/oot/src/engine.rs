@@ -4,7 +4,8 @@
 //! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
 //! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the
 //! few that sit over a host feature (the mouse look, the button prompts, the zstd decodes, the camera centering, the
-//! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`.
+//! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`. The
+//! rendering sites' (Native HDR's scene format, the dynamic resolution, the fixed scale) are [`crate::render`]'s.
 //!
 //! Outcome sites (a branch, allow, jump, replace or can-return site on a worker thread) can only be
 //! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
@@ -108,13 +109,6 @@ fn features() -> Vec<EngineCallback> {
         rust("player.speedMoveOther", debug::on_player_speed_move_other),
         rust("player.speedSet", debug::on_player_speed_set),
         rust("player.speedSetComponent", debug::on_player_speed_set_component),
-        // ---- the renderer's features on sites: the host's C ----
-        EngineCallback { site: "render.sceneFormat", handler: Handler::C(host_sys::sites::scene_format()) },
-        EngineCallback { site: "dynres.fixedPath", handler: Handler::C(host_sys::sites::dynres_fixed_path()) },
-        EngineCallback { site: "dynres.dynamicFrame", handler: Handler::C(host_sys::sites::dynres_dynamic_frame()) },
-        EngineCallback { site: "dynres.fixedScale", handler: Handler::C(host_sys::sites::dynres_fixed_scale()) },
-        EngineCallback { site: "render.fixedScaleApply", handler: Handler::C(host_sys::sites::fixed_scale_apply()) },
-        EngineCallback { site: "render.fixedScaleFlags", handler: Handler::C(host_sys::sites::fixed_scale_flags()) },
     ];
     // ---- the core fixes and the menus' mouse: each module's own list ----
     for list in [
@@ -124,6 +118,7 @@ fn features() -> Vec<EngineCallback> {
         crate::fixes::tex_compact::ENGINE_CALLBACKS,
         crate::fixes::ocb_hold::ENGINE_CALLBACKS,
         crate::menus::ENGINE_CALLBACKS,
+        crate::render::ENGINE_CALLBACKS,
     ] {
         v.extend(list.iter().map(|&(site, f)| rust(site, f)));
     }

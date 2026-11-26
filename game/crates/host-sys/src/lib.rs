@@ -747,7 +747,7 @@ pub mod features {
     }
 }
 
-/// The host's C callbacks for the game's sites (the renderer's and the zstd decodes' features), as function pointers for
+/// The host's C callbacks for the game's sites (the zstd decodes'), as function pointers for
 /// a site's `Handler::C`. Under the stand-in host each is a callback that does nothing (0), so tests link without the
 /// host.
 pub mod sites {
@@ -784,18 +784,84 @@ pub mod sites {
         zstd_stream => hos_zstd_stream;
         /// `zstd.frames`: the whole-buffer decode (host/hos_zstd.c).
         zstd_frames => hos_zstd_frames;
-        /// `render.sceneFormat`: the scene's format for Native HDR (host/render_sites.c, as the five below).
-        scene_format => hos_site_scene_format;
-        /// `dynres.fixedPath`: the fixed resolution path taken while the host holds it.
-        dynres_fixed_path => hos_site_dynres_fixed_path;
-        /// `dynres.dynamicFrame`: a dynamic path's frame counted.
-        dynres_dynamic_frame => hos_site_dynres_dynamic_frame;
-        /// `dynres.fixedScale`: the fixed path's scale.
-        dynres_fixed_scale => hos_site_dynres_fixed_scale;
-        /// `render.fixedScaleApply`: the recompute while the scale is not the chosen one.
-        fixed_scale_apply => hos_site_fixed_scale_apply;
-        /// `render.fixedScaleFlags`: the resolution object, the hardcoded scales' bits off.
-        fixed_scale_flags => hos_site_fixed_scale_flags;
+    }
+}
+
+/// The renderer's state on the rendering sites (`host/nn_vi.c` sets it from the Insert menu's rows at each present): what
+/// the core's callbacks there read (`oot::render`), and what they hand back to the host.
+pub mod render {
+    #[cfg(not(feature = "fake"))]
+    use core::sync::atomic::Ordering::Relaxed;
+
+    /// Native HDR with the PsychoV35 tone mapper: the scene buffer is to be RGBA16F (`hos_scene_rgba16f`).
+    #[must_use]
+    pub fn scene_rgba16f() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic read of the host's switch (a volatile int it writes).
+            unsafe { crate::ffi::hos_scene_rgba16f.load(Relaxed) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::render().scene_rgba16f
+        }
+    }
+
+    /// Whether the host holds the fixed resolution path (`hos_fixed_resolution`).
+    #[must_use]
+    pub fn fixed_resolution() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic read of the host's switch (a volatile int it writes).
+            unsafe { crate::ffi::hos_fixed_resolution.load(Relaxed) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::render().fixed_resolution
+        }
+    }
+
+    /// The fixed path's scale, a float's bits (`hos_fixed_scale_bits`; 1.0 as shipped).
+    #[must_use]
+    pub fn fixed_scale_bits() -> u32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic read of the host's value (a volatile uint32_t it writes).
+            unsafe { crate::ffi::hos_fixed_scale_bits.load(Relaxed) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::render().fixed_scale_bits
+        }
+    }
+
+    /// One more frame of the dynamic path (`hos_dynres_runs`, which host/nn_vi.c reads: it holds the fixed path once
+    /// the dynamic one has filled the 3D's fields).
+    pub fn count_dynamic_frame() {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic add to the host's counter (a volatile int only this site writes).
+            unsafe {
+                crate::ffi::hos_dynres_runs.fetch_add(1, Relaxed);
+            }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::with_render(|r| r.dynamic_frames = r.dynamic_frames.wrapping_add(1));
+        }
+    }
+
+    /// The 3D's resolution object, for the host's log of its fields (`hos_res_module`).
+    pub fn publish_res_module(object: u64) {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic store to the host's word (a volatile uint64_t only this site writes).
+            unsafe { crate::ffi::hos_res_module.store(object, Relaxed) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::with_render(|r| r.res_module = object);
+        }
     }
 }
 

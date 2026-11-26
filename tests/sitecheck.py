@@ -6,23 +6,17 @@ is only what a check needs of it: its name, form and place. Its hook as the lift
 (the real lowering, through longshot-builder dev site-hooks).
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-    from sitecheck import site, callback
+    from sitecheck import site
 
 load(build): the build's sites (each row with its entry for the build over it, in the rows' order), None for a build no
 site of the core's names; host_sites(), engine_sites(), engine_callback(ident), host_values(): what the host gives the
 sites, read from the rows (a flag and a slot for each row that is not a rule, its engine callback, `engine`) and the core's
 [[value]]s. site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that
-place and of that form, with its host slot; the Site. callback(marker, source="host/render_sites.c"): the C of a
-callback of that host file, from its marker to its closing brace, after the file's block of the build's address names.
-slot(x, on=1): C defining the site's flag (on or off) and its slot, holding the engine's callback its row
-names (a fixture defines or cuts the callback before it); engine_fn(x): that callback's name. hooked(x, marker):
-the callback cut at marker with its flag and slot, and the site's hook (sitehooks.line). run(cc, code): a fixture's C with
-hooks in it, compiled with cc and the hooks' object, run: its output. looks(cc, sites, stubs): each (site, marker) of
-a site whose hook only hands registers to the host, its callback cut at marker, run in a function of its own over
-known registers (x[r] = REG + r), with the site on and off, against stubs that record what they are handed: what each
-was handed (Looked). hands(cc, sites, stubs): looks() over (site, marker, handed) and the check that each hook, on,
-calls once, hands exactly handed (its values; CTX for the context; reg(r) for register r) and goes on, and off calls
-nothing and goes on.
+place and of that form, with its host slot; the Site. slot(x, on=1): C defining the site's flag (on or off) and its
+slot, holding the engine's callback its row names (a fixture defines the callback before it); engine_fn(x): that
+callback's name. run(cc, code): a fixture's C with hooks in it, compiled with cc and the hooks' object, run: its output.
+(callback(), hooked(), looks() and hands() cut the host's C callbacks from host/render_sites.c; they went with it: those
+callbacks are Rust now, game/crates/oot/src/render.rs, tested there.)
 
 A failed check stops with SystemExit("FAIL: ...").
 """
@@ -36,7 +30,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sitehooks  # noqa: E402
-from srccut import block, between  # noqa: E402
 
 BUILD = sitehooks.BUILD   # (the supported dump's build: the one table)
 DEFS = ROOT / "game" / "sites" / "sites.toml"   # (each site's row: its definition and its builds.<id> entries)
@@ -204,17 +197,6 @@ def site(name, function, at="entry", offset=None, can_return=False):
     return x
 
 
-ADDRESSES = ("/* ---- build e0f3ccfa's addresses", "/* ---- end of the build's addresses")
-
-
-def callback(marker, source="host/render_sites.c"):
-    """the callback's C, after the build's address names it may use (each cut repeats them: a macro defined the same twice is
-    one). source: the host file it is in (the game side's callbacks are Rust now: game/crates/oot's engine.rs)"""
-    text = (ROOT / source).read_text(encoding="utf-8")
-    # (a host file's callbacks name no build address: host/render_sites.c)
-    return (between(text, *ADDRESSES) if ADDRESSES[0] in text else "") + block(text, marker)
-
-
 def engine_fn(x):
     fn = engine_callback(x.ident)
     check(fn is not None, "%s's row names no engine callback (engine = ...)" % x.name)
@@ -224,12 +206,6 @@ def engine_fn(x):
 def slot(x, on=1):
     return ("volatile uint8_t hos_site_on_%s = %d;\nint (*volatile hos_site_fn_%s)(Ctx *) = %s;\n"
             % (x.ident, on, x.ident, engine_fn(x)))
-
-
-def hooked(x, marker):
-    """(the C a fixture puts at file scope before the hooked code: the site's callback, cut from host/render_sites.c at marker,
-    and its flag (on) and slot; the hook's line at the site, as the lifted code runs it: sitehooks.line)"""
-    return ("#ifndef A64_NOESC\n#define A64_NOESC\n#endif\n" + callback(marker) + "\n" + slot(x), sitehooks.line(x))
 
 
 def run(cc, code, prefix="site-fixture-"):
@@ -244,85 +220,3 @@ def run(cc, code, prefix="site-fixture-"):
         ran = subprocess.run([str(exe)], capture_output=True, text=True)
         check(ran.returncode == 0, "the fixture failed:\n" + ran.stdout + ran.stderr)
         return ran.stdout
-
-
-REG = 0x1000   # (looks(): each register x[r] holds REG + r when the hook runs)
-
-
-class Looked:
-    """What a site's run in looks() saw: calls (how many times the stubs were called), went_on (the function went on past
-    the hook), ctx (the context's address), got (the stubs' record: got[0..7] as they set it)"""
-    __slots__ = ("calls", "went_on", "ctx", "got")
-
-    def __init__(self, calls, went_on, ctx, *got):
-        self.calls, self.went_on, self.ctx, self.got = calls, went_on, ctx, got
-
-    def __repr__(self):
-        return "Looked(calls=%d, went_on=%d, ctx=%#x, got=%s)" % (self.calls, self.went_on, self.ctx,
-                                                                  [hex(g) for g in self.got])
-
-
-LOOKS = r"""#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#define A64_NOESC
-typedef struct { uint64_t x[32]; } Ctx;
-static int calls;   /* (the stubs: each call adds one, and puts what it was handed in got) */
-static uint64_t got[8];
-@STUBS@
-@CALLBACKS@
-static int went_on;
-@SITES@
-static void run(void (*f)(Ctx *), volatile uint8_t *on, int flag) {
-    Ctx c;
-    for (int r = 0; r < 32; r++) c.x[r] = @REG@u + r;
-    calls = went_on = 0, memset(got, 0, sizeof got), *on = (uint8_t)flag;
-    f(&c);
-    printf("%d %d %llu", calls, went_on, (unsigned long long)(uintptr_t)&c);
-    for (int i = 0; i < 8; i++) printf(" %llu", (unsigned long long)got[i]);
-    printf("\n");
-}
-int main(void) {
-@RUNS@
-    return 0;
-}
-"""
-
-
-def looks(cc, sites, stubs):
-    """[(on, off)] for each (x, marker) of sites, each a Looked: the site's hook (sitehooks.line), as the lift lowers it,
-    first in a function that then goes on, its callback cut from host/render_sites.c at marker (each marker once) and the
-    stubs (C defining what the callbacks call; each adds one to calls and records its arguments in got, a uint64_t[8],
-    the context as (uint64_t)(uintptr_t)c), run over registers x[r] = REG + r with the site's flag on, then off"""
-    markers, defs, fns, runs = [], "", "", ""
-    for i, (x, marker) in enumerate(sites):
-        if marker not in markers:
-            markers.append(marker)
-        defs += slot(x)
-        fns += "static void site_%d(Ctx *c) {\n%s\n    went_on = 1;\n}\n" % (i, sitehooks.line(x))
-        runs += "    run(site_%d, &hos_site_on_%s, 1), run(site_%d, &hos_site_on_%s, 0);\n" % (i, x.ident, i, x.ident)
-    code = (LOOKS.replace("@STUBS@", stubs).replace("@CALLBACKS@", "".join(callback(m) + "\n" for m in markers) + defs)
-            .replace("@SITES@", fns).replace("@RUNS@", runs).replace("@REG@", "%#x" % REG))
-    rows = [Looked(*map(int, line.split())) for line in run(cc, code).splitlines()]
-    check(len(rows) == 2 * len(sites), "the fixture ran %d of %d sites" % (len(rows) // 2, len(sites)))
-    return [(rows[2 * i], rows[2 * i + 1]) for i in range(len(sites))]
-
-
-CTX = "ctx"   # (hands(): the context, where a stub records it)
-
-
-def reg(r):
-    """hands(): the value register x[r] held when the hook ran"""
-    return REG + r
-
-
-def hands(cc, sites, stubs):
-    """Each (x, marker, handed) of sites, through looks(): on, its callback calls the stubs once with handed (CTX the
-    context) and the function goes on; off, nothing is called and the function goes on"""
-    seen = looks(cc, [(s, m) for s, m, _ in sites], stubs)
-    for (s, _, handed), (on, off) in zip(sites, seen):
-        want = tuple(on.ctx if h == CTX else h for h in handed)
-        check(on.calls == 1 and on.got[:len(want)] == want and not any(on.got[len(want):]),
-              "%s's hook does not hand the host %s: %r" % (s.name, [hex(w) for w in want], on))
-        check(on.went_on, "%s's hook leaves the function" % s.name)
-        check(off.calls == 0 and off.went_on, "%s's hook, off, does not leave the function as the game has it: %r" % (s.name, off))

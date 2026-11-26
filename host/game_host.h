@@ -71,7 +71,7 @@ extern volatile uint32_t hos_frame_seconds_bits;   /* the frame's seconds, a flo
 extern volatile uint64_t hos_step_probe;
 extern volatile int64_t hos_present_count;
 extern volatile int hos_fps_timing;
-extern volatile int hos_scene_rgba16f;
+extern volatile int hos_scene_rgba16f;   /* (the rendering sites' state: game/crates/oot's render, through host-sys) */
 extern volatile uint32_t hos_fixed_scale_bits;
 extern volatile uint64_t hos_res_module;
 extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0 as shipped */
@@ -140,14 +140,6 @@ int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *pie
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_zstd_stream(Ctx *c);
 int hos_zstd_frames(Ctx *c);
-/* The renderer's callbacks on the game's sites (host/render_sites.c): the scene's format for Native HDR, the dynamic
-   resolution's fixed path, its frames counted and its scale, the fixed scale's recompute and the resolution object */
-int hos_site_scene_format(Ctx *c);
-int hos_site_dynres_fixed_path(Ctx *c);
-int hos_site_dynres_dynamic_frame(Ctx *c);
-int hos_site_dynres_fixed_scale(Ctx *c);
-int hos_site_fixed_scale_apply(Ctx *c);
-int hos_site_fixed_scale_flags(Ctx *c);
 uint32_t hos_prompts_font_entry(uint32_t entry);
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);
 void hos_prompts_text_draw(uint64_t box);

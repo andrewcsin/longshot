@@ -76,6 +76,7 @@ struct Host {
     dirs: HashMap<crate::paths::Dir, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
+    render: Render,
     options_changed: u32,
     taps: Vec<String>,
     pad: PadHost,
@@ -611,6 +612,45 @@ pub fn set_switch(name: &str, value: &str) {
 
 pub(crate) fn switch(name: &str) -> Option<String> {
     with(|h| h.switches.get(name).cloned())
+}
+
+/// The renderer's state on the rendering sites, as `host/nn_vi.c` would hold it (`crate::render`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Render {
+    /// `hos_scene_rgba16f`.
+    pub scene_rgba16f: bool,
+    /// `hos_fixed_resolution`.
+    pub fixed_resolution: bool,
+    /// `hos_fixed_scale_bits` (1.0 at start, as the host's).
+    pub fixed_scale_bits: u32,
+    /// `hos_dynres_runs`.
+    pub dynamic_frames: i32,
+    /// `hos_res_module`.
+    pub res_module: u64,
+}
+
+impl Default for Render {
+    fn default() -> Self {
+        Render {
+            scene_rgba16f: false,
+            fixed_resolution: false,
+            fixed_scale_bits: 0x3f80_0000,
+            dynamic_frames: 0,
+            res_module: 0,
+        }
+    }
+}
+
+/// The renderer's state on the rendering sites now.
+#[must_use]
+pub fn render() -> Render {
+    with(|h| h.render)
+}
+
+/// Changes the renderer's state on the rendering sites (a test sets the host's switches, or reads what the sites did
+/// with [`render`]).
+pub fn with_render(f: impl FnOnce(&mut Render)) {
+    with(|h| f(&mut h.render));
 }
 
 /// Sets a renderer's option.

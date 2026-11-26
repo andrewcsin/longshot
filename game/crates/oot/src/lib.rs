@@ -33,6 +33,7 @@ pub mod pause;
 pub mod player;
 pub mod queries;
 pub mod rays;
+pub mod render;
 pub mod rewards;
 pub mod rules;
 pub mod session;

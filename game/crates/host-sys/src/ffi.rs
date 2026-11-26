@@ -8,7 +8,7 @@
 //! Every function here may be called from any thread unless its comment says otherwise. None of them unwinds.
 
 use core::ffi::{c_char, c_double, c_int, c_uint, c_void};
-use core::sync::atomic::{AtomicI32, AtomicI64};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64};
 
 use crate::ctx::Ctx;
 
@@ -540,21 +540,19 @@ unsafe extern "C" {
     pub fn hos_mouse_left_held() -> c_int;
 }
 
-// The renderer's C site callbacks (`game_host.h`, `host/render_sites.c`: the scene's format for Native HDR, dynamic
-// resolution, the fixed scale), which the core installs as the engine's callbacks on their sites.
+// The renderer's state the core's callbacks on the rendering sites read and write (`host/nn_vi.c`, `game_host.h`): set
+// from the Insert menu's rows at each present, read there; `volatile` C ints the game side reads and writes atomically.
 unsafe extern "C" {
-    /// `render.sceneFormat`, RGBA16F in place of R11G11B10F while Native HDR asks for it.
-    pub fn hos_site_scene_format(c: *mut Ctx) -> c_int;
-    /// `dynres.fixedPath`, the branch to the fixed path taken while the host holds it.
-    pub fn hos_site_dynres_fixed_path(c: *mut Ctx) -> c_int;
-    /// `dynres.dynamicFrame`, a frame of the dynamic path counted.
-    pub fn hos_site_dynres_dynamic_frame(c: *mut Ctx) -> c_int;
-    /// `dynres.fixedScale`, the fixed path's scale.
-    pub fn hos_site_dynres_fixed_scale(c: *mut Ctx) -> c_int;
-    /// `render.fixedScaleApply`, a recompute asked for while the 3D's scale is not the chosen one.
-    pub fn hos_site_fixed_scale_apply(c: *mut Ctx) -> c_int;
-    /// `render.fixedScaleFlags`, the resolution object for the host, the hardcoded scales' bits off.
-    pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
+    /// Native HDR with the PsychoV35 tone mapper: the scene buffer RGBA16F (`render.sceneFormat`).
+    pub static hos_scene_rgba16f: AtomicI32;
+    /// The fixed resolution path held by the host (`dynres.fixedPath`, `render.fixedScale*`).
+    pub static hos_fixed_resolution: AtomicI32;
+    /// The dynamic path's frames so far (`dynres.dynamicFrame` counts them; the host holds the fixed path from 30).
+    pub static hos_dynres_runs: AtomicI32;
+    /// The fixed path's scale, a float's bits (the Insert menu's Resolution; 1.0 as shipped).
+    pub static hos_fixed_scale_bits: AtomicU32;
+    /// The 3D's resolution object (`f_831f3200`'s, whose +0xe5c is the 3D's scale), as `render.fixedScaleFlags` saw it.
+    pub static hos_res_module: AtomicU64;
 }
 
 /// The controller as the game reads it, for the mods (`HosPad` of `host/game_host.h`): the HID's button bits (A 0, B 1,

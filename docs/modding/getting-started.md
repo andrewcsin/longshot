@@ -288,7 +288,12 @@ hooks), but it is Longshot's own, and the game draws it. TSX is in a `.tsx` file
 and the HUD to `src/main.tsx`, after the `update` listener:
 
 ```tsx
-import { Hud, Text, mount, useGame } from "longshot/ui";
+import { Text, mount, styles, useGame } from "longshot/ui";
+
+const s = styles({
+  hearts: { color: "$ink" },
+  low: { color: "$danger", fontWeight: "bold" },
+});
 
 function Hearts() {
   // read at each `update`; the component renders again only when the value changes
@@ -297,25 +302,24 @@ function Hearts() {
     return p ? { life: p.life, maxLife: p.maxLife } : null;
   });
   if (!hearts)
-    return <Hud region="top-left" margin={24} />;
+    return null;   // (nothing shown)
   const low = hearts.life <= 4;   // one heart or less
   return (
-    <Hud region="top-left" margin={24}>
-      <Text color={low ? "danger" : "ink"} weight={low ? "bold" : "regular"}>
-        {hearts.life / 4} / {hearts.maxLife / 4} hearts
-      </Text>
-    </Hud>
+    <Text style={low ? s.low : s.hearts}>
+      {hearts.life / 4} / {hearts.maxLife / 4} hearts
+    </Text>
   );
 }
 
-mount(<Hearts />);
+mount(<Hearts />, { surface: "hud", region: "top-left", margin: 24 });
 ```
 
-- `mount()` shows a surface: a `Hud` is drawn over the game, in one of its regions. Its tree is kept by the game, and
-  only what changes is sent, so an idle HUD costs nothing.
+- `mount()` shows an element on a surface: on `"hud"` it is drawn over the game, in one of its regions. Its tree is
+  kept by the game, and only what changes is sent, so an idle HUD costs nothing.
 - `useGame(selector)` reads the game at each `update` and renders the component again only when what it returns
   changes.
-- Colours are the menu's style tokens (`"ink"`, `"danger"`, `"accent"`...), not CSS.
+- `styles()` names a node's look once; colours are the theme's tokens (`"$ink"`, `"$danger"`, `"$accent"`...) or
+  `"#rrggbb"`.
 
 Since `mod.json` changed, restart the game (close it, and `Longshot.exe mod run` again): it asks for the new permission
 ("Can draw on your screen over the game") before the mod starts. In the fake game a test can read the UI's tree (a
@@ -325,9 +329,8 @@ Since `mod.json` changed, restart the game (close it, and `Longshot.exe mod run`
 "shows the hearts on the HUD": { fake: true, run: async (game, assert) => {
   game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
   await game.frames(1);   // (the HUD shows from the end of the first frame)
-  const [hud] = game.ui.hud();
-  assert.equal(game.ui.text(hud), "3 / 3 hearts");
-  assert.equal(game.ui.find("3 / 3 hearts").props.color, "ink");
+  assert.equal(game.ui2.text(), "3 / 3 hearts");
+  assert.deepEqual(game.ui2.look("3 / 3 hearts").color, game.ui2.color("$ink"));
 } },
 ```
 
@@ -348,7 +351,7 @@ the mod's page of the Mods tab, with the menu's own rows: there is no menu to wr
 and read it in the HUD with `useSetting`, which renders the component again when the player changes it:
 
 ```tsx
-import { Hud, Text, mount, useGame, useSetting } from "longshot/ui";
+import { Text, mount, styles, useGame, useSetting } from "longshot/ui";
 
 function Hearts() {
   const hearts = useGame(() => {
@@ -357,7 +360,7 @@ function Hearts() {
   });
   const [warnAt] = useSetting("warn_at");   // in hearts
   if (!hearts)
-    return <Hud region="top-left" margin={24} />;
+    return null;
   const low = hearts.life <= warnAt * 4;
   // ... as before
 }
@@ -374,10 +377,10 @@ and its permissions. In the fake game, `game.setSetting` changes it as the playe
 "turns red at the hearts the player chose": { fake: true, run: async (game, assert) => {
   game.enterMap("test-field").setPlayer({ life: 8, maxLife: 12 });
   await game.frames(1);
-  assert.equal(game.ui.find("2 / 3 hearts").props.color, "ink");
+  assert.deepEqual(game.ui2.look("2 / 3 hearts").color, game.ui2.color("$ink"));
   game.setSetting("warn_at", 2);
   await game.frames(2);
-  assert.equal(game.ui.find("2 / 3 hearts").props.color, "danger");
+  assert.deepEqual(game.ui2.look("2 / 3 hearts").color, game.ui2.color("$danger"));
 } },
 ```
 

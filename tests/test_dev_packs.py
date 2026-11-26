@@ -799,8 +799,8 @@ def test_builder_lock_not_held_across_the_queue(d):
     os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
     os.environ.pop("LONGSHOT_BUILD", None)
     (d / "home" / "cargo").mkdir(parents=True)
-    lock = common.dev_path("cargo") + ".lock"
     tree, keep = d / "tree", d / "keep" / "longshot-builder"
+    lock = packs.builder_target(str(tree)) + ".lock"
     (tree / "builder").mkdir(parents=True)
     asked = []
 
@@ -853,6 +853,29 @@ def test_builder_lock_not_held_across_the_queue(d):
                 os.environ[k] = v
 
 
+def test_builder_target_per_checkout(d):
+    """Each checkout compiles longshot-builder in a target folder of its own (a shared one gives stale greens: cargo keys
+    a path crate by its place in its workspace), and the same checkout always in the same one"""
+    saved = os.environ.get("LONGSHOT_DEV_HOME")
+    os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
+    try:
+        a, b = packs.builder_target(str(d / "a" / "Longshot")), packs.builder_target(str(d / "b" / "Longshot"))
+        check("two checkouts, two target folders", a != b)
+        check("one checkout, one target folder", a == packs.builder_target(str(d / "a" / "Longshot") + os.sep))
+        check("in the development folder's cargo/", os.path.dirname(a) == common.dev_path("cargo"))
+        check("off: no compiler cache", packs.rust_cache_env({"LONGSHOT_SCCACHE": "0"}) == {})
+        check("a wrapper set is kept", packs.rust_cache_env({"RUSTC_WRAPPER": "x"}) == {})
+        env = packs.rust_cache_env({"LONGSHOT_SCCACHE": "/opt/sccache"})
+        check("named: sccache, no incremental (%s)" % env,
+              env.get("RUSTC_WRAPPER") == "/opt/sccache" and env.get("CARGO_INCREMENTAL") == "0" and env.get("SCCACHE_DIR"))
+        check("never a shared CARGO_TARGET_DIR", "CARGO_TARGET_DIR" not in env)
+    finally:
+        if saved is None:
+            os.environ.pop("LONGSHOT_DEV_HOME", None)
+        else:
+            os.environ["LONGSHOT_DEV_HOME"] = saved
+
+
 def test_run_other_commands_get_the_dev_folders(d):
     """`dev.py packs run -- <a command that is no build>` (stamps, check, prepare...) runs longshot-builder with the
     development folder's builder-cache/ too, never the player's cache"""
@@ -893,7 +916,7 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue),
+                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue), ("cargo-target", test_builder_target_per_checkout),
                         ("run-env", test_run_other_commands_get_the_dev_folders)):
             (d / name).mkdir()
             t(d / name)

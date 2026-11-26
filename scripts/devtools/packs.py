@@ -342,16 +342,46 @@ def builder(tree, keep):
     return compile_builder(tree, keep)
 
 
+def builder_target(tree):
+    """The cargo target folder tree's longshot-builder is compiled in: one per checkout, in the development folder's cargo/.
+    Never one for every checkout: cargo keys a path crate by its place in its workspace, so two checkouts map onto the same
+    units, and one's build is then called fresh while the other's edits go unseen (a stale green). What checkouts share is
+    the compiler cache (rust_cache_env)"""
+    real = os.path.realpath(tree)
+    key = hashlib.sha1(real.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(real))[:40] or "tree"
+    return os.path.join(common.dev_path("cargo"), "%s-%s" % (name, key))
+
+
+def rust_cache_env(environ=None):
+    """The variables that give every cargo of dev.py's (longshot-builder's compile, the game's Rust in a build's work
+    folder) the PC's one compiler cache, sccache, when it is installed: what one checkout compiled, another takes from it
+    (crates.io's crates above all), while each keeps its own target folder. LONGSHOT_SCCACHE=0 turns it off;
+    LONGSHOT_SCCACHE=<program> names it. A RUSTC_WRAPPER already set is kept. {} without one"""
+    env = environ if environ is not None else os.environ
+    named = env.get("LONGSHOT_SCCACHE", "")
+    if named == "0" or env.get("RUSTC_WRAPPER"):
+        return {}
+    program = named or shutil.which("sccache") or next(
+        (p for p in [os.path.join(os.path.expanduser("~"), ".cargo", "bin", "sccache" + (".exe" if os.name == "nt" else ""))]
+         if os.path.isfile(p)), None)
+    if not program:
+        return {}
+    return {"RUSTC_WRAPPER": program, "SCCACHE_DIR": env.get("SCCACHE_DIR") or common.dev_path("sccache"),
+            "CARGO_INCREMENTAL": "0"}   # (sccache caches no incremental build)
+
+
 def compile_builder(tree, keep):
-    """builder()'s compile, here and now: the target folder held (one checkout at a time builds in the shared target folder
-    and copies its program out: another's build between the two would replace the program before it is copied), cargo run,
+    """builder()'s compile, here and now: the checkout's own target folder held (builder_target: two compiles of one
+    checkout, as two jobs of it, would replace the program before it is copied), cargo run with the PC's compiler cache,
     the program copied to keep"""
-    target = common.dev_path("cargo")
-    with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-builder: waiting for it"):
+    target = builder_target(tree)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with common.Lock(target + ".lock", waiting="dev.py: this checkout's longshot-builder is compiled by another job: waiting for it"):
         cmd = [cargo(), "build", "--release", "--locked", "-p", "longshot-builder"]
         say("+ " + " ".join(cmd), flush=True)
         rc = subprocess.call(cmd, cwd=os.path.join(tree, "builder"),
-                             env=dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo"),
+                             env=dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo", **rust_cache_env()),
                              stdout=sys.stderr if JSON else None)   # (cargo's lines: never on longshot-builder's JSON stdout)
         if rc:
             sys.exit("cargo build -p longshot-builder failed (exit status %d)" % rc)
@@ -547,7 +577,7 @@ def longshot_builder(program, tree, b, work, game):
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"]
         + (["--accept-licenses", ",".join(licenses)] if licenses else []) + setting_flags(os.environ)
-        + output_args(), tree, events=True)
+        + output_args(), tree, env=rust_cache_env(), events=True)
 
 
 def read_base(d):

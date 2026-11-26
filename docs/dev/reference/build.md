@@ -963,7 +963,9 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
 | `tools-store/` | `tools.lock`'s build tools, one folder per `tools.lock`, shared by every checkout (`dev.py` names them with `LONGSHOT_OWN_TOOLS=1`; `dev.py packs run --tree <other>` takes that tree's `tools.lock`) | |
 | `store/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`): `dev.py` passes `--root <tree> --store <this folder>` | `LONGSHOT_STORE` |
-| `cargo/` | The cargo target folder `longshot-builder` is compiled in, for every checkout | |
+| `cargo/` | The cargo target folders `longshot-builder` is compiled in, one per checkout (`<checkout>-<hash>`: a shared one gives stale greens) | |
+| `sccache/` | The compiler cache every checkout's cargo shares, when `sccache` is installed (`dev.py` sets `RUSTC_WRAPPER`; `LONGSHOT_SCCACHE=0` turns it off) | `SCCACHE_DIR` |
+| `stores/shaders/` | The shared shader cache for development game folders: `<translator stamp>/<driver and GPU key>/`, read-only, seeding bases and runtimes | `LONGSHOT_SHADER_STORE_DEV` |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
 | `builder-cache/` | `longshot-builder`'s per-user cache for every dev build (runtimes, sources, tools): `dev.py` sets it, so a dev build never fills the player's `~/.cache/longshot-builder` | `LONGSHOT_CACHE` |

@@ -6,15 +6,17 @@
 // the total from his hearts, the pieces he holds and the containers he took, the count this mod gives it
 // (`provideStat("heartContainers")`): what `player.state()`'s `heartPieces` and the Discord status's `{heart_pieces}`
 // show. The containers' ids are read once, the first time Link is in play, from the player's own map files, on
-// Longshot's reader thread (romfs.load, never the game's main thread); their flags every 2 s after. Off, or before the
-// ids are read, no count is given, and the pieces of heart are not known (the game as shipped has no such count).
+// Longshot's reader thread (romfs.load, never the game's main thread), one file at a time, and each one's actors
+// over several frames (512 a frame: a large map's BYML in one continuation ran past its CPU budget); their flags every
+// 2 s after. Off, or before the ids are read, no count is given, and the pieces of heart are not known (the game as
+// shipped has no such count).
 
 import { flags } from "longshot/game";
 import log from "longshot/log";
 import player from "longshot/player";
 import romfs from "longshot/romfs";
-import { every } from "longshot/time";
-import { CONTAINERS, DUNGEONS, MAP_DICTIONARY, containerId, loadedLine, mapFile, taken } from "./containers.js";
+import { after, every } from "longshot/time";
+import { CONTAINERS, DUNGEONS, MAP_DICTIONARY, loadedLine, mapFile, scanContainerId, taken } from "./containers.js";
 
 /** How often the count is looked at, in seconds (Longshot's map refresh reads it as often). */
 const EVERY_S = 2;
@@ -26,17 +28,36 @@ let asked = false;
 /** The count given last (undefined: none given yet). */
 let given: number | null | undefined;
 
+/** The next frame: the read's steps are spread over frames, each well within a callback's CPU budget. */
+const nextFrame = () => new Promise<void>((resolve) => { after(0, resolve); });
+
+/** One dungeon's container id, its map file read on Longshot's reader thread and its actors over several frames. */
+async function readId(dungeon: string): Promise<string | null> {
+  let map: Uint8Array;
+  try {
+    map = new Uint8Array(await romfs.load(mapFile(dungeon), { zstd: true, dictionary: MAP_DICTIONARY }));
+  } catch (e) {
+    log.debug(`hearts: ${mapFile(dungeon)}: ${(e as Error).message}`);
+    return null;
+  }
+  await nextFrame();
+  const scan = scanContainerId(map);
+  for (;;) {
+    const r = scan.next();
+    if (r.done)
+      return r.value;
+    await nextFrame();
+  }
+}
+
 async function readIds(): Promise<void> {
-  const found = await Promise.all(DUNGEONS.map(async (dungeon) => {
-    try {
-      const map = await romfs.load(mapFile(dungeon), { zstd: true, dictionary: MAP_DICTIONARY });
-      return containerId(new Uint8Array(map));
-    } catch (e) {
-      log.debug(`hearts: ${mapFile(dungeon)}: ${(e as Error).message}`);
-      return null;
-    }
-  }));
-  const got = found.filter((id): id is string => id !== null);
+  // (one map file at a time, one part of its actors a frame: a large map's BYML never runs in one continuation)
+  const got: string[] = [];
+  for (const dungeon of DUNGEONS) {
+    const id = await readId(dungeon);
+    if (id !== null)
+      got.push(id);
+  }
   log.info(loadedLine(got.length));
   if (got.length === CONTAINERS)
     ids = got;

@@ -6,7 +6,7 @@
 // from the player's own RomFS, never written here: the map files are zstd frames made with the game's dictionary
 // `bcett.byml.zsdic`, a BYML inside (./byml.ts).
 
-import { bymlActorIds } from "./byml.js";
+import { bymlActorIds, scanActorIds } from "./byml.js";
 
 /** The eight dungeons with a boss, by their folder in the RomFS's `Banc`. */
 export const DUNGEONS = [
@@ -35,6 +35,12 @@ export const mapFile = (dungeon: string) => `Banc/${dungeon}/${dungeon}_Static.b
 /** The container's id in one decoded map file: null when the file has none, or more than one is not looked for. */
 export function containerId(map: Uint8Array): string | null {
   const ids = bymlActorIds(map, CONTAINER_GYAML, 1);
+  return ids !== null && ids.length === 1 ? ids[0]! : null;
+}
+
+/** {@link containerId} in steps: yields after each part of the actors' list, so a caller can let a frame pass. */
+export function* scanContainerId(map: Uint8Array): Generator<void, string | null, void> {
+  const ids = yield* scanActorIds(map, CONTAINER_GYAML, 1);
   return ids !== null && ids.length === 1 ? ids[0]! : null;
 }
 

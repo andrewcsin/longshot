@@ -94,7 +94,9 @@ export default {
   },
 
   "at most 32 labels, the nearest, among hundreds of actors": async (game, assert) => {
-    // (Link stands at the origin in the fake game: 40 enemies 1 m apart in a line ahead of him, and 300 others)
+    // (Link stands at the origin in the fake game once a map is entered: 40 enemies half a metre apart in a line ahead
+    //  of him, and 300 others)
+    game.enterMap("test-field");
     for (let i = 0; i < 40; i++)
       game.setActor("e" + i, { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -1 - i * 0.5 } });
     for (let i = 0; i < 300; i++)

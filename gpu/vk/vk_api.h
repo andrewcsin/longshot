@@ -250,7 +250,8 @@ enum {
     /* (16: unused, was CONFIRM: a declaration's confirm text says it) */
     MKWVK_SETTING_COMMIT_ON_RELEASE = 32, /* a heavy SLIDER: set once the drag ends */
     MKWVK_SETTING_HINTS = 64,             /* the row has hints (state.hint): a presenter keeps room for one */
-    MKWVK_SETTING_GAME = 128              /* a system mod's setting the menu shows in place (game.h GameSettingRow) */
+    MKWVK_SETTING_GAME = 128,             /* a system mod's setting the menu shows in place (game.h GameSettingRow) */
+    MKWVK_SETTING_LIVE = 256              /* its state moves every frame (the microphone's meter): read every frame it is shown */
 };
 typedef struct MkwVkSettingDecl {
     const char *key;       /* TAB, PAGE: the page's id; HEADING: the section's id; a row: its longshot_options.ini key (never

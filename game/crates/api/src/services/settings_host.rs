@@ -128,6 +128,7 @@ pub fn decl_json(d: &Decl) -> J {
             "restart": d.has(flag::RESTART), "presetExempt": d.has(flag::PRESET_EXEMPT),
             "stopsAtEnds": d.has(flag::STOPS_AT_ENDS), "wraps": d.has(flag::WRAPS),
             "commitOnRelease": d.has(flag::COMMIT_ON_RELEASE), "hints": d.has(flag::HINTS), "game": d.has(flag::GAME),
+            "live": d.has(flag::LIVE),
         },
     })
 }

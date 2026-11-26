@@ -476,6 +476,39 @@ export default {
       assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
   },
 
+  "a live row (the mic meter) is read and drawn every frame, alone: the other rows wait their re-read": async (game: Game,
+    assert: Assert) => {
+    const LIVE = 256;   // (MKWVK_SETTING_LIVE)
+    await started(game, [
+      { page: "", kind: "tab", key: "audio", label: "Audio", opens: "" },
+      { page: "audio", kind: "toggle", key: "mic_test", label: "Microphone test", opens: "" },
+      { page: "audio", kind: "line", key: "microphone_level", label: "Microphone level", opens: "", lo: 0, hi: 1000,
+        flags: LIVE },
+      { page: "audio", kind: "toggle", key: "mute_bg", label: "Mute in background", opens: "" },
+    ]);
+    await game.frames(2, { dt: 0 });
+    for (const [f, level] of [10, 20, 30].entries()) {
+      const reads = game.menu.reads.rows;
+      const commits = game.ui2.commits;
+      game.menu.setRow("microphone_level", { value: level * 10, text: `Testing: ${level}%` });
+      game.menu.setRow("mute_bg", { value: f % 2 });   // (not live: not read in these frames)
+      await game.frames(1, { dt: 0 });
+      assert.equal(game.menu.reads.rows - reads, 1, `frame ${f + 1}: the live row alone read`);
+      assert.ok(shows(game, `Testing: ${level}%`), `frame ${f + 1}: the meter's new level drawn`);
+      assert.equal(game.ui2.commits, commits + 1, `frame ${f + 1}: one UI batch`);
+      const label = game.ui2.find(`Testing: ${level}%`);
+      const line = page(game).find((n) => n.id === label.parent);
+      const under = new Set<number>();
+      const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
+      walk(line);
+      for (const op of game.ui2.lastBatch ?? [])
+        assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
+    }
+    assert.equal(input(game, "mute_bg").props.selected, undefined, "the other row as it was read before");
+    await reread(game);
+    assert.equal(input(game, "mute_bg").props.selected, undefined, "(its last value 0)");
+  },
+
   "a tab switched to keeps the page before whole for a frame, then is drawn whole": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },

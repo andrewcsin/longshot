@@ -303,7 +303,8 @@ MENU_MODULE(audio) {
               .lo = 0, .hi = 1000,
               .shown = MENU_HOOK([] { return mic_testing; }),
               .text = MENU_HOOK([](int) { return mic_meter_text(); }),
-              .slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); })});
+              .slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); }),
+              .live = true});
 }
 
 } // namespace mkwvk

@@ -13,7 +13,8 @@
 // page's rows and the questions (Restart Needed, Keep changes?) are read in one call (settingsHost.rows, one hold of the
 // renderer's menu lock) only when something may have changed them: a change the menu made settled, the menu opened, the
 // declarations' generation moved on (settingsHost.changed), or REREAD_S of game time passed (a change the menu did not
-// make: a key, the mic meter, an effect's GPU time). The declarations are read once a generation, in a frame of their
+// make: a key, an effect's GPU time). A live row (flags.live: the mic meter) of the shown page is read every frame, alone
+// in that frame's one call. The declarations are read once a generation, in a frame of their
 // own. A read that finds every row as it was changes nothing (no render, no UI op); a row that changed is a new object
 // alone, so only its line is drawn again (SettingLine is memo's). A tab or page switched to keeps the page before whole
 // for one more frame, then is drawn whole, its rows read in one call: never a page with rows missing.
@@ -113,6 +114,19 @@ function sameRow(a: SettingsHostRow | null, b: SettingsHostRow | null): boolean 
   return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
 }
 
+/** The keys a read of the shown page reads (its rows and the questions) and its live ones (flags.live: a meter), kept by
+ *  the declarations and the page they were worked out from (an idle frame works out nothing). */
+let keysOf: { decls: readonly SettingsHostDecl[]; page: string | null; all: string[]; live: string[] } | null = null;
+function pageRead(decls: readonly SettingsHostDecl[], page: string | null): { all: string[]; live: string[] } {
+  if (keysOf?.decls !== decls || keysOf.page !== page) {
+    const all = [...new Set([...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)),
+      ...questionsOf(decls).map((q) => q.key)])];
+    const live = new Set(decls.filter((d) => d.flags.live).map((d) => d.key));
+    keysOf = { decls, page, all, live: all.filter((k) => live.has(k)) };
+  }
+  return keysOf;
+}
+
 /** The data read again, when it is due (stale, REREAD_S passed, or another page shown): the declarations when their
  *  generation moved on (alone that frame), else the shown page's rows and the questions in one call. `before` itself
  *  when nothing changed, so an idle frame renders nothing. */
@@ -135,16 +149,20 @@ function read(before: Data, view: View, dt: number): Data {
   const generation = declsRead?.generation ?? -1;
   const page = shownPage(decls, view);
   const switched = !before.ready || page !== before.page || generation !== before.generation;
-  if (!due && !switched)
+  // (between the reads of them all, the page's live rows alone (a meter), every frame, in the same one call)
+  const whole = due || switched;
+  const { all, live } = pageRead(decls, page);
+  const keys = whole ? all : live;
+  if (!whole && !keys.length)
     return same();
-  stale = false;
-  since = 0;
+  if (whole) {
+    stale = false;
+    since = 0;
+  }
   // (the page's rows and the questions in one call; a page switched to is read whole, drawn whole from its first frame)
-  const keys = [...new Set([...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)),
-    ...questionsOf(decls).map((q) => q.key)])];
   const got = keys.length ? host.rows(keys) : [];
-  const rows = new Map<string, SettingsHostRow | null>();
-  let changed = switched || keys.length !== before.rows.size;
+  const rows = new Map<string, SettingsHostRow | null>(whole ? [] : before.rows);
+  let changed = switched || (whole && keys.length !== before.rows.size);
   keys.forEach((k, i) => {
     const now = got[i] ?? null;
     const was = before.rows.get(k);

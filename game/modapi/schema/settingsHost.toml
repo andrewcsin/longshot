@@ -49,6 +49,8 @@ export interface SettingsHostDecl {
   readonly flags: {
     readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
     readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
+    /** Its state moves every frame (the microphone's meter): read every frame it is shown, the others now and then. */
+    readonly live: boolean;
   };
 }
 /** A row as it is now. */

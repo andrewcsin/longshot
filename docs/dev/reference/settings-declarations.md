@@ -48,7 +48,7 @@ menu shows them, the places worked out already (below).
 | `choices`, `nchoices` | the texts of `lo` onwards when they never change (a toggle's Off and On); else none, and `renderer_setting_text` gives each |
 | `verb` | what a button's press does, for a prompt; on a `CHOICE`, a press acts on the value chosen (Set time's Set), drawn as a button beside it |
 | `confirm` | the question asked before a press acts, or a `TOGGLE` is turned on (Restart, Quit, Reset to defaults), in English; none for most rows |
-| `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
+| `flags` | `RESTART`, `PRESET_EXEMPT`, `STOPS_AT_ENDS`, `WRAPS`, `COMMIT_ON_RELEASE` (a heavy slider: set when the drag ends), `HINTS`, `GAME` (a system mod's setting the menu shows in place), `LIVE` (256: its state moves every frame, the microphone's meter, `menu::Setting::live`; the menu reads it every frame it is shown); 16 is unused (it was `CONFIRM`, which `confirm` says now) |
 
 Against an API `SettingDecl` (`game/crates/api/src/settings/decl.rs`): `key`, `kind`, `default`, `label`, `help`,
 `restart` and `preset_exempt` are the same; the section is `page` and `section`, already ordered; `shown_if` is the
@@ -131,8 +131,9 @@ events reach only the permission's holders.
 `system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) reads the declarations
 once a generation, in a frame of its own, and the shown page's rows and the questions in one `rows` call (one hold of
 the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the
-generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, the
-mic meter). An open menu nothing changes costs nothing a frame: no call, no render, no UI op. A read that finds a row as
+generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, an
+effect's GPU time). The shown page's `LIVE` rows (the mic meter) are read every frame, alone in that frame's one call,
+and only their lines drawn again. An open menu nothing changes costs nothing a frame: no call, no render, no UI op. A read that finds a row as
 it was keeps its object, so only a changed row's line is drawn again (memo); its texts are translated once a language.
 A tab or page switched to keeps the page before whole for a frame, then is drawn whole, never with rows missing. It
 draws one

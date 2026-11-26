@@ -60,6 +60,7 @@ struct Setting {
     std::function<int(int v)> slider_permille = {};       // track position (0..1000) for a non-linear or capped Slider
     std::function<int(int permille)> slider_value = {};   // stop value for permille (0..1000) on a non-linear or capped Slider
     std::function<std::string(int v)> slider_text = {};   // value text for slider preview/stop ID when distinct from text()
+    bool live = false;                  // its state moves every frame (a meter): a presenter reads it every frame it shows it
 };
 
 /// A presenter: whatever draws a snapshot (the ImGui menu, the game's menu). A custom item asks it for its name.

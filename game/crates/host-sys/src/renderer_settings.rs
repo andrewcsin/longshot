@@ -101,6 +101,8 @@ pub mod flag {
     pub const HINTS: i32 = 64;
     /// A system mod's setting the menu shows in place.
     pub const GAME: i32 = 128;
+    /// Its state moves every frame (the microphone's meter): read every frame it is shown.
+    pub const LIVE: i32 = 256;
 }
 
 /// One declaration (`MkwVkSettingDecl`), copied out.

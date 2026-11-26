@@ -3705,7 +3705,8 @@ void decl_build(DeclList& l) {
             d.flags = (r.restart ? MKWVK_SETTING_RESTART : 0) | (r.preset_exempt ? MKWVK_SETTING_PRESET_EXEMPT : 0) |
                       (stops_at_ends(r) ? MKWVK_SETTING_STOPS_AT_ENDS : 0) | (st && st->wraps ? MKWVK_SETTING_WRAPS : 0) |
                       (st && st->commit_on_release ? MKWVK_SETTING_COMMIT_ON_RELEASE : 0) | (r.hint ? MKWVK_SETTING_HINTS : 0) |
-                      (r.value && menu_game_row_values(r.value, &now, &fallback) ? MKWVK_SETTING_GAME : 0);
+                      (r.value && menu_game_row_values(r.value, &now, &fallback) ? MKWVK_SETTING_GAME : 0) |
+                      (st && st->live ? MKWVK_SETTING_LIVE : 0);
             add(d, {DeclTarget::Row, i});
         }
         if (t == TAB_PAGE) {   // (the Controls page's grid, under its rows: a BINDING each, then Reset to defaults)

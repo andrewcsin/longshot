@@ -2,13 +2,17 @@
 //! `pt-BR.json`), each a JSON object of texts by key, nested objects joined with `.`. A key is looked up in the menu's
 //! language (the renderer's Menu language row, Auto worked out to the game's: `renderer_settings::text("menu_language",
 //! LANG_CODE)`), then that language's first part (`pt` for `pt-BR`), then English, then the key itself (said once in
-//! the log when the mod has an `en.json` that lacks it). A text's `{name}` is replaced by `vars.name`. docs/modding/i18n.md.
+//! the log when the mod has an `en.json` that lacks it). Its values fill it in: an object's by name (`{name}`), a list's
+//! in order through its printf conversions (`%d`, `%s`, `%.1f`, `%2$s`: [`printf`]). A value is a string, a number, or a
+//! text of its own, `{ key, vars }`, looked up in turn (the Insert menu's texts: a format and its values, a control's
+//! name). docs/modding/i18n.md.
 //!
 //! A mod's files are read at its first lookup and kept until it stops (a hot reload starts it again, so an edited file is
-//! read again then).
+//! read again then). Each lookup's text is kept too, by its key and values, until the language changes ([`DONE_MAX`] at
+//! most): a mod asks again as often as it draws and needs no cache of its own.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::bindings::I18nApi;
@@ -26,6 +30,12 @@ pub const FILE_MAX: usize = 4 << 20;
 pub const KEY_MAX: usize = 256;
 /// The language every lookup falls back to.
 pub const FALLBACK: &str = "en";
+/// The texts kept at most, every mod's (past it they are looked up again).
+pub const DONE_MAX: usize = 8192;
+/// The deepest a text's values nest (a text of texts: a list of names).
+pub const DEPTH_MAX: usize = 16;
+/// The longest text a lookup makes, in bytes (a width past it is left out).
+pub const TEXT_MAX: usize = 64 << 10;
 
 /// One mod's texts by language, then by key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,36 +135,281 @@ pub fn fill(text: &str, vars: &[(String, String)]) -> String {
     out
 }
 
-/// A `vars` argument as names and texts: an object's strings and numbers (anything else left out).
-fn vars_of(v: Option<&Value>) -> Vec<(String, String)> {
-    let num = |n: f64| if n.fract() == 0.0 && n.abs() < 1e15 { format!("{n:.0}") } else { n.to_string() };
-    match v {
-        Some(Value::Record(fields)) => fields
-            .iter()
-            .filter_map(|(k, v)| match v {
-                Value::String(s) | Value::Text(s) => Some((k.clone(), s.clone())),
-                Value::Int(i) => Some((k.clone(), i.to_string())),
-                Value::Number(n) => Some((k.clone(), num(*n))),
-                _ => None,
-            })
-            .collect(),
-        // (a script's object: structured, or as the text a variadic `value` gives it, its JSON)
-        Some(Value::Json(j)) => json_vars(j.as_str(), num),
-        Some(Value::Text(t)) => json_vars(t, num),
-        _ => Vec::new(),
+/// A value a printf conversion takes: a number, or a text (a string, or a text of its own already looked up).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Arg {
+    /// A number.
+    Number(f64),
+    /// A text.
+    Text(String),
+}
+
+impl Arg {
+    fn number(&self) -> f64 {
+        match self {
+            Self::Number(n) => *n,
+            Self::Text(t) => t.trim().parse().unwrap_or(0.0),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Number(n) => number_text(*n),
+            Self::Text(t) => t.clone(),
+        }
     }
 }
 
-/// An object's strings and numbers, from its JSON text.
-fn json_vars(text: &str, num: impl Fn(f64) -> String) -> Vec<(String, String)> {
-    let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
-    o.iter()
-        .filter_map(|(k, v)| match v {
-            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
-            serde_json::Value::Number(n) => n.as_f64().map(|n| (k.clone(), num(n))),
+/// A number as `%s` and `{name}` give it: a whole one without a fraction.
+fn number_text(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{n:.0}") } else { n.to_string() }
+}
+
+/// One printf conversion's parts: `%[n$][flags][width][.precision][length]conv`.
+#[derive(Default)]
+struct Spec {
+    left: bool,
+    plus: bool,
+    space: bool,
+    zero: bool,
+    width: usize,
+    precision: Option<usize>,
+}
+
+impl Spec {
+    /// `body` padded to the width (zeros after the sign for a number with `0`).
+    fn pad(&self, body: String, numeric: bool) -> String {
+        let len = body.chars().count();
+        if len >= self.width {
+            return body;
+        }
+        let fill = self.width - len;
+        if self.left {
+            return body + &" ".repeat(fill);
+        }
+        if self.zero && numeric {
+            let sign = body.starts_with(['-', '+', ' ']);
+            let (s, digits) = body.split_at(usize::from(sign));
+            return format!("{s}{}{digits}", "0".repeat(fill));
+        }
+        " ".repeat(fill) + &body
+    }
+
+    /// `digits` with its sign: `-`, else `+` or a space as the flags say.
+    fn signed(&self, digits: String, negative: bool) -> String {
+        if negative {
+            format!("-{digits}")
+        } else if self.plus {
+            format!("+{digits}")
+        } else if self.space {
+            format!(" {digits}")
+        } else {
+            digits
+        }
+    }
+}
+
+/// Reads digits at `b[*i..]` (at most 4: a width or precision past 9999 is no text's).
+fn digits(b: &[u8], i: &mut usize) -> Option<usize> {
+    let start = *i;
+    while *i < b.len() && b[*i].is_ascii_digit() && *i - start < 4 {
+        *i += 1;
+    }
+    std::str::from_utf8(&b[start..*i]).ok().and_then(|d| d.parse().ok())
+}
+
+/// `format` with its printf conversions filled from `args` in order (`%2$s` the second): `d i u` a whole number, `f F e
+/// E g G` a number, `x X o` a whole number in base 16 or 8, `c` a character (a number's code point, a text's first), `s`
+/// a text, `%%` a percent sign. A conversion past the values, or one it does not know, is left as it is: a translation's
+/// mistake shows, never a panic. `*` widths are not taken (left as they are).
+#[must_use]
+pub fn printf(format: &str, args: &[Arg]) -> String {
+    if !format.contains('%') {
+        return format.to_owned();
+    }
+    let b = format.as_bytes();
+    let mut out = String::with_capacity(format.len() + 16);
+    let mut next = 0usize;
+    let mut i = 0usize;
+    let mut plain = 0usize;
+    while i < b.len() {
+        if b[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        out.push_str(&format[plain..i]);
+        let start = i;
+        i += 1;
+        if b.get(i) == Some(&b'%') {
+            out.push('%');
+            i += 1;
+            plain = i;
+            continue;
+        }
+        // (an explicit position: digits then $)
+        let mut at = None;
+        let mark = i;
+        if let Some(n) = digits(b, &mut i)
+            && b.get(i) == Some(&b'$')
+            && n > 0
+        {
+            at = Some(n - 1);
+            i += 1;
+        } else {
+            i = mark;
+        }
+        let mut spec = Spec::default();
+        while let Some(&f) = b.get(i) {
+            match f {
+                b'-' => spec.left = true,
+                b'+' => spec.plus = true,
+                b' ' => spec.space = true,
+                b'0' => spec.zero = true,
+                b'#' => {}
+                _ => break,
+            }
+            i += 1;
+        }
+        spec.width = digits(b, &mut i).unwrap_or(0);
+        if b.get(i) == Some(&b'.') {
+            i += 1;
+            spec.precision = Some(digits(b, &mut i).unwrap_or(0));
+        }
+        while matches!(b.get(i), Some(b'h' | b'l' | b'L' | b'q' | b'j' | b'z' | b't')) {
+            i += 1;
+        }
+        let conv = b.get(i).copied();
+        let index = at.unwrap_or(next);
+        let arg = args.get(index);
+        let made = match (conv, arg) {
+            (Some(c @ (b'd' | b'i' | b'u')), Some(a)) => {
+                let n = a.number().trunc();
+                let n = if c == b'u' { n.abs() } else { n };
+                Some(spec.pad(spec.signed(number_text(n.abs()), n < 0.0), true))
+            }
+            (Some(c @ (b'f' | b'F' | b'e' | b'E' | b'g' | b'G')), Some(a)) => {
+                let n = a.number();
+                let p = spec.precision.unwrap_or(6).min(30);
+                let body = match c {
+                    b'e' | b'E' => {
+                        let t = format!("{:.p$e}", n.abs());
+                        if c == b'E' { t.to_uppercase() } else { t }
+                    }
+                    b'g' | b'G' => number_text(n.abs()),
+                    _ => format!("{:.p$}", n.abs()),
+                };
+                // (no "-0.0": a negative number that rounds to nothing has no sign)
+                let negative = n < 0.0 && body.chars().any(|d| d.is_ascii_digit() && d != '0');
+                Some(spec.pad(spec.signed(body, negative), true))
+            }
+            (Some(c @ (b'x' | b'X' | b'o')), Some(a)) => {
+                let n = a.number().trunc().abs();
+                // (a number past u64 is no text's: 0)
+                let w = if n < 1.8e19 { n as u64 } else { 0 };
+                let body = match c {
+                    b'x' => format!("{w:x}"),
+                    b'X' => format!("{w:X}"),
+                    _ => format!("{w:o}"),
+                };
+                Some(spec.pad(body, true))
+            }
+            (Some(b'c'), Some(a)) => {
+                let ch = match a {
+                    Arg::Number(n) => {
+                        let code = if (0.0..=f64::from(u32::MAX)).contains(n) { *n as u32 } else { 0xFFFD };
+                        char::from_u32(code).map(String::from).unwrap_or_default()
+                    }
+                    Arg::Text(t) => t.chars().next().map(String::from).unwrap_or_default(),
+                };
+                Some(spec.pad(ch, false))
+            }
+            (Some(b's'), Some(a)) => {
+                let t = a.text();
+                let t = match spec.precision {
+                    Some(p) => t.chars().take(p).collect(),
+                    None => t,
+                };
+                Some(spec.pad(t, false))
+            }
             _ => None,
+        };
+        match made {
+            Some(m) => {
+                out.push_str(&m);
+                i += 1;
+                if at.is_none() {
+                    next += 1;
+                }
+            }
+            None => {
+                // (left as it is: what was read of it, then on)
+                i = (i + usize::from(conv.is_some())).min(b.len());
+                out.push_str(&format[start..i]);
+            }
+        }
+        plain = i;
+        if out.len() > TEXT_MAX {
+            break;
+        }
+    }
+    if plain < b.len() && out.len() <= TEXT_MAX {
+        out.push_str(&format[plain..]);
+    }
+    out
+}
+
+/// A `vars` argument as JSON: a script's object or list (structured, or as the text a variadic `value` gives it, its JSON).
+fn vars_json(v: Option<&Value>) -> Option<serde_json::Value> {
+    fn of(v: &Value) -> Option<serde_json::Value> {
+        Some(match v {
+            Value::String(s) => serde_json::Value::String(s.clone()),
+            Value::Int(i) => serde_json::Value::from(*i),
+            Value::Number(n) => serde_json::Value::from(*n),
+            Value::Record(fields) => {
+                serde_json::Value::Object(fields.iter().filter_map(|(k, v)| of(v).map(|j| (k.clone(), j))).collect())
+            }
+            Value::List(items) => serde_json::Value::Array(items.iter().filter_map(of).collect()),
+            Value::Json(j) => serde_json::from_str(j.as_str()).ok()?,
+            Value::Text(t) => serde_json::from_str(t).ok()?,
+            _ => return None,
         })
-        .collect()
+    }
+    v.and_then(of)
+}
+
+/// A JSON value as a printf argument: a number, a string, or a text of its own looked up with `look` (anything else
+/// none).
+fn arg_of(v: &serde_json::Value, look: &mut dyn FnMut(&str, Option<&serde_json::Value>) -> String) -> Option<Arg> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().map(Arg::Number),
+        serde_json::Value::String(s) => Some(Arg::Text(s.clone())),
+        serde_json::Value::Object(o) => {
+            let key = o.get("key")?.as_str()?;
+            Some(Arg::Text(look(key, o.get("vars"))))
+        }
+        _ => None,
+    }
+}
+
+/// `text` filled from `vars`: an object's by name, a list's through its printf conversions; each value that is a text of
+/// its own looked up with `look`.
+pub fn fill_vars(
+    text: &str,
+    vars: Option<&serde_json::Value>,
+    look: &mut dyn FnMut(&str, Option<&serde_json::Value>) -> String,
+) -> String {
+    match vars {
+        Some(serde_json::Value::Array(list)) => {
+            let args: Vec<Arg> = list.iter().map(|v| arg_of(v, look).unwrap_or(Arg::Text(String::new()))).collect();
+            printf(text, &args)
+        }
+        Some(serde_json::Value::Object(o)) => {
+            let named: Vec<(String, String)> =
+                o.iter().filter_map(|(k, v)| arg_of(v, look).map(|a| (k.clone(), a.text()))).collect();
+            fill(text, &named)
+        }
+        _ => text.to_owned(),
+    }
 }
 
 /// The language lookups are made in now: the menu's, `en` when the renderer gives none.
@@ -164,19 +419,40 @@ pub fn menu_lang() -> String {
     if lang_code_ok(&code) { code } else { FALLBACK.to_owned() }
 }
 
-/// The mods' strings read so far, and the keys said missing.
+/// The mods' strings read so far, the keys said missing, and the texts looked up in the language now.
 #[derive(Default)]
 pub(crate) struct I18n {
     by_mod: BTreeMap<ModId, Arc<Strings>>,
     said: BTreeSet<(ModId, String)>,
     /// The menu's language as read in a frame (its number): asked of the renderer once a frame, not once a lookup.
     lang: Option<(u64, String)>,
+    /// The texts looked up, by mod and by their key and values, in the language `done_lang` (another clears them).
+    done: HashMap<(ModId, String), String>,
+    done_lang: String,
 }
 
 impl I18n {
     pub(crate) fn gone(&mut self, id: &ModId) {
         self.by_mod.remove(id);
         self.said.retain(|(m, _)| m != id);
+        self.done.retain(|(m, _), _| m != id);
+    }
+
+    /// A text kept for `lang` (none once the language moved on: the kept ones are cleared).
+    fn kept(&mut self, lang: &str, id: &ModId, ask: &str) -> Option<String> {
+        if self.done_lang != lang {
+            self.done.clear();
+            lang.clone_into(&mut self.done_lang);
+            return None;
+        }
+        self.done.get(&(id.clone(), ask.to_owned())).cloned()
+    }
+
+    fn keep(&mut self, id: &ModId, ask: String, text: &str) {
+        if self.done.len() >= DONE_MAX {
+            self.done.clear();
+        }
+        self.done.insert((id.clone(), ask), text.to_owned());
     }
 }
 
@@ -224,27 +500,60 @@ impl Services {
     }
 }
 
+impl Services {
+    /// `key`'s text in `lang` filled from `vars`, its values that are texts of their own looked up the same way
+    /// ([`DEPTH_MAX`] deep).
+    fn look_up(
+        &self,
+        id: &ModId,
+        strings: &Strings,
+        lang: &str,
+        key: &str,
+        vars: Option<&serde_json::Value>,
+        depth: usize,
+    ) -> String {
+        if depth > DEPTH_MAX || key.len() > KEY_MAX {
+            return key.to_owned();
+        }
+        // (an empty key, a text of its own with nothing in it, is nothing)
+        let text = if key.is_empty() {
+            ""
+        } else if let Some(t) = strings.lookup(lang, key) {
+            t
+        } else {
+            // (said when English, the mod's own words, lacks it too: a mod keyed by its English texts has no en.json)
+            if strings.langs.contains_key(FALLBACK) && self.i18n.borrow_mut().said.insert((id.clone(), key.to_owned()))
+            {
+                host_sys::log::info(&format!(
+                    "mods: {id}: no text for \"{key}\" in {lang} or English: the key is shown"
+                ));
+            }
+            // (the key is the English of a mod keyed by its English words: its parts filled in as a text's)
+            key
+        };
+        fill_vars(text, vars, &mut |k, v| self.look_up(id, strings, lang, k, v, depth + 1))
+    }
+}
+
 impl I18nApi for Services {
     fn t(&self, cx: &mut CallCx<'_>, key: &str, vars: &[Value]) -> ApiResult<String> {
         if key.is_empty() || key.len() > KEY_MAX {
             return Err(ApiError::limit(format!("a text's key is 1 to {KEY_MAX} bytes")));
         }
-        let strings = self.strings(&self.i18n, cx.mod_id);
         let lang = self.lang_now();
-        let Some(text) = strings.lookup(&lang, key) else {
-            // (said when English, the mod's own words, lacks it too: a mod keyed by its English texts has no en.json)
-            if strings.langs.contains_key(FALLBACK)
-                && self.i18n.borrow_mut().said.insert((cx.mod_id.clone(), key.to_owned()))
-            {
-                host_sys::log::info(&format!(
-                    "mods: {}: no text for \"{key}\" in {lang} or English: the key is shown",
-                    cx.mod_id
-                ));
-            }
-            // (the key is the English of a mod keyed by its English words: its parts filled in as a text's)
-            return Ok(fill(key, &vars_of(vars.first())));
+        let vars = vars_json(vars.first());
+        // (kept by its key and values: a mod asks again every time it draws)
+        let ask = match &vars {
+            Some(v) => format!("{key}\0{v}"),
+            None => key.to_owned(),
         };
-        Ok(fill(text, &vars_of(vars.first())))
+        if let Some(text) = self.i18n.borrow_mut().kept(&lang, cx.mod_id, &ask) {
+            return Ok(text);
+        }
+        let strings = self.strings(&self.i18n, cx.mod_id);
+        let text = self.look_up(cx.mod_id, &strings, &lang, key, vars.as_ref(), 0);
+        self.i18n.borrow_mut().keep(cx.mod_id, ask, &text);
+        Ok(text)
     }
 
     fn lang(&self, _cx: &mut CallCx<'_>) -> ApiResult<String> {
@@ -289,10 +598,75 @@ mod tests {
         assert_eq!(fill("Hello, {name}! {n} hearts", &vars), "Hello, Link! 3 hearts");
         assert_eq!(fill("{missing} and {name}", &vars), "{missing} and Link", "an unknown one is left as it is");
         assert_eq!(fill("a { brace", &vars), "a { brace");
+        let none = &mut |k: &str, _: Option<&serde_json::Value>| k.to_owned();
         let rec = Value::Record(vec![("name".into(), Value::String("Zelda".into())), ("n".into(), Value::Int(2))]);
-        assert_eq!(fill("{name} {n}", &vars_of(Some(&rec))), "Zelda 2");
+        assert_eq!(fill_vars("{name} {n}", vars_json(Some(&rec)).as_ref(), none), "Zelda 2");
         let text = Value::Text(r#"{"name":"Impa","n":3,"x":[1]}"#.into());
-        assert_eq!(fill("{name} {n}", &vars_of(Some(&text))), "Impa 3", "a script's object as its JSON text");
+        assert_eq!(
+            fill_vars("{name} {n}", vars_json(Some(&text)).as_ref(), none),
+            "Impa 3",
+            "a script's object as its JSON"
+        );
+    }
+
+    #[test]
+    fn printf_conversions_are_filled_in_order() {
+        let n = Arg::Number;
+        let s = |t: &str| Arg::Text(t.into());
+        assert_eq!(printf("%d of %d", &[n(3.0), n(9.0)]), "3 of 9");
+        assert_eq!(printf("%s is used by %s.", &[s("F7"), s("Jump")]), "F7 is used by Jump.");
+        assert_eq!(printf("Base %.0f", &[n(59.94)]), "Base 60");
+        assert_eq!(printf("%.1fx, %.2f", &[n(1.25), n(0.5)]), "1.2x, 0.50");
+        assert_eq!(printf("Testing: %d%% -> %d%%", &[n(12.0), n(48.0)]), "Testing: 12% -> 48%");
+        assert_eq!(printf("%u:%02u", &[n(3.0), n(7.0)]), "3:07");
+        assert_eq!(printf("%ux%u", &[n(1920.0), n(1080.0)]), "1920x1080");
+        assert_eq!(printf("%d ms", &[n(-20.0)]), "-20 ms");
+        assert_eq!(printf("%5d|%-4d|%+d", &[n(42.0), n(7.0), n(3.0)]), "   42|7   |+3");
+        assert_eq!(printf("%03d", &[n(-5.0)]), "-05");
+        assert_eq!(printf("Preset %c", &[s("K")]), "Preset K");
+        assert_eq!(printf("%c", &[n(65.0)]), "A");
+        assert_eq!(printf("%lld pipelines, %x", &[n(1234.0), n(255.0)]), "1234 pipelines, ff");
+        assert_eq!(printf("%2$s, %1$s", &[s("a"), s("b")]), "b, a", "a translation's own order");
+        assert_eq!(printf("%d %s", &[s("12"), n(5.0)]), "12 5", "a number's text and a text's number");
+        assert_eq!(printf("%d of %d", &[n(3.0)]), "3 of %d", "past the values: left as it is");
+        assert_eq!(printf("100% sure %y", &[]), "100% sure %y", "no conversion: as it is");
+        assert_eq!(printf("%", &[n(1.0)]), "%");
+        assert_eq!(printf("80%", &[n(1.0)]), "80%");
+        assert!(printf("%99999d", &[n(1.0)]).len() < 20_000, "a width past 9999 is not taken whole");
+    }
+
+    #[test]
+    fn a_value_that_is_a_text_of_its_own_is_looked_up_in_turn() {
+        let s = strings();
+        let mut look = |k: &str, v: Option<&serde_json::Value>| -> String {
+            fill_vars(s.lookup("pt", k).unwrap_or(k), v, &mut |k2, _| s.lookup("pt", k2).unwrap_or(k2).to_owned())
+        };
+        let vars = serde_json::json!([{ "key": "menu.close", "vars": [] }, "F7", 2]);
+        assert_eq!(fill_vars("%s: %s (%d)", Some(&vars), &mut look), "Fechar: F7 (2)");
+        let named = serde_json::json!({ "name": { "key": "menu.close" } });
+        assert_eq!(fill_vars("{name}!", Some(&named), &mut look), "Fechar!");
+    }
+
+    #[test]
+    fn lookups_are_kept_until_the_language_changes() {
+        host_sys::fake::reset();
+        let disk = Arc::new(crate::disk::MemDisk::new());
+        let s = Services::for_tests(disk);
+        let id = ModId::new("system/menu");
+        let mut i = s.i18n.borrow_mut();
+        assert_eq!(i.kept("fr", &id, "Off"), None, "nothing kept yet");
+        i.keep(&id, "Off".into(), "Désactivé");
+        assert_eq!(i.kept("fr", &id, "Off").as_deref(), Some("Désactivé"), "kept in its language");
+        assert_eq!(i.kept("fr", &ModId::new("other"), "Off"), None, "each mod its own");
+        assert_eq!(i.kept("de", &id, "Off"), None, "another language clears them");
+        assert_eq!(i.kept("fr", &id, "Off"), None);
+        for n in 0..=DONE_MAX {
+            i.keep(&id, format!("k{n}"), "x");
+        }
+        assert!(i.done.len() <= DONE_MAX, "at most DONE_MAX");
+        i.keep(&id, "a".into(), "b");
+        i.gone(&id);
+        assert!(i.done.is_empty(), "a mod that stops: its texts go");
     }
 
     #[test]

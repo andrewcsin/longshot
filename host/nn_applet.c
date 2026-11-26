@@ -233,8 +233,8 @@ uint64_t hos_rt_pool_size(uint64_t game) {
     const uint64_t pool = e ? strtoull(e, NULL, 0) << 20 : scaled < minimum ? minimum : big && scaled > most ? most : scaled;
     /* (issue 2274) Room for the sun's larger shadow map: HOS_SHADOW_RES's size, or Highest's for the picture's shape; an
        explicit HOS_RT_POOL_MB is taken as it is, and the wide size only while the pool stays within the 900 MB most */
-    const int forced = hos_shadow_res_switch(getenv("HOS_SHADOW_RES"), NULL);
-    uint32_t sun = forced > 0 ? (uint32_t)forced : forced < 0 ? 0 : hos_shadow_res_wide((uint32_t)wide, (uint32_t)(wide >> 32));
+    const int forced = game_shadow_res_switch(getenv("HOS_SHADOW_RES"));
+    uint32_t sun = forced > 0 ? (uint32_t)forced : forced < 0 ? 0 : game_shadow_res_wide((uint32_t)wide, (uint32_t)(wide >> 32));
     uint64_t extra = e || !sun ? 0 : hos_shadow_res_extra(sun);
     if (forced == 0 && (e || (extra && pool + extra > most))) sun = 0, extra = 0;
     hos_shadow_res_granted = sun > HOS_SHADOW_RES_GAME ? sun : 0;

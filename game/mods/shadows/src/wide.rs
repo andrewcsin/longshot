@@ -1,7 +1,7 @@
-//! The sun's shadow cascades on a picture wider than 16:9 (issue 2274): the game-side copy of `host/shadow_res.h`'s
-//! math, which the render targets' pool (`host/nn_applet.c`) keeps in C. Both must agree: the pool gives room at boot
-//! for the size [`res_wide`] picks, and the cascade hook draws at the size the pool says it has room for
-//! (`hos_shadow_res_granted`).
+//! The sun's shadow cascades on a picture wider than 16:9 (issue 2274): the one place their sizes are decided. The
+//! render targets' pool (`host/nn_applet.c`) asks [`res_wide`] and [`ResSwitch::parse`] through `longshot-game`'s
+//! `game_shadow_res_wide` and `game_shadow_res_switch` (`host/shadow_res.h`) for the room it gives, and the cascade
+//! hook draws at the size the pool says it has room for (`hos_shadow_res_granted`).
 //!
 //! The game fits each cascade around its slice of the view, and its view is wider at the sides on a picture wider than
 //! 16:9: the nearest cascade covers more ground with the same texels, and its shadows came out coarse and flickering,
@@ -19,7 +19,7 @@ pub const RES_WIDE: u32 = 5120;
 /// Where cascade 1 ends by default, in metres.
 pub const SPLIT1: f64 = 45.0;
 
-/// `HOS_SHADOW_RES` (`hos_shadow_res_switch`).
+/// `HOS_SHADOW_RES` (the pool reads it as `game_shadow_res_switch`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResSwitch {
     /// Unset: the menu's sizes, Highest's grown with the picture when the pool has room.
@@ -34,6 +34,16 @@ pub enum ResSwitch {
 }
 
 impl ResSwitch {
+    /// The code the host's pool reads (`game_shadow_res_switch`): -1 off, the size forced, 0 the menu's.
+    #[must_use]
+    pub fn code(self) -> i32 {
+        match self {
+            ResSwitch::Off => -1,
+            ResSwitch::Forced(n) => i32::try_from(n).unwrap_or(0),
+            ResSwitch::Menu | ResSwitch::Bad => 0,
+        }
+    }
+
     /// The switch's text read as the host reads it.
     #[must_use]
     pub fn parse(v: Option<&str>) -> Self {
@@ -73,7 +83,7 @@ pub fn shape(w: u32, h: u32) -> f64 {
     if s <= 1.01 { 1.0 } else { s }
 }
 
-/// Highest's size for a picture `w` x `h` (`hos_shadow_res_wide`).
+/// Highest's size for a picture `w` x `h` (the pool reads it as `game_shadow_res_wide`).
 #[must_use]
 pub fn res_wide(w: u32, h: u32) -> u32 {
     let s = shape(w, h);
@@ -87,7 +97,7 @@ pub fn res_wide(w: u32, h: u32) -> u32 {
     n.clamp(RES_HIGHEST, RES_WIDE)
 }
 
-/// Where cascade 0 ends by default for a picture `w` x `h`, in metres (`hos_shadow_split0`): 15 at 16:9, 12 at 32:9,
+/// Where cascade 0 ends by default for a picture `w` x `h`, in metres: 15 at 16:9, 12 at 32:9,
 /// linear in the shape between.
 #[must_use]
 pub fn split0(w: u32, h: u32) -> f64 {

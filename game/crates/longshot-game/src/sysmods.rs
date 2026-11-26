@@ -98,6 +98,26 @@ impl From<Picture> for GameWidePicture {
     }
 }
 
+/// `HOS_SHADOW_RES`'s text (null when unset) as the render targets' pool reads it (host/shadow_res.h): -1 off, the
+/// size forced, 0 the menu's (unset or not understood). The Shadows mod's reading, the one there is.
+///
+/// # Safety
+///
+/// `text` null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_shadow_res_switch(text: *const core::ffi::c_char) -> c_int {
+    // SAFETY: the caller's contract.
+    let text = (!text.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(text) }.to_string_lossy());
+    sysmod_shadows::wide::ResSwitch::parse(text.as_deref()).code()
+}
+
+/// Highest's sun shadow size for a picture `w` x `h` (0 x 0 for 16:9), for the render targets' pool's room
+/// (host/shadow_res.h): the Shadows mod's [`sysmod_shadows::wide::res_wide`].
+#[unsafe(no_mangle)]
+pub extern "C" fn game_shadow_res_wide(w: u32, h: u32) -> u32 {
+    sysmod_shadows::wide::res_wide(w, h)
+}
+
 /// The picture for a screen of ratio `want` (0: none known) at the Output resolution `output_w` x `output_h`, at most
 /// `HOS_WIDE_MAX_PX` pixels: 1 with `*out` filled and the widescreen sites given it, 0 for 16:9 (the game's own
 /// picture). Once, at the start, before the game makes its render targets; logs the picture as the C's boot did.
@@ -197,6 +217,34 @@ pub unsafe extern "C" fn hos_gameplay_hud_screen(c: *mut Ctx, update: Option<Gue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pool_reads_the_shadows_mods_sizes() {
+        // (16:9 and narrower 4096, 21:9 about 4512, 32:9 5120, capped past it)
+        for ((w, h), want) in [
+            ((0, 0), 4096),
+            ((2560, 1440), 4096),
+            ((1920, 1200), 4096),
+            ((3440, 1440), 4512),
+            ((2560, 1080), 4496),
+            ((5120, 2160), 4496),
+            ((3840, 1080), 5120),
+            ((5120, 1440), 5120),
+            ((7680, 1440), 5120),
+            ((7680, 2160), 5120),
+        ] {
+            assert_eq!(game_shadow_res_wide(w, h), want, "{w}x{h}");
+        }
+        let code = |t: Option<&std::ffi::CStr>| {
+            // SAFETY: test: null or a literal.
+            unsafe { game_shadow_res_switch(t.map_or(core::ptr::null(), std::ffi::CStr::as_ptr)) }
+        };
+        assert_eq!(code(None), 0);
+        assert_eq!(code(Some(c"0")), -1, "off: the pool gives no room");
+        assert_eq!(code(Some(c"off")), -1);
+        assert_eq!(code(Some(c"4100")), 4104, "forced");
+        assert_eq!(code(Some(c"8193")), 0, "not understood: the menu's");
+    }
 
     #[test]
     fn a_mask_reads_as_strtoul_did() {

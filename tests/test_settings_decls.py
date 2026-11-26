@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import compile_menu, core_rows  # noqa: E402
+from menu_model_fixture import compile_menu  # noqa: E402
 from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "g++"]

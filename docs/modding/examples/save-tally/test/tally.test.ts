@@ -111,4 +111,3 @@ export default {
     await assert.rejects(game.frames(1), /PermissionError[^]*storage/);
   },
 } satisfies Tests;
-

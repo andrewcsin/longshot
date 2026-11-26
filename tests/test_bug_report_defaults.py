@@ -308,15 +308,21 @@ def main():
         for case in cases:
             env = {key: value for key, value in os.environ.items() if not key.startswith(("HOS_", "RX_", "LONGSHOT_"))}
             env["HOS_DISPLAY_MODES"] = "1920x1080,5120x1440"
-            if case in ("output-context", "aspect-changed-wide"): env["HOS_DISPLAY_MODES"] = "1920x1080,3440x1440,3840x2160"
-            if case == "reordered-shapes": env["HOS_DISPLAY_MODES"] = "1280x1024,1600x1200,1920x1080,3440x1440,5120x1440"
-            if case == "model-env": env["RX_VK_DLSS_PRESET"] = "M"
+            if case in ("output-context", "aspect-changed-wide"):
+                env["HOS_DISPLAY_MODES"] = "1920x1080,3440x1440,3840x2160"
+            if case == "reordered-shapes":
+                env["HOS_DISPLAY_MODES"] = "1280x1024,1600x1200,1920x1080,3440x1440,5120x1440"
+            if case == "model-env":
+                env["RX_VK_DLSS_PRESET"] = "M"
             result = subprocess.run([str(exe), case], cwd=tmp, env=env, text=True, capture_output=True, timeout=30)
             print(result.stdout, end="")
-            if result.stderr: print(result.stderr, end="")
-            if result.returncode: failed.append(case)
+            if result.stderr:
+                print(result.stderr, end="")
+            if result.returncode:
+                failed.append(case)
     print("report defaults: %d cases, %d failed%s" % (len(cases), len(failed), ": " + ", ".join(failed) if failed else ""))
-    if failed: raise SystemExit(1)
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

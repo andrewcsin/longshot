@@ -25,7 +25,6 @@ game/mods/crt/effects, compiled by `Longshot.exe mod shaders` as any mod's.)
 """
 import argparse
 import difflib
-import hashlib
 import json
 import os
 import re

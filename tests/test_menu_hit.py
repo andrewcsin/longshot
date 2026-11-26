@@ -8,7 +8,6 @@ rows are the menu system mod's now, through the mods' UI, which records its cont
     python -I -B tests/test_menu_hit.py [--cxx g++]
 """
 import argparse
-import re
 import subprocess
 import tempfile
 from pathlib import Path

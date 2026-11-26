@@ -529,4 +529,3 @@ declare module "longshot/sites" {
       }
     | undefined;
 }
-

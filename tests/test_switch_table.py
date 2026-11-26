@@ -14,7 +14,6 @@ a removed one, a name that is none, nothing set).
     python -I -B tests/test_switch_table.py [--cxx g++]
 """
 import argparse
-import json
 import re
 import subprocess
 import sys

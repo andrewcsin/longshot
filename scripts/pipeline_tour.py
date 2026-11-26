@@ -139,13 +139,13 @@ def set_ini(path, pairs):
     """The options file with these keys set: the original's text, to put back (None: there was none, restore_ini removes it)"""
     old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
     lines = (old or "").splitlines()
-    for key, value in pairs:
+    for key, text in pairs:
         for k, line in enumerate(lines):
             if line.split("=", 1)[0] == key:
-                lines[k] = "%s=%s" % (key, value)
+                lines[k] = "%s=%s" % (key, text)
                 break
         else:
-            lines.append("%s=%s" % (key, value))
+            lines.append("%s=%s" % (key, text))
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return old

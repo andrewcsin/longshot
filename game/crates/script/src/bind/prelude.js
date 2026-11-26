@@ -387,4 +387,3 @@
   freeze(makeError);
   return [display, makeError];
 })
-

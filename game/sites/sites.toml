@@ -1699,6 +1699,160 @@ signature_offset = 0xa7c
 signature = "3dc00126 91072389"   # (ldr q6, [x9]; add x9, x28, #0x1c8)
 builds.e0f3ccfa = { fn = "f_806dc520", offset = 0xa7c }
 
+# ---- The output size (the Insert menu's Output resolution, host/nn_applet.c hos_output_size; 2560 x 1440 as the game
+# ships) and what grows with it: the window's and the frame's sizes, the 3D's largest size, the render targets' GPU pool
+# (hos_rt_pool_size, the host's policy, with the sun shadows' grant) and the "Graphics" heap that holds it; and a native
+# output rebuild deferred while a detached output is published (host/nvn_native.c). The callbacks: oot::output (Rust,
+# over the host's sizes) and, for output.nativeRebuild, the host's C. No inline rule form writes these, so each is an
+# engine site. Each was a hand patch of builder/crates/edits, found by its instructions in its function.
+[[site]]
+name = "output.nativeRebuild"
+engine = "hos_defer_native_output_rebuild"
+doc = "The native output is about to be rebuilt (x0 its owner); a callback that answers non-zero has deferred it, and the function returns"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:owner"]
+# e0f3ccfa: f_80547fc0 rebuilds the native output when its owner's +0xc8 is 1; the host defers it while a detached output
+# of a live Output resolution change is published (#1859), and keeps the state itself (host/nvn_native.c).
+signature = "39432008 7100051f 54000000/ff00001f d65f03c0"   # (ldrb w8, [x0, #0xc8]; cmp w8, #1; b.eq *; ret)
+builds.e0f3ccfa = { fn = "f_80547fc0" }
+
+[[site]]
+name = "output.windowSize"
+engine = "hos_site_output_window_size"
+doc = "nnMain has made the display size {2560, 1440} in x8 (its movk) for the framework's create argument, before it stores it: the output's in its place"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x8:u64:size"]
+# e0f3ccfa: nnMain stores it at the create argument's +20 and +24, and the window's textures are made at that size. Before
+# the widescreen mod's wide.outSize at the same instruction (the core's rows come first), which then sees the output's.
+signature_offset = 0x204
+signature = "f2c0b408 f80142a8"   # (movk x8, #0x5a0, lsl #32; stur x8, [x21, #0x14])
+builds.e0f3ccfa = { fn = "f_81222ce0", offset = 0x204 }
+
+[[site]]
+name = "output.displayList"
+engine = "hos_site_output_display_list"
+doc = "The display-size object is being set up from its config (x20): the docked size list's first entry (+8, +12: 2560 x 1440) becomes the output's"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:config"]
+# e0f3ccfa: f_810a7b70, after it keeps the config (x1) in x20; that entry is the frame's base size.
+signature_offset = 0x18
+signature = "910b5015 aa0103f4"   # (add x21, x0, #0x2d4; mov x20, x1)
+builds.e0f3ccfa = { fn = "f_810a7b70", offset = 0x1c }
+
+[[site]]
+name = "output.sceneSize"
+engine = "hos_site_output_scene_size"
+doc = "The 3D's largest size, ResolutionParam's BaseResolution (3/4 of 2560 x 1440), was loaded into w24 and w25: scaled with the output"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["w24:u32:width", "w25:u32:height"]
+# e0f3ccfa: f_80ea2f30, after the ldp of the call's answer (f_831cca50). Above that size the game takes a smaller upscale
+# network.
+signature_offset = 0xc8
+signature = "94000000/fc000000 29406418"   # (bl *; ldp w24, w25, [x0])
+builds.e0f3ccfa = { fn = "f_80ea2f30", offset = 0xcc }
+
+[[site]]
+name = "output.sceneWidth"
+engine = "hos_site_output_scene_width"
+doc = "The 3D's largest width as a constant, 1920.0, was made in w8 on the function's other path: 3/4 of the output's width in its place"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["w8:u32:width"]
+# e0f3ccfa: f_80ea2f30 stores it at its config's +3668, then makes the height, 1080.0, in w8 (output.sceneHeight).
+signature_offset = 0x10c
+signature = "52a89e08 b90e5668 52a890e8"   # (mov w8, #0x44f00000; str w8, [x19, #0xe54]; mov w8, #0x44870000)
+builds.e0f3ccfa = { fn = "f_80ea2f30", offset = 0x10c }
+
+[[site]]
+name = "output.sceneHeight"
+engine = "hos_site_output_scene_height"
+doc = "The 3D's largest height as a constant, 1080.0, was made in w8: 3/4 of the output's height in its place"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["w8:u32:height"]
+signature_offset = 0x10c
+signature = "52a89e08 b90e5668 52a890e8"   # (mov w8, #0x44f00000; str w8, [x19, #0xe54]; mov w8, #0x44870000)
+builds.e0f3ccfa = { fn = "f_80ea2f30", offset = 0x114 }
+
+[[site]]
+name = "output.rtPool"
+engine = "hos_site_output_rt_pool"
+doc = "The graphics config (x19) is about to be read for the render targets' GPU pool (+1464, 0x13100000 as shipped): the host's size for this output in its place"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:config"]
+# e0f3ccfa: f_836ce9d0. The pool was sized for 2560 x 1440, so a 4K 3D ran out of it; the host scales it with the
+# output's pixels and adds the sun shadows' room (hos_rt_pool_size, host/shadow_res.h), so the storage and the pool agree.
+signature_offset = 0x80
+signature = "38366abf 39587668"   # (strb wzr, [x21, x22]; ldrb w8, [x19, #0x61d])
+builds.e0f3ccfa = { fn = "f_836ce9d0", offset = 0x84 }
+
+[[site]]
+name = "output.graphicsHeap"
+engine = "hos_site_output_graphics_heap"
+doc = "A module heap is about to be made, its size in x0: the Graphics heap, which holds the render targets' pool, grown by as much as the pool"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:u64:size"]
+# e0f3ccfa: f_83b7b340 makes the module heaps (the bl to f_809df710); the Graphics heap is 0x34900000, once, then kept
+# at 0x348ffe20.
+signature_offset = 0xf4
+signature = "52800025 aa1703e2 94000000/fc000000 f9000260"   # (mov w5, #1; mov x2, x23; bl *; str x0, [x19])
+builds.e0f3ccfa = { fn = "f_83b7b340", offset = 0xfc }
+
+[[site]]
+name = "output.graphicsHeapUse"
+engine = "hos_site_output_graphics_heap_use"
+doc = "A module heap's use (x0) is about to be taken off its module's budget (x21[x22]), which aborts below zero: the Graphics heap's counts as the shipped one"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:u64:used", "x21:ptr:budgets", "x22:u64:index"]
+# e0f3ccfa: f_83b7b340, right after the heap's vtable +120 call (blr x8); only that call reaches this instruction.
+signature_offset = 0x198
+signature = "f9403d08 d63f0100 f8767aa8"   # (ldr x8, [x8, #0x78]; blr x8; ldr x8, [x21, x22, lsl #3])
+builds.e0f3ccfa = { fn = "f_83b7b340", offset = 0x1a0 }
+
+[[site]]
+name = "output.afterGraphicsHeap"
+engine = "hos_site_output_after_graphics_heap"
+doc = "The graphics init is about to make a heap of what the Graphics heap can still give (x0): it keeps its shipped size, not the pool's growth"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x0:u64:size"]
+# e0f3ccfa: f_80b72340, the bl to f_809df700; with the growth it left too little for the pool.
+signature_offset = 0x60
+signature = "f9000fe8 52800024 94000000/fc000000"   # (str x8, [sp, #0x18]; mov w4, #1; bl *)
+builds.e0f3ccfa = { fn = "f_80b72340", offset = 0x68 }
+
+# The gameplay HUD's placement (#1855, the widescreen mod): a menu screen's update runs inside hos_gameplay_hud_screen
+# (game/crates/longshot-game's sysmods.rs), which calls the update itself, between code before and after it that keeps
+# its state on the host's stack, every way out of the update included. menu.update is at the same function's entry,
+# inside the wrapper.
+[[site]]
+name = "hud.screenUpdate"
+doc = "A menu screen's update (x0 the screen) runs inside the host's wrapper, which calls it"
+at = "wrap"
+wrapper = "hos_gameplay_hud_screen"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:screen"]
+within = "menu.update"
+builds.e0f3ccfa = { fn = "f_802f1380" }
+
 # ---- the mod API's sites that hand registers to the game side (game/crates/oot: texts, rays, items, actors), placed
 # again from the C era's table
 

@@ -28,6 +28,7 @@ pub mod debug;
 pub mod heart_protection;
 pub mod items;
 pub mod menus;
+pub mod output;
 pub mod pad;
 pub mod pause;
 pub mod player;

@@ -425,6 +425,7 @@ fn point_key(p: &Placed) -> PointKey {
     let (form, pc, cr) = match p.point {
         Point::Entry { can_return } => ("entry", 0, can_return),
         Point::Return => ("return", 0, false),
+        Point::Wrap => ("wrap", 0, false),
         Point::After { pc } => ("after", pc, false),
         Point::Before { pc } => ("before", pc, false),
         Point::Branch { pc } => ("branch", pc, false),

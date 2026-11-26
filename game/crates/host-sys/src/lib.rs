@@ -758,6 +758,37 @@ pub mod features {
         let _ = slot;
     }
 
+    /// The Output resolution's size, `(width, height)`: 2560 x 1440 as the game ships (`hos_output_size`). Under the
+    /// stand-in host, the shipped size.
+    #[must_use]
+    pub fn output_size() -> (u32, u32) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: value calls; the host reads its own settings.
+        unsafe {
+            (crate::ffi::hos_output_size(0), crate::ffi::hos_output_size(1))
+        }
+        #[cfg(feature = "fake")]
+        {
+            (2560, 1440)
+        }
+    }
+
+    /// The render targets' GPU pool for this output, from the game's `game` bytes (`hos_rt_pool_size`: the host's
+    /// policy, scaled with the output's pixels, at least 512 MB, with the sun shadows' room). Under the stand-in host,
+    /// `game`.
+    #[must_use]
+    pub fn rt_pool_size(game: u64) -> u64 {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call.
+        unsafe {
+            crate::ffi::hos_rt_pool_size(game)
+        }
+        #[cfg(feature = "fake")]
+        {
+            game
+        }
+    }
+
     /// The temporal upscalers' camera jitter for the projection at guest address `projection` this frame, in clip
     /// space; `None` when none is added.
     #[must_use]
@@ -824,6 +855,9 @@ pub mod sites {
         present_pre_acquire => hos_site_present_pre_acquire;
         /// `present.windowMade`: the call made, the window's owner recorded (host/nvn_native.c).
         present_window_made => hos_site_present_window_made;
+        /// `output.nativeRebuild`: the native output's rebuild deferred while a detached output is published
+        /// (host/nvn_native.c, which keeps that state).
+        defer_native_output_rebuild => hos_defer_native_output_rebuild;
     }
 }
 

@@ -229,6 +229,11 @@ unsafe extern "C" {
     /// host/rx_backend.c: the temporal upscalers' camera jitter for the projection at guest address `projection`, in
     /// clip space: 1 with it in `out` (two floats), 0 when none is added this frame.
     pub fn hos_dlss_jitter_clip(projection: u64, out: *mut f32) -> c_int;
+    /// host/nn_applet.c: the Output resolution's width (`height` 0) or height (1); 2560 x 1440 as the game ships.
+    pub fn hos_output_size(height: c_int) -> u32;
+    /// host/nn_applet.c: the render targets' GPU pool for this output, from the game's `game` bytes (with the sun
+    /// shadows' room it grants, `hos_shadow_res_granted`).
+    pub fn hos_rt_pool_size(game: u64) -> u64;
 
     // ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not ----
 
@@ -574,6 +579,9 @@ unsafe extern "C" {
     pub fn hos_site_present_pre_acquire(c: *mut Ctx) -> c_int;
     /// `present.windowMade`, the call made, the window's owner recorded.
     pub fn hos_site_present_window_made(c: *mut Ctx) -> c_int;
+    /// `output.nativeRebuild`, the native output's rebuild deferred while a detached output is published
+    /// (host/nvn_native.c).
+    pub fn hos_defer_native_output_rebuild(c: *mut Ctx) -> c_int;
 }
 
 /// The controller as the game reads it, for the mods (`HosPad` of `host/game_host.h`): the HID's button bits (A 0, B 1,

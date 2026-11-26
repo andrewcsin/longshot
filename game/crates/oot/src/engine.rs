@@ -116,6 +116,11 @@ fn features() -> Vec<EngineCallback> {
         EngineCallback { site: "present.queueWait", handler: Handler::C(host_sys::sites::present_queue_wait()) },
         EngineCallback { site: "present.preAcquire", handler: Handler::C(host_sys::sites::present_pre_acquire()) },
         EngineCallback { site: "present.windowMade", handler: Handler::C(host_sys::sites::present_window_made()) },
+        // ---- the output size: the native output's deferred rebuild, the host's C (its state is nvn_native.c's) ----
+        EngineCallback {
+            site: "output.nativeRebuild",
+            handler: Handler::C(host_sys::sites::defer_native_output_rebuild()),
+        },
     ];
     // ---- the core fixes and the menus' mouse: each module's own list ----
     for list in [
@@ -126,6 +131,7 @@ fn features() -> Vec<EngineCallback> {
         crate::fixes::ocb_hold::ENGINE_CALLBACKS,
         crate::menus::ENGINE_CALLBACKS,
         crate::render::ENGINE_CALLBACKS,
+        crate::output::ENGINE_CALLBACKS,
     ] {
         v.extend(list.iter().map(|&(site, f)| rust(site, f)));
     }

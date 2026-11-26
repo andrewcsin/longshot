@@ -140,6 +140,25 @@ fn the_forms_rules_and_returns() {
 }
 
 #[test]
+fn a_wrap_site_names_its_wrapper() {
+    let wrap = |more: &[(&str, Option<&str>)]| {
+        let mut keys = vec![("at", Some("\"wrap\"")), ("offset", None), ("wrapper", Some("\"hos_test_wrap\""))];
+        keys.extend_from_slice(more);
+        site(&keys)
+    };
+    let s = read(&table(&[&wrap(&[])]), None).unwrap();
+    let c = s[0].code().unwrap();
+    assert_eq!((c.form, c.offset, c.wrapper.as_deref()), (Form::Wrap, Some(0), Some("hos_test_wrap")));
+    assert!(!Form::Wrap.at_offset() && !Form::Wrap.changes_outcome());
+    assert!(!s[0].decides_on_worker(), "the wrapper is the lift's own call, never one set at run time");
+    bad(&table(&[&wrap(&[("wrapper", None)])]), &["wrapper: the C name"]);
+    bad(&table(&[&wrap(&[("wrapper", Some("\"not a name\""))])]), &["wrapper: the C name"]);
+    bad(&table(&[&wrap(&[("offset", Some("0x8"))])]), &["offset is for"]);
+    bad(&table(&[&wrap(&[("engine", Some("\"hos_site_test\""))])]), &["no rule, no engine"]);
+    bad(&table(&[&site(&[("wrapper", Some("\"hos_test_wrap\""))])]), &["wrapper is for at = \"wrap\""]);
+}
+
+#[test]
 fn allow_and_jump_read() {
     let s = read(&table(&[&site(&[("at", Some("\"jump\"")), ("to", Some("0x14"))])]), None).unwrap();
     let c = s[0].code().unwrap();

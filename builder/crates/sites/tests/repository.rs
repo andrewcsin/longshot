@@ -49,6 +49,11 @@ fn every_table_reads_and_each_rule_has_its_value() {
                 );
                 continue;
             }
+            if s.code().is_some_and(|c| c.wrapper.is_some()) {
+                // (a wrap site calls its wrapper, a host function the lift names: no flag, no slot)
+                assert!(!host.sites.contains_key(&s.ident()), "{}: a wrap site with a slot", s.name);
+                continue;
+            }
             assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no flag and slot", s.name);
             // (as few words as find it: docs/dev/reference/hooks.md, what the repository may hold)
             if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
@@ -254,4 +259,59 @@ fn every_site_has_one_owner_and_the_sites_are_the_ones_before_the_split() {
             assert_eq!(now, before, "{b}: sites at one instruction in another order");
         }
     }
+}
+
+#[test]
+fn the_output_sites_are_where_the_builders_patches_were() {
+    // (the builder's hand patches, edits::patches until 2026-11-26, as sites: each at the function, form and place its
+    // patch had, the instruction its patch named in its signature at that place; each signature is then found once in
+    // the build's code, or the lift stops: hooks.md, why a build stops here)
+    use sites::Form;
+    const BL: u32 = 0x9400_0000;
+    let want: &[(&str, Form, u64, u64, Option<u32>)] = &[
+        ("output.nativeRebuild", Form::Entry, 0x8054_7fc0, 0, None),
+        // (after the movk x8, #1440, lsl #32 of mov x8, #2560; movk; stur x8, [x21, #20])
+        ("output.windowSize", Form::After, 0x8122_2ce0, 0x204, Some(0xf2c0_b408)),
+        // (after the orr x20, xzr, x1 of add x21, x0, #724; orr)
+        ("output.displayList", Form::After, 0x810a_7b70, 0x1c, Some(0xaa01_03f4)),
+        // (after the ldp w24, w25, [x0] after the bl to f_831cca50, at 0x80ea2ff8)
+        ("output.sceneSize", Form::After, 0x80ea_2f30, 0xcc, Some(0x2940_6418)),
+        // (after mov w8, #1920.0 and after mov w8, #1080.0 of the three constant instructions)
+        ("output.sceneWidth", Form::After, 0x80ea_2f30, 0x10c, Some(0x52a8_9e08)),
+        ("output.sceneHeight", Form::After, 0x80ea_2f30, 0x114, Some(0x52a8_90e8)),
+        // (before the ldrb w8, [x19, #1565] at 0x836cea54)
+        ("output.rtPool", Form::Before, 0x836c_e9d0, 0x84, Some(0x3958_7668)),
+        // (before the bl to f_809df710 at 0x83b7b43c)
+        ("output.graphicsHeap", Form::Before, 0x83b7_b340, 0xfc, Some(BL)),
+        // (after the blr x8 at 0x83b7b4dc: before the next instruction, which only it reaches)
+        ("output.graphicsHeapUse", Form::Before, 0x83b7_b340, 0x1a0, Some(0xf876_7aa8)),
+        // (before the bl to f_809df700 at 0x80b723a8)
+        ("output.afterGraphicsHeap", Form::Before, 0x80b7_2340, 0x68, Some(BL)),
+        // (the gameplay HUD's wrapper around f_802f1380)
+        ("hud.screenUpdate", Form::Wrap, 0x802f_1380, 0, None),
+    ];
+    let tables = Tables::new(game());
+    let host = tables.host().unwrap().expect("game/sites/sites.toml");
+    let loaded = load(&tables, SUPPORTED, Some(&host)).unwrap().expect("the supported build");
+    for &(name, form, function, offset, word) in want {
+        let s = loaded.sites.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}: no such site"));
+        let c = s.code().unwrap();
+        assert_eq!((c.form, c.function, c.offset), (form, function, Some(offset)), "{name}");
+        if form == Form::Wrap {
+            assert_eq!(c.wrapper.as_deref(), Some("hos_gameplay_hud_screen"), "{name}");
+            assert!(!host.engine.contains(name), "{name}: a wrap site has no engine callback");
+            continue;
+        }
+        assert!(host.engine.contains(name), "{name}: an engine site (its callback in oot::output, or the host's C)");
+        assert_eq!(c.can_return, name == "output.nativeRebuild", "{name}");
+        if let Some(word) = word {
+            let sig = c.signature.as_ref().unwrap_or_else(|| panic!("{name}: no signature"));
+            let at = usize::try_from((offset as i64 - c.signature_offset) / 4).unwrap();
+            let w = sig.words().get(at).unwrap_or_else(|| panic!("{name}: its signature ends before its place"));
+            assert!(w.matches(word), "{name}: the signature's word at its place is not the patch's instruction");
+        }
+    }
+    // (the output size's at nnMain's movk goes ahead of the widescreen mod's wide.outSize there)
+    let at = |n: &str| loaded.sites.iter().position(|s| s.name == n).unwrap();
+    assert!(at("output.windowSize") < at("wide.outSize"));
 }

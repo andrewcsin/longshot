@@ -57,6 +57,8 @@ const DEF_KEYS: &[&str] = &[
     "hot",
     // (the C name of the callback of the engine feature that owns the site: it has its flag and slot from the start)
     "engine",
+    // (a wrap site's host function, which the wrapper calls with the context and the body)
+    "wrapper",
     // (a site's finder in any build, when its location for the build does not give one: a mod's)
     "signature",
     "signature_offset",
@@ -169,11 +171,21 @@ pub enum Form {
     Branch,
     Allow,
     Jump,
+    Wrap,
 }
 
 impl Form {
-    const ALL: [Form; 8] =
-        [Form::Entry, Form::Return, Form::After, Form::Before, Form::Replace, Form::Branch, Form::Allow, Form::Jump];
+    const ALL: [Form; 9] = [
+        Form::Entry,
+        Form::Return,
+        Form::After,
+        Form::Before,
+        Form::Replace,
+        Form::Branch,
+        Form::Allow,
+        Form::Jump,
+        Form::Wrap,
+    ];
 
     /// Its name in a table.
     pub fn name(self) -> &'static str {
@@ -186,6 +198,7 @@ impl Form {
             Form::Branch => "branch",
             Form::Allow => "allow",
             Form::Jump => "jump",
+            Form::Wrap => "wrap",
         }
     }
 
@@ -193,9 +206,10 @@ impl Form {
         Form::ALL.into_iter().find(|f| f.name() == s)
     }
 
-    /// Whether it is at an instruction inside the function (an offset or a point), not at its entry or return.
+    /// Whether it is at an instruction inside the function (an offset or a point), not at its entry or return, nor
+    /// around the whole function (a wrap).
     pub fn at_offset(self) -> bool {
-        !matches!(self, Form::Entry | Form::Return)
+        !matches!(self, Form::Entry | Form::Return | Form::Wrap)
     }
 
     /// Whether it changes the game's outcome (where control goes, or what an instruction does).
@@ -689,6 +703,8 @@ pub struct CodeSite {
     pub can_return: bool,
     /// An inline rule, in place of a callback.
     pub rule: Option<RuleUse>,
+    /// A wrap site's host function (`wrapper`): `void wrapper(Ctx *, A64Fn body)`, which calls the body itself.
+    pub wrapper: Option<String>,
     /// The words that find the function.
     pub signature: Option<Signature>,
     /// Bytes from the function's entry to the signature's first word.
@@ -1037,6 +1053,21 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
             Some(RuleUse { rule, value })
         }
     };
+    let wrapper = match (form, raw.get("wrapper")) {
+        (Form::Wrap, Some(Value::String(w))) if crate::host::is_c_word(w) => {
+            if rule.is_some() || raw.contains_key("engine") {
+                return Err("a wrap site calls its wrapper, a host function the lift names: no rule, no engine".into());
+            }
+            Some(w.clone())
+        }
+        (Form::Wrap, _) => {
+            return Err("wrapper: the C name of the host function a wrap site's wrapper calls (void f(Ctx *, A64Fn \
+                        body), which calls the body itself)"
+                .into());
+        }
+        (_, Some(_)) => return Err("wrapper is for at = \"wrap\"".into()),
+        (_, None) => None,
+    };
     let inside = raw.get("within");
     let has_signature = raw.contains_key("signature");
     let has_fingerprint = raw.contains_key("fingerprint");
@@ -1094,6 +1125,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         to,
         can_return,
         rule,
+        wrapper,
         signature,
         signature_offset,
         inside,

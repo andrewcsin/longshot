@@ -22,7 +22,7 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short: a `builds` key is the id's first 8 to 40 digits). A
 build no site of the core's names, and whose required core sites cannot all be found by their signatures alone, gets no
-hooks, and none of the supported build's own patches. A new game build needs only its own `builds.<id>` entries (`mod
+hooks. A new game build needs only its own `builds.<id>` entries (`mod
 sites port` writes a mod's): the definitions, the host's callbacks and their contract stay as they are.
 
 ## The format
@@ -93,10 +93,11 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `name` | row | dot-separated words, each a lower-case letter then letters and digits; its C identifier is the name with `_` for `.` (`text_letterStep`) | required, unique | both |
 | `doc` | row | one line: what has happened, or is about to, when the site is reached | required | both |
 | `kind` | row | `code` (found in the code), or `vslot` (below) | `code` | core |
-| `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`) |
+| `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow`, `jump` or `wrap` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`, `wrap`) |
 | `can_return` | row | `entry` only: the callback's non-zero answer returns from the function at once | `false` | both (a mod's: serial sites) |
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
+| `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)` ([below](#forms)); no `engine`, no `rule` | | core |
 | `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
@@ -265,6 +266,16 @@ name: use one only where nothing else finds the site, and never more than the na
 | `branch` | before the conditional branch at `offset`: a non-zero answer takes the branch, else its own test runs | `Branch` |
 | `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Allow` |
 | `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which starts a block of its own | `Before`, with a goto to `to` |
+| `wrap` | around the whole function: it is lifted as `f_1<address>` under a wrapper `f_<address>` that calls the host's `wrapper(c, f_1<address>)`, which calls the body itself, with code before and after it, every way out of the body included. No flag, no slot and no callback: the row names the host function (`wrapper`), and the lift names it | `Wrap`, the wrapper |
+
+A `wrap` site is for code around a whole function that keeps its state on the host's stack, which an `entry` and a
+`return` site cannot share without a stack of their own per thread: the gameplay HUD's (`hud.screenUpdate`, around a
+menu screen's update, f_802f1380; `hos_gameplay_hud_screen` in `longshot-game`'s `sysmods.rs`, the widescreen mod's
+`hud_update_begin` and `hud_update_end`, [#1855](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1855)). Its
+host function is a symbol the lifted code calls, as the host's ABI's are, not a slot: it is always on, set by no one at
+run time, so it is not an outcome site, and only the core's file may hold one. A function has one wrapper: a `wrap` and
+a `return` site on one function, or two `wrap` sites, stop the lift (`edits::plan_edits`), and a mod's `return` site
+cannot go on a wrapped function. Sites inside the function (its `entry` too) go in the body, inside the wrapper.
 
 A `return` site's wrapper calls the body as a plain call, so the hook can run after it: a guest tail call into the
 function is a native call there, its frame kept until the body returns. A loop of tail calls through the function (a
@@ -826,20 +837,13 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 
 ## What is done another way, and why
 
-Everything below is a mid IR edit too, written by the same function builder over the same host ABI, but as Rust data
-in `builder/crates/edits` rather than as a site of the table:
-
-- **The output size's patches** (`edits::patches`, for build e0f3ccfa only): the window's and the frame's sizes asked
-  of the host, the 3D's largest size scaled with the output, the render targets' pool and the "Graphics" heap grown with
-  the output's pixels, a native output rebuild deferred at its function's entry. They write guest memory from the
-  host, return early from a function and change constants at places the table has no form for yet. Each must be found
-  exactly once in its function, or the lift stops.
-- **The gameplay HUD's wrapper** of a menu screen's update (f_802f1380, [#1855](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1855), `edits::patches`, a `Wrap`).
-  `hos_gameplay_hud_screen` calls the body itself, between code before it and after it
-  that share the body's state on the host's stack (the map's scope and placement before, put back after, and a hidden
-  HUD's projection zeroed and restored), every way out of the body included. No site form runs code around a whole
-  function; an `entry` and a `return` site would need a stack of their own per thread for what the wrapper keeps in
-  its locals.
+The output size (the Insert menu's Output resolution) and the gameplay HUD's wrapper were the builder's hand patches
+(`edits::patches`) until they became sites of the core's table: `output.*` (engine sites, their callbacks in
+`oot::output`, Rust over the host's `hos_output_size` and `hos_rt_pool_size`, the pool's size the host's policy with
+the sun shadows' grant; `output.nativeRebuild`'s the host's C, `hos_defer_native_output_rebuild`, whose state is
+`host/nvn_native.c`'s) and `hud.screenUpdate` (a `wrap` site). No inline rule form writes what they write, so they are
+engine sites, not rules. Everything below is a mid IR edit too, written by the same function builder over the same host
+ABI, but not as a site of the table:
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
   goes through `game_call` (`host/game_call.h`, which `guest::call` and `oot::call` reach through `host-sys`), or

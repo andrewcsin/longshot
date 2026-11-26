@@ -49,12 +49,9 @@ pub fn place(
     if mods.is_empty() {
         return Placed { placement, list: None, log: Vec::new() };
     }
-    let build = image.module("main").map(|m| m.build_id.to_ascii_lowercase()).unwrap_or_default();
-    let wrapped: BTreeSet<u64> = if build.starts_with(::edits::patches::BUILD) {
-        ::edits::patches::wrappers().into_iter().map(|(entry, _)| entry).collect()
-    } else {
-        BTreeSet::new()
-    };
+    // (the functions the game's wrap sites run under a host wrapper)
+    let wrapped: BTreeSet<u64> =
+        placement.iter().flat_map(|p| &p.sites).filter(|p| p.point == sites::Point::Wrap).map(|p| p.entry).collect();
     let around = Around { placed: placement.as_ref().map(|p| p.sites.as_slice()), sites, wrapped: &wrapped };
     let got = modsites::place_mods(mods, image, plan, &around);
     let list = got.list();

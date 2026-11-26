@@ -647,6 +647,36 @@ fn each_form_is_placed() {
 }
 
 #[test]
+fn a_wrap_site_goes_around_its_function_with_its_wrapper() {
+    // (the gameplay HUD's: no instruction, no flag or slot; its wrapper, the host function the lift names; within
+    // another site's function, as hud.screenUpdate is in menu.update's)
+    let fx = Fx::new().func(F, &straight(F, 8));
+    let wrap = site(&[
+        ("name", Some("\"t.wrap\"")),
+        ("at", Some("\"wrap\"")),
+        ("offset", None),
+        ("wrapper", Some("\"hos_test_wrap\"")),
+    ]);
+    let found = found_at(&[("t.wrap", F)]);
+    let p = placed(&[wrap.as_str()], &fx, &found).unwrap();
+    assert_eq!(p.sites[0].point, Point::Wrap);
+    assert_eq!(p.sites[0].point.pc(), None);
+    assert_eq!(p.sites[0].hook, Hook::Wrapper { host: "hos_test_wrap".into() });
+    assert_eq!(p.sites[0].functions(), [F], "its own function alone");
+    assert!(p.log.iter().any(|l| l.contains("t.wrap at f_") && l.contains("'s wrap")), "{:?}", p.log);
+    let inside = site(&[
+        ("name", Some("\"t.inside\"")),
+        ("at", Some("\"wrap\"")),
+        ("offset", None),
+        ("wrapper", Some("\"hos_test_wrap\"")),
+        ("signature", None),
+        ("within", Some("\"test.step\"")),
+    ]);
+    let s = sites(&[SITE, &inside]);
+    assert_eq!(s[1].code().unwrap().inside.as_deref(), Some("test.step"));
+}
+
+#[test]
 fn what_does_not_fit_a_form() {
     let fx = Fx::new().func(F, &straight(F, 8));
     let found = found_at(&[("test.step", F)]);

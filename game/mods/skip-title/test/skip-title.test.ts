@@ -26,10 +26,12 @@ export default {
     assert.deepEqual([...OPENING_EVENTS], ["Opening_Introduction", "Opening_LoadingKokiriForest"]);
   },
 
-  "each rule's capture has a name of its own (longshot/hooks refuses one named twice)": async (_game, assert) => {
+  "each rule's capture has a name of its own, one longshot/hooks takes": async (_game, assert) => {
     const names = [...RULES.matchAll(/capture = \{ name = "([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(names, [...CAPTURES], "one capture a site, in SITES' order");
     assert.equal(new Set(names).size, names.length, "no name twice");
+    for (const n of names)
+      assert.ok(/^[a-z][A-Za-z0-9]*$/.test(n!), `${n}: a lower-case letter then letters and digits`);
   },
 
   "with the row on at the start, the rules are taken and the mod runs": async (game, assert) => {

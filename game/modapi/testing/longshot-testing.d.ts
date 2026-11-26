@@ -842,7 +842,7 @@ declare module "longshot/testing" {
     hotReload(options?: { reason?: "files" | "request" }): Promise<this>;
     /** The hot reloads made so far. */
     readonly reloads: number;
-    /** The player turns the mod off in the Mods tab while the game runs: lifecycle.stopping ({ reason, mod }), then it stops
+    /** The player turns the mod off in the Mods tab while the game runs: stopping ({ reason, mod }), then it stops
      *  as at any stop (what it made ends, its listener's writes are not made). Storage and settings stay. reason
      *  "dependency" names the mod it needs that was turned off. */
     turnOff(options?: { reason?: "disabled" | "dependency"; mod?: string }): Promise<this>;

@@ -109,7 +109,7 @@ setting with `LONGSHOT_SET` ([below](#a-setting-for-one-run-longshot_set)).
 
 `required: true` means the player cannot switch it off. No system mod is required yet. The player switches a system mod
 in the Mods tab's **Built in** group, which comes before their own mods (under **Your mods**). The switch takes effect
-at once, as for any script mod with nothing a start makes ([lifecycle](lifecycle.md)). The profile's `profile.json` gets the
+at once, as for any script mod with nothing a start makes ([lifecycle](scripting.md#when-the-player-turns-your-mod-off)). The profile's `profile.json` gets the
 mod's entry (`{ "id": "system/mod-inspector", "on": false }`) only once the player changes the switch. Until then the manifest's
 default holds, including a later release's.
 
@@ -333,7 +333,7 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
   and shows when one is), `"lower-priority"` (another mod's slot shows). `clearActivity` answers `{ shown: false }`.
 - **A mod that stops** (turned off, its faults, its dependency gone) loses its slot: the status looks at `running()` of
   each slot's mod whenever it is made again (every 2 s while connected, and at each call). There is no stop notice to
-  other mods, and a mod's own `lifecycle.stopping` cannot clear it (a call made as it stops is never made: its caller is
+  other mods, and a mod's own `stopping` cannot clear it (a call made as it stops is never made: its caller is
   gone), so nothing is asked of the mod.
 - **The player's control**: the setting Let mods set my Discord status, off until the player turns it on. Off, no
   mod's slot shows (the slots are kept), and each call answers `disabled-by-player`. Which mod sets the status now is said in the game's log, at each change (`Discord: the status is

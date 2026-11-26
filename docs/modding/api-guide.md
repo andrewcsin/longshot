@@ -27,7 +27,7 @@ import, it cannot reach.
 
 | Module | What it is | Guide |
 |---|---|---|
-| `longshot` | The API itself: `version`, `has()`, the error classes and the shared types | [Features](#features-has-and-notavailableerror), [Errors](#errors) |
+| `longshot` | The API itself: `version`, `has()`, the error classes, the shared types, and `stopping`, before the player's switch stops the mod | [Features](#features-has-and-notavailableerror), [Errors](#errors), [When the player turns your mod off](scripting.md#when-the-player-turns-your-mod-off) |
 | `longshot/game` | The game: `state()`, its flags, the frame's events (`frame`, `update`), its moments (`mapLoaded`, `saveWriting`, `flagChanged`, `paused`), `pause()` and game-time `after()` | [Scripting](scripting.md#the-api), [The game's moments](game-events.md), [Writes](writes.md) |
 | `longshot/player` | Link: `state()` (position, velocity, life, rupees), `set()`, `setPosition()`, `setAge()` | [Scripting](scripting.md#reading-the-games-state), [Writes](writes.md) |
 | `longshot/log` | The mod's log: `debug`, `info`, `warn`, `error` | [Scripting](scripting.md#logging) |
@@ -42,7 +42,6 @@ import, it cannot reach.
 | `longshot/permissions` | What the player granted, and asking for an optional permission | [Permissions](#permissions-and-optional-permissions) |
 | `longshot/time` | Real-time timers: `after`, `every`, and when the game started (`gameStarted`) | [Dev mode](dev.md#timers) |
 | `longshot/dev` | Values kept across a hot reload, and `reloading` | [Dev mode](dev.md) |
-| `longshot/lifecycle` | `stopping`, before the player's switch stops the mod | [Lifecycle](lifecycle.md) |
 | `longshot/mods` | Other mods: their exports, events between mods, registries, claims | [Mods together](mods-together.md) |
 | `longshot/net` | WebSockets and HTTPS to the servers `mod.json` declares and the player grants | [The network](net.md) |
 | `longshot/worker` | Heavy work on a thread of its own, by messages | [Workers](workers.md) |
@@ -286,7 +285,7 @@ permissions.changed.on(({ permission, granted }) => { /* taken back in the Mods 
 
 `request()` shows the game's prompt and settles at a later frame with the player's answer; the player can take an
 optional permission back at any time on the mod's Permissions page. Logging, `has`, `version`, the `frame` event,
-settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot/lifecycle` need no permission. Ask for as little as you can:
+settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot`'s `stopping` need no permission. Ask for as little as you can:
 `Longshot.exe mod check` warns about a permission declared and never used. More: [scripting](scripting.md#permissions),
 [the permission table](permissions.md).
 

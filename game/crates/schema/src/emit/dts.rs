@@ -217,6 +217,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &fn_doc(f, ind);
         o += &format!("{ind}export function {};\n\n", fn_sig(f, &f.params));
     }
+    for e in &root.events {
+        o += &ts_doc(&doc_lines(&e.doc, &e.since, ev_extra(e)), ind);
+        o += &format!("{ind}export const {}: {};\n\n", e.name, ev_type(e));
+    }
     o += &ts_doc(
         &[format!(
             "A feature's name, for {{@link has}} and a manifest's `requires`: the closed list of API {}.",

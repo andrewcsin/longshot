@@ -63,7 +63,7 @@ How to do one thing, each starting with an example:
 - [The network](net.md) and [workers](workers.md).
 - [Local IPC](ipc.md): another program's Unix socket or Windows named pipe, ones the manifest declares (system mods
   only for now).
-- [When the player turns your mod off](lifecycle.md): what runs, and what is kept.
+- [When the player turns your mod off](scripting.md#when-the-player-turns-your-mod-off): what runs, and what is kept.
 
 ## The tools and the details
 

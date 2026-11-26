@@ -1309,9 +1309,6 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             if !seen.insert(ename.clone()) {
                 return fail(at, format!("'{ename}' is already a member of {ns}"));
             }
-            if ns == ROOT_NS {
-                return fail(at, "events belong to a namespace, not to the module longshot");
-            }
             let since = check_since(&at, &e["since"], &version)?;
             let permission = string(&at, "permission", &e["permission"])?.to_owned();
             if permission != "none" && !cx.perms.contains(&permission) {
@@ -1377,7 +1374,8 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 Some(Tv::Boolean(b)) if !*b || filter.is_some() => *b,
                 Some(_) => return fail(at, "filter_required is true or false, and true only with a filter"),
             };
-            let path = format!("{ns}.{ename}");
+            // (the module longshot's own event, `stopping`, is named alone, as its functions are)
+            let path = if ns == ROOT_NS { ename.clone() } else { format!("{ns}.{ename}") };
             out.events.push(Event {
                 name: ename,
                 path: path.clone(),

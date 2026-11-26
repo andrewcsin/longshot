@@ -19,7 +19,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
-              "files", "lifecycle", "settingsHost", "modsHost"]
+              "files", "settingsHost", "modsHost"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -34,7 +34,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
 
 [[module]]
 name = "longshot"
-doc = "The API itself: its version, `has()`, the error classes and the types the other modules share."
+doc = "The API itself: its version, `has()`, the error classes, the types the other modules share, and `stopping`, before the player's switch in the Mods tab stops the mod."
 
 [[module]]
 name = "longshot/game"
@@ -121,10 +121,6 @@ name = "longshot/actors"
 doc = """The game's live actors (spec 9.3): a frozen list each frame, handles, their events (spawned, removed, died, \
 damaged, lifted, thrown, dropped), writes to them, actors a mod spawns or attaches to another's bone, and answers to \
 their behaviour's questions."""
-
-[[module]]
-name = "longshot/lifecycle"
-doc = "The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it."
 
 [[module]]
 name = "longshot/world"

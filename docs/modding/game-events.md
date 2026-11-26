@@ -20,7 +20,7 @@ flagChanged.on((e) => log.info(`life ${e.previous} -> ${e.value}`), { flag: "Pla
 ## When they come
 
 Each is seen at the frame's serial point after it happened, as the actors' and the items' events are, and they come
-last in the frame: after `update`, the other events, the frame's writes, `dev.reloading` and `lifecycle.stopping`
+last in the frame: after `update`, the other events, the frame's writes, `dev.reloading` and `stopping`
 (orders 19 to 23, [the frame's order](api-schema.md#the-frames-order)). So:
 
 - a write a listener makes (`flags.set`, `player.set`) is made at the next frame's writes, one frame later than one

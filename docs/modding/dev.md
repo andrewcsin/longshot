@@ -42,7 +42,7 @@ checked against what the mod started with (by name, size and time; dot files and
 1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for the inspector's Reload and Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
-3. the mod stops as when it is turned off ([lifecycle](lifecycle.md), without `lifecycle.stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
+3. the mod stops as when it is turned off ([lifecycle](scripting.md#when-the-player-turns-your-mod-off), without `stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
    pending for ever, and what the `dev.reloading` listener asked to write is not made;
 4. its entry module runs again from its files, in a new runtime, at the next frame (each changed TypeScript module
    compiled again; the others come from the cache), with
@@ -171,7 +171,7 @@ The mod inspector's **Reload** reloads the folder mod chosen in its table, as a 
 `HOS_MODS_WATCH=0` too, where nothing reloads by itself.
 
 The Mods tab's switch, off and on, is the other way to start a folder mod again: from its entry in a new runtime
-(`lifecycle.stopping` first), with no `dev.keep` values carried.
+(`stopping` first), with no `dev.keep` values carried.
 
 ## Timers
 

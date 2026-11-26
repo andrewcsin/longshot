@@ -67,7 +67,7 @@ game/crates/api/                         the mod API (game/DESIGN.md, "The crate
   src/storage.rs                         longshot/storage's files under the user folder, a writer thread, the save
                                          following the game's save slots (storage.md); its service in services/store.rs
   src/settings/, perms.rs, claims.rs     settings (the game's own too), permissions and the prompt, claims (spec 9.8)
-  src/journal.rs                         the undo journal: what turning a mod off undoes (lifecycle.md)
+  src/journal.rs                         the undo journal: what turning a mod off undoes (scripting.md)
   src/loader/                            profile.json's list, trust.json, the resolver, the Mods tab's rows, starts and stops
   src/manifest/                          mod.json read and checked, permissions' names and patterns
   src/system.rs                          the system mods: their trust by the hash of their files (the table generated)
@@ -646,8 +646,8 @@ events' `order` in the schema; the fake game runs the same `Services::frame` (`g
 1. The Mods tab's edits, then the player's answers to the permission prompt; a mod that waited for a grant, or one in
    the start queue, starts (one a frame, in the resolver's load order).
 2. The native system mods' `frame`.
-3. `dev.reloading` (17) and the reloads ([dev.md](dev.md)), then `lifecycle.stopping` (18) and the Mods tab's switches
-   (a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)).
+3. `dev.reloading` (17) and the reloads ([dev.md](dev.md)), then `stopping` (18) and the Mods tab's switches
+   (a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](scripting.md#when-the-player-turns-your-mod-off)).
 4. The mods that stopped reaped, and the Mods tab's rows published.
 
 In the game's test mode, a mod's test runner starts or ends next ([testing.md](testing.md)).
@@ -671,7 +671,7 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
 11. Mods together (`Services::together_step`): the network's events, the workers' messages, calls between mods and
     their answers, mods' events and registries.
 12. The frame's writes (`api::services::writes`), the memory writes, the writes to actors, then a turned-off mod's
-    changes undone as the player asked (the journal's frame, [lifecycle](lifecycle.md#undoing-a-mods-changes)). What an
+    changes undone as the player asked (the journal's frame, [lifecycle](scripting.md#undoing-a-mods-changes)). What an
     export, an event's listener or a flush asked to write is made in this same frame.
 13. The frame's end: the data rules' tables for the game, the rays answered and the travels settled, the placed
     sounds heard from this frame's camera, the post-process passes and the world layer published, and the engine's
@@ -748,7 +748,7 @@ library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc'
 | 9.4.1 | `ipc` (`longshot/ipc`: JavaScript) | `ipc` | | **In** for system mods ([ipc.md](ipc.md)): a local endpoint the manifest's `ipc` declares, opened by the same engine; only an endpoint a system mod of this build declares (`SYSTEM_IPC`, the generated table of `api::system`) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log`, `longshot/worker` and `longshot/files` |
-| 7.6 | `lifecycle` (`stopping`) | none | | **In** ([lifecycle.md](lifecycle.md)): the Mods tab's switch while the game runs |
+| 7.6 | `stopping` (of `longshot`) | none | | **In** ([its guide](scripting.md#when-the-player-turns-your-mod-off)): the Mods tab's switch while the game runs |
 | 9 | `audio` | `audio` | M7 | **In** ([audio.md](audio.md)): `Sound`, a mod's resource; `Voice`, a handle that ends rather than being released (its methods answer `false`, as a game object's); `playAt`/`playOn` as module methods, since a handle's own method makes no handle yet and an options record holds no handle or `Vec3`; setters (`setVolume`) rather than properties |
 | | `files` (`longshot/files`), JSON modules | none | | **In** ([data-files.md](data-files.md)): the mod's own files, read-only: `text`, `bytes` and `json` async in the mod's script (`bytes` an async `bytes` result), `textSync` and `bytesSync` in a worker and the content module, `list`, `exists` and `size` in all three; `NotFoundError`. A JSON file imported with `with { type: "json" }` (the runtime's loader takes import attributes) |
 | 9.7 | `session` | `session` | M9 | |

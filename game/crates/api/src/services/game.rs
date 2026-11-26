@@ -124,7 +124,7 @@ impl Services {
         Ok(())
     }
 
-    /// The game's moments of this frame (after `dev.reloading` and `lifecycle.stopping`): the watches set from the
+    /// The game's moments of this frame (after `dev.reloading` and `stopping`): the watches set from the
     /// running mods' listeners, then polled, and what they saw fired in order.
     pub(crate) fn game_events_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         let listens = |s: &Services, ev: EventId| -> Vec<(ModId, Option<Value>)> {

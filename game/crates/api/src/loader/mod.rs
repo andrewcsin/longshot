@@ -2720,7 +2720,7 @@ impl Loader {
             self.tab_dirty = true;
         }
         self.native_frames(main, services);
-        // (dev.reloading, order 17, and the reloads, before lifecycle.stopping, 18: stopped here, started next frame)
+        // (dev.reloading, order 17, and the reloads, before stopping, 18: stopped here, started next frame)
         self.watch_frame(main, services, scripts);
         if std::mem::take(&mut self.switch_dirty) {
             self.switch_frame(main, services, scripts);
@@ -2932,7 +2932,7 @@ impl Loader {
     }
 
     /// What the Mods tab asked since the last frame: restarts, then the switches. A running mod that is off now (or
-    /// needs one that is) gets `lifecycle.stopping` and is stopped, the mods that need others first; a mod turned on
+    /// needs one that is) gets `stopping` and is stopped, the mods that need others first; a mod turned on
     /// that the resolver loads beside every mod that runs starts at a next frame.
     fn switch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
         for i in 0..self.rows.len() {
@@ -2994,7 +2994,7 @@ impl Loader {
                 } else {
                     format!("turned off: {by}, which it needs, was turned off")
                 };
-                if let Some(n) = crate::services::event_number("lifecycle.stopping") {
+                if let Some(n) = crate::services::event_number("stopping") {
                     let payload = crate::value::Value::Record(vec![
                         (
                             "reason".into(),
@@ -3299,7 +3299,7 @@ impl Loader {
 
     /// A reload of the folder script mod `id` (its files changed, or it was asked for), at the end of a frame: its
     /// `dev.reloading` (order 17, to it alone, `{reason}`); its `dev.keep` values taken as JSON as the instance holds
-    /// them now (one that cannot be keeps its last copy, logged); its stop, without `lifecycle.stopping`, what the
+    /// them now (one that cannot be keeps its last copy, logged); its stop, without `stopping`, what the
     /// listener asked to write dropped and everything it made undone; then a start from its files in a new runtime at
     /// the next frame, its manifest not read again, with the grants of now. One that does not run (its entry failed,
     /// it stopped) starts again. `false` when `id` has no row, or is neither running nor startable again.

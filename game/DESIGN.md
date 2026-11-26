@@ -810,7 +810,7 @@ void mod_watch_close(ModWatch *w);
 **A reload** (`Loader::reload(main, services, scripts, id, Reason::{Files, Request})`), at the end of a frame: the
 mod's `dev.reloading` (order 17, to it alone, `{reason: "files" | "request"}`); its `dev.keep` values taken as JSON as
 the instance holds them now (a new `ScriptHost::take_kept(&mut self, id) -> Vec<(String, Result<Json, String>)>`: a
-value that cannot be JSON keeps its last copy, logged); then the stop of a switch, without `lifecycle.stopping`, its
+value that cannot be JSON keeps its last copy, logged); then the stop of a switch, without `stopping`, its
 writes asked by the `dev.reloading` listener dropped (`writes_drop(id)`); then at the next frame a start from its
 files in a new runtime (`script runtime: <id>: reloading (its files changed)`), its manifest not read again, with the
 grants of now. `dev.keep` hands the values to the new instance (`Dev::kept`). A failed or stopped watched mod starts
@@ -857,10 +857,10 @@ content reader). What the design said and the build does otherwise:
   Vec<(String, Reason)>, list, rescan, content: Vec<PathBuf> }`. `Loader::reload(main, services, scripts, id,
   Reason)` is public too, for a caller on the main thread.
 - **Where the reloads run.** `Loader::frame` takes what is due after the native mods' frames, before the switches'
-  stops (`dev.reloading`, then `lifecycle.stopping`, as orders 17 and 18), and reaps at its end: no edit of
+  stops (`dev.reloading`, then `stopping`, as orders 17 and 18), and reaps at its end: no edit of
   `longshot-game::runtime`. Shift+F8 is read there, an edge (`key_down` reads every key up while the input is not the
   game's). *Changed from the C:* the loader's frame runs before `Services::frame` in this port, so `dev.reloading` (like
-  `lifecycle.stopping` already) fires before the frame's `update`, not after it and the input's events.
+  `stopping` already) fires before the frame's `update`, not after it and the input's events.
 - **The engine.** `ScriptHost` gains `take_kept` and `stopped(id)` (whether the `dev.reloading` listener faulted the mod
   out: it then stays stopped until its next change), each with a default. `CallHost::kept_as(key)` (default nothing)
   tells the engine a call's result is `dev.keep`'s value: it hands back the same object for that key to the instance's

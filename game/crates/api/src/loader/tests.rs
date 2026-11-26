@@ -39,7 +39,7 @@ impl ScriptHost for Scripts {
     fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, _: &Value, to: Option<&ModId>) {
         self.fired.push((event, to.map(ToString::to_string)));
         let path = crate::bindings::EVENTS[usize::from(event)].path;
-        if matches!(path, "dev.reloading" | "lifecycle.stopping") {
+        if matches!(path, "dev.reloading" | "stopping") {
             let to = to.map_or("all", ModId::as_str);
             self.calls.push(format!("fire {path} {to}"));
             if path == "dev.reloading" && self.faults_on_reloading.as_deref() == Some(to) {
@@ -895,7 +895,7 @@ fn a_reload_tells_the_mod_takes_its_values_stops_it_and_starts_it_next_frame() {
     ];
     assert_eq!(l.watch().request("a/hud"), Ok(()));
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(s.calls, ["fire dev.reloading a/hud", "take a/hud", "stop a/hud"], "no lifecycle.stopping at a reload");
+    assert_eq!(s.calls, ["fire dev.reloading a/hud", "take a/hud", "stop a/hud"], "no stopping at a reload");
     let i = l.row("a/hud").unwrap();
     assert_eq!(l.rows()[i].state, State::Pending, "the reap of the old instance is not a stop");
     l.frame(&main, &mut services, &mut s);

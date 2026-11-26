@@ -259,7 +259,7 @@ fn host_own(name: &str) -> Option<bool> {
         "permissions",
         "dev",
         "time",
-        "lifecycle",
+        "stopping",
         "mods",
         "worker",
         "gfx",
@@ -276,13 +276,12 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost",
         "i18n",
     ];
-    const OWN_PREFIXES: [&str; 19] = [
+    const OWN_PREFIXES: [&str; 18] = [
         "log.",
         "settings.",
         "permissions.",
         "dev.",
         "time.",
-        "lifecycle.",
         "gfx.",
         "content.",
         "files.",

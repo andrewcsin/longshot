@@ -321,7 +321,7 @@ for (const pot of list({ type: "Pot", near: { position: here, within: 3 } }))
   rule (one spawned, most objects) ignore it.
 - **The save**: `despawn` takes the actor out of the map now; the delete writes nothing of the save. `respawn` does:
   it sets the game's own saved flag for that placement, as the game's action does, so it lasts past a save. Like the
-  mod's other saved writes it is in the undo journal: turning the mod off puts the flag back while no save has it and the game still has the mod's value ([Undoing a mod's changes](lifecycle.md#undoing-a-mods-changes)). Whether an enemy is back when Link enters the map again is its placement's
+  mod's other saved writes it is in the undo journal: turning the mod off puts the flag back while no save has it and the game still has the mod's value ([Undoing a mod's changes](scripting.md#undoing-a-mods-changes)). Whether an enemy is back when Link enters the map again is its placement's
   rule (or `respawn`'s). A chest, or any placement whose state
   the save keeps (opened, collected), is **not** marked so: whether such an actor is back after a map change, or after a
   save and a load, is not known yet. **Preview**: read from the game's code, not confirmed by a run.

@@ -360,7 +360,7 @@ fields = [
 [[enum]]
 name = "StopReason"
 since = "0.1"
-doc = "Why a running mod is being stopped in the game (`lifecycle.stopping`)."
+doc = "Why a running mod is being stopped in the game (`stopping`)."
 values = [
   { name = "disabled", doc = "The player turned it off in the Mods tab." },
   { name = "dependency", doc = "The player turned off a mod it needs (one of its dependencies), which stops it too." },
@@ -369,7 +369,7 @@ values = [
 [[record]]
 name = "Stopping"
 since = "0.1"
-doc = "What `lifecycle.stopping` carries: why the mod is about to stop."
+doc = "What `stopping` carries: why the mod is about to stop."
 fields = [
   { name = "reason", type = "StopReason", doc = "Why." },
   { name = "mod", type = "string", doc = "The id of the mod the player turned off: this mod's own for `disabled`, its dependency's for `dependency`." },

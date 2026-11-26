@@ -155,8 +155,8 @@ pub struct World {
     pub position: [f32; 3],
     /// The frames stepped.
     pub frame: u64,
-    /// The game's seconds since its start: each frame's dt added (`game.time`).
-    pub seconds: f64,
+    /// The game's nanoseconds since its start: each frame's dt added, as the host's clock is (`game.time`).
+    pub ns: i64,
     /// GameDataMgr's Bool64bitKey entries (the places checked, by their placement's id), and how many are used.
     bool64: u64,
     bool64_used: u32,
@@ -324,6 +324,8 @@ impl World {
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
         SPAWN_NEXT.set(0);
         oot::spawn::fake_reset();
+        // (oot keeps Link's tokens and pieces of heart in globals: none counted yet in a new world)
+        oot::player::progress(None, None);
         oot::texts::fake_reset();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
@@ -342,7 +344,7 @@ impl World {
             link_here: false,
             position: [0.0; 3],
             frame: 0,
-            seconds: 0.0,
+            ns: 0,
             actors: Vec::new(),
             serial: 1,
             actor_writes: Vec::new(),
@@ -1735,7 +1737,7 @@ impl World {
         self.frame += 1;
         // (at most an hour: a test's dt is checked by the caller's range)
         let ns = (dt.clamp(0.0, 3600.0) * 1e9).round();
-        self.seconds += ns / 1e9;
+        self.ns = self.ns.saturating_add(ns as i64);
         host_sys::fake::advance(ns as i64);
         if self.link_here && self.mode != Mode::Paused {
             oot::player::seen(self.link);

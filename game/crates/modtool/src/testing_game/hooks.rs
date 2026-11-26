@@ -263,7 +263,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
     let started = matches!(g.started, Some(Ok(())));
     match op {
         "frame" => Ok(json!(g.world.frame)),
-        "time" => Ok(json!(g.world.seconds)),
+        "time" => Ok(json!(g.world.ns as f64 / 1e9)),
         "info" => {
             let manifest = std::fs::read(g.root.join("mod.json"))
                 .ok()
@@ -390,6 +390,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 if let Some(n) = a.get(key).and_then(J::as_f64) {
                     g.world.set_number(flag, n as i64);
                 }
+            }
+            // (his tokens and pieces of heart, as the game counts them every 2 s: counted at once here; a count not
+            //  given is kept, and null is not counted)
+            if a.get("skulltulas").is_some() || a.get("heartPieces").is_some() {
+                let was = oot::player::read();
+                let count = |key: &str, was: Option<i64>| match a.get(key) {
+                    Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()),
+                    None => was.and_then(|n| u32::try_from(n).ok()),
+                };
+                oot::player::progress(count("skulltulas", was.tokens), count("heartPieces", was.pieces));
             }
             Ok(J::Null)
         }

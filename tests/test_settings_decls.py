@@ -137,8 +137,8 @@ def declarations(cxx):
                 k = "text"
             elif page == "controls" and name == "Controls":
                 k, opens = "link", "controls_page"
-        if k in ("line", "custom") and not key.startswith("@"):
-            continue   # (a module's line or custom row: row_table leaves it out, logged)
+        if k == "custom" and not key.startswith("@"):
+            continue   # (a module's custom row: row_table leaves it out, logged; a line is declared, a meter's bar)
         lines.append("%s\t%s\t%s\t%s\t%s" % (page, k, key, label, opens))
     lines += controls_page(menu)
     if diags:

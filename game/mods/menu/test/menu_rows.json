@@ -441,6 +441,13 @@
 "opens": ""
 },
 {
+"page": "audio",
+"kind": "line",
+"key": "microphone_level",
+"label": "Microphone level",
+"opens": ""
+},
+{
 "page": "gameplay",
 "kind": "choice",
 "key": "fps_counter",

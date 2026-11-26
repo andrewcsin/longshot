@@ -5,8 +5,8 @@ block from kCoreRows to the end of the rows as drawn) compiled over a small tabl
   included), and rows[i] is the table's row i: the menu draws as before.
 - With a module, its rows go where it asks (after and before a core row, a section and heading of its own), after the
   table's rows in rows[] (so they keep their index), with their text, hint and key from the setting; a
-  button with its on_activate and verb, a row that opens a page with its setting's opens; a kind the menu doesn't draw yet (a line)
-  left out and logged.
+  button with its on_activate and verb, a row that opens a page with its setting's opens; a line kept (its row has no value:
+  the menu mod draws its text, a meter's bar).
 
     python -I -B tests/test_menu_rows_model.py [--cxx g++]
 """
@@ -133,20 +133,22 @@ int main() {
     CHECK(logged.empty());
     printf("rows as drawn, no module: the table's own order, row for row\n");
 #else
-    // (the peak, the white, the button, Extras' heading and its row, the Motion page's row; not the line)
-    CHECK(std::size(rows) == (size_t)kCoreRows + 6);
-    CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|HDR peak|Upscaler|Screen|HDR|HDR paper white|Test HDR");
+    // (the peak, the white, the button, the line, Extras' heading and its row, the Motion page's row)
+    CHECK(std::size(rows) == (size_t)kCoreRows + 7);
+    CHECK(order(TAB_GRAPHICS) ==
+          "Quality preset|Resolution and upscaling|HDR peak|Upscaler|Screen|HDR|HDR paper white|Test HDR|A note");
     CHECK(order(TAB_CONTROLS) == "Motion|Motion");   // (the table's own Motion row, then the module's)
     CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Extras|Extra");
     int seen = 0;
     for (const Row& r : rows) seen += r.setting != nullptr;
-    CHECK(seen == 5);
+    CHECK(seen == 6);
     for (const Row& r : rows) {
         if (r.setting && !strcmp(r.name, "Test HDR")) {
             CHECK(!r.value && r.setting->verb && !strcmp(r.setting->verb, "Test") && !r.setting->opens);
             r.setting->on_activate();
             CHECK(pressed == 1);
         }
+        if (r.setting && !strcmp(r.name, "A note")) CHECK(r.setting->kind == menu::Kind::Line && !r.value && !r.heading);
         if (r.setting && r.tab == TAB_CONTROLS) CHECK(r.setting->opens && !strcmp(r.setting->opens, "motion") && !r.value);
     }
     const Row* white_row = nullptr; const Row* peak_row = nullptr; const Row* extra_row = nullptr; const Row* heading = nullptr;
@@ -169,8 +171,8 @@ int main() {
         CHECK(heading->heading && !heading->value && heading->tab == TAB_GAMEPLAY);
     }
     bool told = false;
-    for (const auto& l : logged) told |= l.find("hdr_note: a line or custom row, which the Insert menu doesn't draw yet") != std::string::npos;
-    CHECK(told);
+    for (const auto& l : logged) told |= l.find("hdr_note") != std::string::npos;
+    CHECK(!told);   // (a line is kept, not left out and logged)
     printf("rows as drawn, with a module: its rows where it asked, with their own text, hint and key\n");
 #endif
     return failures ? 1 : 0;

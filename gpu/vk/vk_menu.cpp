@@ -505,10 +505,12 @@ std::vector<Row>& row_table() {
                 }
                 if (it.heading && !it.label) continue;   // (a section with no title)
                 const menu::Setting* st = it.setting;
+                // (a line is declared as a LINE: the menu mod draws its text, and a meter (lo < hi) as a bar)
                 if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider &&
-                    st->kind != menu::Kind::Action && !(st->kind == menu::Kind::Page && page_tab(st->opens) > TAB_COUNT - 1)) {
+                    st->kind != menu::Kind::Action && st->kind != menu::Kind::Line &&
+                    !(st->kind == menu::Kind::Page && page_tab(st->opens) > TAB_COUNT - 1)) {
                     logf("menu: %s: a %s row, which the Insert menu doesn't draw yet: left out", it.key ? it.key : "(no key)",
-                         st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "line or custom");
+                         st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "custom");
                     continue;
                 }
                 if (slots == kModuleRowsMax || (int)table.size() == kMaxRows) {   // (a heading takes a row, not a slot)

@@ -106,7 +106,20 @@ setting with `LONGSHOT_SET` ([below](#a-setting-for-one-run-longshot_set)).
 | `"always"` | on in every game, with mods or without: the script runtime runs that mod in a game with no mods too. For a system mod every player has, such as the [Discord status](#the-discord-status) (the first, which changed gate 5: [what it costs](#what-it-costs)) |
 | `"off"` | off until the player switches it on |
 
-`required: true` means the player cannot switch it off. No system mod is required yet. The player switches a system mod
+`required: true` means the player cannot switch it off: the Mods tab's switch, `mod disable` and the launcher refuse
+(`system_required`), and an `"on": false` in `profile.json` is not taken. Only the mods the game needs to be set up
+and played are required:
+
+| Required | Why: what breaks without it |
+|---|---|
+| `system/graphics`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
+| `system/prompts` | the button prompts' textures the host builds for the player's controller: it alone writes them where the game keeps them while it runs, so without it the prompts show the wrong buttons |
+| `system/menu` | the Insert menu itself: without it there is no menu, so no way back to switch anything on again in the game |
+| `system/mods-tab` | the Mods tab, where the player switches mods and answers permission prompts: without it a mod switched off could only come back through the launcher |
+
+Every other system mod is optional (Widescreen UI, Shadows, Sprint and walk, Cheats, Area names, the text mods, the
+Discord status, the mod inspector and the rest): off, it does not start, and its settings' rows leave the menu (their
+values are kept for when it is on again). The player switches a system mod
 in the Mods tab's **Built in** group, which comes before their own mods (under **Your mods**). The switch takes effect
 at once, as for any script mod with nothing a start makes ([lifecycle](scripting.md#when-the-player-turns-your-mod-off)). The profile's `profile.json` gets the
 mod's entry (`{ "id": "system/mod-inspector", "on": false }`) only once the player changes the switch. Until then the manifest's

@@ -401,6 +401,96 @@ fn a_native_system_mod_starts_at_the_first_frame() {
     assert_eq!(l.rows()[0].state, State::Off, "a system mod's switch takes effect at once");
 }
 
+/// `system/<name>`, native, with one setting the menu shows (`required`: the player cannot switch it off).
+fn lamp_manifest(id: &'static str, required: bool) -> Manifest {
+    use crate::settings::{Format, NativeUse, Section, SettingDecl, SettingKind, SettingValue, Store};
+    let section = Section { tab: "graphics".into(), heading: "".into(), order: 0, after: None, before: None };
+    let decl = SettingDecl {
+        key: "glow".into(),
+        kind: SettingKind::Toggle,
+        default: SettingValue::Bool(true),
+        label: "Glow".into(),
+        help: "".into(),
+        section,
+        restart: false,
+        preset_exempt: false,
+        store: Store::Options,
+        legacy_id: None,
+        shown_if: None,
+        format: Format::PLAIN,
+        native: NativeUse::default(),
+    };
+    Manifest {
+        id: Cow::Borrowed(id),
+        name: Cow::Borrowed("Lamp"),
+        version: Cow::Borrowed("1.0.0"),
+        permissions: Cow::Borrowed(&[]),
+        sites: Cow::Borrowed(&[]),
+        settings: Cow::Owned(vec![decl]),
+        enabled: Enabled::Always,
+        required,
+    }
+}
+
+static LAMP_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| lamp_manifest("system/lamp", false));
+static LAMP: [NativeMod; 1] = [NativeMod { name: "lamp", json: "", parsed: &LAMP_MANIFEST, ctor: || Box::new(Clock) }];
+static PILLAR_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| lamp_manifest("system/pillar", true));
+static PILLAR: [NativeMod; 1] =
+    [NativeMod { name: "pillar", json: "", parsed: &PILLAR_MANIFEST, ctor: || Box::new(Clock) }];
+
+/// The menu's rows of `id` now.
+fn menu_rows_of(services: &Services, id: &str) -> usize {
+    let settings = services.settings.borrow();
+    settings.publish_menu(&services.storage.borrow());
+    settings.menu().rows().iter().filter(|r| r.mod_id == id).count()
+}
+
+#[test]
+fn an_optional_built_in_mod_switched_off_does_not_start_and_its_rows_hide() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"system/lamp","on":false}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &LAMP));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert!(!l.rows()[0].enabled, "profile.json switches a built-in mod off");
+    assert_ne!(l.rows()[0].state, State::Running);
+    assert_eq!(menu_rows_of(&services, "system/lamp"), 0, "an off mod's rows are not the menu's");
+    // (switched on in the Mods tab: it starts and its rows come back; off again: they go)
+    l.tab().edit(Edit::Switch { id: "system/lamp".into(), on: true });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[0].state, State::Running, "{}", l.rows()[0].why);
+    assert_eq!(menu_rows_of(&services, "system/lamp"), 1);
+    l.tab().edit(Edit::Switch { id: "system/lamp".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[0].state, State::Off);
+    assert_eq!(menu_rows_of(&services, "system/lamp"), 0);
+}
+
+#[test]
+fn a_required_built_in_mod_refuses_to_be_switched_off() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"system/pillar","on":false}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &PILLAR));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert!(l.rows()[0].enabled, "profile.json's off is not taken for a required mod");
+    assert_eq!(l.rows()[0].state, State::Running, "{}", l.rows()[0].why);
+    l.tab().edit(Edit::Switch { id: "system/pillar".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert!(l.rows()[0].enabled);
+    assert_eq!(l.rows()[0].state, State::Running, "the Mods tab's switch is refused");
+    assert_eq!(menu_rows_of(&services, "system/pillar"), 1);
+}
+
 static LOST_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| Manifest {
     id: Cow::Borrowed("system/lost"),
     name: Cow::Borrowed("Lost"),

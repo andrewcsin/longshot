@@ -10,5 +10,5 @@
   "entry": "src/main.tsx",
   "game": {"builds": ["*"]},
   "permissions": ["mods.host", "ui.settings"],
-  "system": {"enabled": "always", "required": false}
+  "system": {"enabled": "always", "required": true}
 }

@@ -1542,7 +1542,10 @@ impl Loader {
                 let ver = Version::parse(&m.version, false).unwrap_or_default();
                 // (an area mod's settings wait for the renderer's own rows to go: crate::settings::AREA_SETTINGS_LIVE)
                 if crate::settings::declared_now(&id) {
-                    services.settings.get_mut().declare_native(&id, ver, &m.settings);
+                    let settings = services.settings.get_mut();
+                    settings.declare_native(&id, ver, &m.settings);
+                    // (a native mod switched off: its rows hidden until it starts)
+                    settings.set_shown(&id, self.rows[i].enabled);
                 }
             }
             let system = self.rows[i].system;
@@ -2817,6 +2820,7 @@ impl Loader {
         match r {
             Ok(()) => {
                 self.natives[k].instance = Some(instance);
+                services.settings.get_mut().set_shown(id.as_str(), true);
                 Ok(())
             }
             Err(e) => Err(e.to_string()),
@@ -2899,6 +2903,8 @@ impl Loader {
     fn stop_native(&mut self, main: &MainThread, services: &mut Services, i: usize) {
         let RowKind::NativeSystem(k) = self.rows[i].kind else { return };
         let id = ModId::new(self.rows[i].id.as_str());
+        // (switched off: its rows leave the menu, its values stay)
+        services.settings.get_mut().set_shown(id.as_str(), false);
         if let Some(mut inst) = self.natives[k].instance.take() {
             let grants = services.perms.borrow().running_grants(id.as_str());
             let mut cx = services.cx(main, &id, grants);

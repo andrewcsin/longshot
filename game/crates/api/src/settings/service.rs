@@ -28,7 +28,7 @@
 //! Site handlers on game threads read a setting through a [`Published`] value the service stores on each change.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -610,6 +610,9 @@ pub struct Settings {
     run: BTreeMap<(String, String), J>,
     /// A choice row's hints as its mod set them now, in place of its declaration's, by mod and key.
     hints_now: BTreeMap<(String, String), Cow<'static, [&'static str]>>,
+    /// The native mods switched off: their settings stay declared (their values kept, other mods' `shownIf` read
+    /// them) but are no rows of the menu.
+    hidden: BTreeSet<String>,
 }
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
@@ -637,6 +640,7 @@ impl Settings {
             menu_dirty: true,
             run: BTreeMap::new(),
             hints_now: BTreeMap::new(),
+            hidden: BTreeSet::new(),
         }
     }
 
@@ -651,6 +655,13 @@ impl Settings {
         let specs = decls.iter().map(spec_of).collect();
         self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver, script: false });
         self.menu_dirty = true;
+    }
+
+    /// A native mod's rows shown in the menu (`shown`, while it is on) or left out (switched off). Its settings stay
+    /// declared either way.
+    pub fn set_shown(&mut self, id: &str, shown: bool) {
+        let changed = if shown { self.hidden.remove(id) } else { self.hidden.insert(id.to_owned()) };
+        self.menu_dirty |= changed;
     }
 
     /// Why a mod may not start with its settings, `None` when it may: a key of the options file (`"store":
@@ -1264,7 +1275,7 @@ impl Settings {
     /// The game's settings' rows published for the menu.
     pub fn publish_menu(&self, storage: &Storage) {
         let mut rows = Vec::new();
-        for (id, n) in &self.native {
+        for (id, n) in self.native.iter().filter(|(id, _)| !self.hidden.contains(*id)) {
             // (a script mod's settings with a place: a native mod's every one)
             for (d, s) in n.decls.iter().zip(&n.specs).filter(|(_, s)| !n.script || s.place.is_some()) {
                 let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
@@ -1544,6 +1555,25 @@ mod tests {
         assert_eq!(s.take_native_changes(&crate::call::ModId::new("system/sprint")), ["sprint"]);
         assert_eq!(s.by_legacy_id(41), Some(("system/sprint", "sprint")));
         assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+    }
+
+    #[test]
+    fn a_switched_off_native_mods_rows_leave_the_menu_and_its_values_stay() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::default());
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        s.declare_native("system/sprint", Version::new(1, 0, 0), &decls());
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(s.menu().rows().len(), 2);
+        s.set_shown("system/sprint", false);
+        s.fire(&main, &mut st, &[]);
+        assert!(s.menu().rows().is_empty(), "no row of an off mod");
+        assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+        s.set_shown("system/sprint", true);
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(s.menu().rows().len(), 2);
     }
 
     #[test]

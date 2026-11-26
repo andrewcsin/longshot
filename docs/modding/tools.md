@@ -547,6 +547,9 @@ fails with the code `no_game` (exit status 1).
   out by name (a `-` or `_` first), `[{"path", "why"}]`. Each mod: `{"id", "name", "version", "kind", "system",
   "native", "required", "on", "live", "folder", "state", "why", "load_order", "manifest", "manifest_problem",
   "code_hash", "trust", "warning", "build", "content", "in_profile", "sha256", "source", "pinned", "update", "path"}`.
+  - `system`: one of Longshot's built-in mods. `required`: a built-in mod the player cannot switch off (a launcher
+    shows its switch on and locked; switching it off answers `system_required`). Every other built-in mod switches as
+    the player's own do, its switch kept in `profile.json`, and `on` is that switch.
   - `in_profile`: `profile.json` has an entry for it. `content`: what it brings, `{"romfs_files", "romfs_more",
     "cheats", "exefs_patches", "modules"}` (`romfs_more`: past 100000 files, not all counted; `cheats` the headers of
     its `cheats/` files, a mod of the emulators' layout).

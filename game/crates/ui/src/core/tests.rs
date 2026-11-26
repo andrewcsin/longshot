@@ -128,6 +128,29 @@ fn a_click_presses_and_a_click_outside_gives_the_input_back() {
 }
 
 #[test]
+fn a_lists_row_clicked_is_selected_and_pressed() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", null], ["style", 1, {"size": {"height": 200}}],
+        ["create", 2, "List", {"count": 3, "itemSize": 40, "style": 1, "onPress": true, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.core.take_events();
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let p = [(r[0] + r[2]) * 0.5, r[1] + 60.0]; // (row 1: 40 to 80 px down; at 1080 lines a virtual px is one)
+    u.tick(&Input {
+        pointer: p,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    u.tick(&Input { pointer: p, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    let e = u.core.take_events();
+    assert!(e.iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Number(1.0)), "{e:?}");
+    assert!(e.iter().any(|e| e.node == 2 && e.kind == Ev::Press && e.payload == Payload::Number(1.0)), "{e:?}");
+}
+
+#[test]
 fn a_virtualised_list_asks_for_the_items_that_show() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", null], ["style", 1, {"size": {"height": 400}}],

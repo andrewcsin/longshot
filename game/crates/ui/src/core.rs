@@ -1480,7 +1480,9 @@ impl Core {
                         self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
                     } else if resizable && inside(grip, p) {
                         self.widgets.drag = Some(Drag::Resize(w, p));
-                    } else if let Some(h) = self.top_hit(w, p, &|h| h.kind.focusable() || h.kind == Kind::Canvas) {
+                    } else if let Some(h) =
+                        self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
+                    {
                         let k = (h.serial, h.id);
                         if h.kind == Kind::Canvas {
                             if h.props.want & want::POINTER != 0 {
@@ -1500,6 +1502,20 @@ impl Core {
                             match h.kind {
                                 Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
                                 Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
+                                Kind::List => {
+                                    // (the row under the pointer selected; pressed when let go over the list)
+                                    let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]);
+                                    let y = (p[1] - h.rect[1]) / s + off;
+                                    if h.props.item_size > 0.0 && y >= 0.0 {
+                                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                        let row = (y / h.props.item_size).floor() as u32;
+                                        if row < h.props.count && self.widgets.selected_of(k, &h.props) != Some(row) {
+                                            self.widgets.list.insert(k, (row, h.props.selected_index));
+                                            self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(row)));
+                                            self.dirty_root_of(k);
+                                        }
+                                    }
+                                }
                                 Kind::TextInput => {
                                     if self.editor.is_none() {
                                         self.begin_edit(k);
@@ -1548,6 +1564,15 @@ impl Core {
                 let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
                 if still && kind == Some(Kind::Pressable) {
                     self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+                }
+                // (a List's row: the one selected as it was pressed)
+                if still
+                    && kind == Some(Kind::List)
+                    && let Some(props) =
+                        self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props))
+                    && let Some(n) = self.widgets.selected_of(k, &props)
+                {
+                    self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
                 }
             }
             match self.widgets.drag.take() {

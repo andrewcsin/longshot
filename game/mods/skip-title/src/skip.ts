@@ -12,9 +12,12 @@ export const OPENING_EVENTS = ["Opening_Introduction", "Opening_LoadingKokiriFor
 /** How long a press holds its button (the C's "0:A/200"). */
 export const PRESS_SECONDS = 0.2;
 
+/** Each site's capture, by its name (a mod's capture names are its own and each one rule's: longshot/hooks refuses a
+ *  name given twice), in SITES' order. */
+export const CAPTURES = ["screen_a", "screen_b"] as const;
 /** The capture rules: each wait's screen name, as the game reads it next ([[node + 0xe8] & ~3], at most 47 bytes). */
 export const RULES = `format = 1
-${SITES.map((site) => `[[rule]]
+${SITES.map((site, i) => `[[rule]]
 site    = "${site}"
-capture = { name = "screen", kind = "ring", text = { at = "[wait+0xe8]&~3:ptr", max = 47 } }
+capture = { name = "${CAPTURES[i]}", kind = "ring", text = { at = "[wait+0xe8]&~3:ptr", max = 47 } }
 `).join("")}`;

@@ -3,7 +3,7 @@
 // turned on and off while the game runs. The machine's own tests are machine.test.ts (the native mod's, one for one).
 
 import type { Tests } from "longshot/testing";
-import { OPENING_EVENTS, RULES, SITES } from "../src/skip.js";
+import { CAPTURES, KEY, OPENING_EVENTS, RULES, SITES } from "../src/skip.js";
 
 export default {
   "the rows are the menu's, with their keys, kept in the options file": async (game, assert) => {
@@ -24,6 +24,23 @@ export default {
       assert.ok(RULES.includes(`site    = "${site}"`), site);
     assert.ok(RULES.includes('text = { at = "[wait+0xe8]&~3:ptr", max = 47 }'), "[[node + 0xe8] & ~3], 47 bytes");
     assert.deepEqual([...OPENING_EVENTS], ["Opening_Introduction", "Opening_LoadingKokiriForest"]);
+  },
+
+  "each rule's capture has a name of its own (longshot/hooks refuses one named twice)": async (_game, assert) => {
+    const names = [...RULES.matchAll(/capture = \{ name = "([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(names, [...CAPTURES], "one capture a site, in SITES' order");
+    assert.equal(new Set(names).size, names.length, "no name twice");
+  },
+
+  "with the row on at the start, the rules are taken and the mod runs": async (game, assert) => {
+    game.setSetting(KEY, true);
+    await game.frames(1);
+    game.fresh();
+    await game.frames(5);
+    assert.ok(game.started, "it started");
+    assert.deepEqual(game.faults, [], "no fault");
+    assert.ok(!game.logs.some((l) => l.level === "error" || /setRules|named twice/.test(l.text)),
+      game.logs.map((l) => l.text).join("\n"));
   },
 
   "with the row off at the start, no game wait is read and nothing is pressed": async (game, assert) => {

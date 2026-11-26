@@ -24,7 +24,7 @@ import { skips } from "longshot/rules";
 import settings, { changed } from "longshot/settings";
 import { saves } from "longshot/storage";
 import { Machine, screenOf, type Env, type Press, type Start, type Wait } from "./machine.js";
-import { KEY, OPENING_EVENTS, OPENING_KEY, PRESS_SECONDS, RULES, SITES } from "./skip.js";
+import { CAPTURES, KEY, OPENING_EVENTS, OPENING_KEY, PRESS_SECONDS, RULES, SITES } from "./skip.js";
 
 // ---- Skip opening ----
 
@@ -91,11 +91,14 @@ function told(): Wait[] {
   if (!watching)
     return [];
   const out: Wait[] = [];
-  for (const r of captures("screen").records) {
-    const screen = screenOf(r.text);
-    out.push({ screen, begunMs: nowMs });
-    log.info(`skip title: the game waits for a button of ${r.text.slice(0, 40)} at frame ${frameNo}`
-      + (screen === null ? ": not pressed there" : ""));
+  // (one capture a site: the waits of a frame, the first site's then the second's)
+  for (const name of CAPTURES) {
+    for (const r of captures(name).records) {
+      const screen = screenOf(r.text);
+      out.push({ screen, begunMs: nowMs });
+      log.info(`skip title: the game waits for a button of ${r.text.slice(0, 40)} at frame ${frameNo}`
+        + (screen === null ? ": not pressed there" : ""));
+    }
   }
   return out;
 }

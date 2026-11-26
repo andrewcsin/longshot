@@ -88,10 +88,11 @@ impl OptionsDoc {
         })
     }
 
-    /// `key`'s line set in place (its first; a later one of the same key is left, as the renderer's reader took the
-    /// last: see [`OptionsDoc::value_text`]), or a new line at the end.
+    /// `key`'s line set in place, or a new line at the end. Of a key with more lines than one, its last: the one the
+    /// next start reads ([`OptionsDoc::value_text`]), so the change is not lost to an old line read after it; the
+    /// others are left as they are.
     pub fn set(&mut self, key: &str, text: &str) {
-        for l in &mut self.lines {
+        for l in self.lines.iter_mut().rev() {
             if let Line::Pair { key: k, text: t } = l
                 && k == key
             {
@@ -327,8 +328,9 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
     if doc.value_text("menu_size").is_some_and(|t| atoi(t) == 0) {
         set(values, "menu_size", 2);
     }
-    // (Rumble strength's Off from before the Vibration row: Vibration Off, at the strength it had by default)
-    if !has("vibration") && int(values, "rumble_strength").is_some_and(|r| r <= 0) {
+    // (Rumble strength's Off from before the Vibration row: Vibration Off, at the strength it had by default. The file's
+    // own number: the value read is held to the row's 25 already)
+    if !has("vibration") && doc.value_text("rumble_strength").is_some_and(|t| atoi(t) <= 0) {
         set(values, "vibration", 2);
         set(values, "rumble_strength", 100);
     }
@@ -465,6 +467,43 @@ mod tests {
     }
 
     #[test]
+    fn an_older_files_16_9_moves_on_a_screen_narrower_than_16_9_alone() {
+        let ultrawide = |text: &str, aspect: Option<f32>| {
+            let doc = OptionsDoc::parse(text);
+            let mut v = read_values(&doc, &area_decls());
+            migrate(&doc, &mut v, aspect);
+            v["ultrawide"].clone()
+        };
+        let (old, wide, kept) = ("options_version=5\nultrawide=0\n", Saved::Int(1), Saved::Int(0));
+        assert_eq!(ultrawide(old, Some(1.6)), wide, "16:10, the Steam Deck");
+        assert_eq!(ultrawide(old, Some(4.0 / 3.0)), wide, "4:3");
+        assert_eq!(ultrawide(old, Some(16.0 / 9.0)), kept, "16:9: nothing to move");
+        assert_eq!(ultrawide(old, Some(1366.0 / 768.0)), kept, "16:9 within 1%");
+        assert_eq!(ultrawide(old, Some(2.39)), kept, "an ultrawide keeps its 16:9");
+        assert_eq!(ultrawide(old, Some(0.56)), kept, "taller than wide");
+        assert_eq!(ultrawide(old, None), kept, "HOS_ASPECT, or no host: the switch's shape, not the move's");
+        assert_eq!(ultrawide("ultrawide=0\n", Some(1.6)), wide, "no options_version: older still");
+        assert_eq!(ultrawide("options_version=6\nultrawide=0\n", Some(1.6)), kept, "from 6 on: chosen");
+        assert_eq!(ultrawide("options_version=5\nultrawide=1\n", Some(2.39)), wide, "the monitor's shape saved: kept");
+    }
+
+    #[test]
+    fn a_change_to_a_key_of_two_lines_is_the_one_read_at_the_next_start() {
+        let decls = area_decls();
+        let mut doc = OptionsDoc::parse("fps_counter=1\nvsync=0\nfps_counter=2\n");
+        let mut v = read_values(&doc, &decls);
+        assert_eq!(v["fps_counter"], Saved::Int(2), "the last line, as the renderer's reader read it");
+        v.insert("fps_counter".into(), Saved::Int(0));
+        write_values(&mut doc, &decls, &v);
+        assert_eq!(doc.render(), "fps_counter=1\nvsync=0\nfps_counter=0\n", "the line read, not the old one");
+        assert_eq!(read_values(&doc, &decls)["fps_counter"], Saved::Int(0), "the next start reads the change");
+        let mut one = OptionsDoc::parse("a=1\n");
+        one.set("a", "2");
+        one.set("b", "3");
+        assert_eq!(one.render(), "a=2\nb=3\n");
+    }
+
+    #[test]
     fn an_older_files_values_move_as_the_renderer_moved_them() {
         let doc = OptionsDoc::parse(
             "options_version=3\nmenu_shortcut=0\nultrawide=0\ndescriptor_reuse=0\nrumble_strength=60\n",
@@ -483,6 +522,38 @@ mod tests {
         let mut v = read_values(&now, &area_decls());
         migrate(&now, &mut v, Some(1.5));
         assert_eq!((&v["menu_shortcut"], &v["game_speed"]), (&Saved::Int(0), &Saved::Int(0)), "chosen: kept");
+    }
+
+    #[test]
+    fn rumble_strengths_off_from_before_the_vibration_row_is_vibration_off() {
+        let migrated = |text: &str| {
+            let doc = OptionsDoc::parse(text);
+            let mut v = read_values(&doc, &area_decls());
+            migrate(&doc, &mut v, None);
+            (v["vibration"].clone(), v["rumble_strength"].clone())
+        };
+        let off = Saved::Int(2);
+        assert_eq!(
+            migrated("options_version=8\nrumble_strength=0\n"),
+            (off.clone(), Saved::Int(100)),
+            "Off: Vibration Off"
+        );
+        assert_eq!(migrated("options_version=8\nrumble_strength=-5\n"), (off, Saved::Int(100)));
+        let auto = match migrated("options_version=8\n").0 {
+            Saved::Int(n) => n,
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(auto, 2, "no line: Vibration's default, not Off");
+        assert_eq!(
+            migrated("vibration=1\nrumble_strength=0\noptions_version=8\n"),
+            (Saved::Int(1), Saved::Int(25)),
+            "after the row: its lowest"
+        );
+        // (the arrows' steps of 25 and the row's ends, 25% and 200%)
+        for (file, want) in [("10", 25), ("37", 25), ("38", 50), ("199", 200), ("900", 200), ("125", 125)] {
+            let text = format!("vibration=0\nrumble_strength={file}\noptions_version=8\n");
+            assert_eq!(migrated(&text).1, Saved::Int(want), "{file}");
+        }
     }
 
     #[test]

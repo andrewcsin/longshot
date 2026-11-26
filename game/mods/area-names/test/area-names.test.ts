@@ -76,7 +76,7 @@ export default {
     const half = game.ui.look(box0);
     assert.ok(half.leaving && Math.abs(half.opacity - 0.5) < 0.05, JSON.stringify(half));
     await seconds(game, FADE_S);
-    assert.throws(() => game.ui.look(box0), "gone");
+    assert.throws(() => game.ui.look(box0), undefined, "gone");
     game.enterMap("LostWood_Child");
     await game.frames(2);
     assert.equal(bannerText(game), "Lost Woods");

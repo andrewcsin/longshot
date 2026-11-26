@@ -143,6 +143,12 @@ static int scancode_vk(int sc) {   /* 0: none */
     default: return 0;
     }
 }
+/* (longshot) a key the control bridge pushed is held for kBridgeHoldMs from its press (hos_display_push_key): its down
+   and up arrive in one batch, so SDL's state never shows it, and what reads held keys (a mod's action key, longshot/input,
+   game_host.c hos_key_down) would never see it. Its press still goes to the renderer's queue as the bridge's (key_press).
+   Held whether or not the window has the focus, as the bridge's presses count (a test's windowed run) */
+enum { kBridgeHoldMs = 150 };
+static volatile LONG bridge_until[256];   /* (GetTickCount() at the hold's end, 0 none; written on the bridge's thread) */
 static void keys_update(void) {
     int n = 0;
     const uint8_t *k = hos_sdl_keys(&n);
@@ -159,6 +165,15 @@ static void keys_update(void) {
         const uint32_t b = hos_sdl_mouse_buttons();
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
     }
+    const DWORD now = GetTickCount();
+    for (int i = 1; i < 256; i++) {
+        LONG until = __atomic_load_n(&bridge_until[i], __ATOMIC_ACQUIRE);
+        if (!until) continue;
+        if ((LONG)(until - (LONG)now) > 0) v[i] = 1;
+        else __atomic_compare_exchange_n(&bridge_until[i], &until, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);   /* (unless pushed again) */
+    }
+    v[VK_CONTROL] |= v[VK_LCONTROL] || v[VK_RCONTROL];
+    v[VK_SHIFT] |= v[VK_LSHIFT] || v[VK_RSHIFT];
     for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
 }
 /* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
@@ -215,6 +230,11 @@ static int fullscreen;
    event queue as the keyboard's own, so it comes through the window's loop below; 0 with no window (HOS_HEADLESS) */
 int hos_display_push_key(int scancode) {
     if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || scancode <= 0 || scancode > 255) return 0;
+    const int vk = scancode_vk(scancode);
+    if (vk) {   /* (held a moment, for what reads held keys: keys_update) */
+        LONG until = (LONG)(GetTickCount() + kBridgeHoldMs);
+        __atomic_store_n(&bridge_until[vk], until ? until : 1, __ATOMIC_RELEASE);
+    }
     return hos_sdl_push_key(scancode, 1) && hos_sdl_push_key(scancode, 0);
 }
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];

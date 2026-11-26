@@ -384,8 +384,9 @@ gate. Nothing here answers a mod's question, grants a permission or accepts code
 For tests: each key pressed then let go in the game's window, put on SDL's event queue as the keyboard's own
 (`host/posix/display_sdl.c` `hos_display_push_key`), so it goes where a real key goes: the Insert menu's key presses
 (`MkwVkHost.take_key_press`), a binding's capture, the menu's text fields. A list goes on the queue at once, so its keys
-can land in one frame. It does not change the keyboard's state that `GetAsyncKeyState` reads, so a key the game polls
-(the bound controls) sees nothing. Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
+can land in one frame. Each key is also held for 150 ms in the keyboard's state that `GetAsyncKeyState` reads, focused
+or not, so what polls held keys sees it too: a mod's action key (`longshot/input`, the mod inspector's F8), the bound
+controls. Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
 window has the focus: a test runs the game on a display of its own (for example inside `gamescope --backend headless`),
 never on the desktop.
 

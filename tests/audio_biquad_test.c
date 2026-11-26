@@ -18,12 +18,13 @@ static void hos_log(const char *format, ...) { (void)format; }
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); }   /* (host/hos.h's: here the guest's addresses are the host's) */
 #define G64(value) (*(uint64_t *)GP(value))
 #define G32(value) (*(uint32_t *)GP(value))
-/* The controller speaker (host/pad_speaker.c stands behind these in the game): the mode the test names for every class. */
+/* The controller speaker (host/pad_speaker.c stands behind these in the game): the mode the test names for every route. */
 #include "../host/audio_source.h"
 #include "../host/pad_speaker.h"
 static int speaker_mode_answer, speaker_mode_asked;
-int hos_pad_speaker_mode(int cls) { speaker_mode_asked = cls; return speaker_mode_answer; }
-void hos_pad_speaker_ocarina_seen(void) {}
+int hos_pad_speaker_mode(int route) { speaker_mode_asked = route; return speaker_mode_answer; }
+int hos_pad_speaker_route_rumble(int route) { (void)route; return 100; }
+void hos_pad_speaker_quiet_seen(int percent) { (void)percent; }
 #include "audio_biquad.inc"
 
 #define VOICE_FLOAT imp__ZN2nn5audio29SetVoiceBiquadFilterParameterEPNS0_9VoiceTypeEiRKNS0_22TBiquadFilterParameterIfEE

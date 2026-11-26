@@ -265,6 +265,9 @@ impl ApiServices for Services {
     fn voice(&self) -> &dyn bindings::VoiceApi {
         self
     }
+    fn pad_route(&self) -> &dyn bindings::PadRouteApi {
+        self
+    }
     fn duck(&self) -> &dyn bindings::DuckApi {
         self
     }

@@ -943,6 +943,7 @@
           // (the mod's Sound volume, its Mods tab row: the host's setting $soundVolume, as the player sets it)
           setSoundVolume(percent) { call("setSetting", { id: "$soundVolume", value: percent }); return self(); },
           get soundGain() { return call("soundGain"); },
+          padRouteOf(archive, asset) { return call("padRouteOf", { archive, asset }); },
         };
       },
       get memory() {

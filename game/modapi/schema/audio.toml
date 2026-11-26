@@ -113,3 +113,29 @@ params = [
 ]
 returns = { type = "Voice", doc = "This playing of it." }
 throws = ["LimitError"]
+
+# The controller speaker's routes (#2434 step 5): which of the game's own sounds play from the pad's speaker. The host's
+# half is host/audio_source.c (the player's sound archives read, each sound found by its wave) and host/pad_speaker.c
+# (the speaker); the game side's api::services::pad_routes holds the routes and their patterns, and longshot-game's
+# pad_routes answers the host (game.h game_pad_route_*). The host knows no sound's name: the routes the mods make do.
+[[function]]
+name = "routeToPad"
+since = "0.1"
+permission = "audio.pad"
+contexts = ["mod"]
+doc = """Plays the game's own sounds whose names match on the controller's speaker (a DualSense on a USB cable, or \
+headphones in its jack, as the player's Controller speaker rows say): every sound of the game's sound archives \
+(`Sound/Resource/<archive>.bars.zs`) whose archive's name matches `archive` and whose own name matches `asset`. A \
+pattern is a name with `*` for any run of characters and `?` for one, matched whole and with case; `|` between \
+patterns matches any of them (`"Obj_Rupee*|DropItem"`). A sound's name as the archive holds it may carry a few bytes \
+of its metadata before it: start an asset pattern with `*`. Where two routes match a sound, the one made first (of \
+any mod) has it. The player's archives are read again a moment after a route is made or released, on Longshot's \
+audio thread; a mode or a rumble change applies within a second. At most 32 routes a mod, 64 in all. An \
+ArgumentError for an empty pattern or one longer than 512 bytes."""
+params = [
+  { name = "archive", type = "string", doc = "The archives' names, without `.bars.zs`: `\"Ocarina\"`, `\"NV_*_Custom_Navi\"`." },
+  { name = "asset", type = "string", doc = "The sounds' names in them: `\"*\"` for all, `\"*SE_Navi_Lock*\"`." },
+  { name = "options", type = "PadRouteOptions", optional = true, doc = "Where they play and the rumble while they do; left out, the controller alone, the rumble as it is." },
+]
+returns = { type = "PadRoute", doc = "The route, standing until it is released or the mod stops." }
+throws = ["LimitError"]

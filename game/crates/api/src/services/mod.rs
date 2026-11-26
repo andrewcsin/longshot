@@ -65,6 +65,7 @@ pub mod mods_host;
 pub mod native;
 pub mod net;
 pub mod ogg;
+pub mod pad_routes;
 pub mod reload;
 pub mod rules;
 pub mod settings_host;
@@ -154,6 +155,7 @@ pub struct Services {
     hosts: RefCell<host::Hosts>,
     gfx: RefCell<gfx::GfxService>,
     programs: RefCell<gfx_programs::ProgramsService>,
+    pad: RefCell<pad_routes::PadRoutesService>,
     models: RefCell<models::ModelsService>,
     files: RefCell<files::FilesService>,
     /// The numbers the mods give (`player.provideStat`) and the placements' flags read (`game.flags.placement`).
@@ -232,6 +234,7 @@ impl Services {
             hosts: RefCell::default(),
             gfx: RefCell::default(),
             programs: RefCell::default(),
+            pad: RefCell::default(),
             models: RefCell::default(),
             files: RefCell::default(),
             provided: RefCell::default(),

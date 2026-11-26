@@ -180,6 +180,18 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
 # renderer's Debug tab rows until its own drawing went, are the cheats and damage mods' rows now)
 MOVED = {
     "&opts.discord": "game:DISCORD",
+    "&opts.pad_speaker[0]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[1]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[2]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[3]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[4]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[5]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[6]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[7]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[8]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[9]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[10]": "game:CONTROLLER_SPEAKER",
+    "&opts.pad_speaker[11]": "game:CONTROLLER_SPEAKER",
     "&opts.disable_camera_centering": "game:CAMERA_CENTERING",
     "&opts.fov": "game:FOV",
     "&opts.skip_opening": "game:SKIP_TITLE",

@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x375a6c961d18dc34ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xfced7da9c3a9e208ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -24,18 +24,6 @@ typedef struct LsSettings {
     int32_t pad_speaker_sync;                /* pad_speaker_sync (audio: host) */
     int32_t pad_speaker_headphones;          /* pad_speaker_headphones (audio: host) */
     int32_t pad_speaker_headphone_volume;    /* pad_speaker_headphone_volume (audio: host) */
-    int32_t pad_speaker_navi_voice;          /* pad_speaker_navi_voice (audio: host) */
-    int32_t pad_speaker_navi_sound;          /* pad_speaker_navi_sound (audio: host) */
-    int32_t pad_speaker_target;              /* pad_speaker_target (audio: host) */
-    int32_t pad_speaker_ocarina;             /* pad_speaker_ocarina (audio: host) */
-    int32_t pad_speaker_pickup;              /* pad_speaker_pickup (audio: host) */
-    int32_t pad_speaker_item;                /* pad_speaker_item (audio: host) */
-    int32_t pad_speaker_fairy;               /* pad_speaker_fairy (audio: host) */
-    int32_t pad_speaker_ui;                  /* pad_speaker_ui (audio: host) */
-    int32_t pad_speaker_agony;               /* pad_speaker_agony (audio: host) */
-    int32_t pad_speaker_low_health;          /* pad_speaker_low_health (audio: host) */
-    int32_t pad_speaker_fishing;             /* pad_speaker_fishing (audio: host) */
-    int32_t pad_speaker_bottle;              /* pad_speaker_bottle (audio: host) */
     int32_t volume;                          /* volume (audio: renderer, host) */
     int32_t mute_in_background;              /* mute_in_background (audio: renderer, host) */
     int32_t layout_preset;                   /* layout_preset (controls: host) */
@@ -132,18 +120,6 @@ typedef struct LsSettings {
     X(pad_speaker_sync, "pad_speaker_sync") \
     X(pad_speaker_headphones, "pad_speaker_headphones") \
     X(pad_speaker_headphone_volume, "pad_speaker_headphone_volume") \
-    X(pad_speaker_navi_voice, "pad_speaker_navi_voice") \
-    X(pad_speaker_navi_sound, "pad_speaker_navi_sound") \
-    X(pad_speaker_target, "pad_speaker_target") \
-    X(pad_speaker_ocarina, "pad_speaker_ocarina") \
-    X(pad_speaker_pickup, "pad_speaker_pickup") \
-    X(pad_speaker_item, "pad_speaker_item") \
-    X(pad_speaker_fairy, "pad_speaker_fairy") \
-    X(pad_speaker_ui, "pad_speaker_ui") \
-    X(pad_speaker_agony, "pad_speaker_agony") \
-    X(pad_speaker_low_health, "pad_speaker_low_health") \
-    X(pad_speaker_fishing, "pad_speaker_fishing") \
-    X(pad_speaker_bottle, "pad_speaker_bottle") \
     X(volume, "volume") \
     X(mute_in_background, "mute_in_background") \
     X(layout_preset, "layout_preset") \

@@ -545,6 +545,13 @@ pub trait ProgramSink: Send + Sync {
     fn seen(&self, program: u64) -> Option<u64>;
 }
 
+/// Where the controller speaker's routes go (`audio.routeToPad`): `longshot-game::pad_routes` keeps them for the host,
+/// which reads the player's sound archives and routes each sound it finds (`game.h`'s `game_pad_route_*`).
+pub trait PadRouteSink: Send + Sync {
+    /// The routes from now on, in the order they were made, in place of the last list.
+    fn publish(&self, routes: &[super::pad_routes::PadRoute]);
+}
+
 /// Where the world layer goes: the renderer draws it in the scene.
 pub trait WorldSink: Send + Sync {
     /// The shapes to draw from the next frame on, in place of the last list.
@@ -786,6 +793,8 @@ pub struct Hosts {
     pub world: Option<Arc<dyn WorldSink>>,
     /// The program hooks' sink.
     pub programs: Option<Arc<dyn ProgramSink>>,
+    /// The controller speaker's routes' sink.
+    pub pad: Option<Arc<dyn PadRouteSink>>,
     /// The audio mix's output.
     pub audio: Option<Arc<dyn AudioOut>>,
     /// The Ogg Vorbis decoder, for sounds decoded whole.

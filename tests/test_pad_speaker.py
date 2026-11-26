@@ -4,8 +4,8 @@ Compiles host/pad_speaker.c as it is around a made-up pad (tests/pad_speaker_tes
 device and no game file. Checked: it stays shut without a wired DualSense or when switched off; the report that sends
 the pad's sound to its speaker and the one that gives the jack back; the mixer's mono samples on the endpoint's first
 two channels and silence on the voice coils' two; the 40 ms start, the under-run and the trim; the test tone; a pad
-that changes, dies or leaves; the game closing; the menu's Controller speaker page (its rows' values, defaults and
-keys against the host's classes and switches).
+that changes, dies or leaves; the game closing; each route's mode and rumble from the game side; the menu's Controller
+speaker page (its rows' keys and the host's answers for them).
 
 python -I -B tests/test_pad_speaker.py [--cc gcc]
 """
@@ -34,7 +34,7 @@ def main():
         subprocess.run(cmd, check=True, timeout=120)
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, env in (("off", {"HOS_PAD_SPEAKER": "0"}),
-                          ("modes", {"HOS_PAD_SPEAKER_UI": "0", "HOS_PAD_SPEAKER_OCARINA": "1", "HOS_PAD_SPEAKER_AGONY": "7"}),
+                          ("modes", {}),
                           ("menu", {}), ("ride", {}), ("ride_other", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
                           ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0",
                                       "HOS_PAD_SPEAKER_VOLUME": "50"})):
@@ -47,28 +47,17 @@ def main():
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert text.index("hos_pad_speaker_shutdown();") < text.index(before), rel
     assert "hos_pad_speaker_pad(dualsense," in (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
-    # the menu's page (gpu/vk/menu/controller_speaker.cpp) and the host agree: a row a class in the classes' order, the same
-    # defaults, each row's key its switch's name
+    # the menu's page (gpu/vk/menu/controller_speaker.cpp): the speaker's own rows; the kinds of sound's rows are the
+    # controller-speaker system mod's (game/mods/controller-speaker), and the host knows no kind of sound
     speaker = (ROOT / "host/pad_speaker.c").read_text(encoding="utf-8")
     module = (ROOT / "gpu/vk/menu/controller_speaker.cpp").read_text(encoding="utf-8")
-    header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
-    switches = re.findall(r'"HOS_(PAD_SPEAKER_[A-Z_]+)"', speaker[speaker.index("class_env["):speaker.index("};", speaker.index("class_env["))])
-    assert len(switches) == 12
     keys = re.findall(r'\.key = "(pad_speaker_[a-z_]+)"', module)
-    assert keys == ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"] + \
-        [name.lower() for name in switches], keys
-    kinds = re.findall(r'\.value = &opts\.pad_speaker\[(\d+)\],', module)
-    assert [int(n) for n in kinds] == list(range(12)), kinds   # (each kind's row on its class, in the classes' order)
+    assert keys == ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"], keys
     assert re.search(r'\.key = "pad_speaker_sync",.*?\.lo = -100, \.hi = 150, \.step = 10,', module, re.S)
     assert '.opens = "controller_speaker"' in module and 'menu::page("controller_speaker"' in module
-    names = {"ONLY": "1", "BOTH": "2", "OFF": "0"}
-    table = speaker[speaker.index("class_default["):]
-    host_defaults = [names[n] for n in re.findall(r"HOS_PAD_SPEAKER_(ONLY|BOTH|OFF)", table[:table.index("};")])]
-    menu_defaults = re.search(r"int pad_speaker\[12\] = \{([^}]*)\};", header).group(1).replace(" ", "").split(",")
-    assert host_defaults == menu_defaults, (host_defaults, menu_defaults)
+    assert "game_pad_route_mode(i)" in speaker and "Navi" not in speaker and "ocarina_seen" not in speaker
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    assert "return opts.pad_speaker[id - HOS_OPT_PAD_SPEAKER_CLASS];" in replay and \
-        "return opts.pad_speaker[9 + id - HOS_OPT_PAD_SPEAKER_CLASS2];" in replay and "return opts.pad_speaker_volume;" in replay
+    assert "return opts.pad_speaker_volume;" in replay and "opts.pad_speaker[" not in replay
     for row in ("SYNC) return opts.pad_speaker_sync;", "HEADPHONES) return opts.pad_speaker_headphones;",
                 "HEADPHONE_VOLUME) return opts.pad_speaker_headphone_volume;"):
         assert "if (id == HOS_OPT_PAD_SPEAKER_" + row in replay, row

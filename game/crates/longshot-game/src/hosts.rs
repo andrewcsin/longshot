@@ -156,6 +156,7 @@ pub fn hosts() -> Hosts {
         post: Some(Arc::new(crate::post::Sink)),
         world: Some(Arc::new(crate::world::Sink)),
         programs: Some(Arc::new(crate::programs::Sink)),
+        pad: Some(Arc::new(crate::pad_routes::Sink)),
         audio: Some(Arc::new(Audio)),
         decode: Some(Arc::new(Ogg)),
         streams: Some(Arc::new(Ogg)),

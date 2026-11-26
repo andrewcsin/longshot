@@ -549,6 +549,15 @@ since = "0.1"
 # puts on the game's sub mixes (host/nn_audio.c); never the game's audio itself, which no script hears. Low: the player's
 # Volume still applies, and the mod's stop gives every group back.
 
+[[permission]]
+name = "audio.pad"
+risk = "low"
+told = "Can choose which of the game's sounds play from your controller's speaker"
+since = "0.1"
+# longshot/audio's routeToPad: patterns over the names of the game's own sounds, which the host routes to a DualSense's
+# speaker (host/pad_speaker.c) where the player's Controller speaker rows let it. Low: it moves where a sound plays, never
+# what it is, and the mod's stop puts every sound back.
+
 # The surfaces of longshot/ui (spec 11.6), checked by the game when a mod mounts a tree there (the UI's
 # service, api::services::ui):
 # JavaScript the host ships, so no schema member names them.

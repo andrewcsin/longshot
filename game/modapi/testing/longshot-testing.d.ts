@@ -546,6 +546,10 @@ declare module "longshot/testing" {
     setSoundVolume(percent: number): FakeGame;
     /** That volume as the gain its voices get (squared: 50% is 0.25). */
     readonly soundGain: number;
+    /** The controller speaker's route (audio.routeToPad, every mod's) that has the game's sound `asset` of the archive
+     *  `archive`, as the host asks when it reads the player's sound archives; null for none. */
+    padRouteOf(archive: string, asset: string): { readonly mod: string; readonly mode: "tv" | "pad" | "both";
+      readonly rumble: number } | null;
   }
 
   /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */

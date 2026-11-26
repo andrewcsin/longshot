@@ -1,7 +1,8 @@
 // The Insert menu's Controller speaker (host/pad_speaker.c): on the Audio tab, the row that opens its page; on that page,
-// the speaker's volume, the sync between it and the TV, headphones in the controller's jack, and where each kind of the
-// game's sounds plays. The keys are longshot_options.ini's pad_speaker_* lines and the host's HOS_PAD_SPEAKER_* switches'
-// names; the host reads the values by gpu/vk/vk_api.h's HOS_OPT_PAD_SPEAKER_* (gpu/vk/vk_replay.cpp).
+// the speaker's volume, the sync between it and the TV and headphones in the controller's jack. Where each kind of the
+// game's sounds plays is the controller-speaker system mod's rows (game/mods/controller-speaker, drawn by
+// gpu/vk/menu/game_rows.cpp). The keys are longshot_options.ini's pad_speaker_* lines and the host's HOS_PAD_SPEAKER_*
+// switches' names; the host reads the values by gpu/vk/vk_api.h's HOS_OPT_PAD_SPEAKER_* (gpu/vk/vk_replay.cpp).
 #include "menu_module.h"
 
 #include <string>
@@ -9,11 +10,6 @@
 namespace mkwvk {
 
 namespace {
-const char* const kSpeakerHelp =
-    "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-    "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.";
-
-// (the kinds' rows: host/audio_source.h's classes in order from Navi's voice, opts.pad_speaker[n])
 // (above 0 the controller waits, below 0 the TV's copy of its sounds does)
 std::string tx_sync(int v) {
     if (v < 0) return mtext::make("TV waits %d ms", -v);
@@ -66,91 +62,7 @@ MENU_MODULE(controller_speaker) {
               .lo = 0, .hi = 100, .step = 10,
               .preset_exempt = true,
               .stops_at_ends = true,
-              .text = menu_text::percent, .unit = "%"}, menu::order(40))
-        .row({.key = "pad_speaker_navi_voice",
-              .label = "Navi's voice",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[0],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(100))
-        .row({.key = "pad_speaker_navi_sound",
-              .label = "Navi's flight sounds",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[1],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(110))
-        .row({.key = "pad_speaker_target",
-              .label = "Z-targeting",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[2],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(120))
-        .row({.key = "pad_speaker_ocarina",
-              .label = "Ocarina",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[3],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(130))
-        .row({.key = "pad_speaker_pickup",
-              .label = "Pick-ups",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[4],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(140))
-        .row({.key = "pad_speaker_item",
-              .label = "Items",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[5],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(150))
-        .row({.key = "pad_speaker_fairy",
-              .label = "Fairies",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[6],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(160))
-        .row({.key = "pad_speaker_ui",
-              .label = "Menu sounds",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[7],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(170))
-        .row({.key = "pad_speaker_agony",
-              .label = "Stone of Agony",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[8],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(180))
-        .row({.key = "pad_speaker_low_health",
-              .label = "Low health alarm",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[9],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(190))
-        .row({.key = "pad_speaker_fishing",
-              .label = "Fishing",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[10],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(200))
-        .row({.key = "pad_speaker_bottle",
-              .label = "Bottles",
-              .help = kSpeakerHelp,
-              .value = &opts.pad_speaker[11],
-              .lo = 0, .hi = 2,
-              .choices = {"Off", "Controller only", "Controller + TV"},
-              .preset_exempt = true}, menu::order(210));
+              .text = menu_text::percent, .unit = "%"}, menu::order(40));
 }
 
 } // namespace mkwvk

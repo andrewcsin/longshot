@@ -20,24 +20,5 @@ static inline int hos_setting_or(const LsSettings *s, int field_value, int id, i
         hos_setting_or(hos_s_, hos_s_ ? hos_s_->field : 0, (id), (otherwise));                                      \
     })
 
-/* The Controller speaker's class n (0: Navi's voice ... 11: the bottle, host/audio_source.h's order), its field */
-static inline int hos_pad_speaker_class_of(const LsSettings *s, int n) {
-    switch (n) {
-    case 0: return s->pad_speaker_navi_voice;
-    case 1: return s->pad_speaker_navi_sound;
-    case 2: return s->pad_speaker_target;
-    case 3: return s->pad_speaker_ocarina;
-    case 4: return s->pad_speaker_pickup;
-    case 5: return s->pad_speaker_item;
-    case 6: return s->pad_speaker_fairy;
-    case 7: return s->pad_speaker_ui;
-    case 8: return s->pad_speaker_agony;
-    case 9: return s->pad_speaker_low_health;
-    case 10: return s->pad_speaker_fishing;
-    case 11: return s->pad_speaker_bottle;
-    default: return 0;
-    }
-}
-
 /* A value held to [lo, hi], as the renderer's row answer held it (the HDR rows' brightnesses) */
 static inline int hos_setting_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }

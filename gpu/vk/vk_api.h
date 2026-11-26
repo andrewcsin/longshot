@@ -135,16 +135,9 @@ enum { HOS_OPT_NATIVE_ZSTD = 65 };
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
 /* (longshot) the Controller speaker page (host/pad_speaker.c), a block of its own from 140 (the numbers below are taken by
-   main or by open pull requests). HOS_OPT_PAD_SPEAKER_VOLUME, 140: its volume in percent; HOS_OPT_PAD_SPEAKER_CLASS + n,
-   141 to 149: where the n-th kind of sound plays, host/audio_source.h's classes from Navi's voice (class n + 1): 0 Off,
-   1 the controller only, 2 the controller and the TV */
+   main or by open pull requests). HOS_OPT_PAD_SPEAKER_VOLUME, 140: its volume in percent. 141 to 152 were the kinds of
+   sound's rows, the controller-speaker system mod's settings now (game/mods/controller-speaker): never used again */
 enum { HOS_OPT_PAD_SPEAKER_VOLUME = 140 };
-enum { HOS_OPT_PAD_SPEAKER_CLASS = 141 };
-/* (HOS_OPT_PAD_SPEAKER_CLASS2 + n, 150 to 152: the classes after the first nine, from the low-health alarm, as above) */
-enum { HOS_OPT_PAD_SPEAKER_CLASS2 = 150 };
-enum { HOS_PAD_SPEAKER_CLASS_OPTIONS = 12 };   /* (141 to 152) */
-/* the option of the n-th class's row, n from 0 (Navi's voice) */
-#define HOS_OPT_PAD_SPEAKER_OF(n) ((n) < 9 ? HOS_OPT_PAD_SPEAKER_CLASS + (n) : HOS_OPT_PAD_SPEAKER_CLASS2 + (n) - 9)
 /* (HOS_OPT_PAD_SPEAKER_SYNC, 153: the Controller speaker page's Controller sync, -100 to 150 ms: above 0 the pad's sound
    held back by that much more, for a TV that plays later than the pad; below 0 the TV's copy of the Controller + TV
    sounds held back instead, for a pad that plays later than the TV. host/pad_speaker.c, host/nn_audio.c) */

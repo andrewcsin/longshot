@@ -521,6 +521,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(J::Null)
         }
+        "padRouteOf" => {
+            // (the controller speaker's route of one of the game's sounds, every mod's routes as the host would ask)
+            let archive = str_of(&a["archive"], "padRouteOf(archive, asset): the archive")?;
+            let asset = str_of(&a["asset"], "padRouteOf(archive, asset): the asset")?;
+            let Some(s) = services else { return Ok(J::Null) };
+            let routes = s.pad_routes();
+            let slot = api::services::pad_routes::route_of(&routes, archive, asset);
+            let mode = |m: u8| ["tv", "pad", "both"].get(usize::from(m)).copied().unwrap_or("tv");
+            Ok(routes
+                .iter()
+                .find(|r| r.slot == slot && slot != 0)
+                .map_or(J::Null, |r| json!({ "mod": r.owner, "mode": mode(r.mode), "rumble": r.rumble })))
+        }
         "soundGain" => {
             // (the mod's Sound volume as the gain its sounds load with: the Audio tab's curve, 100% until set)
             let Some(s) = services.filter(|_| started) else { return Ok(json!(1.0)) };

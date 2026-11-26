@@ -472,6 +472,22 @@ const GameProgramHookList *game_program_hooks(void);
    this one; -1 never). The thread that presents */
 void game_programs_seen(const uint64_t *programs, const int64_t *ago, uint32_t n);
 
+/* ---- the controller speaker's routes (audio.routeToPad): which of the game's own sounds play on a DualSense's speaker.
+   The host reads the player's sound archives (host/audio_source.c) and asks here which route each sound is, by its
+   archive's name (without .bars.zs) and its own: it knows no sound's name. A route's id is 1 to GAME_PAD_ROUTES, stable
+   while it stands. Any thread */
+enum { GAME_PAD_ROUTES = 64 };
+/* Changes when the routes' patterns do (a route made or released): the archives are read again. 0: no route ever */
+uint64_t game_pad_routes_generation(void);
+/* 1 when some route may match a sound of the archive (only those archives are read) */
+int game_pad_route_wants(const char *archive);
+/* The route of the sound asset of the archive: 0 none, else its id */
+int game_pad_route_of(const char *archive, const char *asset);
+/* A route's mode (HOS_PAD_SPEAKER_*: 0 off, 1 the controller alone, 2 both; 0 for one not standing) and the pad's
+   vibration while its sounds play there, in percent (100 for one not standing) */
+int game_pad_route_mode(int route);
+int game_pad_route_rumble(int route);
+
 /* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */
 /* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine

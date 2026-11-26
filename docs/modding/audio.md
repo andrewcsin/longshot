@@ -161,6 +161,31 @@ narration.play();                                                   // ...back u
 - The music's level is its group's times the ducks'. The player's Volume applies after both, and the mods' own sounds
   are in none of the game's groups.
 
+## The controller speaker
+
+A mod with `audio.pad` chooses which of the game's own sounds play on a DualSense's speaker (on a USB cable), or on
+headphones in its jack, as the player's Controller speaker page sets the speaker up. It names them by the game's sound
+archives (`Sound/Resource/<archive>.bars.zs`) and the sounds in them, with patterns: `*` for any run of characters,
+`?` for one, `|` between alternatives, each matched whole and with case. A sound's name may carry a few bytes of its
+metadata before it, so start an asset pattern with `*`.
+
+```js
+import audio from "longshot/audio";
+
+// the ocarina's notes on the controller and the TV, the rumble at half while they play
+const ocarina = audio.routeToPad("Ocarina", "*", { mode: "both", rumble: 50 });
+// a row of the mod's own moves them: "tv" (with the rest of the game's sound), "pad" or "both"
+ocarina.setMode("pad");
+```
+
+Longshot reads the player's archives on its audio thread a moment after a route is made or released, so a route
+applies from the next sound that starts once they are read; a mode or a rumble change applies within a second. Where
+two routes match a sound, the one made first, of any mod, has it: make the narrower route first. At most 32 routes a
+mod, 64 in all. Released, or when the mod stops, its sounds play with the rest of the game's again. Longshot knows no
+sound by its name: the routes are the mods'. The Controller speaker system mod (`game/mods/controller-speaker`) is the
+one Longshot ships, its rows the page's kinds of sound. In the fake game, `game.audio.padRouteOf(archive, asset)` says
+which route has a sound.
+
 ## Releasing a sound
 
 A `Sound` is the mod's resource: `sound.release()` (or the end of a `using` block, or the mod stopping) gives its memory

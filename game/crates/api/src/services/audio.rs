@@ -10,8 +10,8 @@ use std::sync::Arc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, PlayOptions, SoundApi, SoundEffects, SoundGroup,
-    SoundLoadOptions, SoundState, Vec3, VoiceApi,
+    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, PadRouteOptions, PlayOptions, SoundApi,
+    SoundEffects, SoundGroup, SoundLoadOptions, SoundState, Vec3, VoiceApi,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -439,6 +439,16 @@ impl AudioApi for Services {
             x.1 = live;
         }
         Ok(h)
+    }
+
+    fn route_to_pad(
+        &self,
+        cx: &mut CallCx<'_>,
+        archive: &str,
+        asset: &str,
+        options: &PadRouteOptions,
+    ) -> ApiResult<Handle> {
+        self.pad_route_add(cx, archive, asset, options)
     }
 
     fn play(&self, cx: &mut CallCx<'_>, sound: Handle, options: &PlayOptions) -> ApiResult<Handle> {

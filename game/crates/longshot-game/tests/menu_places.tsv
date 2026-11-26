@@ -30,6 +30,18 @@ text_size	system/text	gameplay		330		bug_report
 skip_title_screen	system/skip-title	gameplay		340		bug_report
 area_name_banner	system/area-names	gameplay		510		bug_report
 skip_opening	system/skip-title	gameplay		600		bug_report
+pad_speaker_navi_voice	system/controller-speaker	controller_speaker		100		
+pad_speaker_navi_sound	system/controller-speaker	controller_speaker		110		
+pad_speaker_target	system/controller-speaker	controller_speaker		120		
+pad_speaker_ocarina	system/controller-speaker	controller_speaker		130		
+pad_speaker_pickup	system/controller-speaker	controller_speaker		140		
+pad_speaker_item	system/controller-speaker	controller_speaker		150		
+pad_speaker_fairy	system/controller-speaker	controller_speaker		160		
+pad_speaker_ui	system/controller-speaker	controller_speaker		170		
+pad_speaker_agony	system/controller-speaker	controller_speaker		180		
+pad_speaker_low_health	system/controller-speaker	controller_speaker		190		
+pad_speaker_fishing	system/controller-speaker	controller_speaker		200		
+pad_speaker_bottle	system/controller-speaker	controller_speaker		210		
 disable_camera_centering	system/camera-centering	controls		120		@Controls
 walk_mode	system/sprint-walk	controls		220		@Controls
 walk_speed	system/sprint-walk	controls		230		@Controls

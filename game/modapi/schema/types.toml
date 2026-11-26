@@ -1987,6 +1987,48 @@ permission = "none"
 contexts = ["mod"]
 doc = "Lets the music come back. A second release does nothing."
 
+
+[[enum]]
+name = "PadMode"
+since = "0.1"
+doc = "Where the sounds of a controller speaker route (`audio.routeToPad`) play."
+values = [
+  { name = "tv", doc = "With the rest of the game's sound, not on the controller: the route stands." },
+  { name = "pad", doc = "On the controller's speaker, and no longer on the TV." },
+  { name = "both", doc = "On the controller's speaker and on the TV." },
+]
+
+[[record]]
+name = "PadRouteOptions"
+since = "0.1"
+options = true
+doc = "The options of `audio.routeToPad`. Never null: leave a field out instead."
+fields = [
+  { name = "mode", type = "PadMode", doc = "Where its sounds play; left out, `pad`." },
+  { name = "rumble", type = "int", doc = "The controller's vibration while one of its sounds plays there, in percent of what the game asks for, 0 to 100 (the ocarina's notes shake the speaker when the pad vibrates too); left out, 100." },
+]
+
+[[handle]]
+name = "PadRoute"
+since = "0.1"
+release = "release"
+doc = """A route of the game's sounds to the controller's speaker (`audio.routeToPad`): a mod's resource. Released (its \
+`release()`, a `using` block's end, the mod's stop), its sounds play with the rest of the game's again."""
+
+[[handle.function]]
+name = "setMode"
+since = "0.1"
+permission = "audio.pad"
+contexts = ["mod"]
+doc = "Where the route's sounds play from now on (within a second): the player's row for them, as it changes."
+params = [{ name = "mode", type = "PadMode", doc = "`tv`, `pad` or `both`." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Takes the route off. A second release does nothing."
 [[record]]
 name = "RemoveOptions"
 since = "0.1"

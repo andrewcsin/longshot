@@ -1663,6 +1663,8 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/oot_heart_containers.c/h` | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`oot::travel`) |
 | `game/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
 | `game/oot_voice.c` | `mods/voice-language` |
+| `oot::engine`'s `camera.followYaw` over `host/mouse_native.c`'s option 45 | `mods/camera-centering` (the host keeps the mouse camera's input) |
+| `host/audio_source.h`'s sound classes, the renderer's Controller speaker rows for them | `mods/controller-speaker`, TypeScript over `audio.routeToPad` (`audio.pad`); the host keeps the archives' reading and the speaker (`host/audio_source.c`, `host/pad_speaker.c`) |
 | `game/oot_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |

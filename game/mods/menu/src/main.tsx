@@ -1,20 +1,22 @@
 // The Insert menu, a system mod (system/menu): its tabs, pages and rows, as the renderer declares them
-// (longshot/settings-host), drawn with the mods' UI as one settings page, which the Insert menu hosts as its body
-// (docs/dev/reference/settings-declarations.md). Every text is shown in the menu's language (host.ts, tr.ts: the renderer
-// gives them in English, strings/<lang>.json translates them). The renderer keeps each row's effect;
-// everything shown is drawn here: the tab strip, a section a heading, a Toggle, Choice, Slider, Button, TextInput or Text
-// a row (a binding a line of Choices, Keybinds, a Toggle and a Reset), each input's focusKey its row's key, so the focus
-// stays on a row as the page is drawn again. A row with a question (`confirm`) asks it first in the page's stead; an input
-// of a binding another control uses asks first too (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods
-// tab system mod (system/mods-tab) fills.
+// (longshot/settings-host), drawn with longshot/ui as one settings page (its root mounted on "settings"), which the
+// Insert menu hosts as its body (docs/dev/reference/settings-declarations.md). Every text is shown in the menu's language
+// (host.ts, tr.ts: the renderer gives them in English, strings/<lang>.json translates them). The renderer keeps each
+// row's effect; everything shown is drawn here: the tab strip (a Tabs, which the menu draws on its banner), a section a
+// heading, a Toggle, Choice, Slider, Button, TextInput or Text a row (a binding a line of Choices, Keybinds, a Toggle and
+// a Reset), each input's focusKey its row's key, so the focus stays on a row as the page is drawn again. A row with a
+// question (`confirm`) asks it first in the page's stead; an input of a binding another control uses asks first too
+// (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods tab system mod (system/mods-tab) fills. Back
+// presses the page's "@back" (or "@no") control, else the menu goes back itself; "@close:" controls close the menu.
 //
 // Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read once a frame (one
 // call for all of them) and the page drawn again only when one changed.
 // TSX, compiled by the game as it loads it.
 
-import { Button, Choice, Column, Keybind, Progress, Row, Section, SettingsPage, Slider, Slot, Tab, Tabs, Text, TextInput, Toggle,
-  Window, memo, mount, useEvent, useFrame, useMemo, useState } from "longshot/ui";
+import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
+  useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
+import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.js";   // (longshot/settings-host, its texts in the menu's language)
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import log from "longshot/log";
@@ -23,6 +25,18 @@ import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue,
 import type { Asking, View } from "./view.js";
 import { tr } from "./tr.js";
 import { CREDITS, MARKS, vendorOf } from "./credits.js";
+
+const st = styles({
+  /** The page: the hosted body whole, its Tabs filling it. */
+  page: { flexDirection: "column", size: { width: "100%", height: "100%" } },
+  /** (as tall as the room left, and no taller: what scrolls inside it scrolls) */
+  fill: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
+  /** A panel's rows, down. */
+  rows: { flexDirection: "column", gap: "$space.2", padding: { left: "$space.4", right: "$space.4", bottom: "$space.4" } },
+  muted: { color: "$muted" },
+  danger: { color: "$danger" },
+  meter: { size: { width: 540, height: 12 } },
+});
 
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
@@ -111,13 +125,21 @@ function ChoiceRow({ d, s }: RowProps) {
   const disabled = s.fixed || s.locked !== "";
   if (!values) {
     // (more values than a Choice holds: a plain slider)
-    return <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-      step={Math.max(d.step, 1)} onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />;
+    return (
+      <Field label={d.label}>
+        <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+          step={Math.max(d.step, 1)} onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+      </Field>
+    );
   }
   const index = Math.max(values.indexOf(s.value), 0);
-  return <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
-    onReset={() => settle(d.key, host.set(d.key, d.default))}
-    onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />;
+  return (
+    <Field label={d.label}>
+      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
+        onReset={() => settle(d.key, host.set(d.key, d.default))}
+        onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />
+    </Field>
+  );
 }
 
 /** A control's inputs on a line: its name, its gamepad's two as choices of the renderer's inputs, its two keys as
@@ -153,8 +175,8 @@ function BindingRow({ d, s, ask }: RowProps) {
         <Toggle label={d.label} focusKey={`${d.key}:toggle`} disabled={disabled} value={b.toggle === onText}
           onChange={(on) => bind(BIND.toggle, on ? 1 : 0)} />
       ) : null}
-      <Button focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, ask)}>
-        <Text>{d.verb || "Reset"}</Text>
+      <Button label={d.label} focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, ask)}>
+        {d.verb || "Reset"}
       </Button>
     </Row>
   );
@@ -177,13 +199,14 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
   const unit = unitOf(d, s.value, (v) => host.raw.texts(d.key, [v])[0] ?? "");
   const values = unit === null ? valuesOf(d, CHOICES) : null;
   return (
-    <Window id="tune" title={d.label} dock="bottom" passInput>
+    <Window title={d.label} dock="bottom" passInput>
       <Row align="center">
+        <Text>{d.label}</Text>
         <Slider label={d.label} focusKey={d.key} help={helpOf(d, s)} value={s.value} min={d.lo} max={d.hi}
           step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
           onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
-        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}><Text>{tr("Done")}</Text></Button>
+        <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}>{tr("Done")}</Button>
       </Row>
     </Window>
   );
@@ -191,7 +214,7 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
 
 function tune(d: SettingsHostDecl) {
   tuneBar?.unmount();
-  tuneBar = mount(<TuneBar d={d} />, { open: true });
+  tuneBar = mount(<TuneBar d={d} />, { surface: "window", open: true });
 }
 
 function SettingLineOf(props: RowProps): UiNode {
@@ -214,7 +237,7 @@ function SettingLineOf(props: RowProps): UiNode {
         return (
           <Row>
             <ChoiceRow {...props} />
-            <Button focusKey={`${d.key}:press`} onPress={() => press(d, ask)}><Text>{d.verb}</Text></Button>
+            <Button label={d.label} focusKey={`${d.key}:press`} onPress={() => press(d, ask)}>{d.verb}</Button>
           </Row>
         );
       }
@@ -227,34 +250,41 @@ function SettingLineOf(props: RowProps): UiNode {
         return <ChoiceRow {...props} />;
       return (
         <Row>
-          <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-            step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
-            commitOnRelease={d.flags.commitOnRelease || undefined}
-            onReset={() => settle(d.key, host.set(d.key, d.default))}
-            onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+          <Field label={d.label} style={st.fill}>
+            <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+              step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+              commitOnRelease={d.flags.commitOnRelease || undefined}
+              onReset={() => settle(d.key, host.set(d.key, d.default))}
+              onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+          </Field>
           {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
-          <Button focusKey={`@close:${d.key}`} disabled={disabled} help={tr("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
-            onPress={() => tune(d)}><Text>{tr("Tune")}</Text></Button>
+          <Button label={d.label} focusKey={`@close:${d.key}`} disabled={disabled}
+            help={tr("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
+            onPress={() => tune(d)}>{tr("Tune")}</Button>
         </Row>
       );
     }
     case "button":
     case "link":
       return (
-        <Button focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+        <Button label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
           onPress={() => (d.kind === "link" ? open(d.opens, d.label) : press(d, ask))}>
           <Text>{d.kind === "link" ? `${d.label} >` : d.label}</Text>
-          {d.kind === "button" && s.text ? <Text color="muted">{s.text}</Text> : null}
+          {d.kind === "button" && s.text ? <Text style={st.muted}>{s.text}</Text> : null}
         </Button>
       );
     case "text":
-      return <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={tr("None")}
-        onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />;
-    case "line":   // (a line with a range is a meter: its text, then its level as a bar, lo to hi; the Microphone level's)
+      return (
+        <Field label={d.label}>
+          <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={tr("None")}
+            onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />
+        </Field>
+      );
+    case "line":   // (a line with a range is a meter: its text, then its level as the kit's bar, lo to hi; the Microphone level's)
       return d.hi > d.lo ? (
-        <Column>
+        <Column gap="$space.1">
           <Text>{s.text || d.label}</Text>
-          <Progress value={Math.max(0, s.value - d.lo)} max={d.hi - d.lo} />
+          <Progress value={Math.max(0, s.value - d.lo)} max={d.hi - d.lo} style={st.meter} />
         </Column>
       ) : <Text>{d.label}</Text>;
     case "binding":
@@ -311,13 +341,23 @@ function AboutPage() {
         </Section>
       ))}
       <Section title={tr("Credits")}>
-        <Text color="muted">{tr("Longshot is built with these, each under its own licence:")}</Text>
+        <Text style={st.muted}>{tr("Longshot is built with these, each under its own licence:")}</Text>
         {CREDITS.map((c) => (
           <Text key={c.folder}>{`${c.name}: ${c.licence}. ${c.url}`}</Text>
         ))}
       </Section>
     </>
   );
+}
+
+/** The page's root: the hosted body whole. */
+function Page({ children }: { children?: UiNode }) {
+  return <Box style={st.page}>{children}</Box>;
+}
+
+/** What scrolls in the page: its rows, down. */
+function Body({ children }: { children?: UiNode }) {
+  return <Scroll style={st.fill}><Box style={st.rows}>{children}</Box></Scroll>;
 }
 
 function Menu() {
@@ -342,22 +382,24 @@ function Menu() {
     setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
-    return <SettingsPage><Text color="muted">{tr("Loading…")}</Text></SettingsPage>;
+    return <Page><Body><Text style={st.muted}>{tr("Loading…")}</Text></Body></Page>;
   const q = questionsOf(data.decls).find((d) => data.rows.get(d.key)?.shown);
   if (q) {
     const s = data.rows.get(q.key);
     const [title, no, yes] = host.texts(q.key, [DIALOG.title, 0, 1]);
     return (
-      <SettingsPage>
-        <Section title={title || q.label}>
-          <Text>{s?.text ?? ""}</Text>
-          {s?.hint ? <Text color="muted">{s.hint}</Text> : null}
-          <Row>
-            <Button focusKey="@no" autoFocus onPress={() => settle(q.key, host.set(q.key, 0))}><Text>{no ?? ""}</Text></Button>
-            <Button focusKey="@yes" onPress={() => settle(q.key, host.set(q.key, 1))}><Text>{yes ?? ""}</Text></Button>
-          </Row>
-        </Section>
-      </SettingsPage>
+      <Page>
+        <Body>
+          <Section title={title || q.label}>
+            <Text>{s?.text ?? ""}</Text>
+            {s?.hint ? <Text style={st.muted}>{s.hint}</Text> : null}
+            <Row>
+              <Button focusKey="@no" autoFocus onPress={() => settle(q.key, host.set(q.key, 0))}>{no ?? ""}</Button>
+              <Button focusKey="@yes" onPress={() => settle(q.key, host.set(q.key, 1))}>{yes ?? ""}</Button>
+            </Row>
+          </Section>
+        </Body>
+      </Page>
     );
   }
   if (view.asking) {
@@ -371,63 +413,65 @@ function Menu() {
       }
     };
     return (
-      <SettingsPage>
-        <Section title={a.title}>
-          <Text>{a.question}</Text>
-          <Row>
-            <Button focusKey="@yes" autoFocus={a.yesDefault} onPress={yes}>
-              <Text color={a.yesDefault ? undefined : "danger"}>{a.yes}</Text>
-            </Button>
-            <Button focusKey="@no" autoFocus={!a.yesDefault} onPress={() => setView({ ...view, asking: null })}>
-              <Text>{tr("Cancel")}</Text>
-            </Button>
-          </Row>
-        </Section>
-      </SettingsPage>
+      <Page>
+        <Body>
+          <Section title={a.title}>
+            <Text>{a.question}</Text>
+            <Row>
+              <Button focusKey="@yes" autoFocus={a.yesDefault} onPress={yes}>
+                <Text style={a.yesDefault ? undefined : st.danger}>{a.yes}</Text>
+              </Button>
+              <Button focusKey="@no" autoFocus={!a.yesDefault} onPress={() => setView({ ...view, asking: null })}>
+                {tr("Cancel")}
+              </Button>
+            </Row>
+          </Section>
+        </Body>
+      </Page>
     );
   }
   if (view.page) {
     const p = view.page;
     const title = data.decls.find((d) => d.kind === "page" && d.key === p.id)?.label ?? p.label;
     return (
-      <SettingsPage>
-        <Column>
-          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null })}>
-            <Text>{`< ${p.label}`}</Text>
-          </Button>
+      <Page>
+        <Body>
+          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null })}>{`< ${p.label}`}</Button>
           <Section title={title}>
             {p.id === ABOUT ? <AboutPage /> : <PageRows data={data} page={p.id} ask={ask} open={open} />}
           </Section>
-        </Column>
-      </SettingsPage>
+        </Body>
+      </Page>
     );
   }
   const tabs = tabsOf(data.decls);
   const shown = Math.min(view.tab, Math.max(tabs.length - 1, 0));
+  // (a panel each tab, only the shown one drawn; the Mods tab's the slot system/mods-tab fills)
   return (
-    <SettingsPage>
-      <Tabs selected={shown} onChange={(i) => setView({ tab: i, page: null, asking: null })}>
-        {tabs.map((t, i) => (
-          <Tab key={t.key} title={t.label}>
-            {i !== shown ? null : t.key === MODS_TAB ? <Slot name={MODS_SLOT} /> : (
-              <>
-                <PageRows data={data} page={t.key} ask={ask} open={open} />
-                {t.key === "debug" ? (
-                  <Button focusKey={ABOUT} help={tr("The third-party parts Longshot is built with, and their licences.")}
-                    onPress={() => open(ABOUT, tr("About"))}>
-                    <Text>{`${tr("About")} >`}</Text>
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </Tab>
+    <Page>
+      <Tabs titles={tabs.map((t) => t.label)} selected={shown} style={st.fill}
+        onChange={(i) => setView({ tab: i, page: null, asking: null })}>
+        {tabs.map((t, i) => i !== shown ? <Box key={t.key} /> : t.key === MODS_TAB ? (
+          <Scroll key={t.key} style={st.fill}><Slot name={MODS_SLOT} /></Scroll>
+        ) : (
+          <Box key={t.key} style={st.fill}>
+            <Body>
+              <PageRows data={data} page={t.key} ask={ask} open={open} />
+              {t.key === "debug" ? (
+                <Button focusKey={ABOUT} help={tr("The third-party parts Longshot is built with, and their licences.")}
+                  onPress={() => open(ABOUT, tr("About"))}>
+                  {`${tr("About")} >`}
+                </Button>
+              ) : null}
+            </Body>
+          </Box>
         ))}
       </Tabs>
-    </SettingsPage>
+    </Page>
   );
 }
 
 const now = host.state();
 if (!now.channel)
   log.info(`the menu waits for the renderer: ${now.why ?? ""}`);
-mount(<Menu />);
+mount(<Menu />, { surface: "settings" });

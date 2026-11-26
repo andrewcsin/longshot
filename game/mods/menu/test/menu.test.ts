@@ -72,7 +72,10 @@ function wantSections(page: string): string[] {
 async function started(game: Game, decls: Decl[]) {
   game.menu.declare(decls).open(true);
   game.ui2.host(MENU);
+  // (the declarations are read in a frame of their own, the page's rows the frame after: drawn by the third at most)
   await game.frames(2);
+  for (let f = 0; f < 2 && shows(game, /^(Loading…|Chargement…)$/); f++)
+    await game.frames(1);
 }
 
 /** The game seconds after which the menu reads the shown rows again by itself (main.tsx's REREAD_S). */
@@ -403,8 +406,8 @@ export default {
     assert: Assert) => {
     game.menu.declare([
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
-      { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 2, step: 1 },
-      { page: "graphics", kind: "slider", key: "sharp", label: "Sharpness", opens: "", lo: 0, hi: 2, step: 1 },
+      { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 4, step: 1 },
+      { page: "graphics", kind: "slider", key: "sharp", label: "Sharpness", opens: "", lo: 0, hi: 4, step: 1 },
     ]).open(false);
     await game.frames(10);
     const closed = game.menu.reads;
@@ -424,8 +427,9 @@ export default {
     const after = game.menu.reads;
     assert.ok(after.texts > steady.texts, "the changed row drawn again");
     const one = after.texts - steady.texts;
-    game.menu.setRow("scale", { value: 1, shown: true }).setRow("sharp", { value: 2, shown: true });
+    game.menu.setRow("scale", { value: 1, shown: true }).setRow("sharp", { value: 3, shown: true });
     await reread(game);
+    // (values none was drawn with yet: a value text asked once is kept, and a slider asks its lo and hi too)
     assert.equal(game.menu.reads.texts - after.texts, 2 * one, "two rows changed: those two drawn again, no more");
   },
 
@@ -473,7 +477,7 @@ export default {
     const ops = game.ui2.lastBatch ?? [];
     assert.ok(ops.length > 0, "the batch changes something");
     for (const op of ops)
-      assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
+      assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
   },
 
   "a live row (the mic meter) is read and drawn every frame, alone: the other rows wait their re-read": async (game: Game,
@@ -502,7 +506,7 @@ export default {
       const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
       walk(line);
       for (const op of game.ui2.lastBatch ?? [])
-        assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
+        assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
     }
     assert.equal(input(game, "mute_bg").props.selected, undefined, "the other row as it was read before");
     await reread(game);

@@ -206,6 +206,23 @@ screen, so a screenshot or a stream says which change it is (default: the job's 
   yourself, such as `RX_CPM`, wins. DLSS goes in when an NGX SDK is found, FSR 4 with `--fsr`. The queue's settings
   are `config/job_queue.json`.
 
+### Spend less of the queue
+
+| What | How | Saves |
+|---|---|---|
+| A shared shader cache | `dev.py packs base` without `--seed`, and `rt` for what a runtime lacks, start from the development folder's `stores/shaders/<translator stamp>/<driver and GPU key>/`. A prepared or warmed base writes its caches there. `LONGSHOT_SHADER_STORE_DEV=0` turns it off | A new base of the same translator prepares only what changed |
+| One compiler cache | With `sccache` installed, `dev.py`'s cargo (`longshot-builder`'s compile, the game's Rust in a build) uses it (`sccache/`). Each checkout keeps its own target folder under `cargo/`. `LONGSHOT_SCCACHE=0` turns it off | Another checkout compiles only its own crates |
+| One build per head | `dev.py packs head --game <G> [--tree <T>] --into <new folder>` builds the checkout's clean commit once into `heads/<commit>-<os>/`, then gives the run copy-on-write clones of its `game/` and `work/` (never `work/rust-target/`). A second job for the same commit waits for the first and takes its build | Each game-run job of a pushed head copies instead of building |
+| Several scenarios a start | `python -I scripts/scenarios.py <game folder> a.json b.json ...` ([below](#several-scenarios-in-one-start)) | One start per save, not per check |
+| Runs side by side | A windowed run inside a `--mode shared` job plays under `gamescope --backend headless` (when it is installed), on no desktop, so the queue's shared slots run 2 or 3 at once. Never in `timing`, `timing-cpu` or `profile`. `LONGSHOT_GAMESCOPE=0` turns it off, `=1` asks for it outside a job; `LONGSHOT_GAMESCOPE_SIZE=1280x720` | No waiting on the GPU for runs that are not numbers |
+| Fail fast | A launch's wait ends at a `FATAL:` line or an unhandled exception in the log. `dev.py game-tests` stops at a mod under test that did not start, and 20 s after its tests decide. `scenarios.py` stops a session at a fault | Minutes for each broken run |
+| Checks off the game | A check of a mod's logic, rows, settings or UI goes in its `test/` folder for the builder's `mod test` (the fake game, no queue). Game runs are for pictures, timing and the real game's state | A queue job per check |
+
+A wrong shader cache costs time, never correctness: the game checks each file's stamp (the program cache's format and
+translator, the pipeline cache's `pcache_stamp.h` and the driver's header) and prepares again. Never share one cargo
+target folder across checkouts. Cargo keys a path crate by its place in its workspace, so one checkout's build is
+called fresh while another's edits go unseen.
+
 ## Run the checks
 
 The game-free checks need no dump:
@@ -319,6 +336,24 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
   name, fixed time, no sound) are in [switches](reference/switches.md#switches-for-test-runs).
 
 Screenshots and dumps reach gigabytes: look at them on your PC, then delete them.
+
+### Several scenarios in one start
+
+`scripts/scenarios.py <game folder> <scenario.json>... [--out DIR] [--window] [--wrapper JSON]` starts the game once
+per save and runs, in that one session, every scenario that names the save, in the order given. A scenario is a JSON file
+with these keys:
+
+- `save`: a repository save;
+- `teleport` and `age`: optional;
+- `steps`: bridge requests, as sent;
+- `expect_log`: regexes;
+- `shot`: a screenshot.
+
+The script's docstring has the format. A teleport moves Link but plays nothing on the way (a cutscene's flags, an
+actor's memory), so a check that reads such state starts from a save made at that spot. A scenario must not rely on an
+earlier one's changes. A failed step or expect fails its scenario. A fault, a mod that did not start or the game's end
+stops the session, and the rest are reported as not run (`results.json`, exit 1). Put it through the queue as any game
+run: `dev.py queue run scen --mode shared -- python -I scripts/scenarios.py ...`.
 
 ### Stopping a run
 

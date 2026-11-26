@@ -1,0 +1,478 @@
+//! `longshot_options.ini` read and written by the game (#2434 step b): the file the renderer kept until now, as one
+//! document of lines, and the values of the area mods' settings (`game/mods/<area>`, [`api::settings::AREA_MODS`]) in
+//! it, each by its declaration's [`Codec`].
+//!
+//! The file reads the same as the renderer's did, so a player's file keeps its meaning and its keys
+//! (`tests/test_menu_ini_keys.py`'s FROZEN):
+//!
+//! - **Lines kept in place.** A document is the file's lines in order; a value set changes its own line in place, a
+//!   new one goes at the end, and every line the game does not know (a mod's not loaded, the controls' `pad_` and
+//!   `key_` lines, a hand-written comment) is kept as it is. A file read and written back unchanged is the same bytes.
+//! - **Values as the renderer read them.** A number is read as C's `atoi` reads it (leading blanks, a sign, the digits
+//!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `menu_init` did.
+//! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
+//!
+//! The renderer still owns the file until its rows go (#2434 step f, [`api::settings::AREA_SETTINGS_LIVE`]): nothing
+//! here writes it yet. Step (d) points the settings service's options lines at a document and the renderer's writer at
+//! [`OptionsDoc::render`].
+
+use std::collections::BTreeMap;
+
+use api::settings::{Codec, SettingDecl, SettingKind, Store};
+use host_sys::settings_abi::LsSettings;
+
+/// The `options_version` the renderer writes (`vk_menu.cpp` `save`): a file of a lower one is moved by [`migrate`].
+pub const OPTIONS_VERSION: i64 = 8;
+
+/// One line of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Line {
+    /// `key=text`.
+    Pair { key: String, text: String },
+    /// Any other line, as it is (blank, no `=`, `=` first).
+    Other(String),
+}
+
+/// The options file's lines, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionsDoc {
+    lines: Vec<Line>,
+    /// The file ended with a line's end (each line written back ends with one; a last line without keeps none).
+    last_open: bool,
+}
+
+impl OptionsDoc {
+    /// A file's text split into its lines: `key=text`, the key before the first `=` and not empty, `\r` dropped from a
+    /// line's end and kept nowhere else.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut lines = Vec::new();
+        let last_open = !text.is_empty() && !text.ends_with('\n');
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches('\n').trim_end_matches('\r');
+            match line.split_once('=') {
+                Some((key, text)) if !key.is_empty() => {
+                    lines.push(Line::Pair { key: key.to_owned(), text: text.to_owned() });
+                }
+                _ => lines.push(Line::Other(line.to_owned())),
+            }
+        }
+        Self { lines, last_open }
+    }
+
+    /// The file's text: each line and its end (`\n`), the last without one when the file read had none.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (i, l) in self.lines.iter().enumerate() {
+            match l {
+                Line::Pair { key, text } => {
+                    out.push_str(key);
+                    out.push('=');
+                    out.push_str(text);
+                }
+                Line::Other(t) => out.push_str(t),
+            }
+            if !(self.last_open && i + 1 == self.lines.len()) {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The text of `key`'s first line, `None` when none.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.lines.iter().find_map(|l| match l {
+            Line::Pair { key: k, text } if k == key => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    /// `key`'s line set in place (its first; a later one of the same key is left, as the renderer's reader took the
+    /// last: see [`OptionsDoc::value_text`]), or a new line at the end.
+    pub fn set(&mut self, key: &str, text: &str) {
+        for l in &mut self.lines {
+            if let Line::Pair { key: k, text: t } = l
+                && k == key
+            {
+                text.clone_into(t);
+                return;
+            }
+        }
+        if self.last_open {
+            // (the file's last line had no end: it gets one before the new line)
+            self.last_open = false;
+        }
+        self.lines.push(Line::Pair { key: key.to_owned(), text: text.to_owned() });
+    }
+
+    /// The text the renderer's reader took for `key`: its last line's (each line read in turn set the row again).
+    #[must_use]
+    pub fn value_text(&self, key: &str) -> Option<&str> {
+        self.lines.iter().rev().find_map(|l| match l {
+            Line::Pair { key: k, text } if k == key => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Whether the file has a setting's line: any `key=` but the builder's `compile_shaders=` (a folder whose file holds
+    /// only it is a first start, as the renderer's `has_options` said).
+    #[must_use]
+    pub fn has_options(&self) -> bool {
+        self.lines.iter().any(|l| matches!(l, Line::Pair { key, .. } if key != "compile_shaders"))
+    }
+}
+
+/// C's `atoi`: leading blanks, a sign, then the digits up to the first other byte (none: 0), held to `i32` as the
+/// renderer's `int` was (a longer number wraps in C; here it stops at the ends).
+#[must_use]
+pub fn atoi(text: &str) -> i64 {
+    let t = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (neg, digits) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let mut n: i64 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        n = n.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+    }
+    let n = if neg { -n } else { n };
+    n.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+}
+
+/// A setting's value as the file holds it, by its codec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// A whole number, as the line holds it (a choice's `first` plus its index).
+    Int(i64),
+    /// A size, `WxH` (`0x0`: the game's own).
+    Size(u32, u32),
+    /// A choice of a device and the device it names: its line's number (`microphone=`, `gpu_device=`; 0 for those
+    /// with none) and its id (`audio_output_device_id=`, `fullscreen_monitor_id=`, `microphone_device=`,
+    /// `gpu_device_id=`), empty for none.
+    Device(i64, String),
+}
+
+/// The lines a device's codec keeps its id and its name in: (id's key, name's key or `None`).
+#[must_use]
+pub fn device_lines(codec: Codec) -> Option<(&'static str, Option<&'static str>)> {
+    match codec {
+        Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),
+        Codec::Monitor => Some(("fullscreen_monitor_id", Some("fullscreen_monitor_name"))),
+        Codec::Mic => Some(("microphone_device", None)),
+        Codec::Gpu => Some(("gpu_device_id", None)),
+        _ => None,
+    }
+}
+
+/// A whole number setting's range as the file holds it, `None` for no end (a choice that goes on with a list).
+fn range(d: &SettingDecl) -> (Option<i64>, Option<i64>) {
+    let first = d.native.first;
+    match &d.kind {
+        SettingKind::Toggle => (Some(0), Some(1)),
+        SettingKind::Choice { choices, .. } => {
+            let last = first.saturating_add(i64::try_from(choices.len()).unwrap_or(i64::MAX)).saturating_sub(1);
+            (Some(first), if d.native.choices_from.is_some() { None } else { Some(last) })
+        }
+        SettingKind::Slider { lo, hi, .. } => (Some(*lo), Some(*hi)),
+        _ => (None, None),
+    }
+}
+
+/// The value a setting starts with, as the file holds it.
+fn default_saved(d: &SettingDecl) -> Saved {
+    let v = match d.default {
+        api::settings::SettingValue::Bool(b) => i64::from(b),
+        api::settings::SettingValue::Int(i) => d.native.saved(i),
+        _ => 0,
+    };
+    match d.native.codec {
+        Codec::Size => Saved::Size(0, 0),
+        Codec::Device | Codec::Monitor | Codec::Mic | Codec::Gpu => Saved::Device(v, String::new()),
+        _ => Saved::Int(v),
+    }
+}
+
+/// `WxH` read (`3840x2160`; anything else is the game's own, `0x0`).
+#[must_use]
+pub fn parse_size(text: &str) -> (u32, u32) {
+    let t = text.trim();
+    let Some((w, h)) = t.split_once(['x', 'X']) else { return (0, 0) };
+    match (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => (w, h),
+        _ => (0, 0),
+    }
+}
+
+/// The area mods' settings that the options file keeps, as the file holds them now: each read by its codec, a
+/// missing line its default.
+#[must_use]
+pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, Saved> {
+    let mut out = BTreeMap::new();
+    for d in decls {
+        if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::Language) {
+            continue;
+        }
+        let key = d.key.as_ref();
+        let mut v = default_saved(d);
+        match (&mut v, d.native.codec) {
+            (Saved::Size(w, h), _) => {
+                if let Some(t) = doc.value_text(key) {
+                    (*w, *h) = parse_size(t);
+                }
+            }
+            (Saved::Device(n, id), codec) => {
+                if codec.has_line()
+                    && let Some(t) = doc.value_text(key)
+                {
+                    *n = held(d, atoi(t));
+                }
+                if let Some((id_key, _)) = device_lines(codec)
+                    && let Some(t) = doc.value_text(id_key)
+                {
+                    t.trim_end().clone_into(id);
+                }
+            }
+            (Saved::Int(n), _) => {
+                if let Some(t) = doc.value_text(key) {
+                    *n = held(d, atoi(t));
+                }
+            }
+        }
+        out.insert(key.to_owned(), v);
+    }
+    out
+}
+
+/// A number held to the setting's range, as the renderer's reader held it.
+fn held(d: &SettingDecl, n: i64) -> i64 {
+    let (lo, hi) = range(d);
+    let n = lo.map_or(n, |lo| n.max(lo));
+    hi.map_or(n, |hi| n.min(hi))
+}
+
+/// The values written into the document: each setting's line (and a device's id line) set to its value, in place.
+/// A value the file holds already leaves its line as it is, and a default with no line makes none, so a file read
+/// and written back unchanged is the same bytes.
+pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeMap<String, Saved>) {
+    for d in decls {
+        let Some(v) = values.get(d.key.as_ref()) else { continue };
+        let key = d.key.as_ref();
+        if doc.value_text(key).is_none() && *v == default_saved(d) {
+            continue;
+        }
+        let line = match v {
+            Saved::Int(n) => Some(n.to_string()),
+            Saved::Size(w, h) => Some(format!("{w}x{h}")),
+            Saved::Device(n, _) => d.native.codec.has_line().then(|| n.to_string()),
+        };
+        if let Some(line) = line
+            && doc.value_text(key) != Some(line.as_str())
+        {
+            doc.set(key, &line);
+        }
+        if let (Saved::Device(_, id), Some((id_key, _))) = (v, device_lines(d.native.codec))
+            && !id.is_empty()
+            && doc.value_text(id_key) != Some(id.as_str())
+        {
+            doc.set(id_key, id);
+        }
+    }
+}
+
+/// What the renderer's `menu_init` changed in a file an older Longshot wrote (`options_version` below
+/// [`OPTIONS_VERSION`]), on the values read from it. `aspect`: the shape the host started the game at (its
+/// `aspect_ratio`), for version 6's move; `None` with `HOS_ASPECT` set or no host.
+pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: Option<f32>) {
+    let version = doc.value_text("options_version").map(atoi);
+    let has = |k: &str| doc.value_text(k).is_some();
+    let int = |values: &BTreeMap<String, Saved>, k: &str| match values.get(k) {
+        Some(Saved::Int(n)) => Some(*n),
+        _ => None,
+    };
+    let mut set = |values: &mut BTreeMap<String, Saved>, k: &str, n: i64| {
+        if let Some(Saved::Int(v)) = values.get_mut(k) {
+            *v = n;
+        }
+    };
+    // (the Resolution row from the old Dynamic resolution toggle's line)
+    if !has("resolution")
+        && let Some(t) = doc.value_text("dynamic_resolution")
+    {
+        set(values, "resolution", if atoi(t) != 0 { 0 } else { 1 });
+    }
+    // (Menu size's old 0, Auto: Medium)
+    if doc.value_text("menu_size").is_some_and(|t| atoi(t) == 0) {
+        set(values, "menu_size", 2);
+    }
+    // (Rumble strength's Off from before the Vibration row: Vibration Off, at the strength it had by default)
+    if !has("vibration") && int(values, "rumble_strength").is_some_and(|r| r <= 0) {
+        set(values, "vibration", 2);
+        set(values, "rumble_strength", 100);
+    }
+    // (a hand-edited Rumble strength onto the arrows' steps of 25: the nearest, as rumble_step did)
+    if let Some(r) = int(values, "rumble_strength") {
+        set(values, "rumble_strength", ((r + 12).div_euclid(25) * 25).clamp(25, 200));
+    }
+    let Some(version) = version else {
+        // (no options_version at all: a file from before version 2, whose Game speed was the old default)
+        if doc.has_options() {
+            set(values, "game_speed", 1);
+            move_old(values, 0, aspect, &mut set);
+        }
+        return;
+    };
+    move_old(values, version, aspect, &mut set);
+}
+
+/// Versions 4 to 6's moves (7's, Sprint's Toggle, is a `toggle_` line: the controls').
+fn move_old(
+    values: &mut BTreeMap<String, Saved>,
+    version: i64,
+    aspect: Option<f32>,
+    set: &mut impl FnMut(&mut BTreeMap<String, Saved>, &str, i64),
+) {
+    if version < 4 {
+        set(values, "descriptor_reuse", 1);
+    }
+    if version < 5 && matches!(values.get("menu_shortcut"), Some(Saved::Int(0))) {
+        set(values, "menu_shortcut", 2);
+    }
+    if version < 6
+        && matches!(values.get("ultrawide"), Some(Saved::Int(0)))
+        && aspect.is_some_and(|a| a > 1.0 && a < 16.0 / 9.0 * 0.99)
+    {
+        set(values, "ultrawide", 1);
+    }
+}
+
+/// The snapshot of the values: each natively read setting's field (`host_sys::settings_abi`), as the file holds it.
+#[must_use]
+pub fn snapshot(values: &BTreeMap<String, Saved>, generation: u64) -> LsSettings {
+    let mut s = LsSettings::new(generation);
+    for (key, v) in values {
+        match v {
+            Saved::Int(n) => {
+                s.set_int(key, i32::try_from(*n).unwrap_or(0));
+            }
+            Saved::Size(w, h) => {
+                s.set_size(key, i32::try_from(*w).unwrap_or(0), i32::try_from(*h).unwrap_or(0));
+            }
+            Saved::Device(n, id) => {
+                s.set_int(key, i32::try_from(*n).unwrap_or(0));
+                s.set_id(key, id);
+            }
+        }
+    }
+    s
+}
+
+/// The area mods' declarations, from the registry: every setting the game owns for the renderer and the host.
+#[must_use]
+pub fn area_decls() -> Vec<SettingDecl> {
+    crate::registry::NATIVE_MODS
+        .iter()
+        .filter(|m| api::settings::AREA_MODS.contains(&&*m.manifest().id))
+        .flat_map(|m| m.manifest().settings.iter().cloned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player's file of every FROZEN key the area mods keep (odd ones included), and lines the game does not know.
+    const FILE: &str = "fps_counter=2\r\nautosave:=0\namd_anti-lag_2=1\nwrite-backs_line=0\noutput_res=3840x2160\n\
+        # a comment\npad_a=1,2\nkey_a=65,0\ntoggle_a=0\nmemory_budget=3\noptions_version=8\nfrom_a_mod=hello\n\
+        microphone=2\nmicrophone_device=USB Mic\ngpu_device=1\ngpu_device_id=10de:2204\nmenu_size=3\n\
+        frame_rate_cap=-1\n\nlast_line_without_end=1";
+
+    #[test]
+    fn a_file_read_and_written_back_is_the_same_bytes() {
+        let doc = OptionsDoc::parse(FILE);
+        let mut out = doc.clone();
+        let decls = area_decls();
+        let values = read_values(&doc, &decls);
+        write_values(&mut out, &decls, &values);
+        assert_eq!(out.render(), FILE.replace('\r', ""), "only the \\r of a line's end is dropped");
+        assert_eq!(OptionsDoc::parse("a=1\n").render(), "a=1\n");
+        assert_eq!(OptionsDoc::parse("").render(), "");
+    }
+
+    #[test]
+    fn values_are_read_by_their_codecs_and_held_to_their_ranges() {
+        let doc = OptionsDoc::parse(FILE);
+        let v = read_values(&doc, &area_decls());
+        assert_eq!(v["fps_counter"], Saved::Int(2));
+        assert_eq!(v["autosave:"], Saved::Int(0));
+        assert_eq!(v["amd_anti-lag_2"], Saved::Int(1));
+        assert_eq!(v["output_res"], Saved::Size(3840, 2160));
+        assert_eq!(v["microphone"], Saved::Device(2, "USB Mic".into()));
+        assert_eq!(v["gpu_device"], Saved::Device(1, "10de:2204".into()));
+        assert_eq!(v["menu_size"], Saved::Int(3), "its first is 1: 1 to 3 as the file holds it");
+        assert_eq!(v["frame_rate_cap"], Saved::Int(-1), "30, its first");
+        assert_eq!(v["vsync"], Saved::Int(0), "no line: its default");
+        assert_eq!(v["menu_shortcut"], Saved::Int(2), "its default, Insert, F1 or Esc");
+        assert!(!v.contains_key("dynamic_resolution") && !v.contains_key("game_language"), "views and language.txt");
+        let held = read_values(&OptionsDoc::parse("menu_size=9\nvsync=-4\nsharpness=1000\n"), &area_decls());
+        assert_eq!(
+            (&held["menu_size"], &held["vsync"], &held["sharpness"]),
+            (&Saved::Int(3), &Saved::Int(0), &Saved::Int(100))
+        );
+    }
+
+    #[test]
+    fn atoi_reads_as_c_does() {
+        assert_eq!((atoi("12"), atoi(" -3x"), atoi("+7"), atoi("abc"), atoi("")), (12, -3, 7, 0, 0));
+        assert_eq!(atoi("99999999999"), i64::from(i32::MAX));
+        assert_eq!(parse_size("2560x1440"), (2560, 1440));
+        assert_eq!(parse_size("junk"), (0, 0));
+    }
+
+    #[test]
+    fn a_value_changed_moves_its_own_line_and_a_new_one_goes_last() {
+        let decls = area_decls();
+        let mut doc = OptionsDoc::parse("vsync=0\npad_a=1\n");
+        let mut v = read_values(&doc, &decls);
+        v.insert("vsync".into(), Saved::Int(2));
+        v.insert("gpu_device".into(), Saved::Device(2, "1002:73bf".into()));
+        write_values(&mut doc, &decls, &v);
+        let text = doc.render();
+        assert!(text.starts_with("vsync=2\npad_a=1\n"), "{text}");
+        assert!(text.contains("gpu_device=2\n") && text.contains("gpu_device_id=1002:73bf\n"), "{text}");
+    }
+
+    #[test]
+    fn an_older_files_values_move_as_the_renderer_moved_them() {
+        let doc = OptionsDoc::parse(
+            "options_version=3\nmenu_shortcut=0\nultrawide=0\ndescriptor_reuse=0\nrumble_strength=60\n",
+        );
+        let mut v = read_values(&doc, &area_decls());
+        migrate(&doc, &mut v, Some(1.5));
+        assert_eq!(v["descriptor_reuse"], Saved::Int(1), "4: on by default");
+        assert_eq!(v["menu_shortcut"], Saved::Int(2), "5: Esc too");
+        assert_eq!(v["ultrawide"], Saved::Int(1), "6: a screen narrower than 16:9");
+        assert_eq!(v["rumble_strength"], Saved::Int(50), "the arrows' steps");
+        let none = OptionsDoc::parse("game_speed=0\n");
+        let mut v = read_values(&none, &area_decls());
+        migrate(&none, &mut v, None);
+        assert_eq!(v["game_speed"], Saved::Int(1), "before version 2: Real time");
+        let now = OptionsDoc::parse("options_version=8\nmenu_shortcut=0\ngame_speed=0\n");
+        let mut v = read_values(&now, &area_decls());
+        migrate(&now, &mut v, Some(1.5));
+        assert_eq!((&v["menu_shortcut"], &v["game_speed"]), (&Saved::Int(0), &Saved::Int(0)), "chosen: kept");
+    }
+
+    #[test]
+    fn the_snapshot_holds_each_value_as_the_file_does() {
+        let v = read_values(&OptionsDoc::parse(FILE), &area_decls());
+        let s = snapshot(&v, 7);
+        assert_eq!((s.layout, s.generation), (host_sys::settings_abi::LAYOUT, 7));
+        assert_eq!((s.output_res_w, s.output_res_h), (3840, 2160));
+        assert_eq!((s.fps_counter, s.autosave, s.amd_anti_lag_2, s.menu_size), (2, 0, 1, 3));
+        assert_eq!(&s.microphone_id[..8], b"USB Mic\0");
+        assert_eq!(s.int("frame_rate_cap"), Some(-1));
+    }
+}

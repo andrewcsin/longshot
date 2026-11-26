@@ -169,6 +169,8 @@ pub fn menu_lang() -> String {
 pub(crate) struct I18n {
     by_mod: BTreeMap<ModId, Arc<Strings>>,
     said: BTreeSet<(ModId, String)>,
+    /// The menu's language as read in a frame (its number): asked of the renderer once a frame, not once a lookup.
+    lang: Option<(u64, String)>,
 }
 
 impl I18n {
@@ -179,6 +181,21 @@ impl I18n {
 }
 
 impl Services {
+    /// The menu's language this frame ([`menu_lang`], read once a frame: a read asks the renderer under its menu's lock,
+    /// and a tab's drawing makes many lookups).
+    fn lang_now(&self) -> String {
+        let frame = self.frame_no.get();
+        let mut i = self.i18n.borrow_mut();
+        match &i.lang {
+            Some((f, l)) if *f == frame => l.clone(),
+            _ => {
+                let l = menu_lang();
+                i.lang = Some((frame, l.clone()));
+                l
+            }
+        }
+    }
+
     /// A mod's strings, read at its first lookup (a file that is not a strings file is logged once and left out).
     fn strings(&self, i18n: &RefCell<I18n>, id: &ModId) -> Arc<Strings> {
         if let Some(s) = i18n.borrow().by_mod.get(id) {
@@ -213,7 +230,7 @@ impl I18nApi for Services {
             return Err(ApiError::limit(format!("a text's key is 1 to {KEY_MAX} bytes")));
         }
         let strings = self.strings(&self.i18n, cx.mod_id);
-        let lang = menu_lang();
+        let lang = self.lang_now();
         let Some(text) = strings.lookup(&lang, key) else {
             // (said when English, the mod's own words, lacks it too: a mod keyed by its English texts has no en.json)
             if strings.langs.contains_key(FALLBACK)
@@ -231,7 +248,7 @@ impl I18nApi for Services {
     }
 
     fn lang(&self, _cx: &mut CallCx<'_>) -> ApiResult<String> {
-        Ok(menu_lang())
+        Ok(self.lang_now())
     }
 
     fn langs(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<String>> {
@@ -276,6 +293,24 @@ mod tests {
         assert_eq!(fill("{name} {n}", &vars_of(Some(&rec))), "Zelda 2");
         let text = Value::Text(r#"{"name":"Impa","n":3,"x":[1]}"#.into());
         assert_eq!(fill("{name} {n}", &vars_of(Some(&text))), "Impa 3", "a script's object as its JSON text");
+    }
+
+    #[test]
+    fn the_menus_language_is_asked_of_the_renderer_once_a_frame() {
+        use host_sys::fake::settings;
+        host_sys::fake::reset();
+        let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        settings::put_text_of("menu_language", host_sys::renderer_settings::LANG_CODE, "fr");
+        let texts = || settings::reads()[2];
+        let before = texts();
+        assert_eq!(s.lang_now(), "fr");
+        assert_eq!(s.lang_now(), "fr");
+        assert_eq!(texts() - before, 1, "one read in a frame");
+        settings::put_text_of("menu_language", host_sys::renderer_settings::LANG_CODE, "de");
+        assert_eq!(s.lang_now(), "fr", "the frame's language until the next");
+        s.frame_no.set(s.frame_no.get() + 1);
+        assert_eq!(s.lang_now(), "de", "read again the next frame");
+        assert_eq!(texts() - before, 2);
     }
 
     #[test]

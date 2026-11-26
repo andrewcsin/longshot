@@ -21,6 +21,9 @@ use crate::value::Value;
 
 use super::Services;
 
+/// The fake game's pid for `ipcPid()` (0: none, this process's own).
+static FAKE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Sockets and requests one mod has at once (`BNET_CONNECTIONS`).
 pub const CONNECTIONS: usize = 8;
 /// Bytes of one message, a request's body or a response's body (`BNET_MESSAGE_MAX`).
@@ -592,10 +595,17 @@ impl Services {
         ])
     }
 
-    /// `ipcPid()`: this process's id (any context).
+    /// `ipcPid()`: this process's id (any context), or the fake game's (`game.ipc.pid`).
     #[must_use]
     pub fn ipc_pid() -> Value {
-        Value::Int(i64::from(std::process::id()))
+        let fake = FAKE_PID.load(std::sync::atomic::Ordering::Relaxed);
+        Value::Int(i64::from(if fake == 0 { std::process::id() } else { fake }))
+    }
+
+    /// The pid `ipcPid()` gives from now (a realm reads it when its longshot/ipc is made), as the fake game sets it;
+    /// `None`: this process's own.
+    pub fn set_fake_ipc_pid(pid: Option<std::num::NonZeroU32>) {
+        FAKE_PID.store(pid.map_or(0, std::num::NonZeroU32::get), std::sync::atomic::Ordering::Relaxed);
     }
 
     // ---- the together step's part

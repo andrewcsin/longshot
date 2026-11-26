@@ -590,3 +590,82 @@ update.on(() => {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
 }
+
+#[test]
+fn a_system_mods_switch_its_legacy_line_its_dependents_and_the_ipc_pid() {
+    let s = Scratch::new("switch");
+    s.write(
+        "mod.json",
+        r#"{ "id": "system/sw", "name": "Sw", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["ipc"], "ipc": ["unix:/tmp/sw-{0-9}"], "exports": ["hi"],
+  "system": { "enabled": "always", "required": false, "legacySwitch": "sw_on" } }"#,
+    );
+    s.write(
+        "src/main.js",
+        r#"import ipc from "longshot/ipc";
+import log from "longshot/log";
+log.info("pid " + ipc.pid);
+export function hi() { return 1; }"#,
+    );
+    s.write(
+        "needs/mod.json",
+        r#"{ "id": "test/needs", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+  "dependencies": ["system/sw"] }"#,
+    );
+    s.write("needs/main.js", r#"import log from "longshot/log"; log.info("needs ran");"#);
+    s.write(
+        "opt/mod.json",
+        r#"{ "id": "test/opt", "name": "O", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+  "dependencies": ["? system/sw"] }"#,
+    );
+    s.write("opt/main.js", r#"import log from "longshot/log"; log.info("opt ran");"#);
+    s.write(
+        "test/t.test.js",
+        r#"const ran = (game) => game.logs.map((l) => l.text).filter((t) => t.startsWith("pid "));
+export default {
+  "off by its switch: not started, its dependent not loaded, an optional one loads; on, it starts": async (game, assert) => {
+    game.switches["system/sw"] = false;
+    const needs = game.addMod("needs"), opt = game.addMod("opt");
+    await game.frames(3);
+    assert.equal(game.turnedOff, true);
+    assert.deepEqual(ran(game), []);
+    assert.equal(needs.notLoaded, "dependency-disabled: system/sw");
+    assert.equal(needs.logs.length, 0);
+    assert.equal(opt.notLoaded, null);
+    assert.deepEqual(opt.logs.map((l) => l.text), ["opt ran"]);
+    await game.turnOn();
+    assert.equal(game.switches["system/sw"], true);
+    assert.equal(game.turnedOff, false);
+    assert.deepEqual(ran(game), ["pid 4242"]);
+    await game.turnOff();
+    await game.frames(2);
+    assert.equal(game.stopped, true);
+    assert.equal(game.switches["system/sw"], false);
+  },
+  "its legacy line 0 carried once as its entry; 1 writes none": async (game, assert) => {
+    game.optionsFile.sw_on = "0";
+    await game.frames(2);
+    assert.equal(game.turnedOff, true);
+    assert.equal(game.switches["system/sw"], false);
+    assert.equal(game.optionsLine("sw_on"), "0");
+  },
+  "the default line writes no entry, and the pid is the test's": async (game, assert) => {
+    game.optionsFile.sw_on = "1";
+    game.ipc.pid = 77;
+    await game.frames(2);
+    assert.equal(game.turnedOff, false);
+    assert.equal("system/sw" in game.switches, false);
+    assert.deepEqual(ran(game), ["pid 77"]);
+    assert.throws(() => { game.ipc.pid = 0; });
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for name in [
+        "off by its switch: not started, its dependent not loaded, an optional one loads; on, it starts",
+        "its legacy line 0 carried once as its entry; 1 writes none",
+        "the default line writes no entry, and the pid is the test's",
+    ] {
+        assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
+    }
+}

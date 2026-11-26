@@ -272,7 +272,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(json!({ "id": g.id, "modDir": g.root.to_string_lossy(), "manifest": manifest }))
         }
         "status" => Ok(json!({
-            "started": g.started.is_some(),
+            "started": g.started.is_some() || (g.off && g.off_began),
+            "off": g.off,
             "error": g.started.as_ref().and_then(|s| s.as_ref().err()),
             "stopped": g.stopped,
         })),
@@ -280,6 +281,30 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "start" => Ok(J::Null),
         "stop" => {
             g.stop_wanted = true;
+            Ok(J::Null)
+        }
+        // (its switch, before the start (game.switches, a legacySwitch line) or the player's in the Mods tab: off, it
+        // stops and is not started again; on, it starts at the next step as at the game's start)
+        "switch" => {
+            let on = a.as_bool().ok_or("switch: true or false")?;
+            if on {
+                if g.off {
+                    g.off = false;
+                    g.off_began = false;
+                    g.started = None;
+                    g.stopped = None;
+                    g.stop_wanted = false;
+                }
+            } else {
+                g.off = true;
+                g.stop_wanted = g.started.as_ref().is_some_and(Result::is_ok) && g.stopped.is_none();
+            }
+            Ok(J::Null)
+        }
+        "ipcPid" => {
+            let pid = a.as_u64().and_then(|p| u32::try_from(p).ok()).and_then(std::num::NonZeroU32::new);
+            let pid = pid.ok_or("game.ipc.pid: a whole number, 1 to 4294967295")?;
+            api::services::Services::set_fake_ipc_pid(Some(pid));
             Ok(J::Null)
         }
         "dt" => {

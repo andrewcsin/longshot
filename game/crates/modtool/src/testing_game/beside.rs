@@ -43,6 +43,8 @@ pub enum Side {
     Stopped(String),
     /// Its start failed, and why.
     Failed(String),
+    /// Not loaded, as the resolver leaves a mod that needs one switched off: why (`dependency-disabled: <id>`).
+    NotLoaded(String),
 }
 
 /// A mod from its folder run beside the tested one (`game.addMod`).
@@ -461,6 +463,7 @@ fn state_of(side: &Side) -> (&'static str, String) {
         Side::Off => ("off", "the player switched it off".into()),
         Side::Stopped(why) => ("stopped", why.clone()),
         Side::Failed(why) => ("failed", why.clone()),
+        Side::NotLoaded(why) => ("off", why.clone()),
     }
 }
 
@@ -674,6 +677,10 @@ pub fn call(g: &mut Game, op: &str, a: &J) -> Option<Result<J, String>> {
                 }
                 Some("granted") => Ok(json!(m.grants.iter().collect::<Vec<_>>())),
                 Some("state") => Ok(json!(state_of(&m.side).0)),
+                Some("notLoaded") => Ok(match &m.side {
+                    Side::NotLoaded(why) => json!(why),
+                    _ => J::Null,
+                }),
                 _ => Err("added: no such ask".into()),
             }
         }

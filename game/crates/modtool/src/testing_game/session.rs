@@ -30,6 +30,12 @@ use super::hooks::FakeHooks;
 use super::ui::FakeRenderer;
 use super::world::{FRAME_NS, World};
 
+/// The pid longshot/ipc gives the mods (`ipc.pid`) until a test sets `game.ipc.pid`.
+pub const FAKE_PID: u32 = 4242;
+
+/// [`Session::start_mod`]'s answer for a mod whose switch is off: not started, not a failure.
+const SWITCHED_OFF: &str = "switched off";
+
 /// A test's code between two of the game's steps runs this long at most (its own budget: a mod's 5 ms would fail a
 /// slow PC's test, which the game's own watchdog never sees).
 const STEP_NS: i64 = 10_000_000_000;
@@ -56,6 +62,10 @@ pub struct Game {
     pub started: Option<Result<(), String>>,
     /// The test asked for the mod's stop.
     pub stop_wanted: bool,
+    /// Its switch is off (`game.switches`, a `legacySwitch` line, `turnOff()`): the game does not start it.
+    pub off: bool,
+    /// It was off when the game started: the mods beside it started, it did not.
+    pub off_began: bool,
     /// The mod stopped (its faults, or the test's stop), and why.
     pub stopped: Option<String>,
     /// The settings the test set before the start, applied once it starts (id, JSON).
@@ -246,6 +256,8 @@ impl Session {
             setting_switch: Box::new(|_, _| None),
         };
         let mut services = Services::new(config(&disk, Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>));
+        // (the game's pid, as longshot/ipc gives it: the fake game's, until a test sets game.ipc.pid)
+        Services::set_fake_ipc_pid(std::num::NonZeroU32::new(FAKE_PID));
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
         let renderer = Arc::new(FakeRenderer::default());
@@ -307,6 +319,8 @@ impl Session {
             grants,
             started: None,
             stop_wanted: false,
+            off: false,
+            off_began: false,
             stopped: None,
             settings_waiting: Vec::new(),
             dev: false,
@@ -381,10 +395,17 @@ impl Session {
             }
             let start = {
                 let g = self.game.borrow();
-                g.started.is_none() && g.stopped.is_none()
+                g.started.is_none() && g.stopped.is_none() && !(g.off && g.off_began)
             };
             if start {
                 let outcome = self.start_mod();
+                if outcome.as_ref().is_err_and(|e| e == SWITCHED_OFF) {
+                    // (switched off: the mods beside it start, those that need it are not loaded, as the resolver has it)
+                    self.start_added(true, false);
+                    self.game.borrow_mut().off_began = true;
+                    self.step("start", &serde_json::json!({ "ok": true }).to_string());
+                    continue;
+                }
                 // (the added mods that depend on it start after it, as the loader orders them)
                 self.start_added(true, outcome.is_ok());
                 let info = match &outcome {
@@ -493,6 +514,9 @@ impl Session {
         self.start_systems();
         super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);
         self.start_added(false, true);
+        if self.game.borrow().off {
+            return Err(SWITCHED_OFF.into());
+        }
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(&id, Some(root.clone()));
         // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
@@ -627,10 +651,18 @@ impl Session {
                 .collect()
         };
         for (id, root, m, grants, settings) in starts {
-            let side = if deps_ok {
+            let (tested, off) = {
+                let g = self.game.borrow();
+                (g.id.clone(), g.off)
+            };
+            // (one that names it optional loads whatever it is)
+            let optional = m.dependencies.iter().filter(|d| d.id == tested).all(|d| !d.kind.needs());
+            let side = if deps_ok || optional {
                 self.start_one(&id, root, &m, &grants, settings)
+            } else if off {
+                Side::NotLoaded(format!("dependency-disabled: {tested}"))
             } else {
-                Side::Failed(format!("a mod it needs did not start ({})", self.game.borrow().id))
+                Side::Failed(format!("a mod it needs did not start ({tested})"))
             };
             if let Some(a) = self.game.borrow_mut().added.iter_mut().find(|a| a.id == id.as_str()) {
                 a.side = side;

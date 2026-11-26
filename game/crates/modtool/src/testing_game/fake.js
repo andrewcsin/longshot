@@ -153,6 +153,7 @@
       f(c);
   }
 
+  let ipcPid = 4242;
   const ipc = {
     listen(endpoint, onConnect) {
       const key = String(endpoint);
@@ -176,6 +177,14 @@
         throw new TypeError(`ipc.unset("${variable}"): "$XDG_RUNTIME_DIR", "$TMPDIR" or "$HOME"`);
       unsetVars.add(variable);
       return ipc;
+    },
+    /** The game's pid, as longshot/ipc's pid gives it (4242 in the fake game): set it before the mod starts */
+    get pid() { return ipcPid; },
+    set pid(p) {
+      if (!Number.isSafeInteger(p) || p < 1 || p > 0xffffffff)
+        throw new TypeError(`ipc.pid = ${p}: a whole number, 1 to 4294967295`);
+      call("ipcPid", p);
+      ipcPid = p;
     },
     get platform() { return ipcPlatform; },
     set platform(p) {
@@ -1170,10 +1179,35 @@
         get granted() { return new Set(ask("granted")); },
         get started() { return !["starting", "off"].includes(ask("state")); },
         get stopped() { return ["stopped", "failed"].includes(ask("state")); },
+        /** Why the game did not load it ("dependency-disabled: <id>"), or null */
+        get notLoaded() { return ask("notLoaded"); },
         stop() { ask("stop"); return m; },
       };
       added.set(r.id, m);
       return m;
+    }
+    // (mods.json's switches and longshot_options.ini's lines the test gives before the start; whether the mod is off)
+    let switches = {};
+    let optionsFile = {};
+    let turnedOff = false;
+    /** The start's switch, as the loader takes it: mods.json's entry; else, once, a system mod's legacySwitch line (an
+     *  entry written when it is not its default, on); the options file's lines written first, for its settings */
+    function switchAtStart() {
+      for (const [key, text] of Object.entries(optionsFile))
+        call("setOptionsLine", { key, text: String(text) });
+      const legacy = info.manifest?.system?.legacySwitch;
+      const required = info.manifest?.system?.required === true;
+      if (required) {
+        delete switches[info.id];
+      } else if (!(info.id in switches) && typeof legacy === "string" && legacy in optionsFile) {
+        const was = String(optionsFile[legacy]).trim();
+        if (was === "0")
+          switches[info.id] = false;
+      }
+      if (switches[info.id] === false) {
+        turnedOff = true;
+        call("switch", false);
+      }
     }
     let faultsTold = 0;   // (the faults a frames() call threw already: a strict game throws each new one once)
     let strict = true;    // (a lenient game, game.fresh({ strict: false }), throws none: the game's own rules act)
@@ -1269,6 +1303,7 @@
       async start() {
         let s = status();
         if (!s.started) {
+          switchAtStart();
           call("start");
           s = await new Promise((resolve) => startWaiters.push(resolve));
           if (!s.ok)
@@ -1308,12 +1343,45 @@
         call("stop");
         return self();
       },
-      /** The player switches the mod off in the Mods tab: it stops at the next step. */
+      /** The player switches the mod off in the Mods tab: it stops at the next step (mods.json's entry written). */
       async turnOff() {
         stoppedByTest = true;
-        call("stop");
+        turnedOff = true;
+        switches[info.id] = false;
+        call("switch", false);
         await runner.framesLater(1);
         return self();
+      },
+      /** The player turns it on again: its entry runs afresh, as at the game's start (mods.json's entry written) */
+      async turnOn() {
+        switches[info.id] = true;
+        if (!turnedOff)
+          return self();
+        turnedOff = false;
+        stoppedByTest = false;
+        faultsTold = faults().length;
+        call("switch", true);
+        const s = await new Promise((resolve) => startWaiters.push(resolve));
+        if (!s.ok)
+          throw startError(s.error);
+        return self();
+      },
+      /** It was stopped by turnOff(), or its switch was off at the start */
+      get turnedOff() { return turnedOff; },
+      /** mods.json's switches (id -> on): what the start takes, what turnOff() and turnOn() write */
+      get switches() { return switches; },
+      set switches(v) {
+        if (!v || typeof v !== "object")
+          throw new TypeError("game.switches: { [id]: on }");
+        switches = v;
+      },
+      /** longshot_options.ini's lines (key -> text) a system mod's legacyOption settings and legacySwitch take, once,
+       *  at the start */
+      get optionsFile() { return optionsFile; },
+      set optionsFile(v) {
+        if (!v || typeof v !== "object")
+          throw new TypeError("game.optionsFile: { [key]: text }");
+        optionsFile = v;
       },
       enterMap(map, { age = "child", timeOfDay = 12 } = {}) {
         call("enterMap", { map, age, timeOfDay });

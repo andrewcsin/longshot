@@ -82,6 +82,9 @@ declare module "longshot/testing" {
   export interface AddedFakeMod extends Pick<FakeGame, "modDir" | "manifest" | "logs" | "faults" | "granted" | "started"
     | "stopped" | "stop"> {
     readonly id: string;
+    /** Why the game did not load it, as the resolver says ("dependency-disabled: <id>": a mod it needs is switched off,
+     *  game.switches); null when it loaded. */
+    readonly notLoaded: string | null;
   }
 
   export interface FakeModSpec {
@@ -673,6 +676,8 @@ declare module "longshot/testing" {
     listen(endpoint: string, onConnect?: (conn: FakeIpcConnection) => void): { close(): void };
     /** A variable not set: its endpoints close "unavailable". */
     unset(variable: "$XDG_RUNTIME_DIR" | "$TMPDIR" | "$HOME"): this;
+    /** The game's pid, what longshot/ipc's `pid` gives (4242 in the fake game): set before the mod starts. */
+    pid: number;
     /** Which of unix: and pipe: the system has ("linux", the default, or "windows"); the other closes "unavailable". */
     platform: "linux" | "windows";
     /** Every endpoint a mod asked for, in order. */

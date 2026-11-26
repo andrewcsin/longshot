@@ -11,6 +11,7 @@ pub(crate) mod init;
 pub(crate) mod install;
 pub(crate) mod live;
 pub(crate) mod pack;
+pub(crate) mod permissions;
 pub(crate) mod publish;
 pub(crate) mod run;
 pub(crate) mod schema;

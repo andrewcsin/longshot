@@ -63,6 +63,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         --lib: a library's mod.d.ts, from its exports
     schema                              mod.json's JSON Schema, printed (init and types write it to
                                         types/mod.schema.json and name it in mod.json's \"$schema\")
+    permissions                         the API's permissions: name, risk, what the player is told, system-only
     check [folder] [--types]            manifest, TypeScript, lint, sites, assets, permissions (--types: tsgo too)
     format [folder] [--check]           the sources formatted with oxc's formatter
     test [folder] [--filter TEXT] [--echo]
@@ -170,6 +171,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "init" => cmd::init::run(rest, cx, out),
         "types" => cmd::types::run(rest, cx, out),
         "schema" => cmd::schema::run(rest, cx, out),
+        "permissions" => cmd::permissions::run(rest, cx, out),
         "check" => cmd::check::run(rest, cx, out),
         "format" => cmd::format::run(rest, cx, out),
         "test" => cmd::test::run(rest, cx, out),

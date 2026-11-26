@@ -12,7 +12,7 @@ Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [o
 
 - `--profile DIR` is the launcher profile a command works on (`run`, `install`, `installed`, `add`...); the builder's
   default profile otherwise. The builder's flags go before `mod` or right after it, never after the command. The
-  commands that only read (`installed`, `resolve`, `source list`, `search`, `tags`, `emulators`...)
+  commands that only read (`installed`, `resolve`, `source list`, `search`, `tags`, `emulators`, `permissions`...)
   answer for a profile not set up yet, one whose `profile.json` names no game files: a launcher shows mods and sources
   before the player has chosen the game ([What the game will do](#what-the-game-will-do)).
 - `--cache DIR` is the builder's cache, where the mod store and the sources' listings are ([the mod
@@ -47,6 +47,7 @@ are in).
 | [`publish`](#publish) | A release and its repo entry, signed |
 | [`data`](#data) | Your own game's names, on your PC alone |
 | [`source`, `search`, `tags`, `details`, `install`, `update`, `pin`, `enable`, `remove`, `installed`, `show`, `add`, `import`, `emulators`, `gc`](#sources-and-the-store) | Mod sources, the store and the profile's mods |
+| [`permissions`](#permissions) | The API's permissions as the game asks for them |
 | [`installed`, `resolve`, `build-state`, `settings`](#what-the-game-will-do) | What the game's next start makes of the profile's mods, and a mod's settings |
 | [`serve`](#serve) | The mod operations as JSON lines, for a launcher |
 | [`where`, `doctor`](#where-and-doctor) | Where everything is, and what is missing |
@@ -141,6 +142,23 @@ own reader of manifests, so it is this Longshot's. A mod's `mod.json` names the 
 `"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"`, and [`init`](#init) and [`types`](#types) write a copy into `types/mod.schema.json`.
 Longshot's own built-in mods' fields are in it too (`rust`, a setting's `native` and `place`, `legacyOption`, `ipc`,
 `system`), each said to be theirs alone. Result: `{"url", "schema"}`.
+
+### permissions
+
+```text
+Longshot.exe mod permissions
+```
+
+Lists the Mod API's permissions as this Longshot's game asks the player for them: each one's name, risk and the words
+of its prompt, and whether only Longshot's own built-in mods may hold it. The table is the API schema's, made into the
+game at its build, so this command is the stable way to read it: a launcher or a tool asks here, keeps no copy of its
+own, and never reads the schema's files (whose folder may move). Result: `{"format": 1, "permissions": [...]}`, in the
+schema's order; within a format, keys are only ever added. Each permission: `{"name", "risk", "told", "system",
+"off_pc", "pattern", "held_by"}`: `risk` `low`, `medium`, `high` or `unsafe` (the [tier](permissions.md) the prompt
+puts it in), `told` what the player is told at the grant, `system` held by built-in mods alone (a player's mod that
+asks for it is refused), `off_pc` a way off the PC (never held with raw game data), `pattern` a name a mod fills in
+(`net:<origin>`, asked for as `net:wss://example.org`), `held_by` the permissions whose grant gives it (itself, and for
+a hooks tier each tier above it).
 
 ### check
 

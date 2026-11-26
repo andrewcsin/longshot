@@ -7,12 +7,21 @@
 
 import { list } from "longshot/actors";
 import player from "longshot/player";
-import { Canvas, Column, Hud, Icon, Image, Row, Text, mount, useGame } from "longshot/ui";
+import { Canvas, Icon, Image, Text, mount, styles, useGame } from "longshot/ui";
+import { Column, Row } from "longshot/ui/kit";
 
 const SIZE = 200;              // the map's side, virtual px
 const RANGE = 30;              // metres from Link to the map's edge
 const SCALE = (SIZE / 2 - 8) / RANGE;
 const ENEMY = /^Enemy_/;
+
+const s = styles({
+  map: { width: SIZE, height: SIZE },
+  badge: { width: 32, height: 32 },
+  danger: { color: "$danger" },
+  muted: { color: "$muted" },
+  icon: { fontSize: 24 },
+});
 
 /** A dot: [x, y, kind] in the map's px (kind 0 an enemy, 1 another actor). */
 type Dot = [x: number, y: number, kind: 0 | 1];
@@ -43,29 +52,26 @@ function Minimap() {
     return null;
   const enemies = shown.filter((d) => d[2] === 0).length;
   return (
-    <Hud region="bottom-right" margin={24}>
-      <Column gap={8} align="center">
-        <Canvas
-          width={SIZE}
-          height={SIZE}
-          onDraw={(d) => {
-            d.circle({ x: SIZE / 2, y: SIZE / 2, r: SIZE / 2 - 2, fill: "#000000a0", stroke: "accent", lineWidth: 2 });
-            d.line({ x1: SIZE / 2, y1: 8, x2: SIZE / 2, y2: 20, color: "muted" });   // (north)
-            d.text("N", { x: SIZE / 2, y: 20, size: "small", align: "center", color: "muted" });
-            for (const [x, y, kind] of shown)
-              d.circle({ x, y, r: kind === 0 ? 5 : 3, fill: kind === 0 ? "danger" : "#c0c0c0" });
-            d.path({ points: [[SIZE / 2, SIZE / 2 - 8], [SIZE / 2 + 6, SIZE / 2 + 6], [SIZE / 2 - 6, SIZE / 2 + 6]],
-              closed: true, fill: "accent" });   // (Link)
-          }}
-        />
-        <Row gap={8}>
-          <Image src="images/badge.png" width={32} />
-          <Text color={enemies ? "danger" : "muted"}>{`${enemies} near`}</Text>
-          <Icon name={enemies ? "warning" : "check"} color={enemies ? "danger" : "accent"} size={24} />
-        </Row>
-      </Column>
-    </Hud>
+    <Column gap={8} align="center">
+      <Canvas
+        style={s.map}
+        onDraw={(d) => {
+          d.circle({ x: SIZE / 2, y: SIZE / 2, r: SIZE / 2 - 2, fill: "#000000a0", stroke: "$accent", lineWidth: 2 });
+          d.line({ x1: SIZE / 2, y1: 8, x2: SIZE / 2, y2: 20, color: "$muted" });   // (north)
+          d.text("N", { x: SIZE / 2, y: 20, size: "small", align: "center", color: "$muted" });
+          for (const [x, y, kind] of shown)
+            d.circle({ x, y, r: kind === 0 ? 5 : 3, fill: kind === 0 ? "$danger" : "#c0c0c0" });
+          d.path({ points: [[SIZE / 2, SIZE / 2 - 8], [SIZE / 2 + 6, SIZE / 2 + 6], [SIZE / 2 - 6, SIZE / 2 + 6]],
+            closed: true, fill: "$accent" });   // (Link)
+        }}
+      />
+      <Row gap={8} align="center">
+        <Image src="images/badge.png" style={s.badge} />
+        <Text style={enemies ? s.danger : s.muted}>{`${enemies} near`}</Text>
+        <Icon name={enemies ? "warning" : "check"} tint={enemies ? "$danger" : "$accent"} style={s.icon} />
+      </Row>
+    </Column>
   );
 }
 
-mount(<Minimap />);
+mount(<Minimap />, { surface: "hud", region: "bottom-right", margin: 24 });

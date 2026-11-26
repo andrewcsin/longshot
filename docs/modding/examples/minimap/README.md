@@ -10,13 +10,14 @@ What it shows:
   drawn in the canvas's own virtual px, one dot a circle;
 - drawing again only when something moved: `useGame` returns the dots already placed (rounded to the pixel) with an
   equality of its own, so the Canvas renders, and its draw list is sent, only when a dot moved by a pixel or more;
-- `<Image src="images/badge.png">`: a PNG of the mod's folder, decoded by the game, 32 px wide (its height in proportion);
-- `<Icon name>`: one of the built-in icons, "check" or "warning".
+- `<Image src="images/badge.png">`: a PNG of the mod's folder, decoded by the game, 32 px square (its style's size);
+- `<Icon name tint>`: one of the built-in icons, "check" or "warning", its size its style's `fontSize`;
+- the kit's `Column` and `Row`, and `styles()` with the theme's tokens (also in the draw list: `"$accent"`).
 
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and `useGame`), `ui.hud` for the HUD.
 
 Its tests ([test/minimap.test.ts](test/minimap.test.ts)) place Link and actors and read the draw list with the fake
-game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from the root of a Longshot checkout (no game
+game's `game.ui2.canvas()` and the badge with `game.ui2.image()`. Run them from the root of a Longshot checkout (no game
 needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh

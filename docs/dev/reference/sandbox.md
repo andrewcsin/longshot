@@ -375,8 +375,9 @@ to start instead.
 
 ### What needs checking on Windows
 
-The confined gameplay run used a PS4 and a Switch Pro controller. Motion, ordinary rumble, hotplug and reconnect,
-Xbox and Steam Input, SDL2 and other controllers remain to be tested. Expected to work in an AppContainer, from how Windows treats them (and how UWP apps
+The confined gameplay run used one 8BitDo Ultimate 2 over Bluetooth; movement and L-menu input worked. PS4, Switch Pro,
+Xbox and other controllers, motion, ordinary rumble, hotplug and reconnect, Steam Input and SDL2 remain to be tested.
+Expected to work in an AppContainer, from how Windows treats them (and how UWP apps
 run): windows, the keyboard and the mouse (raw input too), D3D11 and D3D12 devices, WASAPI sound output, the clipboard,
 and reading the drivers in `System32` and the DriverStore. Known **not** to work without a capability, and so not here:
 the microphone (WASAPI capture needs the `microphone` capability: a mod's or the game's voice input gets silence), the

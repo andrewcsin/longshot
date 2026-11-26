@@ -1,6 +1,8 @@
 """Exercise the actual motion policy when a partial enable cannot be rolled back."""
 import argparse
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -9,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or "cc")
     args = parser.parse_args()
     src = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
     start = src.index("    for (int i = 0; i < MAX_PADS; i++) {", src.index("static void motion_poll"))

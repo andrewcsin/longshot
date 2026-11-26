@@ -38,8 +38,10 @@ const LOCATION = "LocationMsg/Location.msbt";
 const PLACES = { USen: { [LOCATION]: { SunkenPeak: "Sunken Peak", QuietGlade: "Quiet Glade", CopperFord: "Copper Ford",
   WindyRidge: "Windy Ridge", Arena: "Hall of Echoes" } }, EUfr: { [LOCATION]: { SunkenPeak: "Pic englouti" } } };
 
-/** The mod started in the fake game on a release candidate's build */
-async function started(game, frames = 1) {
+/** The mod started in the fake game on a release candidate's build. Two frames by default: Discord's answers come at
+ *  the next frame's poll, as in the game, so the handshake goes at the first frame and Ready, with the first
+ *  SET_ACTIVITY, at the second */
+async function started(game, frames = 2) {
   game.contentData({ texts: PLACES, maps: { GiantStage: "Arena" } });
   game.setVersion({ longshot: "v3.0.0-rc.7-25-g7a029028" });
   await game.frames(frames);

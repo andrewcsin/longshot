@@ -1878,6 +1878,8 @@ std::atomic<bool> close_for_debug{false};
 // or "@back" control (else the menu closes), Enter on its "@close" control closes the menu.
 // docs/dev/reference/settings-declarations.md ----
 constexpr const char* kHostedMod = "system/menu";
+/// The banner's room at either side, for the logo and the version: the hosted page's tab titles keep between
+float banner_side(const ui::Ctx& c) { return c.w * 0.25f; }
 /// The hosted page's rects for c's window: its body in the menu's column, between the banner and the prompt bar, and its
 /// bar, the banner (the page's top Tabs' titles, as the menu's own tabs). Worked out from c's size, unit and margin alone
 /// (no draw list, no font), so UI can be asked for the page before the menu is first drawn (menu_host_ask)
@@ -1889,7 +1891,10 @@ void host_rects(const ui::Ctx& c, float body[4], float bar[4]) {
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
     if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
     body[0] = cx0 + 24 * s, body[1] = hh + 24 * s, body[2] = cx1 - 24 * s, body[3] = bottom;
-    bar[0] = 0, bar[1] = 0, bar[2] = c.w, bar[3] = hh;
+    // (the banner's middle, between the logo's and the version's banner_side at either side: the page's top Tabs'
+    // titles and their keys' caps, as the menu's own tabs, so neither side's text runs under them)
+    const float side = banner_side(c);
+    bar[0] = side, bar[1] = 0, bar[2] = c.w - side, bar[3] = hh;
 }
 /// (longshot) system/menu's page asked of UI for a target w x h while the menu is open and its draw has not asked yet
 /// (vk_ui.cpp ui_tick): laid out from the menu's first tick, not after its first draw. Headless the menu is drawn only
@@ -1967,7 +1972,7 @@ void draw_options(ui::Ctx& c) {
     ui::banner(c, hh);
     const float ty = hh * 0.5f + s;
     // (the hosted tree's Tabs are drawn on the banner, centred: the logo and the version keep to the sides beside them)
-    const float room_each = c.w * 0.25f;
+    const float room_each = banner_side(c);
     {   // (the banner's left: the Longshot logo and its name, a little larger than the tabs' ink; at Small and Medium smaller
         // until it fits, at Large at its size or not at all, as the version)
         const float room = room_each - 60 * s - c.safe, px = 24 * s;

@@ -24,11 +24,12 @@ inline ImU32 alpha(ImU32 c, float k) {
 }
 
 // ---- the palette: the Menu theme's (set_theme), Classic until the menu first draws ----
+// (kColumn, the pages' ground, is opaque: the game's own prompts and HUD under it would show through its text)
 // (kGold, kGoldHi and kGoldInk: the selected value's fill and its ink, gold in Classic and blue in Modern dark)
 inline ImU32 kInk = rgba(240, 232, 214), kInkBright = rgba(255, 250, 240), kSoft = rgba(214, 204, 184), kDim = rgba(168, 156, 136),
              kGold = rgba(222, 152, 40), kGoldHi = rgba(238, 168, 52), kGoldInk = rgba(36, 24, 8), kAccent = rgba(214, 170, 96),
              kEdge = rgba(122, 98, 64, 150), kCellDark = rgba(30, 25, 19, 246), kCellName = rgba(60, 47, 32, 240),
-             kCellNameSel = rgba(92, 70, 42, 248), kBronze = rgba(84, 64, 38), kColumn = rgba(34, 26, 17, 228),
+             kCellNameSel = rgba(92, 70, 42, 248), kBronze = rgba(84, 64, 38), kColumn = rgba(34, 26, 17),
              kBannerTop = rgba(184, 146, 96, 246), kBanner = rgba(176, 138, 88, 246), kBannerInk = rgba(46, 30, 12),
              kBannerEdge = rgba(70, 48, 24), kTabInset = rgba(84, 56, 30, 250), kBox = rgba(36, 28, 19, 248),
              kBoxEdge = rgba(122, 98, 64, 220), kBar = rgba(22, 17, 11, 232), kListen = rgba(150, 120, 40),
@@ -51,7 +52,7 @@ inline void set_theme(int theme) {
         kInk = rgba(240, 232, 214), kInkBright = rgba(255, 250, 240), kSoft = rgba(214, 204, 184), kDim = rgba(168, 156, 136);
         kGold = rgba(222, 152, 40), kGoldHi = rgba(238, 168, 52), kGoldInk = rgba(36, 24, 8), kAccent = rgba(214, 170, 96);
         kEdge = rgba(122, 98, 64, 150), kCellDark = rgba(30, 25, 19, 246), kCellName = rgba(60, 47, 32, 240);
-        kCellNameSel = rgba(92, 70, 42, 248), kBronze = rgba(84, 64, 38), kColumn = rgba(34, 26, 17, 228);
+        kCellNameSel = rgba(92, 70, 42, 248), kBronze = rgba(84, 64, 38), kColumn = rgba(34, 26, 17);
         kBannerTop = rgba(184, 146, 96, 246), kBanner = rgba(176, 138, 88, 246), kBannerInk = rgba(46, 30, 12);
         kBannerEdge = rgba(70, 48, 24), kTabInset = rgba(84, 56, 30, 250), kBox = rgba(36, 28, 19, 248);
         kBoxEdge = rgba(122, 98, 64, 220), kBar = rgba(22, 17, 11, 232), kListen = rgba(150, 120, 40);
@@ -66,7 +67,7 @@ inline void set_theme(int theme) {
     kInk = rgba(226, 230, 238), kInkBright = rgba(255, 255, 255), kSoft = rgba(190, 197, 210), kDim = rgba(140, 148, 164);
     kGold = rgba(110, 148, 250), kGoldHi = rgba(138, 172, 255), kGoldInk = rgba(8, 14, 32), kAccent = rgba(138, 174, 255);
     kEdge = rgba(255, 255, 255, 24), kCellDark = rgba(17, 19, 25, 242), kCellName = rgba(29, 32, 41, 238);
-    kCellNameSel = rgba(38, 44, 60, 248), kBronze = rgba(52, 58, 74), kColumn = rgba(12, 14, 19, 232);
+    kCellNameSel = rgba(38, 44, 60, 248), kBronze = rgba(52, 58, 74), kColumn = rgba(12, 14, 19);
     kBannerTop = rgba(27, 30, 39, 250), kBanner = rgba(19, 21, 28, 250), kBannerInk = rgba(178, 186, 202);
     kBannerEdge = rgba(8, 9, 12), kTabInset = rgba(40, 46, 64, 250), kBox = rgba(21, 23, 30, 250);
     kBoxEdge = rgba(255, 255, 255, 40), kBar = rgba(12, 13, 18, 238), kListen = rgba(70, 104, 200);

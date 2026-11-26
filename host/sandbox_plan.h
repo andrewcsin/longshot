@@ -359,7 +359,26 @@ typedef struct {
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
     const char *dbus_proxy;                   /* the broker's filtered session bus socket (host/broker_dbus.c), NULL none */
     int steam;                                /* Steam started the game: /dev/shm written (its overlay's shared memory) */
+    /* the Headset row on (host/sandbox_linux.c openxr_runtime), else all NULL: the active OpenXR runtime's manifests (the
+       one named, or the first folder's two names: a link's target), and for each its library's folder and its socket
+       (sbx_openxr_socket) */
+    const char *openxr_manifests[2], *openxr_lib_dirs[2], *openxr_sockets[2];
 } SbxInput;
+
+/* The socket an OpenXR runtime's library reaches its service through, by the library's file name: Monado's client
+   (src/xrt/ipc/client/ipc_client_connection.c) connects to the pathname socket XRT_IPC_MSG_SOCK_FILENAME in
+   $XDG_RUNTIME_DIR, monado_comp_ipc by default (its CMakeLists.txt); WiVRn builds Monado with wivrn/comp_ipc
+   (server/CMakeLists.txt). Its shared memory comes as a file descriptor over that socket: nothing in /dev/shm. NULL: none
+   known (SteamVR's client reads Steam's folders and /dev/shm: not given) */
+static inline const char *sbx_openxr_socket(const char *library) {
+    static const struct { const char *library, *socket; } known[] = {{"libopenxr_monado.so", "monado_comp_ipc"},
+                                                                     {"libopenxr_wivrn.so", "wivrn/comp_ipc"}};
+    const char *name = library ? strrchr(library, '/') : NULL;
+    name = name ? name + 1 : library;
+    for (size_t i = 0; name && i < sizeof known / sizeof *known; i++)
+        if (!strncmp(name, known[i].library, strlen(known[i].library))) return known[i].socket;
+    return NULL;
+}
 
 typedef struct {
     char path[SBX_PATH_MAX];
@@ -551,6 +570,13 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
             else if (!strcmp(e, pw)) sbx_add_in(&r, in->xdg_runtime_dir, e, SBX_RESOLVE, "PipeWire's socket");
             else if (!strcmp(e, "pulse")) sbx_add_in(&r, in->xdg_runtime_dir, e, SBX_RO | SBX_RESOLVE, "PulseAudio's socket");
         }
+    }
+    /* the Headset row on: the active OpenXR runtime, its manifest read alone, its library's folder read and run, its one
+       socket (docs/dev/reference/sandbox.md#a-headset). With the row off none of these is set */
+    for (int i = 0; i < 2; i++) {
+        sbx_add(&r, in->openxr_manifests[i], SBX_FS_READ_FILE, "the active OpenXR runtime's manifest (Headset)");
+        sbx_add(&r, in->openxr_lib_dirs[i], SBX_RX, "the OpenXR runtime's library (Headset)");
+        sbx_add(&r, in->openxr_sockets[i], SBX_RESOLVE, "the OpenXR runtime's socket (Headset)");
     }
     if (dropped) *dropped = r.dropped;
     return r.n;

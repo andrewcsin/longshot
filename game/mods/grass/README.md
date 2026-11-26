@@ -33,6 +33,10 @@ found from the named locations `turf.sceneManager` and `turf.resourceVtable` (`g
 that names neither leaves the turf as the game has it. Turning the mod off writes the current area's words back as the
 game had them.
 
+The mod's own changes to an area's value rows (showing its profile) are told back to it as changes; it tells them
+from the player's by the value it last showed. So a player setting a value row to exactly the value it already shows
+is not recorded in that area's preset: the area keeps following its installed profile for that word.
+
 ## Tests
 
 `cargo test -p sysmod-grass` (the turf on a map of bytes, the hooks' options as the renderer takes them), and

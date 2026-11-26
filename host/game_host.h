@@ -54,6 +54,7 @@ uint64_t rx_settings_generation(void);
 int rx_setting_count(void);
 const MkwVkSettingDecl *rx_setting_decl(int i);
 int rx_setting_state(const char *key, MkwVkSettingState *out);
+int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, int *found);   /* (version 67) */
 void rx_setting_text(const char *key, int value, char *out, size_t cap);
 int rx_setting_set(const char *key, int value);
 int rx_setting_press(const char *key);

@@ -266,6 +266,19 @@ pub fn state(key: &str) -> Option<State> {
     }
 }
 
+/// The rows of `keys` as they are now, in one call to the renderer (one hold of its menu's lock); `None` for no such row.
+#[must_use]
+pub fn states(keys: &[&str]) -> Vec<Option<State>> {
+    #[cfg(not(feature = "fake"))]
+    {
+        real::states(keys)
+    }
+    #[cfg(feature = "fake")]
+    {
+        keys.iter().map(|k| crate::fake::settings::state(k)).collect()
+    }
+}
+
 /// The text of `value` on the row of `key` (`""` none).
 #[must_use]
 pub fn text(key: &str, value: i32) -> String {
@@ -406,6 +419,29 @@ mod real {
             hint: field(&st.hint),
             locked: field(&st.locked),
         })
+    }
+
+    fn of(st: &MkwVkSettingState) -> State {
+        State {
+            value: st.value,
+            shown: st.shown != 0,
+            fixed: st.fixed != 0,
+            text: field(&st.text),
+            hint: field(&st.hint),
+            locked: field(&st.locked),
+        }
+    }
+
+    pub(super) fn states(keys: &[&str]) -> Vec<Option<State>> {
+        let owned: Vec<_> = keys.iter().map(|k| crate::c_string(k)).collect();
+        let ptrs: Vec<*const c_char> = owned.iter().map(|k| k.as_ptr()).collect();
+        let Ok(n) = std::ffi::c_int::try_from(ptrs.len()) else { return vec![None; keys.len()] };
+        // SAFETY: plain data the renderer fills; zeroed first.
+        let mut out: Vec<MkwVkSettingState> = (0..ptrs.len()).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut found = vec![0; ptrs.len()];
+        // SAFETY: n NUL-terminated keys, n states and n flags, read and written during the call only.
+        unsafe { crate::ffi::rx_setting_states(ptrs.as_ptr(), n, out.as_mut_ptr(), found.as_mut_ptr()) };
+        out.iter().zip(&found).map(|(st, &f)| (f != 0).then(|| of(st))).collect()
     }
 
     pub(super) fn text(key: &str, value: i32) -> String {

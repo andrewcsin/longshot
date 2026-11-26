@@ -1035,6 +1035,12 @@ const MkwVkSettingDecl *rx_setting_decl(int i) { return vk && vk->renderer_setti
 int rx_setting_state(const char *key, MkwVkSettingState *out) {
     return vk && vk->renderer_setting_state ? vk->renderer_setting_state(key, out) : 0;
 }
+/* (version 67) n rows' states in one call: found[i] 1 read, 0 not (out[i] zeroed); the rows read */
+int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, int *found) {
+    if (vk && vk->renderer_setting_states) return vk->renderer_setting_states(keys, n, out, found);
+    for (int i = 0; i < n; i++) { memset(&out[i], 0, sizeof out[i]); found[i] = 0; }
+    return 0;
+}
 void rx_setting_text(const char *key, int value, char *out, size_t cap) {
     if (cap) out[0] = 0;
     if (vk && vk->renderer_setting_text) vk->renderer_setting_text(key, value, out, cap);

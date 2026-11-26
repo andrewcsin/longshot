@@ -197,6 +197,7 @@ uint64_t menu_decl_generation();
 int menu_decl_count();
 const MkwVkSettingDecl* menu_decl(int i);
 int menu_decl_state(const char* key, MkwVkSettingState* out);
+int menu_decl_states(const char* const* keys, int n, MkwVkSettingState* out, int* found);
 void menu_decl_text(const char* key, int value, char* out, size_t cap);
 int menu_decl_set(const char* key, int value);
 int menu_decl_press(const char* key);

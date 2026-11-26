@@ -313,6 +313,13 @@ unsafe extern "C" {
     pub fn rx_setting_decl(i: c_int) -> *const MkwVkSettingDecl;
     /// A row's state by key: 1, 0 no such row.
     pub fn rx_setting_state(key: *const c_char, out: *mut MkwVkSettingState) -> c_int;
+    /// `n` rows' states in one call (version 67): `found[i]` 1 read, 0 no such row; the rows read.
+    pub fn rx_setting_states(
+        keys: *const *const c_char,
+        n: c_int,
+        out: *mut MkwVkSettingState,
+        found: *mut c_int,
+    ) -> c_int;
     /// A value's text by key, into `out` (`cap` bytes).
     pub fn rx_setting_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize);
     /// A row's value set as the menu's arrows set it (1, 0, -1, -2).

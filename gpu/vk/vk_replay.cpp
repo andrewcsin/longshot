@@ -8419,6 +8419,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.renderer_setting_set = menu_decl_set;
     t.renderer_setting_press = menu_decl_press;
     t.renderer_setting_put_text = menu_decl_put_text;
+    t.renderer_setting_states = menu_decl_states;
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;

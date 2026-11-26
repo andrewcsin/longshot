@@ -279,11 +279,12 @@ impl SettingsHostApi for Services {
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
         let keys = list_of(keys, "keys")?;
-        let mut out = Vec::with_capacity(keys.len());
-        for k in &keys {
-            let key = k.as_str().ok_or_else(|| ApiError::argument("keys: each a row's key, a string"))?;
-            out.push(rs::state(key).map_or(J::Null, |s| state_json(&s)));
-        }
+        let keys = keys
+            .iter()
+            .map(|k| k.as_str().ok_or_else(|| ApiError::argument("keys: each a row's key, a string")))
+            .collect::<ApiResult<Vec<&str>>>()?;
+        // (one call to the renderer for them all: one hold of its menu's lock, not one a row)
+        let out = rs::states(&keys).iter().map(|s| s.as_ref().map_or(J::Null, state_json)).collect();
         Json::from_value(&J::Array(out))
     }
 

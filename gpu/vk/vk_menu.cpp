@@ -3833,6 +3833,7 @@ static bool fx_key(const char* key, std::string* mod) {
     *mod = key + 4;
     return true;
 }
+int decl_state_locked(const char* key, MkwVkSettingState* out);
 int menu_decl_state(const char* key, MkwVkSettingState* out) {
     if (std::string mod; out && fx_key(key, &mod)) {
         *out = MkwVkSettingState{};
@@ -3852,6 +3853,10 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
     }
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
+    return decl_state_locked(key, out);
+}
+/// menu_decl_state's row read, menu_mu held (an effect's line, fx_key, is not one of these)
+int decl_state_locked(const char* key, MkwVkSettingState* out) {
     note_page_read(key);
     const DeclTarget to = decl_target(key);
     if (to.what == DeclTarget::None || !out) return 0;
@@ -3920,6 +3925,27 @@ const char* decl_dialog_word(const DeclTarget& to, int which) {
         return "";
     default: return "";
     }
+}
+/// (version 67) n rows' states in one call, under one hold of menu_mu (a page's rows a frame: a call a row cost the
+/// script the lock and a crossing each). found[i]: 1 read, 0 no such row (out[i] then zeroed). The rows read
+int menu_decl_states(const char* const* keys, int n, MkwVkSettingState* out, int* found) {
+    if (!keys || !out || !found || n <= 0) return 0;
+    int got = 0;
+    bool rest = false;
+    for (int i = 0; i < n; i++) {   // (the effects' lines first, outside the menu's lock, as menu_decl_state reads them)
+        found[i] = 0;
+        out[i] = MkwVkSettingState{};
+        if (std::string mod; fx_key(keys[i], &mod)) got += found[i] = menu_decl_state(keys[i], &out[i]);
+        else rest = true;
+    }
+    if (!rest) return got;
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    for (int i = 0; i < n; i++) {
+        if (std::string mod; fx_key(keys[i], &mod)) continue;
+        got += found[i] = decl_state_locked(keys[i], &out[i]);
+    }
+    return got;
 }
 void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     std::lock_guard lk(menu_mu);

@@ -246,6 +246,10 @@ pub struct BuildOptions {
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
     pub prepare_shaders: bool,
+    /// (Linux, with AMD FSR 4 and AMD's license) Make a native FSR 4 library on this PC from AMD's Windows DLL with
+    /// fsr4up-vk and put it in the game folder (`--build-fsr4-linux`, crate::fsr4_linux). This run's alone: not kept
+    /// in the record; an update without it leaves the library it finds.
+    pub build_fsr4_linux: bool,
     /// The profile whose mods the build takes (crate::play::options: play's, `build --profile`'s): its manifest mods,
     /// the Mod API's layer's to read, and the mods in the emulators' layout in its `mods/`, said (`mod_needs_import`).
     /// Not kept in the record: an update names it again.
@@ -277,6 +281,7 @@ impl BuildOptions {
             licenses: Vec::new(),
             compile_shaders: None,
             prepare_shaders: true,
+            build_fsr4_linux: false,
             profile: None,
             log: None,
             update: false,

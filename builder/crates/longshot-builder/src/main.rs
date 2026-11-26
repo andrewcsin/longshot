@@ -68,13 +68,15 @@ const USAGE: &str =
                             [--root <tools>] [--jobs N] [--language <code>] [--upscaler dlss,fsr4,xess|none]
                             [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
                             [--accept-licenses nvidia,amd,intel]
+                            [--build-fsr4-linux]   (Linux, with --upscaler fsr4 and --accept-licenses amd: a native
+                            FSR 4 library made on this PC from AMD's Windows DLL with fsr4up-vk, not AMD's own)
                             [--guest-profile <file> | generate]
        longshot-builder build --profile <dir> [--game <file.nup | dump folder>] [the same options]
                             (the profile's profile.json written from --game and --upscaler, then its game folder
                             builds/default beside this program built)
        longshot-builder update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
                             [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
-                            [--accept-licenses ..]
+                            [--accept-licenses ..] [--build-fsr4-linux]
        longshot-builder update --profile <dir> [the same options]
        longshot-builder check --game <file.nup | dump folder>
        longshot-builder image --game <...> --work <dir> [--out <folder>] [--root <tools>]
@@ -139,6 +141,8 @@ struct Args {
     upscalers: Option<Vec<Upscaler>>,
     compile_shaders: Option<CompileShaders>,
     no_prepare: bool,
+    /// `--build-fsr4-linux` (build_driver::fsr4_linux).
+    build_fsr4_linux: bool,
     /// `--accept-licenses`: the vendors whose licenses the player accepted (build_driver::runtimes).
     licenses: Option<Vec<build_driver::runtimes::Vendor>>,
     /// `compile --only renderer|game`: the renderer alone (no lift needed), or the game without the renderer.
@@ -222,6 +226,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             }
             "--compile-shaders" => a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?),
             "--no-prepare-shaders" => a.no_prepare = true,
+            "--build-fsr4-linux" if matches!(a.command.as_str(), "build" | "update") => a.build_fsr4_linux = true,
             "--accept-licenses" => {
                 let more = build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?;
                 let all = a.licenses.get_or_insert_with(Vec::new);
@@ -424,6 +429,7 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
     o.prepare_shaders = !a.no_prepare;
+    o.build_fsr4_linux = a.build_fsr4_linux;
     o.guest_profile = a.guest_profile.clone().unwrap_or_default();
     Ok(o)
 }
@@ -518,6 +524,7 @@ fn verify_cmd(a: &Args) -> ExitCode {
                     }
                 }
                 o.prepare_shaders = !a.no_prepare;
+                o.build_fsr4_linux = a.build_fsr4_linux;
                 run_build(&o, format(a), None)?;
                 let after = verify::verify(&out, jobs).map_err(fail)?;
                 let damaged = |rel: &String| after.missing.contains(rel) || after.changed.contains(rel);

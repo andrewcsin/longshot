@@ -53,13 +53,47 @@ files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players
 
 - `longshot-builder update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
   them out).
-- On Linux AMD publishes no FSR 4 runtime (a Vulkan `amd_fidelityfx_upscaler_vk.so` put beside the game stands in),
-  and there is no XeSS for Linux.
+- On Linux AMD publishes no FSR 4 runtime (a Vulkan `amd_fidelityfx_upscaler_vk.so` beside the game stands in: the
+  player's own, or the one `--build-fsr4-linux` makes, [below](#fsr-4-on-linux)), and there is no XeSS for Linux.
 - `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the environment or a
   `HOS_ENV_FILE` file. `RX_VK_DLSS_DIR` is the one path `longshot_env.txt` takes ([switches](switches.md#longshot_envtxt)).
 - Never put NGX's core, `_nvngx.dll`, beside the game: it comes with NVIDIA's driver. Without `nvngx_dlssg.dll` in a
   folder above, frame generation takes the driver's own copy, which may be older (one that makes 1 frame at most, or
   refuses every set).
+
+### FSR 4 on Linux
+
+AMD ships FSR 4 for Vulkan as a Windows DLL only. `longshot-builder build` or `update` with `--build-fsr4-linux`
+(`builder/crates/build-driver/src/fsr4_linux.rs`; with `--upscaler fsr4` and `--accept-licenses amd`, Linux only, off
+unless asked) makes a native library on the player's PC:
+
+1. AMD's `amd_fidelityfx_upscaler_vk.dll` and license from AMD's repository, at the pin and SHA-256 a Windows build's
+   FSR 4 uses (`runtimes.rs`), into the builder's cache.
+2. [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s sources at one commit, each file by its SHA-256 (`FILES`). It is
+   an independent MIT library that answers the FSR API on Linux; it is not AMD's and AMD does not support it.
+3. fsr4up-vk's `tools/setup.py` reads AMD's SPIR-V shaders and network data out of the DLL, as data. It is a Python
+   script and the builder carries no Python: the system's `python3` runs it (`-I`, never one from the game folder or
+   beside the builder). A PC without `python3` gets a warning and a build without the library.
+4. One compile and link with the builder's own compiler, sysroot and Vulkan headers, the C++ runtime inside as
+   `longshot_vk.so` has it. No CMake, nothing installed.
+5. `amd_fidelityfx_upscaler_vk.so`, `LICENSE-FSR4UP-VK.txt`, `THIRD-PARTY-FSR4UP-VK.md` and `LICENSE-AMD-FSR-SDK.md`
+   into the game folder with the build's other files, in the installed note as the builder's.
+
+Why it is built there and not shipped: the library carries AMD's shaders and data, which are AMD's to distribute, and
+nothing made from AMD's file is in Longshot's repository, its releases or a download. Why it may be built at all: AMD's
+FSR SDK license (`docs/license.md`, saved as `LICENSE-AMD-FSR-SDK.md`) lists
+`Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_vk.dll` among the files "subject to the following license", the MIT
+one, not under the binary-only terms the file opens with. The build stops before any download unless AMD's license is
+accepted.
+
+- A library in the game folder that the builder did not put there is the player's own and is left alone.
+- The built library is kept in the work folder with a stamp (fsr4up-vk's commit, the DLL's SHA-256, the compiler's
+  version) and made again only when one of the three changed.
+- The option is that run's alone, not kept in `longshot_build.json`: an update without it leaves the library it finds,
+  and `--upscaler none` takes the builder's one out.
+- A failed download fails the build, as any vendor file's does. A failed step after it (no `python3`, the script, the
+  compile) is a warning (`fsr4_linux_not_built`) and the build goes on without the library.
+- To move to a newer fsr4up-vk, change `REPO`'s commit and `FILES`' SHA-256s together.
 
 ## What an engine gets
 

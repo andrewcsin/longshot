@@ -10,8 +10,9 @@
 //! (LongshotLauncher's SettingsStepViewModel.cs names the same commits).
 //!
 //! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's is downloaded. FSR 4 on Linux needs no
-//! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp); Intel publishes no XeSS library for
-//! Linux. A vendor file in the game folder that the builder did not put there (the installed note says which it did,
+//! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp), or the one `--build-fsr4-linux`
+//! makes on the PC from AMD's Windows DLL (crate::fsr4_linux, which takes AMD's license too); Intel publishes no XeSS
+//! library for Linux. A vendor file in the game folder that the builder did not put there (the installed note says which it did,
 //! crate::folder) is the player's own, maybe newer: it is left alone with the rest of that vendor's files. One the
 //! builder put there under an earlier pin is replaced by this pin's, and goes when a build no longer asks for its
 //! upscaler.
@@ -36,7 +37,7 @@ pub enum Vendor {
 /// NVIDIA's DLSS SDK, v310.9.16.
 const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e851c31689");
 /// AMD's FidelityFX SDK v2.4.0: FSR 4.1.2.
-const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
+pub(crate) const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
 /// Intel's XeSS, main after v3.0.2: libxess.dll 2.0.2.68 (third_party/xess's headers' commit).
 const XESS_REPO: (&str, &str) = ("intel/xess", "de0fb9c1c510661c571164e1418ceca8101dab69");
 
@@ -116,13 +117,13 @@ impl Vendor {
 
 /// One file of a vendor's repository: its path there, its SHA-256, its name or path where it goes.
 #[derive(Clone, Copy, Debug)]
-struct File {
-    path: &'static str,
-    sha256: &'static str,
-    dest: &'static str,
+pub(crate) struct File {
+    pub(crate) path: &'static str,
+    pub(crate) sha256: &'static str,
+    pub(crate) dest: &'static str,
 }
 
-const fn f(path: &'static str, sha256: &'static str, dest: &'static str) -> File {
+pub(crate) const fn f(path: &'static str, sha256: &'static str, dest: &'static str) -> File {
     File { path, sha256, dest }
 }
 
@@ -299,6 +300,11 @@ const FSR_FILES: &[File] = &[
     ),
 ];
 
+/// AMD's upscaler DLL and license of [`FSR_FILES`]: what a Linux build's `--build-fsr4-linux` reads
+/// (crate::fsr4_linux).
+pub(crate) const FSR_UPSCALER: File = FSR_FILES[1];
+pub(crate) const FSR_LICENSE: File = FSR_FILES[2];
+
 /// Intel's XeSS library (Windows), beside the game.
 const XESS_FILES: &[File] = &[
     f("bin/libxess.dll", "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7", "libxess.dll"),
@@ -433,7 +439,7 @@ fn download(url: &str, to: &Path, avoid: &[&Path]) -> std::result::Result<(), St
 }
 
 /// The file in the cache (`<dir>/<sha256>-<its name>`), downloaded and checked when it is not there.
-fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r: &Reporter) -> Result<PathBuf> {
+pub(crate) fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r: &Reporter) -> Result<PathBuf> {
     let name = file.path.rsplit('/').next().unwrap_or(file.path);
     let at = dir.join(format!("{}-{name}", file.sha256));
     if at.is_file() && sha256_of(&at).as_deref() == Some(file.sha256) {
@@ -526,6 +532,9 @@ pub fn game_folder_files(upscaler: Upscaler, windows: bool, out: &Path) -> Vec<P
         }
         Upscaler::Fsr4 if windows => FSR_FILES.iter().map(|f| out.join(f.dest)).collect(),
         Upscaler::Xess if windows => XESS_FILES.iter().map(|f| out.join(f.dest)).collect(),
+        // (Linux: the library --build-fsr4-linux made, with its licenses; the player's own library stays, as any file
+        // the builder did not put there)
+        Upscaler::Fsr4 => crate::fsr4_linux::game_folder_files(out),
         _ => Vec::new(),
     }
 }
@@ -606,6 +615,15 @@ mod tests {
         for (_, c) in [DLSS_REPO, FSR_REPO, XESS_REPO] {
             assert_eq!(c.len(), 40);
         }
+    }
+
+    #[test]
+    fn the_files_a_linux_fsr_4_build_reads_are_the_upscaler_and_the_license() {
+        assert_eq!(FSR_UPSCALER.dest, "amd_fidelityfx_upscaler_vk.dll");
+        assert_eq!(FSR_LICENSE.dest, "LICENSE-AMD-FSR-SDK.md");
+        let linux = game_folder_files(Upscaler::Fsr4, false, Path::new("/g"));
+        assert!(linux.contains(&Path::new("/g").join(crate::fsr4_linux::LIBRARY)));
+        assert!(game_folder_files(Upscaler::Xess, false, Path::new("/g")).is_empty());
     }
 
     #[test]

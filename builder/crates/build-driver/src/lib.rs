@@ -21,6 +21,7 @@ pub mod build;
 pub mod channel;
 pub mod clashes;
 pub mod folder;
+pub mod fsr4_linux;
 pub mod hle;
 pub mod layout;
 pub mod log;

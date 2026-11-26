@@ -35,8 +35,8 @@ whether each started, and why not.
   `ngx` folder into `~/.local/share/longshot/ngx`.
 - **AMD FSR 4** (Windows): turn on **FSR 4** in the launcher's build settings. It shows AMD's license first, then
   fetches AMD's two DLLs into the game folder. AMD publishes no FSR 4 library for Linux. There, the builder can make
-  one on your PC: `--fsr --build-fsr-linux --accept-amd-license` on
-  [its command line](#the-builder-from-the-command-line) downloads AMD's Windows DLL from AMD's repository and builds
+  one on your PC: `--upscaler fsr4 --accept-licenses amd --build-fsr4-linux` on
+  [its command line](#the-builder-from-the-command-line) (it needs `python3` installed) downloads AMD's Windows DLL from AMD's repository and builds
   `amd_fidelityfx_upscaler_vk.so` from it with [fsr4up-vk](https://github.com/auz466/fsr4up-vk), an independent project
   that is not AMD's and that AMD does not support. The library holds AMD's shaders and network data, so it stays in
   your game folder, with AMD's license and fsr4up-vk's notices beside it: don't pass it on without them. A library you

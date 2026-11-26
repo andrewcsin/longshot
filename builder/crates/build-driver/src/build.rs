@@ -382,12 +382,24 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         o.upscalers.retain(|u| !dropped.contains(u));
     }
     let o = &*o;
-    let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
+    let mut needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
+    // (--build-fsr4-linux reads AMD's DLL: AMD's license, as a Windows build's FSR 4)
+    let fsr4_linux = o.build_fsr4_linux && !env_settings.windows && o.upscalers.contains(&Upscaler::Fsr4);
+    if o.build_fsr4_linux && !fsr4_linux {
+        r.log(if env_settings.windows {
+            "--build-fsr4-linux: for a Linux build; a Windows build takes AMD's own DLLs (--upscaler fsr4)"
+        } else {
+            "--build-fsr4-linux: nothing to make without AMD FSR 4 (--upscaler fsr4)"
+        });
+    }
+    if fsr4_linux && !needed.contains(&runtimes::Vendor::Amd) {
+        needed.push(runtimes::Vendor::Amd);
+    }
     runtimes::check_accepted(&needed, &o.licenses)?;
 
     // ---- read
     r.stage(Stage::Read, "Reading your game files");
-    let fetched = runtimes::fetch(
+    let mut fetched = runtimes::fetch(
         &o.upscalers,
         env_settings.windows,
         env_settings.ngx_sdk.as_deref(),
@@ -399,6 +411,20 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
+    // (before the long compile: the Linux FSR 4 library made, so a failed download stops the build here, not after it)
+    if fsr4_linux
+        && let Some((files, pins)) = crate::fsr4_linux::make(
+            &compile_opts.settings,
+            &p.root,
+            &p.work.dir,
+            &layout::cache_root(crate::env_os),
+            &p.out,
+            r,
+        )?
+    {
+        fetched.files.extend(files);
+        fetched.pins.extend(pins);
+    }
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
         // `<work>/longshot_game.res` beside Longshot's icon; none, and the exe is named Longshot)

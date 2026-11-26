@@ -977,14 +977,7 @@ fn links(
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
-        // (the game's Rust, longshot-rs: the tree's prebuilt library of its sources, else cargo's build: rust.rs)
-        let rust_target = rust::Target::of(tc);
-        let rust_lib = rust::library(&l.root, &l.work, rust_target, s.cargo.as_deref(), r)?;
-        let rust_link: Vec<String> = rust_lib
-            .iter()
-            .map(|p| p.display().to_string())
-            .chain(rust_lib.iter().flat_map(|_| rust_target.system_libs().iter().map(|l| l.to_string())))
-            .collect();
+        let rust_link = rust_link(o, r, tc, l)?;
         let mut cmd: Vec<String>;
         if linux {
             // (Tracy's client is C++: the C++ driver links, its runtime inside, its C API exported for the renderer)
@@ -1249,6 +1242,18 @@ pub fn in_prepare(u: &Unit) -> bool {
         }
 }
 
+/// The game's Rust on a link's command (longshot-rs: the tree's prebuilt library of its sources, else cargo's build,
+/// rust.rs) and the system libraries its standard library needs; nothing for a tree without Rust.
+fn rust_link(o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) -> Result<Vec<String>> {
+    let target = rust::Target::of(tc);
+    let lib = rust::library(&l.root, &l.work, target, o.settings.cargo.as_deref(), r)?;
+    Ok(lib
+        .iter()
+        .map(|p| p.display().to_string())
+        .chain(lib.iter().flat_map(|_| target.system_libs().iter().map(|l| l.to_string())))
+        .collect())
+}
+
 /// The names a link said were undefined (`undefined symbol: <name>`, lld's words), each once.
 fn undefined_names(said: &str) -> Vec<String> {
     let mut v: Vec<String> = said
@@ -1279,8 +1284,9 @@ fn stand_ins_c(names: &[String]) -> String {
 /// `--prepare-shaders` runs the game's own code for it (it returns before the image and the OS layer) while the
 /// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot`): NVIDIA's driver files
 /// its shader cache by the program's file name (host/hos_main.c driver_cache_folder), so play finds what it made. The
-/// lifted game's symbols the host still names (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for
-/// now (`None` elsewhere, and when it does not link, said in the log: the preparation then runs after the finish).
+/// game's Rust is linked in as the game's link has it ([`rust_link`]); the lifted game's symbols the host still names
+/// (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for now (`None` elsewhere, and when it does not
+/// link, said in the log: the preparation then runs after the finish).
 pub fn link_prepare(
     o: &Options,
     r: &Reporter,
@@ -1300,6 +1306,9 @@ pub fn link_prepare(
     let rsp = dir.join("objs.rsp");
     let objs: Vec<PathBuf> = p.units.iter().filter(|u| in_prepare(u)).map(|u| u.object.clone()).collect();
     let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));
+    // (the game's Rust as the game's link has it: without it every function of it the host calls would be a stand-in,
+    // data, and the driver's first call into it, before its first line of log, a SIGSEGV)
+    let rust = rust_link(o, r, tc, l)?;
     let cmd = |with_stand_ins: bool| -> Result<Vec<String>> {
         let mut all = objs.clone();
         if with_stand_ins {
@@ -1316,6 +1325,7 @@ pub fn link_prepare(
             format!("@{}", rsp.display()),
         ]);
         cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
+        cmd.extend(rust.iter().cloned());
         cmd.extend(["-lpthread", "-ldl", "-lm"].map(String::from));
         cmd.extend(tc.linker(&[format!("--threads={jobs}")]));
         Ok(cmd)
@@ -1352,7 +1362,11 @@ pub fn link_prepare(
             r.log(format!("the shader preparation's driver did not link: {}", compile::short(&res.said, 600)));
             return Ok(None);
         }
-        r.log(format!("the shader preparation's driver: {} of the lifted game's symbols stood in for", names.len()));
+        r.log(format!(
+            "the shader preparation's driver: {} of the lifted game's symbols stood in for: {}",
+            names.len(),
+            names.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     if !res.skipped {
         r.log(format!("linked {} ({:.1}s)", exe.display(), compile::since(t)));

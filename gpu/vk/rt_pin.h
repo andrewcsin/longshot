@@ -152,7 +152,8 @@ struct Guard {
     uint64_t long_holds = 0;           // (holds in windows longer than kWindowNs)
     int64_t home_ns = 0, wide_ns = 0;
     int64_t hold_span = 0, hold_lost = 0, hold_others = 0, hold_stay = 0;   // (the last hold's window and stay)
-    int64_t top_lost = 0, top_others = 0;   // (the window of kWindowNs or less that lost the most since clear_top)
+    int64_t top_lost = 0, top_others = 0;   // (the window of kWindowNs or less that lost the most since clear_top; its
+                                            // others at least 0: the bound below zero says only that a processor was free)
 
     void clear_top() { top_lost = top_others = 0, blocked = 0; }
     /// (what each fact must reach in a window of gone: RX_VK_RT_HOME_MS, and over kWindowNs half the window if that is more)
@@ -176,7 +177,7 @@ struct Guard {
         if (wide) return Act::None;
         if (now - home_since >= kQuietNs) stay = kStayNs;
         const int64_t at_least = need(gone);
-        if (gone <= kWindowNs && lost > top_lost) top_lost = lost, top_others = others;
+        if (gone <= kWindowNs && lost > top_lost) top_lost = lost, top_others = others > 0 ? others : 0;
         if (lost < at_least) return Act::None;   // (fact 1: it did not lose the time)
         if (others < at_least) {   // (fact 2: a processor of its core was free or ran what it waited for: it blocked)
             blocked++;

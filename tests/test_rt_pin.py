@@ -40,7 +40,8 @@ places that let a job go. And going home takes the readings: after a return home
 at once (the count 1 -> 2 at the first of them); the lines for presents over 40 ms after the one before.
 Round 2 (BeanBot's review of #2240): windows over 250 ms are judged, each fact over half the window; through rt_home_frame,
 long windows where it compiled, blocked or lost a little at a time are no hold, and 300 ms holds again and again widen it
-at each return home, with the stays 2, 4, 8, 16 s; in a long window a short wake delay does not let each processor's
+at each return home, with the stays 2, 4, 8, 16 s; round 3: the log never shows "taken by others" below zero (the
+i5-12400's -17.8 ms was the raw lower bound of a window with a processor free); in a long window a short wake delay does not let each processor's
 own busy time stand in for the core taken together (sol's review of round 2); the present's fence wait (FpsRtWait of kind
 -1) is summed in the waits and not in the counter's render lane.
 
@@ -417,6 +418,9 @@ static void guard_rule() {
         };
         CHECK(S(23, 0.6, -20) == Act::None, "a normal window is not held");
         CHECK(S(200, 180, -150) == Act::None && g.blocked == 1, "lost 180 ms with its core nearly idle (a load's blocking): no hold");
+        CHECK(g.top_lost == 180 * ms && g.top_others == 0,
+              "the most-lost window's others at least 0, not the bound below zero (the i5-12400's -17.8 ms, round 3): %lld",
+              (long long)g.top_others);
         CHECK(S(30, 25, 0) == Act::None && g.blocked == 2,
               "lost 25 ms while one processor of its core ran the recorder it waited for (the core not all taken): no hold");
         CHECK(S(23, 3, 20) == Act::None, "lost 3 ms: no hold");
@@ -845,6 +849,8 @@ static void guard_wired() {
     frames_for(0.2);
     CHECK(fx::aff_calls == 4 && fx::aff_mask == 0xc000, "home after 4 s");
     CHECK(fx::log.find("vk: RX_VK_RT_HOME (600 presents): home ") != std::string::npos, "the 600 presents' line");
+    CHECK(fx::log.find("taken by others -") == std::string::npos, "a negative 'taken by others' in the log (round 3):\n%s",
+          fx::log.c_str());
     // (a count that goes backwards: free to move for the run, said)
     frames_for(1);
     fx::reset();
@@ -1273,13 +1279,14 @@ def check_source():
          and frame.index(ANCHOR_ACT) < frame.index("SetThreadAffinityMask"), "rt_home_frame sets the affinity once, after the guard's act")
     fps = (ROOT / "gpu/vk/vk_fps.cpp").read_text(encoding="utf-8")
     need("rt_waited += ns" in block(fps, "FpsRtWait::~FpsRtWait() {"), "FpsRtWait no longer sums the render thread's waits for the guard")
-    fence = "    if (FpsRtWait rt_fence(-1); vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) device_lost();"
+    fence = ("    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, "
+             "UINT64_MAX); }();")
     need(replay.count(fence) == 1 and replay.count("FpsRtWait rt_fence(") == 1,
          "the present's fence wait is not inside its own FpsRtWait(-1) scope (the guard would take a long one for lost time)")
     # (the present path's other marked waits: the blocking acquire, the presenter's drain and hand-off, the acquired image's
     # fence; each before its wait, in the function that waits)
     acq = ("    if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, "
-           "VK_NULL_HANDLE, acquire_fence, &index); }")
+           "acquire_semaphore, acquire_fence, &index); }")
     present = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, "
                             "bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
     need(present.count(acq) == 1 and replay.count("FpsRtWait rt_acquire(") == 1 and present.count("vkAcquireNextImageKHR(") == 1,
@@ -1353,6 +1360,10 @@ def main():
              ("if (woke >= g.need(gone)) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(void)least;"), None),
             ("fact 2 by each processor alone in a long window with a short wake (sol's r2-1)", None,
              ("if (woke >= g.need(gone)) others = std::max(", "if (woke >= g.held_ns) others = std::max("), None),
+            ("the most-lost window's others below zero in the 600 presents' line (round 3)",
+             ("top_others = others > 0 ? others : 0;", "top_others = others;"), None, None),
+            ("the long present's others below zero (round 3)", None,
+             ("others > 0 ? others / 1e6 : 0.0,", "others / 1e6,"), None),
             ("the half-window bar from 250 ms itself", ("return gone > kWindowNs && gone / 2 > held_ns", "return gone >= kWindowNs && gone / 2 > held_ns"),
              None, None),
             ("fact 2 by each processor alone without a wake delay (the recorder's case would hold)", None,

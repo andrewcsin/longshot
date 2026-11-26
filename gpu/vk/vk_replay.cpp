@@ -7871,7 +7871,8 @@ void rt_home_frame() {
                      "the window of %.1f ms it ran %.1f ms, waited for jobs %.1f ms (woke %.1f ms late in them) and for recording slots "
                      "%.1f ms (%.1f ms in all); lost %.1f ms, its core taken by others %.1f ms at least%s: %s", since / 1e6, ++h.long_n,
                      kLongLines, gone / 1e6, cpu / 1e6, (fps_rt_waited(fps_stats::kRtIdle) - h.wi0) / 1e6, woke / 1e6,
-                     (fps_rt_waited(fps_stats::kRtGpu) - h.wg0) / 1e6, (fps_rt_waited() - h.w0) / 1e6, lost / 1e6, others / 1e6,
+                     (fps_rt_waited(fps_stats::kRtGpu) - h.wg0) / 1e6, (fps_rt_waited() - h.w0) / 1e6, lost / 1e6,
+                     others > 0 ? others / 1e6 : 0.0,   // (at least 0: a lower bound below zero says a processor was free)
                      bar,
                      act == rt_pin::Guard::Act::Widen ? "held" : lost < g.need(gone) ? "not lost"
                      : others < g.need(gone) ? "blocked, not held" : "no hold");

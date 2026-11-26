@@ -80,7 +80,6 @@ extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0
 extern volatile int hos_fixed_resolution, hos_dynres_runs;
 extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c: the wide screen's picture sizes) */
 extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
-extern volatile uint32_t hos_wide_keep_mask;
 #ifndef __cplusplus
 extern _Thread_local int64_t hos_slept_ns[2];   /* the FPS counter's Breakdown: the guest's sleeps (host/hos_thread.c) */
 #endif

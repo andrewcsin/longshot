@@ -48,11 +48,19 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   last: game/settings_abi.h, game/settings_caps.h; 72: the mods' program hooks,
                                   game_program_hooks and game_programs_seen, last, GamePass.program and
                                   GAME_PASS_AFTER_DRAW: game/game.h; 73: scene_rgba16f, last, the scene buffer as
-                                  the host picks it, the program hooks' CURVE in FRAGMENT's place, and GAME_HOOK_HISTORY
-                                  with GameProgramHook's history_* fields after the CONSTANT ones) */
+                                  the host picks it, the program hooks' CURVE in FRAGMENT's place, GAME_HOOK_HISTORY
+                                  with GameProgramHook's history_* fields after the CONSTANT ones, and wide_sides in
+                                  wide_menus' place, the menu sides and worldDrawn told by the game side) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
+/* (version 73) ultrawide's menu sides at a present (MkwVkHost.wide_sides; game/game.h's GameWideSides) */
+typedef struct MkwVkWideSides {
+    float x0;        /* the middle 16:9's left edge, a share of the width; 0 with no sides */
+    int32_t side;    /* 0 no sides, 1 out of focus, 2 black */
+    int32_t possible;/* 1 when the sides may show: the scale pass kept ready */
+    int32_t world;   /* 1 when the frame drew the game's world (the output effects' worldDrawn and when) */
+} MkwVkWideSides;
 /* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
 typedef struct MkwVkInputStatus {
     int mode;   /* 0 nothing, 1 recording, 2 playing */
@@ -403,10 +411,9 @@ typedef struct MkwVkHost {
     /* (longshot) the controller face of the button prompts the game was given at its start (host/prompts.c): HOS_PROMPT_*;
        -1 none (the game's own icons), or not chosen yet */
     int (*prompt_face)(void);
-    /* (longshot) ultrawide's menus (game/oot_wide_sites.c WIDE_KEEP_*): keep_mask sets which of those screens keep the whole picture
-       (a bit each; HOS_WIDE_KEEP=<hex> over it); returns the margin of the middle 16:9 at either side, a fraction of the
-       picture's width (0: the picture is 16:9) */
-    float (*wide_menus)(uint32_t keep_mask);
+    /* (version 73, longshot) each present: the sides of the middle 16:9 to show out of focus or black, and whether the
+       frame drew the game's world, as the game side's widescreen system mod decides them (MkwVkWideSides) */
+    void (*wide_sides)(MkwVkWideSides *out);
     /* (version 15, longshot) the FPS counter's Breakdown (gpu/vk/vk_fps.cpp): time asleep so far, in ns (host/hos_thread.c):
        [0] OoT's present poll, waiting for its frame's GPU work; [1] the window's acquire pacing the frames (both whichever
        thread they are on), and the calling thread's other guest sleeps. Asked by the thread that presents, at its present */

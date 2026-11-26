@@ -361,18 +361,10 @@ static int host_screen_size(int *width, int *height) {
     return hos_sdl_desktop_size(width, height);
 #endif
 }
-static float host_wide_menus(uint32_t keep_mask) {   /* (MkwVkHost.wide_menus) */
-    extern volatile uint32_t hos_wide_keep_mask;
-    extern volatile float hos_wide_margin;
-    static const char *forced;
-    static int looked;
-    if (!looked) looked = 1, forced = getenv("HOS_WIDE_KEEP");
-    hos_wide_keep_mask = forced ? (uint32_t)strtoul(forced, NULL, 16) : keep_mask;
-    extern volatile float hos_wide_ratio;   /* (narrower than 16:9: the menus fit its width whatever the Ultrawide menus row says,
-                                               never stretched up and down; the row is about wider screens) */
-    if (!forced && hos_wide_ratio > 0.0f && hos_wide_ratio < 16.0f / 9.0f * 0.999f) hos_wide_keep_mask &= ~2u;
-    hos_wide_ui_tick();
-    return hos_wide_margin;
+static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */
+    GameWideSides g = {0.0f, 0, 0, 1};
+    hos_wide_ui_tick(&g);
+    out->x0 = g.x0, out->side = g.side, out->possible = g.possible, out->world = g.world;
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
@@ -588,7 +580,7 @@ static const MkwVkHost vk_host = {
     hos_gpu_maps_generation, nvn_vmap_generation, hos_reserved_cpus, host_collect_in, host_guest_alloc,
     host_watch_guest_writes, hos_pad_raw, hos_binding, hos_bind, host_aspect_ratio, host_take_key_press,
     hos_mouse_pointer, hos_mic_count, hos_mic_name, hos_mic_select, hos_sdl_gyro_status, hos_log_flush, hos_prompts_face,
-    host_wide_menus, host_slept_ns, host_fps_timing, hos_prompts_live_parts, host_screen_size,
+    host_wide_sides, host_slept_ns, host_fps_timing, hos_prompts_live_parts, host_screen_size,
     host_take_text, hos_options_file,
     hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,
     hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,

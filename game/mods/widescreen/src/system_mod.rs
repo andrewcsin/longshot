@@ -10,6 +10,7 @@ use api::{Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::settings::{self, BUTTONS, HEALTH, HUD_LAYOUT, MINIMAP, RESET_HUD_PLACEMENT, ULTRAWIDE_MENUS, packed};
+use crate::sides::{self, GRACE, Seen, WHEEL, WORLD};
 use crate::sites::HANDLERS;
 use crate::state::{self, HUD_LAYOUT as HUD_LAYOUT_NOW, PLACEMENTS, RUNNING, WIDE_MENUS};
 use crate::{log, screen};
@@ -75,6 +76,28 @@ fn write_log(cx: &mut ModCx<'_>) {
     }
 }
 
+/// Watches the programs the menu sides are told by. Without a renderer that takes program hooks there are no sides
+/// (logged once), and the mod runs on.
+fn watch_programs(cx: &mut ModCx<'_>) {
+    let mut gfx = cx.api.gfx();
+    let watched = gfx.watch(WORLD).and_then(|_| gfx.watch(WHEEL));
+    match watched {
+        Ok(_) => sides::set_watching(true),
+        Err(e) => log::say(format!("wide ui: no ultrawide menu sides: {e}")),
+    }
+}
+
+/// What the watches saw, for the present's menu sides.
+fn note_seen(cx: &mut ModCx<'_>) {
+    if !sides::watching() {
+        return;
+    }
+    let gfx = cx.api.gfx();
+    if let (Ok(world), Ok(wheel)) = (gfx.seen(WORLD, GRACE), gfx.seen(WHEEL, GRACE)) {
+        sides::note_seen(Seen { world, wheel });
+    }
+}
+
 /// Publishes the rows' values to the presenting thread.
 fn publish_rows(cx: &mut ModCx<'_>) {
     let layout = setting_i64(cx, HUD_LAYOUT, 0);
@@ -94,11 +117,13 @@ impl Mod for Widescreen {
         for (site, f) in HANDLERS {
             hook(cx, site, f).map_err(|e| ModError::Refused(e.to_string()))?;
         }
+        watch_programs(cx);
         RUNNING.store(true, Ordering::Release);
         cx.journal().live(Live {
             what: "the HUD's plan, the screens kept whole and the HUD toggle".to_owned(),
             undo: Box::new(|_, _| {
                 RUNNING.store(false, Ordering::Release);
+                sides::set_watching(false);
                 screen::show_hud();
                 state::release();
             }),
@@ -107,6 +132,7 @@ impl Mod for Widescreen {
     }
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
+        note_seen(cx);
         write_log(cx);
     }
 

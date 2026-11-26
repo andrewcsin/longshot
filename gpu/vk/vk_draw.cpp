@@ -3978,7 +3978,7 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     // pictures it reads back (a half-size fog and particle layer, the scene's depth), where a 2x2 block of pixels across an
     // object's edge has texture coordinates far apart. An anisotropic filter then takes texels along that whole span, from
     // the sky behind a mountain's ridge into the ridge: dashed bright lines along every edge on AMD's RX 7900 XTX. With
-    // the row's 16x the game's mipmapped sampler did that to OoT's composite of its half-size layer, 1a7482c0ec9991ea)
+    // the row's 16x the game's mipmapped sampler did that to OoT's composite of its half-size layer)
     if (row_aniso && ci.minFilter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR)
         aniso = std::max(aniso, (float)row_aniso);
     ci.anisotropyEnable = aniso > 1.0f && dev.features.samplerAnisotropy;
@@ -7201,12 +7201,6 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     logf("%s", line);
 }
 extern int64_t presents_now;   // (vk_replay.cpp)
-// The last present whose frame drew the world (its lighting composite, 1a7482c0). A pause menu, the map, a loading screen or a
-// movie draws none: then ultrawide's sides are blurred or black (vk_framegen.cpp wide_sides)
-std::atomic<int64_t> world_drawn_at{0};
-// The last present whose frame drew the item wheel's background (02ff9920: the last frame of play, blurred, over the whole picture;
-// drawn behind the wheel only, not the pause menu or the map): no sides of ours then (vk_framegen.cpp wide_sides)
-std::atomic<int64_t> wheel_drawn_at{0};
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
 // (longshot) RX_VK_EXPOSURE_LOG=1: the final pass's exposure (c3+0x38 of its fragment stage, OoT's 73320e720a317817) at each
 // frame, kept for exposure_log_dump when the frame log sees a white picture
@@ -9075,11 +9069,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                               program_code_keys(s).c_str());
         SKIP_HERE();
     }
-    // (ultrawide's menu sides: the world's lighting composite was asked for, even if a skip or a pipeline not yet made leaves this
-    // draw out below: the world is drawn, it is no menu. vk_framegen.cpp wide_sides)
-    if (cp->key == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
-    program_hooks_drawn(cp->key);   // (longshot: a watched program's last draw, gfx.programs.seen; nothing with none watched)
-    if (cp->key == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
+    // (longshot: a watched program's last draw, gfx.programs.seen, even if a skip or a pipeline not yet made leaves this draw
+    // out below; nothing with none watched)
+    program_hooks_drawn(cp->key);
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
         // (OoT's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render

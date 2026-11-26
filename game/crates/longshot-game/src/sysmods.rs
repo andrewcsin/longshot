@@ -176,14 +176,39 @@ pub fn hex_prefix(s: &str) -> u32 {
     u32::from_str_radix(&t[..end], 16).unwrap_or(0)
 }
 
-/// Each present (`host/rx_backend.c`'s `host_wide_menus`, on the presenting thread, after it set
-/// `hos_wide_keep_mask`): the widescreen mod's tick, the HUD's layout planned for the picture's shape. The host keeps the
-/// margin it gives the renderer (`hos_wide_margin`, set at the start).
+/// Ultrawide's menu sides at a present (`game.h`'s `GameWideSides`), as the widescreen mod decided them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameWideSides {
+    /// The middle 16:9's left edge, a share of the width; 0 with no sides.
+    pub x0: f32,
+    /// 0 no sides, 1 out of focus, 2 black.
+    pub side: i32,
+    /// 1 when the sides may show (the renderer keeps its scale pass ready).
+    pub possible: i32,
+    /// 1 when the frame drew the game's 3D world, in the last presents (the output effects' `worldDrawn`).
+    pub world: i32,
+}
+
+impl From<sysmod_widescreen::Sides> for GameWideSides {
+    fn from(s: sysmod_widescreen::Sides) -> Self {
+        GameWideSides { x0: s.x0, side: s.side, possible: i32::from(s.possible), world: i32::from(s.world) }
+    }
+}
+
+/// Each present (`host/rx_backend.c`'s `host_wide_sides`, on the presenting thread): the widescreen mod's tick, the
+/// HUD's layout planned for the picture's shape, and the menu sides it gives the renderer in `*out`.
+///
+/// # Safety
+///
+/// `out` is null or points at a `GameWideSides` this call may write.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_wide_ui_tick() {
-    let mask = crate::host::wide_keep_mask();
-    let forced = wide_keep_forced().map(|_| mask);
-    let _margin = sysmod_widescreen::present(mask, forced);
+pub unsafe extern "C" fn hos_wide_ui_tick(out: *mut GameWideSides) {
+    let sides = GameWideSides::from(sysmod_widescreen::present(wide_keep_forced()));
+    // SAFETY: the caller's contract.
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = sides;
+    }
 }
 
 /// The HUD toggle's key was pressed (`host/nn_hid.c`): the gameplay HUD hidden or shown again. Nothing while the

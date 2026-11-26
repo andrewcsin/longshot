@@ -8,6 +8,7 @@
 //! - [`sites`]: the hook sites `wide.*` and `ui.*`, over [`crate::wide`]'s register logic;
 //! - [`ui`], [`panes`], [`names`], [`hud`]: the HUD's planner (each present, [`present`]) and the game threads' side
 //!   of it;
+//! - [`sides`]: ultrawide's menu sides, from the game's programs the mod watches;
 //! - [`bg`]: the pause menu's background in pieces (Ultrawide menus: Extended);
 //! - [`title`]: the area title card's frame in strips that reach the picture's sides;
 //! - [`screen`]: the HUD screens' update, which the host's wrap reaches ([`hud_update_begin`], [`hud_update_end`]),
@@ -26,6 +27,7 @@ pub mod panes;
 pub mod picture;
 pub mod screen;
 pub mod settings;
+pub mod sides;
 pub mod sites;
 pub mod state;
 pub mod system_mod;
@@ -36,6 +38,7 @@ pub mod wide;
 pub use panes::{GameMem, PaneMem, Scope};
 pub use picture::{Picture, set_picture};
 pub use screen::{HudUpdate, hud_update_begin, hud_update_end, toggle_hud};
+pub use sides::Sides;
 pub use state::present;
 pub use system_mod::{WideError, Widescreen};
 pub use ui::{MapMode, Node, Shape, TickIn, TickOut, Ui};

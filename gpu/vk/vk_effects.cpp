@@ -13,8 +13,8 @@
 // full-screen triangle into its own image (a size and format of the mod's) or, the last, into the stage's (RGBA8 for the
 // SDR picture, RGBA16F for nits), sampling up to four inputs (the pass before's, the picture, an earlier pass's), nearest
 // or linear, clamped or black outside; the params named SourceSize, OutputSize, FinalViewportSize, hdr, paperWhite and
-// peakNits are written by the renderer each frame, and worldDrawn: whether the frame drew the game's 3D world (vk_draw.cpp
-// world_drawn_at, in the last 3 presents), by which an effect may also be drawn only with it or only without it. An effect without `hdr` runs on the SDR picture, before the HDR
+// peakNits are written by the renderer each frame, and worldDrawn: whether the frame drew the game's 3D world (as the game
+// side tells it: vk_framegen.cpp wide_sides_tick), by which an effect may also be drawn only with it or only without it. An effect without `hdr` runs on the SDR picture, before the HDR
 // expansion, and not at all while the game presents its own HDR (unsupported, saying so).
 #include "vk_effects.h"
 

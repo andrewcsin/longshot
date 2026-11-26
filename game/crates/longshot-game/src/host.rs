@@ -103,13 +103,6 @@ pub fn version_text() -> *const c_char {
     }
 }
 
-/// The screens the renderer keeps whole at this present (`hos_wide_keep_mask`, bits as the widescreen mod's
-/// `KEEP_*`); all five in tests.
-#[must_use]
-pub fn wide_keep_mask() -> u32 {
-    host_sys::info::wide_keep_mask()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

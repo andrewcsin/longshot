@@ -988,48 +988,16 @@ void framegen_idle(bool recorded) {
     drop_size();
 }
 
-// Ultrawide's menus (the Insert menu's Ultrawide menus): which of game/oot_wide_sites.c's kept screens keep the whole picture, told
-// to the game's side each present, and, while a menu shows, the sides of the middle 16:9 to show out of focus (1)
-// or black (2), as fractions of the width. A menu's layout is set up once, when it is first opened: what tells one is
-// that the frame draws no world (vk_draw.cpp world_drawn_at), as a pause, the map, a loading screen or a movie
-// does not (3 presents' grace for a frame the world skips). The middle is centred: its right edge is 1 - x0. One 8-byte atomic: the
-// frame generation's display thread reads it (framegen_scale) while the replay thread writes it (wide_sides_tick)
+// Ultrawide's menu sides: while a menu shows, the sides of the middle 16:9 to show out of focus (1) or black (2), as
+// fractions of the width, and whether the frame drew the game's world (the output effects' worldDrawn and when). The game
+// side decides both (the widescreen system mod, from the programs it watches: MkwVkHost.wide_sides); the renderer only
+// draws them. The middle is centred: its right edge is 1 - x0. One 8-byte atomic: frame generation's display thread reads
+// it (framegen_scale) while the replay thread writes it (wide_sides_tick)
 struct WideSides { float x0 = 0.0f; int side = 0; };
-std::atomic<bool> wide_possible{false};   // (a margin and the setting on: vk_replay.cpp takes the scale pass's path for the sides)
-WideSides wide_sides() {
-    WideSides w;
-    if (!host || !host->wide_menus) return w;
-    // (KEEP_VTABLES 1 and 3: the pause / system menus and the loading fade, whose layout game/hos_wide_ui.c then places as the
-    // HUD's. 0, the item wheel's background, and 2, the event fade, keep covering the whole picture)
-    constexpr uint32_t kMenus = 0xa;
-    int wide_menus = 1;   // (the widescreen system mod's Ultrawide menus setting; 1 without it)
-    menu_game_setting("ultrawide_menus", &wide_menus);
-    const float margin = host->wide_menus(wide_menus ? 0x1fu & ~kMenus : 0x1fu);
-    extern std::atomic<int64_t> world_drawn_at;
-    extern int64_t presents_now;
-    extern std::atomic<int64_t> wheel_drawn_at;
-    // (no world: a menu. But not the item wheel, whose background is the last frame of play over the whole picture, as on the
-    // console: its sides are left as the game draws them)
-    const bool no_world = presents_now - world_drawn_at.load(std::memory_order_relaxed) > 3 &&
-                          presents_now - wheel_drawn_at.load(std::memory_order_relaxed) > 3;
-    // (3, Extended: the menus at their own size with their side panes at the screen's edges, game/hos_wide_ui.c: no sides of their own)
-    const bool centred = wide_menus == 1 || wide_menus == 2;
-    wide_possible.store(centred && margin > 0.0f, std::memory_order_relaxed);
-    if (centred && margin > 0.0f && no_world) w.x0 = margin, w.side = wide_menus;
-    static int told = 0;
-    if (w.side != told) {   // (each change logged: a report of blurred sides in play says when they came and went)
-        logf("vk: ultrawide menu sides %s at present %lld (the world last drawn at present %lld)", w.side ? "on" : "off",
-             (long long)presents_now, (long long)world_drawn_at.load(std::memory_order_relaxed));
-        told = w.side;
-    }
-    return w;
-}
-std::atomic<WideSides> wide_now;   // (wide_sides_tick's, each present)
+std::atomic<WideSides> wide_now;          // (wide_sides_tick's, each present)
+std::atomic<bool> wide_possible{false};   // (the sides may show: vk_replay.cpp takes the scale pass's path for them)
+std::atomic<bool> world_now{true};        // (the frame drew the world: frame generation's display thread reads it too)
 bool wide_sides_possible() { return wide_possible.load(std::memory_order_relaxed); }
-
-// (whether the frame drew the game's 3D world, in the last 3 presents: wide_sides_tick's, each present, for the output
-// effects' worldDrawn; frame generation's display thread reads it)
-std::atomic<bool> world_now{true};
 
 /// How the game presents, for the output effects (mod_gfx.h MKWVK_FX_PRESENT_*)
 int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : dev.hdr ? MKWVK_FX_PRESENT_EXPANDED : MKWVK_FX_PRESENT_SDR; }
@@ -1741,12 +1709,15 @@ void framegen_queue(uint64_t value) {
     fg.cv.notify_all();
 }
 
-/// Each present (vk_replay.cpp): ultrawide's menu setting to the game's side, and the sides to treat now
+/// Each present (vk_replay.cpp): the game side's tick, and the menu sides and world it tells
 void wide_sides_tick() {
-    wide_now = wide_sides();
-    extern std::atomic<int64_t> world_drawn_at;
-    extern int64_t presents_now;
-    world_now.store(presents_now - world_drawn_at.load(std::memory_order_relaxed) <= 3, std::memory_order_relaxed);
+    MkwVkWideSides g{0.0f, 0, 0, 1};
+    if (host && host->version >= 73 && host->wide_sides) host->wide_sides(&g);
+    WideSides w;
+    if (g.side == 1 || g.side == 2) w.x0 = std::clamp(g.x0, 0.0f, 0.5f), w.side = g.side;
+    wide_now = w;
+    wide_possible.store(g.possible != 0, std::memory_order_relaxed);
+    world_now.store(g.world != 0, std::memory_order_relaxed);
 }
 
 

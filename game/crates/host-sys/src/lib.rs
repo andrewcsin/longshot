@@ -584,20 +584,6 @@ pub mod info {
         }
     }
 
-    /// The screens kept whole at this present (the Ultrawide menus row's mask, or `HOS_WIDE_KEEP`'s).
-    #[must_use]
-    pub fn wide_keep_mask() -> u32 {
-        #[cfg(not(feature = "fake"))]
-        {
-            // SAFETY: a host global read atomically.
-            unsafe { crate::ffi::hos_wide_keep_mask.load(core::sync::atomic::Ordering::Relaxed) }
-        }
-        #[cfg(feature = "fake")]
-        {
-            0
-        }
-    }
-
     /// The widescreen picture's size as `(w, h)`, `(0, 0)` for none (16:9): the host's `hos_wide_out`, set at the start.
     #[must_use]
     pub fn wide_out() -> (u32, u32) {

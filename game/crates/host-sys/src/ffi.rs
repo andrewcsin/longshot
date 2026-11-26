@@ -304,9 +304,6 @@ unsafe extern "C" {
     pub fn hos_game_language() -> *const c_char;
     /// host/nn_video.c: every movie's totals this session, for the performance summary (five numbers).
     pub fn hos_movie_stats(out: *mut i64);
-    /// host/hos_main.c: the screens kept whole, as the renderer's Ultrawide menus row (or `HOS_WIDE_KEEP`) set it at
-    /// this present (a C `volatile uint32_t`).
-    pub static hos_wide_keep_mask: core::sync::atomic::AtomicU32;
     /// host/hos_main.c: the picture's shape the host started the game at (its camera aspect), 0 when none; set before
     /// `game_init` and not changed after it.
     pub static hos_aspect_ratio: f32;

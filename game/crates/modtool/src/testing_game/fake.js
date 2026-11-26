@@ -813,7 +813,7 @@
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
       get ui() { return ui; },
-      /** UI2 (longshot/ui/next), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui2.rs). */
+      /** UI2 (longshot/ui), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui2.rs). */
       get ui2() { return ui2; },
       /** The Insert menu as the renderer declares it (longshot/settings-host): declarations, rows, texts, whether it is
        *  open, and what the mod asked ("set <key> <value>", "press <key>", "text <key> <text>") */

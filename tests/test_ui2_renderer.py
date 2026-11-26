@@ -1,9 +1,9 @@
-"""UI2's drawer (gpu/vk/vk_ui2.cpp, a spike behind LONGSHOT_UI2 drawing through ImGui's draw list; its contract
+"""UI2's drawer (gpu/vk/vk_ui2.cpp, the mods' UI drawn through ImGui's draw list; its contract
 docs/dev/reference/ui2-draw-list.md), game-free:
 
   - the C twins of the draw list and the input (gpu/vk/ui2_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
-  - the wiring, in the source: nothing past the switch's flag while LONGSHOT_UI2 is off; MkwVkHost's three members of
+  - the wiring, in the source: nothing with a host that has no UI2; MkwVkHost's three members of
     version 64 after 56's, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the old mods'
     UI, its tick right after modui_tick's; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
@@ -52,18 +52,18 @@ def check_header_compiles(cxx, tmp, c):
                  "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 2;"):
         c.true("draw.rs: its twins hold %s, as ui2_draw.h" % line, line in draw)
     header = (VK / "ui2_draw.h").read_text(encoding="utf-8")
-    c.true("ui2_draw.h: the frame is 136 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts)",
-           "sizeof(MkwUi2Frame) == 136" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4" in draw)
+    c.true("ui2_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
+           "sizeof(MkwUi2Frame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
     for name, value in (("SHAPE", "0u"), ("SHADOW", "1u"), ("MASK", "2u"), ("IMAGE", "3u")):
         c.true("ui2_draw.h: MKW_UI2_QUAD_%s is %s, as draw.rs's" % (name, value), "#define MKW_UI2_QUAD_%s %s" % (name, value) in header)
 
 
 def check_wiring(c):
     ui2 = (VK / "vk_ui2.cpp").read_text(encoding="utf-8")
-    c.true("vk_ui2.cpp: the switch is LONGSHOT_UI2, read once", ui2.count('env_on("LONGSHOT_UI2")') == 1)
+    c.true("vk_ui2.cpp: no switch (UI2 is the mods' UI)", "LONGSHOT_UI2" not in ui2)
     for fn in ("void ui2_tick() {", "void ui2_draw(ImDrawList* dl) {"):
         body = block(ui2, fn)
-        c.true("vk_ui2.cpp: %s does nothing while the switch is off (its first line)" % fn.split("(")[0],
+        c.true("vk_ui2.cpp: %s does nothing with a host that has no UI2 (its first line)" % fn.split("(")[0],
                body.split("\n")[1].strip().startswith("if (!usable()"), body[:300])
     tex = block(ui2, "void take_textures(const MkwUi2Frame& f) {")
     c.true("vk_ui2.cpp: a page uploads its dirty rect alone, an image only when fresh",
@@ -100,7 +100,7 @@ def check_wiring(c):
                  "void game_ui2_font(const unsigned char *data, size_t len);"):
         c.true("game/game.h declares %s" % decl, decl in game)
     rows = (VK / "switches.def").read_text(encoding="utf-8")
-    c.true("switches: LONGSHOT_UI2 has a row, an attempt (off for every PC)", "SW(LONGSHOT_UI2, attempt, bool, " in rows)
+    c.true("switches: LONGSHOT_UI2 is gone (UI2 is the mods' UI)", "SW(LONGSHOT_UI2," not in rows)
 
 
 def main():
@@ -117,7 +117,7 @@ def main():
     if c.failures:
         print("FAIL: " + "\n".join(c.failures))
         sys.exit(1)
-    print("PASS: UI2's drawer (the draw list's C twins, the wiring behind LONGSHOT_UI2)")
+    print("PASS: UI2's drawer (the draw list's C twins, the wiring)")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 //! UI2 for the renderer (`game.h`'s `game_ui2_present`, `game_ui2_theme`, `game_ui2_font`; game/DESIGN.md, "The
-//! mods' UI in Rust"): the UI thread (`game_ui::thread::UiThread`) made at the first use while `LONGSHOT_UI2` is on,
+//! mods' UI in Rust"): the UI thread (`game_ui::thread::UiThread`) made at the first use,
 //! the main thread's batches sent to it ([`Sink`], `api::services::ui2::Ui2Sink`), and each present's input handed
 //! over and the newest frame given back as `gpu/vk/ui2_draw.h`'s `MkwUi2Frame`.
 //!
@@ -18,28 +18,16 @@ use game_ui::events::Event;
 use game_ui::input::{Input, InputC, Output, OutputC};
 use game_ui::thread::UiThread;
 
-/// Whether UI2 is on for this run (`LONGSHOT_UI2=1`; off by default).
-#[must_use]
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| host_sys::paths::switch("LONGSHOT_UI2").is_some_and(|v| v.trim() == "1"))
-}
-
 fn thread() -> Option<&'static Mutex<UiThread>> {
     static T: OnceLock<Option<Mutex<UiThread>>> = OnceLock::new();
-    T.get_or_init(|| {
-        if !enabled() {
-            return None;
+    T.get_or_init(|| match UiThread::spawn(host_sys::run::thread_background) {
+        Ok(t) => {
+            host_sys::log::info("mods: UI2: its thread runs");
+            Some(Mutex::new(t))
         }
-        match UiThread::spawn(host_sys::run::thread_background) {
-            Ok(t) => {
-                host_sys::log::info("mods: UI2: its thread runs (LONGSHOT_UI2)");
-                Some(Mutex::new(t))
-            }
-            Err(e) => {
-                host_sys::log::warn(&format!("mods: UI2: its thread could not be made ({e}): no UI2"));
-                None
-            }
+        Err(e) => {
+            host_sys::log::warn(&format!("mods: UI2: its thread could not be made ({e}): no UI2"));
+            None
         }
     })
     .as_ref()
@@ -48,7 +36,7 @@ fn thread() -> Option<&'static Mutex<UiThread>> {
 /// The main thread's way to UI2: none while it is off.
 #[must_use]
 pub fn sink() -> Option<Arc<dyn Ui2Sink>> {
-    enabled().then(|| Arc::new(Sink) as Arc<dyn Ui2Sink>)
+    Some(Arc::new(Sink) as Arc<dyn Ui2Sink>)
 }
 
 /// [`Ui2Sink`] over the UI thread.

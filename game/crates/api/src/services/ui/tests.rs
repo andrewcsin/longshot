@@ -60,10 +60,7 @@ fn ops_are_checked_with_the_cs_words() {
     let (main, s, id) = setup(&["ui.hud"]);
     let cases = [
         (r#"[["create",0,"Text",null]]"#, "op 0 (create): its id is a node id, a whole number from 1 to 2^31 - 1"),
-        (
-            r#"[["create",1,"Blink",null]]"#,
-            "op 0 (create): \"Blink\" is not an element (docs/modding/ui-channel.md lists them)",
-        ),
+        (r#"[["create",1,"Blink",null]]"#, "op 0 (create): \"Blink\" is not an element (the old channel's table)"),
         (
             r#"[["frob"]]"#,
             "op 0 (?): \"frob\" is no op: create, set, text, insert, remove, reset, mount, unmount, slot, draw",

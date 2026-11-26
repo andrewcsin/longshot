@@ -1,7 +1,7 @@
-//! UI2's main thread (game/DESIGN.md, "The mods' UI in Rust"): `longshot/ui/next`'s natives (group `UiNext`), each
+//! UI2's main thread (game/DESIGN.md, "The mods' UI in Rust"): `longshot/ui`'s natives (group `Ui`), each
 //! mod's [`game_ui::shadow::Shadow`] that checks its batches whole, its images through the old channel's decoding
 //! (`ui::images::ImageSet`), and the hand-off to the UI thread through the host's [`Ui2Sink`]: the batches kept as
-//! [`Msg`]s, the events back to each mod's `onEvents` at its next frame. With no sink (`LONGSHOT_UI2` off) every
+//! [`Msg`]s, the events back to each mod's `onEvents` at its next frame. With no sink (a host with no UI thread) every
 //! commit is `NotAvailableError` and nothing here runs a frame.
 
 use std::collections::{BTreeMap, HashMap};
@@ -169,7 +169,7 @@ impl Services {
 
     fn ui2_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
         if self.ui2_sink().is_none() {
-            return Err(ApiError::not_available("longshot/ui/next (UI2 is off: LONGSHOT_UI2)"));
+            return Err(ApiError::not_available("longshot/ui (this game build has no UI thread)"));
         }
         let made = {
             let mut g = self.ui2.borrow_mut();
@@ -199,7 +199,7 @@ impl Services {
         let id = cx.mod_id.clone();
         self.ui2_made(main, &id)?;
         let refused = |cx: &mut CallCx<'_>, why: &str| {
-            cx.host.fault("longshot/ui/next commit", why);
+            cx.host.fault("longshot/ui commit", why);
             Ok(false)
         };
         if text.len() > game_ui::caps::BATCH_BYTES {
@@ -523,7 +523,7 @@ impl Services {
                 .collect()
         };
         for (id, cb, list) in calls {
-            scripts.call_kept(main, self, &id, cb, &[Value::List(list)], "longshot/ui/next events");
+            scripts.call_kept(main, self, &id, cb, &[Value::List(list)], "longshot/ui events");
         }
     }
 
@@ -540,9 +540,9 @@ impl Services {
                 (cb, first)
             };
             if first {
-                scripts.call_kept_long(main, self, &id, cb, &[], "longshot/ui/next flush", super::ui::FIRST_FLUSH_NS);
+                scripts.call_kept_long(main, self, &id, cb, &[], "longshot/ui flush", super::ui::FIRST_FLUSH_NS);
             } else {
-                scripts.call_kept(main, self, &id, cb, &[], "longshot/ui/next flush");
+                scripts.call_kept(main, self, &id, cb, &[], "longshot/ui flush");
             }
             scripts.release_callback(&id, cb);
         }

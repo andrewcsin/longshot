@@ -1,4 +1,4 @@
-// (longshot) UI2's renderer (a spike behind LONGSHOT_UI2; game/DESIGN.md "The mods' UI in Rust"): each present the input
+// (longshot) UI2's renderer (game/DESIGN.md "The mods' UI in Rust"): each present the input
 // handed to the game side's UI thread (MkwVkHost.ui2_present, version 63) and the newest frame it finished drawn over the
 // game, under the old mods' UI and the Insert menu, through ImGui's draw list: its changed atlas pages and new images
 // uploaded as ImGui textures, its batches drawn as ImGui's rounded rects, images and triangles. The draw list is a contract

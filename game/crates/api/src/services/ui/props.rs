@@ -2,7 +2,7 @@
 //! and range, and a node's props read from a batch's JSON ([`props_from`]).
 //!
 //! A refusal is the text the batch's fault says after its op ("op 3 (create): Text has no prop ..."); its words are
-//! the C's, so the players' guide (`docs/modding/ui-channel.md`) and the fake game read the same.
+//! the C's, so the players' guide (the old channel's, gone with UI2) and the fake game read the same.
 
 use std::sync::Arc;
 
@@ -870,7 +870,7 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
     let tn = t.name();
     let Some(k) = prop_by_name(name) else {
         let shown: String = name.chars().take(40).collect();
-        return Err(format!("{tn} has no prop \"{shown}\" (docs/modding/ui-channel.md lists each element's)"));
+        return Err(format!("{tn} has no prop \"{shown}\" (the old channel's table)"));
     };
     let d = &PROPS[k as usize];
     if d.elems & t.bit() == 0 {
@@ -1272,7 +1272,7 @@ mod tests {
     fn a_wrong_prop_is_refused_with_the_cs_words() {
         assert_eq!(
             props(Element::Text, r#"{"bogus":1}"#).unwrap_err(),
-            "Text has no prop \"bogus\" (docs/modding/ui-channel.md lists each element's)"
+            "Text has no prop \"bogus\" (the old channel's table)"
         );
         assert_eq!(props(Element::Text, r#"{"columns":2}"#).unwrap_err(), "Text takes no \"columns\"");
         assert_eq!(

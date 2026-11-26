@@ -1,15 +1,15 @@
-// UI2's kit, the module "longshot/ui/next/kit": TypeScript Longshot ships over longshot/ui/next's primitives and
-// styles, so every control here is a composition a mod could write itself (docs/modding/ui-next.md, The kit). The game
+// UI2's kit, the module "longshot/ui/kit": TypeScript Longshot ships over longshot/ui's primitives and
+// styles, so every control here is a composition a mod could write itself (docs/modding/ui.md, The kit). The game
 // compiles it with its own compiler the first time a mod imports it in a run (script::modules' shipped TypeScript),
-// as it compiles a mod's own TSX; its types are modapi/ui/longshot-ui-next.d.ts's "longshot/ui/next/kit".
+// as it compiles a mod's own TSX; its types are modapi/ui/longshot-ui.d.ts's "longshot/ui/kit".
 //
 // Every look is a style of the theme's tokens ("$accent", "$space.3"): the player's Menu theme decides the colours, and
 // a mod restyles a control by giving its own style after the kit's (style={[mine]} is added after the kit's own).
 
 import {
   Box, Choice, Keybind, Pressable, Slider, Text, TextInput, settingSpec, styles, useSetting, useState,
-} from "longshot/ui/next";
-import type { StyleRef, UiNode } from "longshot/ui/next";
+} from "longshot/ui";
+import type { StyleRef, UiNode } from "longshot/ui";
 
 const s = styles({
   row: { flexDirection: "row", alignItems: "center", gap: "$space.3" },

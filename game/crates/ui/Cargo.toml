@@ -1,6 +1,6 @@
 [package]
 name = "game-ui"
-description = "The mods' UI in Rust (a spike behind LONGSHOT_UI2): host-checked ops, the trees, styles, taffy layout, parley text, the draw list"
+description = "The mods' UI in Rust: host-checked ops, the trees, styles, taffy layout, parley text, the draw list"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

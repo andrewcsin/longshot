@@ -1,4 +1,4 @@
-//! The mods' UI in Rust (UI2, a spike behind `LONGSHOT_UI2`; game/DESIGN.md, "The mods' UI in Rust"): the ops a mod's
+//! The mods' UI in Rust (UI2, `longshot/ui`; game/DESIGN.md, "The mods' UI in Rust"): the ops a mod's
 //! reconciler commits checked whole, its trees, its styles resolved, laid out by taffy, its text shaped by parley and
 //! rasterised by zeno from skrifa's outlines into an atlas, its widgets' behaviour and the one focus model, and each root's draw list, the
 //! renderer's contract ([`draw`], `docs/dev/reference/ui2-draw-list.md`).

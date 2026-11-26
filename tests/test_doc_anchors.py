@@ -94,7 +94,7 @@ def main():
     assert ANCHOR.search("# doc: docs/a.md").groups() == ("docs/a.md", None)
     assert check([("x", "docs/dev/reference/architecture.md", "no-such-heading")]) and check([("x", "docs/none.md", None)])
     assert not check([("x", "docs/dev/reference/architecture.md", "rules-from-mkw")])
-    assert check([("x", "assets/none.md", None)]) and not check([("x", "docs/modding/ui-channel.md", "canvas")])
+    assert check([("x", "assets/none.md", None)]) and not check([("x", "docs/modding/ui.md", "free-drawing-canvas")])
     assert check([("x", "assets/modding/docs/ui-channel.md", "canvas")]), "the modding docs' old place"
 
     found = []

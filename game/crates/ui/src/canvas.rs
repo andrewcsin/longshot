@@ -1,4 +1,4 @@
-//! A Canvas: its commands (`["draw", id, commands]`, the old channel's set, `docs/modding/ui-channel.md#canvas`)
+//! A Canvas: its commands (`["draw", id, commands]`, the old channel's set, `docs/modding/ui.md#free-drawing-canvas`)
 //! checked and kept as a [`CanvasList`], and drawn into a draw list's meshes, glyphs and images.
 //!
 //! **Anti-aliasing.** The renderer draws a mesh's triangles as they are, with no multisampling, so every edge carries

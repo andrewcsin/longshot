@@ -1,5 +1,5 @@
 //! The fake game's UI2 (`game.ui2`): the UI thread's [`Core`], run synchronously at each frame of the test, so a mod's
-//! `longshot/ui/next` tree gets real layout (taffy, parley with the bundled fonts) headless, and the reference
+//! `longshot/ui` tree gets real layout (taffy, parley with the bundled fonts) headless, and the reference
 //! renderer draws its picture (`snapshot()`). The test acts as the player through the same input the renderer gives.
 
 use std::cell::RefCell;

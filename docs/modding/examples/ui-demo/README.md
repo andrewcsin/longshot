@@ -1,7 +1,6 @@
-# UI2 demo
+# UI demo
 
-The example of [Mods' UI, next](../../ui-next.md): UI2's primitives, styles and kit, a spike behind
-`LONGSHOT_UI2` (run the game with `LONGSHOT_UI2=1`; `Longshot.exe mod test` runs it whatever the switch says).
+The example of [Mods' UI](../../ui.md): the primitives, styles and kit of `longshot/ui`.
 
 What it shows:
 

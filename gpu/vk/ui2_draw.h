@@ -1,4 +1,4 @@
-/* (longshot) UI2's renderer contract (a spike behind LONGSHOT_UI2): the draw list the game side's UI thread makes each present
+/* (longshot) UI2's renderer contract: the draw list the game side's UI thread makes each present
    (game/crates/ui/src/draw.rs, whose types these twin field for field), the input the renderer hands it and what it asks back
    (game/crates/ui/src/input.rs). The contract, for this renderer and any other: docs/dev/reference/ui2-draw-list.md.
    game/game.h's game_ui2_present gives a frame; the renderer's is gpu/vk/vk_ui2.cpp. Plain C: game.h includes it.

@@ -112,7 +112,7 @@ impl Batch<'_> {
         let Some(name) = a[2].as_str() else { return Err("its type is an element's name".into()) };
         let Some(t) = Element::by_name(name) else {
             let shown: String = name.chars().take(40).collect();
-            return Err(format!("\"{shown}\" is not an element (docs/modding/ui-channel.md lists them)"));
+            return Err(format!("\"{shown}\" is not an element (the old channel's table)"));
         };
         if self.u.live >= NODES {
             return Err(format!("a mod may have {NODES} nodes"));
@@ -396,7 +396,7 @@ impl Batch<'_> {
                 if !ok {
                     let shown: String = k.chars().take(40).collect();
                     return Err(format!(
-                        "\"{sname}\"'s opts take no \"{shown}\" of that value (docs/modding/ui-channel.md, Surfaces)"
+                        "\"{sname}\"'s opts take no \"{shown}\" of that value (the old channel's surfaces)"
                     ));
                 }
             }

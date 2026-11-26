@@ -1,4 +1,4 @@
-// UI2 demo's tests, on the fake game with UI2's own layout and text (game.ui2, docs/modding/ui-next.md "Testing it"):
+// UI2 demo's tests, on the fake game with UI2's own layout and text (game.ui2, docs/modding/ui.md "Testing it"):
 // the UI shows from the end of the first frame, and an action reaches the mod at its next frame.
 
 import type { Tests } from "longshot/testing";

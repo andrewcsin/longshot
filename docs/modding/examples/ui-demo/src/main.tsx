@@ -1,9 +1,9 @@
-// UI2's demo (docs/modding/ui-next.md): a HUD and a window over longshot/ui/next's primitives, styled by styles() and
+// The UI demo (docs/modding/ui.md): a HUD and a window over longshot/ui's primitives, styled by styles() and
 // the theme's tokens, with the kit's controls, a virtualised List of 10,000 rows, a TextInput, and labels in Arabic
-// (right to left) and Japanese, shaped by the game. Run with LONGSHOT_UI2=1; without it the commits throw.
+// (right to left) and Japanese, shaped by the game.
 
-import { Box, List, Pressable, Text, TextInput, Window, mount, styles, useState } from "longshot/ui/next";
-import { Badge, Button, Card, Column, Row, Section, Toggle } from "longshot/ui/next/kit";
+import { Box, List, Pressable, Text, TextInput, Window, mount, styles, useState } from "longshot/ui";
+import { Badge, Button, Card, Column, Row, Section, Toggle } from "longshot/ui/kit";
 
 const ROWS = 10_000;
 

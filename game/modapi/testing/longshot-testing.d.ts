@@ -287,7 +287,7 @@ declare module "longshot/testing" {
     readonly why?: string;
   }
 
-  /** One command of a Canvas's draw list (docs/modding/ui-channel.md, Canvas); colours as the mod gave them, null none. */
+  /** One command of a Canvas's draw list (docs/modding/ui.md, Free drawing); colours as the mod gave them, null none. */
   export type DrawCommand =
     | { op: "rect"; x: number; y: number; w: number; h: number; fill: string | null; stroke: string | null; lineWidth: number; radius: number }
     | { op: "line"; x1: number; y1: number; x2: number; y2: number; color: string | null; lineWidth: number }

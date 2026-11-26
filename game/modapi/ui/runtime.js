@@ -21,15 +21,12 @@
 // and returns { "longshot/ui": ..., "longshot/ui/jsx-runtime": ... }: the modules' objects by specifier, frozen, whose
 // own members are their exports (and the object itself their default).
 //
-// The same source is evaluated a second time, in a group of its own ("ui-next"), for UI2's channel (game/DESIGN.md, "The
-// mods' UI in Rust"): with `native.next` true it makes "longshot/ui/next" and "longshot/ui/next/jsx-runtime" instead,
-// whose elements are UI2's primitives (Box, Text, Pressable, List ...), whose nodes take interned styles (styles(), the
-// "style" op) and whose batches go to the UI2 host (the next group's commit). The reconciler, the hooks and the fibers are
-// the same code for both; the elements of either instance are the same marker (Symbol.for), so TSX, which the game always
-// compiles to "longshot/ui/jsx-runtime", makes elements the next instance takes.
+// Its elements are UI2's primitives (Box, Text, Pressable, List ...; game/DESIGN.md, "The mods' UI in Rust"), its nodes
+// take interned styles (styles(), the "style" op) and its batches go to UI2's host (api::services::ui2). (The branches
+// on NEXT false are the old channel's, which no group evaluates any more: they go with the old path.)
 //
 // Handlers never cross to the host: a node's "onPress" is sent as true, the function stays here. The host checks every
-// batch whole (docs/modding/ui-channel.md); the elements and props it takes are host/modapi/ui.c's props_table.
+// batch whole (game/crates/ui's ops and shadow; the wire format is game/DESIGN.md's).
 // Nothing here comes from the game.
 (function longshotUi(native, api) {
   "use strict";
@@ -41,9 +38,9 @@
     OBJECT_PROTO = ObjectC.prototype;
   const DISPOSE = typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : null;
   const symbolFor = SymbolC.for, stringifyJSON = JSONC.stringify;
-  // (UI2's channel, the next group's: its own elements, styles and host; docs/modding/ui-next.md)
+  // (UI2's channel: its own elements, styles and host; docs/modding/ui.md)
   const NEXT = hasOwn.call(native, "next") && native.next === true;
-  const LABEL = NEXT ? "longshot/ui/next" : "longshot/ui";
+  const LABEL = "longshot/ui";
   const game = api.game, L = api.longshot, P = api.permissions;
   // (each surface's permission, spec 11.6: the host refuses a mount without it, so it is asked here first and the mod gets
   //  a PermissionError naming it; a slot is drawn in another mod's surface, and takes any of the three)
@@ -146,7 +143,7 @@
 
   const wrapped = new WeakSetC();
 
-  // ---- styles (the next channel's: docs/modding/ui-next.md, Styles) ----
+  // ---- styles (the next channel's: docs/modding/ui.md, Styles) ----
   //
   // A definition is interned once, by its canonical JSON (its keys sorted), as one id of the mod's: styles() returns the
   // ids, and a node's style prop names them (or gives a plain object, interned the same way on the fly). Each is sent as
@@ -312,7 +309,7 @@
       if (!STYLE_PROPS.includes(k))
         throw new TypeErrorC(where + " has no property \"" + k + "\"" + (hasOwn.call(STYLE_HINTS, k)
           ? ": it is " + STYLE_HINTS[k] + " (UI2's keys are taffy's, parley's and its visual's own names)"
-          : " (the properties are in docs/modding/ui-next.md, Styles)"));
+          : " (the properties are in docs/modding/ui.md, Styles)"));
       styleValue(k, v, where);
     }
   }
@@ -2000,7 +1997,7 @@
   const ALIGNS = ["start", "center", "end"], FITS = ["contain", "cover", "fill", "none"];
 
   /**
-   * The draw list of onDraw(d): d's calls, in order, as the "draw" op's commands (docs/modding/ui-channel.md, Canvas).
+   * The draw list of onDraw(d): d's calls, in order, as the "draw" op's commands (docs/modding/ui.md, Free drawing).
    * Coordinates are the canvas's own virtual px from its top-left; what passes its box is cut.
    */
   function record(onDraw, width, height) {
@@ -2284,7 +2281,7 @@
   }
   const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
 
-  if (NEXT) {   // (UI2's: docs/modding/ui-next.md; its kit is longshot/ui/next/kit, TypeScript over these)
+  if (NEXT) {   // (UI2's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
     const next = {
       h, Fragment, mount, memo, styles, measure, settingSpec,
       useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
@@ -2295,7 +2292,7 @@
     };
     for (const k of keysOf(next))
       freeze(next[k]);
-    return { "longshot/ui/next": freeze(next), "longshot/ui/next/jsx-runtime": freeze(jsxRuntime) };
+    return { "longshot/ui": freeze(next), "longshot/ui/jsx-runtime": freeze(jsxRuntime) };
   }
 
   const ui = {

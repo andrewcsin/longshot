@@ -558,7 +558,7 @@ typedef struct MkwVkHost {
        transform; gpu/vk/world_models.h copies each mesh once by its id, vk_world_layer.cpp draws them in the scene before
        the shapes). Published with the shapes, the same generation, valid until it has changed twice. Any thread */
     const GameWorldModelList *(*game_world_models)(void);
-    /* (version 64, longshot) UI2, the mods' UI in Rust (a spike behind LONGSHOT_UI2; game/game.h's game_ui2_*, the frame's and
+    /* (version 64, longshot) UI2, the mods' UI in Rust (game/game.h's game_ui2_*, the frame's and
        the input's layout gpu/vk/ui2_draw.h, the contract docs/dev/reference/ui2-draw-list.md): ui2_present hands this
        present's input to the game side's UI thread and gives the newest frame it finished, the renderer's until the next call
        (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui2.cpp). ui2_theme: the

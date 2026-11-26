@@ -3,7 +3,7 @@
 The Insert menu's settings are on their way to being a system mod: the renderer **declares** its rows as data and keeps
 each row's effect, and the menu system mod (`game/mods/menu`, TypeScript) draws them with the mods' UI, through the same
 render path as every mod's UI. A renderer then supports one thing for the menu's look: the
-[mod UI primitives](../../modding/ui-channel.md). This page is the contract between the two, so that
+[mod UI primitives](../../modding/ui.md). This page is the contract between the two, so that
 any renderer (today's C++ one in `gpu/vk`, a Rust one later) can implement the same declarations.
 
 **The renderer's part: mod UI primitives, settings declarations, values.** Nothing settings-specific is drawn by the

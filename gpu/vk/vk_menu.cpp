@@ -43,7 +43,7 @@
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_modui.h"   // (the mods' UI: its HUD and windows, under the menu)
 #include "ui2_draw.h"   // ((longshot) MKW_UI2_OUT_*: what the hosted page asks
-#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the old one and the menu, LONGSHOT_UI2)
+#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the old one and the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
@@ -4055,7 +4055,7 @@ void outputs_follow_screen() {
 
 void menu_tick() {
     modui_tick();   // (script mods' UI first: a focused window's keys are taken before the menu reads them, vk_modui.h)
-    ui2_tick();     // ((longshot) then UI2's: its input handed over, its newest frame taken; nothing while LONGSHOT_UI2 is off)
+    ui2_tick();     // ((longshot) then UI2's: its input handed over, its newest frame taken; nothing with a host that has no UI2)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     settings_decl_tick();   // (the Settings system mod's presses and typed texts: menu_decl_press, menu_decl_put_text)
     share_finish();   // (Save my pipeline list's worker, done)

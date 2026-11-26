@@ -1,6 +1,6 @@
 //! A mod's own images (an Image's `src`, a Canvas's image command): a PNG of its folder, read and decoded on one thread
 //! of the game side's (`lsmod-images`, made at the first image any mod shows, below the game's threads), capped by
-//! image and by mod (`ui_images.c`). docs/modding/ui-channel.md, Images.
+//! image and by mod (`ui_images.c`). (the old channel's images).
 //!
 //! Two more sources share the set and its caps: the game's icon of an item (`<Icon item>`), read from the game's own
 //! UI textures through the host's [`ItemIcons`] on the same thread, and a thumbnail of the picture the mod captured

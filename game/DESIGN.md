@@ -67,7 +67,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods (its `build.rs` makes their registry from `game/mods/*`). | yes: exports |
-| `game-ui` | `game/crates/ui` | UI2, behind `LONGSHOT_UI2` ("The mods' UI in Rust" below): the next channel's ops checked, its trees, styles resolved into taffy's and parley's, taffy layout, parley text, the glyph atlas (skrifa's outlines rasterised by zeno), the behaviour widgets and the focus model, the draw list (the renderer's contract) and the UI thread; its reference renderer for the tests. | no |
+| `game-ui` | `game/crates/ui` | UI2, the mods' UI (`longshot/ui`; "The mods' UI in Rust" below): the channel's ops checked, its trees, styles resolved into taffy's and parley's, taffy layout, parley text, the glyph atlas (skrifa's outlines rasterised by zeno), the behaviour widgets and the focus model, the draw list (the renderer's contract) and the UI thread; its reference renderer for the tests. | no |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -1301,14 +1301,14 @@ script mod's page are drawn when the branch's `modpage` drawing joins, from the 
 `gpu/vk/menu/pipeline_list.cpp`'s own walk of the mods folder is left as it is (the pipelines' list, not the Mods
 page).
 
-## The mods' UI in Rust (UI2, a spike behind `LONGSHOT_UI2`)
+## The mods' UI in Rust (UI2)
 
-The mods' UI today is laid out and drawn by the renderer in C++ over Dear ImGui (`gpu/vk/vk_modui.cpp`,
-`modui_layout.cpp`, `vk_ui.h`, `vk_imgui.cpp`) from a snapshot the game side builds (`api::services::ui`). UI2 is its
-replacement, built beside it: the game side owns the whole pipeline, and the renderer only uploads textures and draws
-one list of primitives. The mod API has not shipped, so its surface is new (`longshot/ui/next`), with no shims; the old
-one keeps working until the menu mods are ported (below, Later). With `LONGSHOT_UI2` off (the default) nothing of it
-runs: `longshot/ui/next`'s commits throw `NotAvailableError`, and no thread is made.
+The mods' UI was laid out and drawn by the renderer in C++ over Dear ImGui (`gpu/vk/vk_modui.cpp`,
+`modui_layout.cpp`, `vk_ui.h`, `vk_imgui.cpp`) from a snapshot the game side built (`api::services::ui`). UI2 replaces
+it: the game side owns the whole pipeline, and the renderer only uploads textures and draws one list of primitives.
+The mod API has not shipped, so its surface is new, with no shims: `longshot/ui` is UI2's (`longshot/ui/kit` its kit),
+and no mod reaches the old channel any more; its code goes once the menu mods are ported (below, Later). UI2 always
+runs (no switch).
 
 ```
  mod's runtime (QuickJS)          main thread (acquire phase)        UI thread (ticked per present)       renderer
@@ -1330,7 +1330,7 @@ bits and the theme's generation to one cached resolved style), `doc` (the UI thr
 and `mod test` drive) and `thread` (the UI thread around `core`). `api::services::ui2` is the main thread's part;
 `longshot-game::ui2` the C side (`game.h`'s `game_ui2_*`).
 
-### The wire format (`longshot/ui/next`)
+### The wire format (`longshot/ui`)
 
 A batch is a JSON array of ops, committed once a frame by the reconciler (`native.commit`, the next group's) and
 checked whole by the main thread: the first op that breaks a rule refuses the batch (a fault, as today), and the
@@ -1475,14 +1475,14 @@ Not in the spike; in this order, each a step of the same track:
 2. **The surfaces the old UI has and UI2 lacks** (done): `World` roots, slots and `ModPage`, the hosted page (the
    Insert menu's body and a mod's settings page inside the Mods tab; the debug page hosts the same way), the HUD
    layout page's places.
-3. **The menu mods ported** (`game/mods/menu`, `game/mods/mods-tab`, the inspector) onto `longshot/ui/next` and its kit,
+3. **The menu mods ported** (`game/mods/menu`, `game/mods/mods-tab`, the inspector) onto `longshot/ui` and its kit,
    with their tests in `mod test` (`game.ui2`). The Mods tab's first open spreads its first render over frames, so no
    script passes the 2 ms budget in one (on the old path `system/menu` takes 4.3 ms and `system/mods-tab` 3.1 ms, its
    first-render JavaScript and cold page faults): the page mounted closed and built up a section a frame, a `List`'s
    rows only as `range` asks for them, the UI thread laying out what has come.
 4. **The old path deleted**: `gpu/vk/modui_layout.cpp`, `vk_ui.h`'s drawing, most of `vk_modui.cpp` (its input
    gathering stays, shared with UI2), `vk_imgui.cpp` and Dear ImGui once the Insert menu itself is drawn by UI2;
-   `api::services::ui`'s old ops and snapshot; `longshot/ui` becomes what `longshot/ui/next` is.
+   `api::services::ui`'s old ops and snapshot. (`longshot/ui` is UI2's already.)
 5. **The renderer's own drawer** of the contract at the renderer's swap (the SDF pass; per-side borders, see below).
 
 ### Open questions of the spike

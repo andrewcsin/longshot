@@ -364,14 +364,14 @@ const struct MkwVkUiSnapshot *game_ui_snapshot(void);
    waiting, the rest dropped and counted. Any thread */
 void game_ui_post(const struct MkwVkUiEvent *event);
 
-/* ---- UI2, the mods' UI in Rust (a spike behind LONGSHOT_UI2: game/crates/ui, game/crates/longshot-game ui2.rs; the
+/* ---- UI2, the mods' UI in Rust (game/crates/ui, game/crates/longshot-game ui2.rs; the
    frame's and the input's layout is gpu/vk/ui2_draw.h, MKW_UI2_VERSION 1; the contract docs/dev/reference/ui2-draw-list.md) */
 struct MkwUi2Frame;    /* (gpu/vk/ui2_draw.h) */
 struct MkwUi2Input;
 struct MkwUi2Output;
 /* This present's input handed to the UI thread (copied before it returns), and the newest frame it has finished: the
    renderer's until the next call (the one it held before goes back to the game side). *out what the UI asks of the
-   renderer, as of that frame. NULL while LONGSHOT_UI2 is off or nothing shows. The thread that presents, one caller */
+   renderer, as of that frame. NULL while nothing shows. The thread that presents, one caller */
 const struct MkwUi2Frame *game_ui2_present(const struct MkwUi2Input *in, uint32_t width, uint32_t height,
                                            struct MkwUi2Output *out);
 /* The Menu theme the UI's tokens resolve against: 0 Modern dark, 1 Classic. Any thread */

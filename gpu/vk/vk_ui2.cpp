@@ -1,5 +1,5 @@
 // (longshot) UI2's drawer (vk_ui2.h; the contract docs/dev/reference/ui2-draw-list.md, the frame's layout gpu/vk/ui2_draw.h).
-// A spike behind LONGSHOT_UI2: the game side's UI thread (game/crates/ui) lays out and paints the mods' longshot/ui/next trees
+// The mods' UI: the game side's UI thread (game/crates/ui) lays out and paints the mods' longshot/ui trees
 // into a draw list each present; the renderer only uploads what changed and draws it.
 //
 // Each present, ui2_tick (menu_tick, after modui_tick) gathers the input the way modui_tick does for the old mods' windows (the
@@ -50,12 +50,7 @@
 namespace mkwvk {
 namespace {
 
-/// The switch, read once
-bool switched_on() {
-    static const bool on = env_on("LONGSHOT_UI2");
-    return on;
-}
-bool usable() { return switched_on() && host && host->version >= 64 && host->ui2_present; }
+bool usable() { return host && host->version >= 64 && host->ui2_present; }
 /// The host's input method and clipboard (version 66): the composition, the caret's place, a copy
 bool ime_usable() { return host && host->version >= 66 && host->text_compose && host->text_area && host->clipboard_put; }
 

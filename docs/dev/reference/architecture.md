@@ -569,7 +569,7 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 
 Script mods describe their UI as trees the game side keeps (`game/crates/api` `services::ui`); the renderer lays them out
 and draws them (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`). The channel, its caps and its elements are
-[modding/ui-channel.md](../../modding/ui-channel.md). These rules keep the two threads apart and the game
+[game/DESIGN.md](../../../game/DESIGN.md) ("The mods' UI in Rust"). These rules keep the two threads apart and the game
 untouched when no mod has a UI.
 
 1. **The renderer reads one immutable snapshot, never a tree being edited.** The game side builds a snapshot of every
@@ -622,8 +622,8 @@ untouched when no mod has a UI.
    gives it back when no snapshot names the image, and draws a canvas's commands into the draw list of the frame, cut to
    its box (`gpu/vk/vk_modui.cpp` `draw_canvas`). With no mod image there is no decoding thread.
 
-**UI2** (a spike behind `LONGSHOT_UI2`, off by default; [game/DESIGN.md](../../../game/DESIGN.md), "The mods' UI in Rust")
-moves all of this to the game side: its UI thread lays out and paints `longshot/ui/next`'s trees into a draw list each
+**UI2** (`longshot/ui`; [game/DESIGN.md](../../../game/DESIGN.md), "The mods' UI in Rust")
+moves all of this to the game side: its UI thread lays out and paints the mods' `longshot/ui` trees into a draw list each
 present, and the renderer (`gpu/vk/vk_ui2.cpp`) only uploads the atlas pages and images that changed and draws the list,
 through ImGui's draw list in the overlays' frame (no pipeline of its own until the renderer's swap), over the game and under
 the old mods' UI. The list is a contract a second

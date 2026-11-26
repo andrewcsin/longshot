@@ -9,7 +9,7 @@
     "moduleDetection": "force",
     "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
     "jsx": "react-jsx",
-    "jsxImportSource": "longshot/ui/next",
+    "jsxImportSource": "longshot/ui",
     "types": [],
     "strict": true,
     "isolatedModules": true,

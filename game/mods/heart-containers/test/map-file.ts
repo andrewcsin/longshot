@@ -68,3 +68,76 @@ export function mapFile(gyaml: string, id: string, { be = false, hash = "u64" }:
   }
   return d;
 }
+
+/**
+ * A large map file for the tests (little-endian): `others` actors of another kind (`Obj_Other`, 32-bit Hashes), then
+ * one of the kind `gyaml` with the 64-bit id `id`: as many actors as a big map holds, to read within the CPU budget.
+ */
+export function bigMapFile(gyaml: string, id: string, others: number): Uint8Array {
+  const count = others + 1;
+  const keys = 0x10, strs = 0x40, root = 0x80, list = 0x90;
+  const values = list + 4 + ((count + 3) & ~3);
+  const firstActor = values + 4 * count;
+  const ACTOR = 20; // (a dictionary of two: its head and two entries)
+  const id64 = firstActor + ACTOR * count;
+  const d = new Uint8Array(id64 + 8);
+  const put = (o: number, v: number) => {
+    for (let i = 0; i < 4; i++)
+      d[o + i] = Math.floor(v / 2 ** (8 * i)) & 0xff;
+  };
+  const put3 = (o: number, v: number) => {
+    for (let i = 0; i < 3; i++)
+      d[o + i] = (v >> (8 * i)) & 0xff;
+  };
+  const text = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++)
+      d[o + i] = s.charCodeAt(i);
+  };
+  text(0, "YB");
+  put(4, keys);
+  put(8, strs);
+  put(12, root);
+  // the key table: "Actors", "Gyaml", "Hash"
+  d[keys] = 0xc2;
+  put3(keys + 1, 3);
+  put(keys + 4, 0x10);
+  put(keys + 8, 0x17);
+  put(keys + 12, 0x1d);
+  text(keys + 0x10, "Actors\0Gyaml\0Hash\0");
+  // the string table: "Obj_Other" (0) and the gyaml (1)
+  d[strs] = 0xc2;
+  put3(strs + 1, 2);
+  put(strs + 4, 0x0c);
+  put(strs + 8, 0x16);
+  text(strs + 0x0c, "Obj_Other\0");
+  text(strs + 0x16, gyaml);
+  // the root: {Actors: the list}
+  d[root] = 0xc1;
+  put3(root + 1, 1);
+  put3(root + 4, 0);
+  d[root + 7] = 0xc0;
+  put(root + 8, list);
+  d[list] = 0xc0;
+  put3(list + 1, count);
+  for (let i = 0; i < count; i++) {
+    const a = firstActor + ACTOR * i;
+    d[list + 4 + i] = 0xc1;
+    put(values + 4 * i, a);
+    d[a] = 0xc1;
+    put3(a + 1, 2);
+    put3(a + 4, 1);
+    d[a + 7] = 0xa0;
+    put(a + 8, i === others ? 1 : 0);
+    put3(a + 12, 2);
+    if (i === others) {
+      d[a + 15] = 0xd5;
+      put(a + 16, id64);
+    } else {
+      d[a + 15] = 0xd3;
+      put(a + 16, i);
+    }
+  }
+  put(id64, parseInt(id.slice(8), 16));
+  put(id64 + 4, parseInt(id.slice(0, 8), 16));
+  return d;
+}

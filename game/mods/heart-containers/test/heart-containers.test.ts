@@ -5,7 +5,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 import { CONTAINER_GYAML, DUNGEONS, mapFile as path } from "../src/containers.js";
-import { mapFile } from "./map-file.js";
+import { bigMapFile, mapFile } from "./map-file.js";
 
 /** A container's id in the fixtures: the dungeon's number in its last digit. */
 const idOf = (i: number) => `00000000c0ffee0${i}`;
@@ -52,5 +52,18 @@ export default {
     assert.equal(game.stats.heartContainers, 8);
     await game.turnOff();
     assert.equal(game.stats.heartContainers, null, "off: no count");
+  },
+
+  "large map files are read within the CPU budget, over several frames": async (game, assert) => {
+    // (each map 60,000 actors, the container last: read in one continuation, as it was before, the actors ran
+    // past the callback's 5 ms and faulted, as the game's own maps did)
+    DUNGEONS.forEach((dungeon, i) => game.romfs.add(path(dungeon), bigMapFile(CONTAINER_GYAML, idOf(i), 60_000)));
+    for (let i = 0; i < DUNGEONS.length; i++)
+      game.checkPlace(idOf(i));
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    await game.frames(2_000);
+    assert.deepEqual(game.faults.map((f) => f.message), [], "no fault");
+    assert.ok(game.logs.some((l) => l.text.includes("8 of 8 found in the RomFS")), "every container found");
+    assert.equal(game.stats.heartContainers, 8);
   },
 } satisfies Tests;

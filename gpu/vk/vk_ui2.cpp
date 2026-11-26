@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -74,12 +75,16 @@ float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the ho
 // (the page the Insert menu hosts, as its last draw asked: ui2_host; and what the page asked back since the menu read it)
 struct HostAsk {
     float rect[4] = {0, 0, 0, 0};
+    float bar[4] = {0, 0, 0, 0};   // (its banner: the page's top Tabs' titles drawn there; all 0 none)
     std::string mod;
     uint32_t surface = 0;
 } host_ask;
 std::atomic<uint32_t> host_asks{0};
 std::string help_label, help_text;
 std::atomic<uint32_t> host_nav{0};   // (actions handed over for the hosted page: ui2_host_nav, the menu's script)
+// (the debug page open in play, the menu closed: its mod's id, "" none; ui2_debug_toggle, its key or the Mods tab's line)
+std::mutex debug_mu;
+std::string debug_mod;
 
 // ---- the textures: a page's or an image's, by its id ----
 
@@ -494,10 +499,23 @@ void ui2_tick() {
         }
     };
     // (the menu open over a page of the UI's it hosts: the menu's input is the page's)
-    const bool asked_host = menu_is_open() && host_ask.surface && !host_ask.mod.empty();
+    // (or, the menu closed, the debug page open in play: in the middle of the picture, its input the page's)
+    std::string debug_now;
+    if (!menu_is_open()) {
+        std::lock_guard lk(debug_mu);
+        debug_now = debug_mod;
+    }
+    const bool asked_host = (menu_is_open() && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
     const bool hosting = asked_host && ui2_hosted();
-    if (asked_host) {
+    if (asked_host && !debug_now.empty()) {
+        const float w = (float)dev.swap_extent.width, h = (float)dev.swap_extent.height;
+        const float debug_rect[4] = {w * 0.15f, h * 0.1f, w * 0.85f, h * 0.9f};
+        std::memcpy(in.host_rect, debug_rect, sizeof in.host_rect);
+        in.host_mod = (const uint8_t*)debug_now.data(), in.nhost_mod = (uint32_t)debug_now.size();
+        in.host_surface = 2;
+    } else if (asked_host) {
         std::memcpy(in.host_rect, host_ask.rect, sizeof in.host_rect);
+        std::memcpy(in.bar_rect, host_ask.bar, sizeof in.bar_rect);
         in.host_mod = (const uint8_t*)host_ask.mod.data(), in.nhost_mod = (uint32_t)host_ask.mod.size();
         in.host_surface = host_ask.surface;
     }
@@ -628,7 +646,12 @@ void ui2_tick() {
         frame = nullptr;
     }
     asked.store(out.flags, std::memory_order_relaxed);
-    if (out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) host_asks.fetch_or(out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE));
+    if ((out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) && !debug_now.empty()) {
+        std::lock_guard lk(debug_mu);   // (the debug page in play: Back, or its "@close", closes it)
+        if (debug_mod == debug_now) debug_mod.clear();
+    } else if (out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) {
+        host_asks.fetch_or(out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE));
+    }
     // (the focused control's name and help, for the menu's help box: copied, the texts live until the next present)
     help_label.assign(out.label ? (const char*)out.label : "", out.label ? out.nlabel : 0);
     help_text.assign(out.help ? (const char*)out.help : "", out.help ? out.nhelp : 0);
@@ -847,7 +870,8 @@ void ui2_draw(ImDrawList* dl) {
     } else {
         for (uint32_t i = 0; i < f->nroots; i++) {
             const MkwUi2Root& g = f->roots[i];
-            if (g.kind == MKW_UI2_ROOT_HOSTED) continue;   // (the host draws it: ui2_draw_hosted)
+            // (the host draws them, ui2_draw_hosted; but the debug page in play, the menu closed, is drawn here)
+            if (g.kind == MKW_UI2_ROOT_HOSTED_BAR || (g.kind == MKW_UI2_ROOT_HOSTED && menu_is_open())) continue;
             if (g.kind != MKW_UI2_ROOT_WORLD) {
                 draw_batches(dl, f, g.first, g.count);
                 continue;
@@ -874,9 +898,11 @@ void ui2_draw(ImDrawList* dl) {
     }
 }
 
-void ui2_host(const float rect[4], const char* mod, uint32_t surface) {
+void ui2_host(const float rect[4], const float bar[4], const char* mod, uint32_t surface) {
     if (!rect || !mod) return;
     std::memcpy(host_ask.rect, rect, sizeof host_ask.rect);
+    if (bar) std::memcpy(host_ask.bar, bar, sizeof host_ask.bar);
+    else std::memset(host_ask.bar, 0, sizeof host_ask.bar);
     host_ask.mod = mod, host_ask.surface = surface;
 }
 
@@ -898,6 +924,26 @@ void ui2_draw_hosted(ImDrawList* dl) {
     const MkwUi2Frame* f = usable() && dl ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
         if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
+}
+
+void ui2_debug_toggle(const char* mod) {
+    if (!mod) return;
+    std::lock_guard lk(debug_mu);
+    debug_mod = debug_mod == mod ? std::string() : std::string(mod);
+}
+
+void ui2_debug_open(const char* mod) {
+    if (!mod) return;
+    std::lock_guard lk(debug_mu);
+    debug_mod = mod;
+}
+
+bool ui2_draw_hosted_bar(ImDrawList* dl) {
+    const MkwUi2Frame* f = usable() && dl ? frame : nullptr;
+    bool drawn = false;
+    for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
+        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED_BAR) draw_batches(dl, f, f->roots[i].first, f->roots[i].count), drawn = true;
+    return drawn;
 }
 
 }  // namespace mkwvk

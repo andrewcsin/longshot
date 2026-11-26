@@ -20,7 +20,7 @@ colours carried along; a border's band piece by piece, unfringed). The colours a
 this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
 swap, against the same frames.
 
-`MKW_UI2_VERSION` is 3 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI2_VERSION` is 4 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -75,6 +75,10 @@ bytes): every batch is in one group, the groups in order (`nroots` 0: draw the b
   drawn); `NONE` draws it anyway. Farther ones come first. `key` is the same root's from frame to frame.
 - `MKW_UI2_ROOT_HOSTED` (2): the page the renderer asked to host (`host_*` of the input), drawn by the host where it
   asked (the Insert menu's body), not with the rest.
+- `MKW_UI2_ROOT_HOSTED_BAR` (3): that page's top Tabs' titles (the first Tabs down its Boxes from its root), with the
+  tab keys' caps either side, when the input gave a `bar_rect`: drawn by the host in its banner, after the page and
+  outside its clip (the Insert menu's own tabs' place). The page then lays that Tabs out with no strip of its own, and
+  the titles are clicked there.
 
 ### Batches
 
@@ -235,14 +239,14 @@ drawn with a white texel or skipped; say so in the log once.
 
 ## Input, and what the UI asks
 
-`MkwUi2Input` (120 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
+`MkwUi2Input` (136 bytes, `gpu/vk/ui2_draw.h`) is the renderer's input of one present: `flags` (`MKW_UI2_IN_*`:
 the Insert menu open, the pointer in the window, the last input the controller's, Shift, Ctrl, an old-UI mod window
 focused), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_UI2_BUTTON_*`), `nav` (the menu's
 actions this present, `MKW_UI2_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
 the shoulders and PageUp/PageDown, Delete; a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
-page, 2, laid into that rect), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
+page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI2_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
 `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
 `WM_IME_COMPOSITION`).
 

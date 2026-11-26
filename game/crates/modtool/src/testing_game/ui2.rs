@@ -34,6 +34,8 @@ struct Inner {
 
 /// Where the fake game hosts a page: the Insert menu's body at 1920 x 1080.
 const HOST_RECT: [f32; 4] = [240.0, 160.0, 1680.0, 980.0];
+/// The Insert menu's banner at 1920 x 1080: a settings page's top Tabs' titles.
+const BAR_RECT: [f32; 4] = [0.0, 0.0, 1920.0, 120.0];
 
 /// UI2 as the fake game runs it (its state the fake game's thread's).
 #[derive(Debug, Default)]
@@ -98,7 +100,9 @@ impl FakeUi2 {
                             Some("debug") => 2,
                             Some(_) => return Err("game.ui2.host: surface is \"settings\" or \"debug\"".into()),
                         };
-                        Some(Host { rect: HOST_RECT, mod_id: mod_id.into(), surface })
+                        // (a settings page with the menu's banner, where its top Tabs' titles go)
+                        let bar = (surface == 1).then_some(BAR_RECT);
+                        Some(Host { rect: HOST_RECT, mod_id: mod_id.into(), surface, bar })
                     }
                     _ => return Err("game.ui2.host({ mod, surface? }) or host(null)".into()),
                 };

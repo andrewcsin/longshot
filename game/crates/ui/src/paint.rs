@@ -51,6 +51,8 @@ pub struct Painted {
     pub extents: Vec<(u32, [f32; 2], [f32; 2])>,
     /// Each Slot: its id, its box and what of it shows (pixels), and the Scrolls it is in.
     pub slots: Vec<SlotPlace>,
+    /// The top Tabs' titles drawn in the host's banner (`PaintCx::bar`; empty: none), a list of their own.
+    pub bar: DrawList,
 }
 
 /// What painting reads.
@@ -79,6 +81,9 @@ pub struct PaintCx<'a> {
     pub glyphs: u32,
     /// The window's title (its mod's name with the window's), when the root is a window.
     pub title: Option<String>,
+    /// The hosted page's top Tabs (its id) and the host's banner (target px): its titles are drawn there, into
+    /// [`Painted::bar`], and its hit is the banner.
+    pub bar: Option<(u32, [f32; 4])>,
 }
 
 fn fade(c: [f32; 4], a: f32) -> [f32; 4] {
@@ -205,6 +210,11 @@ impl P<'_, '_> {
                 props: Arc::clone(&props),
                 scrollers: scrollers.to_vec(),
             });
+        }
+        let bar =
+            self.cx.bar.filter(|b| kind == Kind::Tabs && b.0 == id).map(|b| bar_span(b.1, props.options.len(), s));
+        if let (Some(b), Some(h)) = (bar, self.out.hits.last_mut()) {
+            (h.rect, h.visible) = (b, b);
         }
         match kind {
             Kind::Text => {
@@ -441,12 +451,36 @@ impl P<'_, '_> {
             Kind::Tabs => {
                 let tab = self.cx.widgets.tab_of(key, &props);
                 let n = props.options.len().max(1);
+                // (the hosted page's top Tabs: its titles across the host's banner, in a list of their own, unclipped)
+                let (inside, strip, clip) = match bar {
+                    Some(b) => (b, b[3] - b[1], 0),
+                    None => (inside, TAB_STRIP * s, clip),
+                };
+                if let Some(b) = bar {
+                    std::mem::swap(&mut self.out.list, &mut self.out.bar);
+                    // (the tab keys' caps either side, as the menu's own banner shows them)
+                    let caps = if self.cx.glyphs == 0 { ["Q", "E"] } else { ["LB", "RB"] };
+                    let (cw, ch, room) = (40.0 * s, 32.0 * s, 16.0 * s);
+                    let my = (b[1] + b[3]) * 0.5;
+                    for (i, cap) in caps.into_iter().enumerate() {
+                        let x = if i == 0 { b[0] - room - cw } else { b[2] + room };
+                        let r = rect(x, my - ch * 0.5, x + cw, my + ch * 0.5);
+                        self.shape(
+                            r,
+                            col(ColorToken::SurfaceRaised),
+                            [6.0 * s; 4],
+                            ([1.0f32.max(s); 4], col(ColorToken::Border)),
+                            0,
+                        );
+                        self.label(cap, r, 18.0, 700.0, ink, TextAlign::Center, 0);
+                    }
+                }
                 #[allow(clippy::cast_precision_loss)]
                 let w = (inside[2] - inside[0]) / n as f32;
                 for (k, t) in props.options.iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
                     let kx = if rtl { inside[2] - (k as f32 + 1.0) * w } else { inside[0] + k as f32 * w };
-                    let cell = rect(kx, inside[1], kx + w, inside[1] + TAB_STRIP * s);
+                    let cell = rect(kx, inside[1], kx + w, inside[1] + strip);
                     let on = usize::try_from(tab).ok() == Some(k);
                     if on {
                         self.shape(
@@ -460,6 +494,9 @@ impl P<'_, '_> {
                     let tc = if on { col(ColorToken::InkBright) } else { col(ColorToken::Muted) };
                     let t = t.to_string();
                     self.label(&t, cell, 24.0, if on { 700.0 } else { 400.0 }, tc, TextAlign::Center, clip);
+                }
+                if bar.is_some() {
+                    std::mem::swap(&mut self.out.list, &mut self.out.bar);
                 }
             }
             _ => {}
@@ -580,6 +617,16 @@ pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
     }
 }
 
+/// Where a banner's `n` tab titles go: across its middle, each at most 280 virtual px wide, room left for the tab keys'
+/// caps either side (target px; its hit too).
+fn bar_span(b: [f32; 4], n: usize, s: f32) -> [f32; 4] {
+    #[allow(clippy::cast_precision_loss)]
+    let want = 280.0 * s * n.max(1) as f32;
+    let w = want.min((b[2] - b[0] - 2.0 * 72.0 * s).max(0.0));
+    let x = (b[0] + b[2] - w) * 0.5;
+    [x, b[1], x + w, b[3]]
+}
+
 /// `lay` (a root of `doc`) painted.
 pub fn paint_root(lay: &RootLayout, doc: &ModDoc, cx: &mut PaintCx<'_>) -> Painted {
     let mut kids = vec![Vec::new(); lay.nodes.len()];
@@ -588,7 +635,8 @@ pub fn paint_root(lay: &RootLayout, doc: &ModDoc, cx: &mut PaintCx<'_>) -> Paint
             k.push(i);
         }
     }
-    let mut p = P { cx, doc, lay, kids, out: Painted { list: DrawList::new(), ..Painted::default() } };
+    let mut p =
+        P { cx, doc, lay, kids, out: Painted { list: DrawList::new(), bar: DrawList::new(), ..Painted::default() } };
     if !lay.nodes.is_empty() {
         p.node(0, [0.0; 2], 1.0, 0, &[]);
     }

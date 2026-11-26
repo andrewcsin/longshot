@@ -265,7 +265,7 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null], ["create", 2, "Pressable", {"onPress": true}],
         ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
-    let host = Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1 });
+    let host = Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar: None });
     let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
     let f = u.tick(&menu(0)).expect("a frame");
     assert!(f.roots.iter().any(|g| g.kind == root::HOSTED));
@@ -275,6 +275,38 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     u.tick(&menu(navb::BACK));
     assert!(u.core.output().flags & out::BACK != 0, "no @back control: the menu goes back");
     assert!(u.core.output().flags & out::BACK == 0, "said once");
+}
+
+#[test]
+fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {"titles": ["A", "B"], "onChange": true}],
+        ["create", 3, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["insert", 2, 3, 0],
+        ["mount", 1, "settings", null]]));
+    let bar = [0.0, 0.0, 1920.0, 80.0];
+    let host = |bar| Some(Host { rect: [100.0, 100.0, 900.0, 700.0], mod_id: "test".into(), surface: 1, bar });
+    let menu = |bar, pressed, released| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer: [1100.0, 40.0],
+        pressed,
+        released,
+        host: host(bar),
+        ..Input::default()
+    };
+    u.tick(&menu(None, 0, 0));
+    let strip = u.core.layout_of(1, 3).unwrap()[1] - u.core.layout_of(1, 2).unwrap()[1];
+    assert!(strip > 0.0, "its own strip of titles without a banner");
+    let f = u.tick(&menu(Some(bar), 0, 0)).expect("a frame");
+    let g = f.roots.iter().find(|g| g.kind == root::HOSTED_BAR).expect("the titles' group");
+    assert_eq!(g.rect, bar);
+    assert!(g.count > 0);
+    assert_eq!(u.core.layout_of(1, 3).unwrap()[1], u.core.layout_of(1, 2).unwrap()[1], "no strip in the page");
+    u.tick(&menu(Some(bar), button::LEFT, 0));
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change && matches!(e.payload, Payload::Number(v) if v == 1.0)),
+        "B, clicked in the banner: {evs:?}"
+    );
 }
 
 #[test]

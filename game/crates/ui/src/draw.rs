@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI2_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A quad's kind (`MKW_UI2_QUAD_*`).
 pub mod quad {
@@ -46,6 +46,8 @@ pub mod root {
     /// A page the renderer hosts (the Insert menu's body, a mod's settings or debug page): drawn by the host, where it
     /// asked (`MkwUi2Input.host_rect`).
     pub const HOSTED: u32 = 2;
+    /// The hosted page's top Tabs' titles, drawn by the host in its banner (`MkwUi2Input.bar_rect`).
+    pub const HOSTED_BAR: u32 = 3;
 }
 
 /// `MkwUi2Root` (88 bytes): one root's batches (and its slots' fillers'), and how the renderer places them.
@@ -593,7 +595,8 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 120);
+        assert_eq!(size_of::<crate::input::InputC>(), 136);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, bar_rect), 120);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, host_mod), 104);
         assert_eq!(size_of::<crate::input::OutputC>(), 56);
         assert_eq!(std::mem::offset_of!(crate::input::OutputC, copy), 24);

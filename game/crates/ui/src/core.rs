@@ -114,6 +114,8 @@ pub struct Host {
     pub mod_id: String,
     /// Which: 1 its settings page, 2 its debug page.
     pub surface: u32,
+    /// The host's banner, pixels (left, top, right, bottom): the page's top Tabs' titles go there.
+    pub bar: Option<[f32; 4]>,
 }
 
 /// Where a slot's fillers go: its painted box and what of it shows (pixels), and the Scrolls it is in.
@@ -188,6 +190,8 @@ pub struct Core {
     hud_places: HashMap<Key, (Option<u8>, bool)>,
     /// The root the renderer hosts now, and its rect (virtual px: x, y, width, height).
     hosted: Option<(Key, [f32; 4])>,
+    /// The host's banner (target px), where the hosted page's top Tabs' titles go.
+    hosted_bar: Option<[f32; 4]>,
     /// Each slot node's place, as its owner last painted it.
     slot_at: HashMap<Key, SlotAt>,
     /// Each slot node's fillers' size, virtual px (what it measures).
@@ -273,6 +277,7 @@ impl Core {
             world: HashMap::new(),
             hud_places: HashMap::new(),
             hosted: None,
+            hosted_bar: None,
             slot_at: HashMap::new(),
             slot_size: HashMap::new(),
             filler_of: HashMap::new(),
@@ -598,6 +603,13 @@ impl Core {
             Some(((*s, *r), [v(0), v(1), (v(2) - v(0)).max(0.0), (v(3) - v(1)).max(0.0)]))
         });
         let hosted = self.hosted.map(|h| h.0);
+        let bar = input.host.as_ref().and_then(|h| h.bar).filter(|_| hosted.is_some());
+        if bar != self.hosted_bar {
+            self.hosted_bar = bar;
+            if let Some(h) = hosted {
+                self.dirty_root_of(h);
+            }
+        }
         if hosted != was_hosted {
             if let Some(w) = was_hosted
                 && self.window_focus == Some(w)
@@ -620,6 +632,7 @@ impl Core {
             }
             if let Some(h) = hosted {
                 self.want_focus.push(h);
+                self.widgets.closed.remove(&h);
             }
             self.serial += 1;
         }
@@ -951,6 +964,25 @@ impl Core {
             g.first = first;
             g.count = count;
             f.roots.push(g);
+            // (the hosted page's top Tabs' titles: a group of their own, which its host draws in its banner)
+            if Some(*k) == hosted
+                && let Some(b) = self.hosted_bar
+                && !r.painted.bar.is_empty()
+            {
+                let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
+                f.push_list(&r.painted.bar);
+                let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
+                f.roots.push(RootGroup {
+                    kind: root::HOSTED_BAR,
+                    key: u64::from(k.0) << 32 | u64::from(k.1),
+                    rect: b,
+                    scale: 1.0,
+                    alpha: 1.0,
+                    first,
+                    count,
+                    ..RootGroup::default()
+                });
+            }
         }
         f.pages = pages;
         f.dropped_pages = dropped_pages;
@@ -1036,6 +1068,7 @@ impl Core {
     }
 
     fn relayout_avail(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32, avail: [Option<f32>; 2]) {
+        let bar_tabs = self.bar_of(k).map(|b| b.0);
         let Some(doc) = self.mods.get_mut(&k.0) else { return };
         let serial = doc.serial;
         let hover = self.hover;
@@ -1067,6 +1100,7 @@ impl Core {
             state: &state,
             tab: &tab,
             slot: &slot,
+            bar_tabs,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -1120,6 +1154,7 @@ impl Core {
     }
 
     fn repaint(&mut self, k: Key) {
+        let bar = self.bar_of(k);
         let Some(doc) = self.mods.get(&k.0) else { return };
         let Some(r) = self.roots.get(&k) else { return };
         let s = self.scale;
@@ -1152,6 +1187,7 @@ impl Core {
             caret_on,
             glyphs: self.last.glyphs,
             title,
+            bar,
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
@@ -1208,6 +1244,25 @@ impl Core {
 
     // ---- input ----
 
+    /// The hosted page's top Tabs (the first Tabs down its Boxes from its root) and the host's banner, when `k` is the
+    /// hosted page and its host has a banner: those titles are drawn there.
+    fn bar_of(&self, k: Key) -> Option<(u32, [f32; 4])> {
+        let bar = self.hosted_bar.filter(|_| self.hosted.is_some_and(|h| h.0 == k))?;
+        let d = self.mods.get(&k.0)?;
+        let mut at = vec![(k.1, 0usize)];
+        while let Some((id, depth)) = at.pop() {
+            let Some(n) = d.nodes.get(&id) else { continue };
+            match n.kind {
+                Kind::Tabs => return Some((id, bar)),
+                Kind::Box | Kind::Window if depth < crate::caps::DEPTH => {
+                    at.extend(n.children.iter().rev().map(|c| (*c, depth + 1)));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn window_frame(&self, k: Key) -> Option<[f32; 4]> {
         let r = self.roots.get(&k)?;
         let s = self.scale;
@@ -1218,7 +1273,9 @@ impl Core {
         if let Some(h) = self.hosted.map(|h| h.0)
             && self.last.has(flag::HOSTED)
         {
-            return self.window_frame(h).filter(|f| inside(*f, p)).map(|_| h);
+            let over = self.window_frame(h).is_some_and(|f| inside(f, p))
+                || self.hosted_bar.is_some_and(|b| inside(b, p) && self.bar_of(h).is_some());
+            return over.then_some(h);
         }
         self.z.iter().rev().copied().find(|k| {
             !self.widgets.closed.get(k).copied().unwrap_or(false) && self.window_frame(*k).is_some_and(|f| inside(f, p))
@@ -1301,6 +1358,10 @@ impl Core {
     }
 
     fn close_window(&mut self, w: Key) {
+        // (the hosted page's close box: its host closes it, as its "@close" control asks)
+        if self.hosted.is_some_and(|h| h.0 == w) {
+            self.host_asks |= out::CLOSE;
+        }
         self.widgets.closed.insert(w, true);
         self.post(w.0, w.1, Ev::Close, Payload::None);
         if self.window_focus == Some(w) {

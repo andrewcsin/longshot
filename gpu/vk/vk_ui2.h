@@ -27,8 +27,9 @@ void ui2_draw(ImDrawList* dl);
 /// Headless: the size the shots are drawn at (menu_record_image), which the UI is laid out for from the next tick
 void ui2_shot_size(uint32_t w, uint32_t h);
 /// The Insert menu's draw: the page it hosts, mod's settings page (surface 1) or debug page (2) laid into rect (pixels:
-/// left, top, right, bottom), handed to the UI at the next tick with the menu's input once it shows. Asked each draw
-void ui2_host(const float rect[4], const char* mod, uint32_t surface);
+/// left, top, right, bottom), handed to the UI at the next tick with the menu's input once it shows; bar (or nullptr) the
+/// menu's banner, where the page's top Tabs' titles go (ui2_draw_hosted_bar). Asked each draw
+void ui2_host(const float rect[4], const float bar[4], const char* mod, uint32_t surface);
 /// Actions (MKW_UI2_NAV_*) for the hosted page at the next tick, beside what the UI takes itself: the menu's script's
 void ui2_host_nav(uint32_t nav);
 /// What the hosted page asked since the last call (MKW_UI2_OUT_BACK, MKW_UI2_OUT_CLOSE): the menu goes back or closes
@@ -40,6 +41,13 @@ const std::string& ui2_help_text();
 bool ui2_hosted();
 /// That page's batches drawn into dl (the menu's frame, where it asked for it)
 void ui2_draw_hosted(ImDrawList* dl);
+/// A mod's debug page in play, the menu closed (its key): opened, or closed when it is the one open. UI2 hosts it in the
+/// middle of the picture with the input; Back or its "@close" control closes it
+void ui2_debug_toggle(const char* mod);
+/// Likewise, opened (the Mods tab's Open debug page line, as the menu closes)
+void ui2_debug_open(const char* mod);
+/// The page's top Tabs' titles drawn into dl, in the banner ui2_host gave (after the page, unclipped); false: none
+bool ui2_draw_hosted_bar(ImDrawList* dl);
 /// A UI2 window has the focus and leaves the game no input: the game gets none (as modui_captures_input). Any thread
 bool ui2_captures_input();
 /// A UI2 window has the focus: the mouse stays let go. The thread that presents

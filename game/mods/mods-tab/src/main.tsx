@@ -345,6 +345,14 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         // (the page the mod draws itself, if it mounted one: its own nodes and events)
         <Section title={t("Its page")}><ModPage of={p.id} /></Section>
       ) : null}
+      {p && p.live && p.permissions.some((q) => q.name === "ui.settings" && q.granted) ? (
+        // (its debug page, if it mounted one: the menu closes and the page opens in play, as its key opens it)
+        <Button {...focusOf(cx, "@debug-page", t("Enter closes the menu and opens {name}'s debug page in play, if it has "
+          + "one. Its key (above) opens and closes it too; Esc closes it.", { name: modName(r) }))}
+          onPress={() => edit("debug", { id: p.id })}>
+          <Text>{t("Open debug page")}</Text>
+        </Button>
+      ) : null}
       {p && p.effects.length ? (
         <Section title={t("Screen effects")}>
           {p.effects.map((f) => (

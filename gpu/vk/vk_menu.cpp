@@ -1796,20 +1796,26 @@ void mods_debug_keys() {
     static std::vector<std::pair<std::string, int>> keys;   // (a mod's UI id and its key's virtual-key code)
     const bool open = open_now.load(std::memory_order_relaxed);
     const std::string& now = modui_debug_mods();
-    if (now != seen || (was_open && !open)) {
-        seen = now, keys.clear();
-        for (const std::vector<std::string>& l : now.empty() ? std::vector<std::vector<std::string>>{} : mod_key_lines())
-            if (l.size() >= 2 && modui_has_debug(l[0].c_str()))
+    static bool first = true;
+    if (now != seen || (was_open && !open) || first) {
+        // (every mod with a page and a key set: an old-UI debug page's, or else UI2's, which hosts it if the mod mounted one)
+        seen = now, keys.clear(), first = false;
+        for (const std::vector<std::string>& l : mod_key_lines())
+            if (l.size() >= 2)
                 if (const int vk = mod_key_code(l[1].c_str())) keys.push_back({l[0], vk});
     }
     was_open = open;
-    if (open || keys.empty() || !host->take_key_press || modui_owns_text()) return;
+    if (open || keys.empty() || !host->take_key_press || modui_owns_text() || ui2_owns_text()) return;
     for (const auto& k : keys)
         if (host->take_key_press(k.second)) {
-            if (modui_debug_open(k.first.c_str())) modui_close_debug(k.first.c_str());
+            if (!modui_has_debug(k.first.c_str())) ui2_debug_toggle(k.first.c_str());
+            else if (modui_debug_open(k.first.c_str())) modui_close_debug(k.first.c_str());
             else modui_open_debug(k.first.c_str(), false);
         }
 }
+/// (longshot) The Mods tab's Open debug page line (mods-tab's edit "debug": renderer_setting_set("@debug:<mod id>", 1)):
+/// the menu closes, and UI2 hosts that mod's debug page in play
+std::atomic<bool> close_for_debug{false};
 /// A TextField's characters for the controller's typing: printable ASCII
 const char* mod_text_pad_chars(const TextField&) {
     return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_'!?:/@#&()+=*%\"\\;<>[]{}^$~`|";
@@ -1870,11 +1876,13 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     // ((longshot) UI2: system/menu's settings page laid out by the game side into the body's rect, from the next present;
     // once it shows, the page is UI2's and so is the menu's input: vk_ui2.cpp ui2_tick)
     const float body[4] = {cx0 + 24 * s, top, cx1 - 24 * s, bottom};
-    ui2_host(body, kHostedMod, 1);
+    const float bar[4] = {0, 0, c.w, hh};   // (the banner: the page's top Tabs' titles, as the menu's own tabs)
+    ui2_host(body, bar, kHostedMod, 1);
     if (ui2_hosted()) {
         c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
         ui2_draw_hosted(c.d);
         c.d->PopClipRect();
+        ui2_draw_hosted_bar(c.d);
         const std::string& t2 = ui2_help_label();
         const std::string& h2 = ui2_help_text();
         const char* hint2 = ui2_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
@@ -2038,7 +2046,8 @@ void draw_options(ui::Ctx& c) {
     }
     {   // ((longshot) UI2's page asked for before it first shows)
         const float body[4] = {cx0 + 24 * s, hh + 24 * s, cx1 - 24 * s, c.h - c.safe};
-        ui2_host(body, kHostedMod, 1);
+        const float bar[4] = {0, 0, c.w, hh};
+        ui2_host(body, bar, kHostedMod, 1);
     }
     // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
     ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
@@ -3944,6 +3953,12 @@ void menu_decl_text(const char* key, int value, char* out, size_t cap) {
     if (r.value) copy_text(out, cap, r.text ? i18n::tr(r.text(value)) : std::to_string(value).c_str());
 }
 int menu_decl_set(const char* key, int value) {
+    if (key && !strncmp(key, "@debug:", 7) && key[7]) {
+        if (value != 1) return -2;
+        ui2_debug_open(key + 7);
+        close_for_debug = true;
+        return 1;
+    }
     if (std::string mod; fx_key(key, &mod)) {   // (a mod's effect's player switch: effect value / 2, on value % 2)
         const std::vector<FxSummary> all = fx_effects_of(mod.c_str());
         if (value < 0 || value / 2 >= (int)all.size()) return -2;
@@ -4332,6 +4347,7 @@ void menu_tick() {
             const uint32_t asks = ui2_take_host_asks();
             for (int k : {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12}) press[k] = false;   // (not 6, F1: the menu's own)
             press[5] = (asks & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) != 0;
+            if (close_for_debug.exchange(false)) open_now = false, page = 0;   // (the Mods tab's Open debug page)
             changed = true;
         } else {
             if (menu_host_tick(press, tab_left, tab_right, wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))

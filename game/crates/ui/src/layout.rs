@@ -101,6 +101,8 @@ pub struct LayoutCx<'a> {
     pub tab: &'a dyn Fn(u32, &NodeProps) -> u32,
     /// A Slot's fillers' size as last laid out (none yet: nothing).
     pub slot: &'a dyn Fn(u32) -> Option<[f32; 2]>,
+    /// The Tabs whose titles its host draws in its banner (the hosted page's top Tabs): no strip of its own here.
+    pub bar_tabs: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,7 +323,7 @@ impl Build<'_, '_, '_, '_> {
                     s.size.height = Dimension::length(h + TITLE_BAR);
                 }
             }
-            Kind::Tabs => s.padding.top = top_plus(&s, TAB_STRIP),
+            Kind::Tabs if self.cx.bar_tabs != Some(id) => s.padding.top = top_plus(&s, TAB_STRIP),
             Kind::List if s.size.height.is_auto() => {
                 #[allow(clippy::cast_precision_loss)]
                 let all = p.count as f32 * p.item_size;

@@ -293,6 +293,16 @@ impl Services {
         }
     }
 
+    /// The mod has mounted a debug page (the Mods tab's Open debug page).
+    #[must_use]
+    pub fn ui2_has_debug(&self, id: &ModId) -> bool {
+        self.ui2
+            .borrow()
+            .mods
+            .get(id)
+            .is_some_and(|u| u.shadow.mounts().any(|(_, s)| s == game_ui::ops::Surface::Debug))
+    }
+
     /// `onEvents(fn)`.
     pub fn ui2_on_events(&self, cx: &mut CallCx<'_>, f: Option<CallbackId>) -> ApiResult<()> {
         let main = cx.main()?;

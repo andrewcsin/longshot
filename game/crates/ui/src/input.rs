@@ -123,6 +123,9 @@ pub struct InputC {
     pub nhost_mod: u32,
     /// 0 none, 1 the mod's settings page, 2 its debug page.
     pub host_surface: u32,
+    /// The host's banner, pixels (left, top, right, bottom; all 0: none): the hosted page's top Tabs' titles are
+    /// drawn there (`root::HOSTED_BAR`), its panels in `host_rect`.
+    pub bar_rect: [f32; 4],
 }
 
 /// `MkwUi2Output`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not

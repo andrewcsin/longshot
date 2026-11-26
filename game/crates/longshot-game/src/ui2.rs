@@ -89,6 +89,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         rect: c.host_rect,
         mod_id: String::from_utf8_lossy(host_mod).into_owned(),
         surface: c.host_surface,
+        bar: (c.bar_rect[2] > c.bar_rect[0] && c.bar_rect[3] > c.bar_rect[1]).then_some(c.bar_rect),
     });
     Input {
         flags: c.flags,

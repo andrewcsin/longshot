@@ -194,7 +194,7 @@ doc = """One of the tab's other edits, by `op`: `move` (`{ id, up }`), `accept` 
 `$debugKey`), `permission` (`{ id, name, on }`), `command` (`{ id, command, args }`: args an object, null each its \
 default), `hud` (`{ id, key, place }`: `own`, a region's name or `hidden`), `answer` (`{ serial, allow }`: the \
 permission prompt), `cheat` (`{ index, on }`), `effect` (`{ id, index, on }`: a screen effect's player switch, the \
-renderer's), `reloadMap` (`{}`). An op it does not know, or an argument that is not \
+renderer's), `debug` (`{ id }`: the menu closes and the mod's debug page opens in play), `reloadMap` (`{}`). An op it does not know, or an argument that is not \
 one of its, is ModsHostError `bad_edit`."""
 params = [
   { name = "op", type = "string", doc = "The edit." },

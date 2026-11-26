@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI2_VERSION 3u
+#define MKW_UI2_VERSION 4u
 
 /* a quad's kind */
 #define MKW_UI2_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -49,6 +49,7 @@
 #define MKW_UI2_ROOT_SCREEN 0u    /* over the picture: a HUD root, a window */
 #define MKW_UI2_ROOT_WORLD 1u     /* a World root: placed at its point on the picture, scaled about it, faded; or in the scene */
 #define MKW_UI2_ROOT_HOSTED 2u    /* the page the renderer hosts: drawn by the host where it asked (host_rect) */
+#define MKW_UI2_ROOT_HOSTED_BAR 3u /* the hosted page's top Tabs' titles, drawn by the host in its banner (bar_rect) */
 /* a World root's occlusion */
 #define MKW_UI2_OCCLUDE_NONE 0u
 #define MKW_UI2_OCCLUDE_HIDE 1u
@@ -160,7 +161,7 @@ typedef struct MkwUi2Frame {
     const MkwUi2Root *roots;  /* every batch in one root group, in order */
 } MkwUi2Frame;
 
-/* One present's input (120 bytes) */
+/* One present's input (136 bytes) */
 typedef struct MkwUi2Input {
     uint32_t version;         /* MKW_UI2_VERSION */
     uint32_t flags;           /* MKW_UI2_IN_* */
@@ -181,6 +182,8 @@ typedef struct MkwUi2Input {
     const uint8_t *host_mod;  /* whose: its mod's id, UTF-8, nhost_mod bytes */
     uint32_t nhost_mod;
     uint32_t host_surface;    /* 0 none, 1 the mod's settings page, 2 its debug page */
+    float bar_rect[4];        /* the host's banner (left, top, right, bottom, pixels; all 0: none): the hosted page's
+                                 top Tabs' titles go there (MKW_UI2_ROOT_HOSTED_BAR), its panels stay in host_rect */
 } MkwUi2Input;
 
 /* What the UI asks of the renderer, as of the last tick done (56 bytes). Its texts are UTF-8, not NUL-terminated, and live
@@ -213,8 +216,9 @@ MKW_UI2_ASSERT(sizeof(MkwUi2Frame) == 144 && offsetof(MkwUi2Frame, quads) == 24 
                offsetof(MkwUi2Frame, nquads) == 96 && offsetof(MkwUi2Frame, roots) == 136, "MkwUi2Frame: draw.rs's FrameC");
 MKW_UI2_ASSERT(sizeof(MkwUi2Root) == 88 && offsetof(MkwUi2Root, key) == 16 && offsetof(MkwUi2Root, pad) == 84,
                "MkwUi2Root: draw.rs's RootGroup");
-MKW_UI2_ASSERT(sizeof(MkwUi2Input) == 120 && offsetof(MkwUi2Input, keys) == 48 && offsetof(MkwUi2Input, nkeys) == 72 &&
-               offsetof(MkwUi2Input, compose_caret) == 84 && offsetof(MkwUi2Input, host_mod) == 104,
+MKW_UI2_ASSERT(sizeof(MkwUi2Input) == 136 && offsetof(MkwUi2Input, keys) == 48 && offsetof(MkwUi2Input, nkeys) == 72 &&
+               offsetof(MkwUi2Input, compose_caret) == 84 && offsetof(MkwUi2Input, host_mod) == 104 &&
+               offsetof(MkwUi2Input, bar_rect) == 120,
                "MkwUi2Input: input.rs's InputC");
 MKW_UI2_ASSERT(sizeof(MkwUi2Output) == 56 && offsetof(MkwUi2Output, ime_rect) == 8 && offsetof(MkwUi2Output, copy) == 24 &&
                offsetof(MkwUi2Output, nlabel) == 48, "MkwUi2Output: input.rs's OutputC");

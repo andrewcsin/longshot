@@ -326,7 +326,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
                 .ok_or_else(|| ApiError::mods_host("bad_edit", "The prompt's serial is a whole number."))?;
             Edit::Answer { serial, allow: bool_field(a, "allow", op)? }
         }
-        "cheat" | "reloadMap" | "effect" => return Ok(None),
+        "cheat" | "reloadMap" | "effect" | "debug" => return Ok(None),
         other => {
             let shown: String = other.chars().take(40).collect();
             return Err(ApiError::mods_host("bad_edit", format!("\"{shown}\" is no edit of the Mods tab.")));
@@ -487,6 +487,17 @@ impl ModsHostApi for Services {
                 };
                 if set != Some(true) {
                     promise.reject(ApiError::mods_host("bad_edit", "The edit effect names a mod's effect and on."));
+                    return Ok(());
+                }
+            }
+            Ok(None) if op == "debug" => {
+                // (the Mods tab's Open debug page: the renderer closes the menu and hosts the page in play)
+                let opened = text_field(&a, "id", op)
+                    .ok()
+                    .filter(|id| self.ui2_has_debug(&crate::call::ModId::new(id.as_str())))
+                    .is_some_and(|id| host_sys::renderer_settings::set(&format!("@debug:{id}"), 1) == 1);
+                if !opened {
+                    promise.reject(ApiError::mods_host("refused", "No debug page of that mod can be opened now."));
                     return Ok(());
                 }
             }

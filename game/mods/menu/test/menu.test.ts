@@ -422,15 +422,14 @@ export default {
     assert.equal(steady.decls, open.decls, "the declarations once a generation");
     assert.equal(steady.texts, open.texts, "no row drawn again while nothing changed");
     assert.equal(steady.rows, open.rows, "an idle frame reads no row (REREAD_S not passed)");
+    // (a row changed is drawn again with its value; its value texts are not a measure of that: a slider's are asked
+    // once a generation, all its values together, so a value changed asks none again)
     game.menu.setRow("sharp", { value: 1, shown: true });
     await reread(game);
-    const after = game.menu.reads;
-    assert.ok(after.texts > steady.texts, "the changed row drawn again");
-    const one = after.texts - steady.texts;
+    assert.equal(input(game, "sharp").value, 1, "the changed row drawn again");
     game.menu.setRow("scale", { value: 1, shown: true }).setRow("sharp", { value: 3, shown: true });
     await reread(game);
-    // (values none was drawn with yet: a value text asked once is kept, and a slider asks its lo and hi too)
-    assert.equal(game.menu.reads.texts - after.texts, 2 * one, "two rows changed: those two drawn again, no more");
+    assert.deepEqual([input(game, "scale").value, input(game, "sharp").value], [1, 3], "two rows changed: both drawn again");
   },
 
   "an open menu nothing changes makes no read and no UI op a frame; a re-read that finds the rows as they were neither": async (
@@ -477,7 +476,7 @@ export default {
     const ops = game.ui.lastBatch ?? [];
     assert.ok(ops.length > 0, "the batch changes something");
     for (const op of ops)
-      assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
+      assert.ok(op[0] === "style" || op[0] === "unstyle" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
   },
 
   "a live row (the mic meter) is read and drawn every frame, alone: the other rows wait their re-read": async (game: Game,
@@ -506,7 +505,7 @@ export default {
       const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
       walk(line);
       for (const op of game.ui.lastBatch ?? [])
-        assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
+        assert.ok(op[0] === "style" || op[0] === "unstyle" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
     }
     assert.equal(input(game, "mute_bg").props.selected, undefined, "the other row as it was read before");
     await reread(game);

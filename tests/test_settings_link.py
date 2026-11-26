@@ -2,8 +2,8 @@
 the renderer to the game side, game-free, in the source:
 
   - vk_api.h: MkwVkRenderer's version-71 members, settings_apply, capabilities and renderer_status, right after version
-    69's control_state (tests/vk_host_members.py's rule); MKWVK_API_VERSION 71 or later; it includes the generated
-    game/settings_abi.h and the hand-written game/settings_caps.h;
+    69's control_state (tests/vk_host_members.py's rule); MKWVK_API_VERSION 71 or later; it reaches the generated
+    game/settings_abi.h and the hand-written game/settings_caps.h through game/game.h (test_game_boundary.py's rule);
   - gpu/vk/vk_replay.cpp's mkwvk_init sets each, renderer_guard.h guards each, vk_menu.cpp's menu_settings_apply refuses a
     snapshot of another layout and walks LS_SETTINGS_INTS, a restart's row from at_start;
   - host/rx_backend.c wraps each (rx_settings_apply, rx_capabilities, rx_renderer_status), asking for version 71;
@@ -43,8 +43,10 @@ def main():
     true("vk_api.h: MKWVK_API_VERSION 71 or later", api_version(api) >= 71)
     members = renderer_members(api)
     true("vk_api.h: the version-71 members right after control_state", in_order(members, V69 + V71), members[-6:])
-    true("vk_api.h includes the snapshot's and the capabilities' headers",
-         '#include "../../game/settings_abi.h"' in api and '#include "../../game/settings_caps.h"' in api)
+    game_h = read("game/game.h")
+    true("game/game.h (the one game header vk_api.h includes) includes the snapshot's and the capabilities' headers",
+         '#include "settings_abi.h"' in game_h and '#include "settings_caps.h"' in game_h and
+         '#include "../../game/game.h"' in api)
     replay = read("gpu/vk/vk_replay.cpp")
     set_ = renderer_table(replay)
     guard = read("gpu/vk/renderer_guard.h")
@@ -56,7 +58,7 @@ def main():
     true("vk_menu.cpp: menu_settings_apply refuses a snapshot of another layout first",
          apply.index("snapshot_ok(now)") < apply.index("LS_SETTINGS_INTS"), apply)
     true("vk_menu.cpp: menu_settings_apply sets a restart's row from at_start", "r.restart ? f.start : f.now" in apply, apply)
-    true("vk_menu.cpp: a snapshot is never saved by the renderer", "save()" not in apply
+    true("vk_menu.cpp: a snapshot is never saved by the renderer (its rows' lines go back to the game)", "save()" not in apply
          and "save()" not in block(menu, "void apply_from_game(Row& r, int v) {"))
     backend = read("host/rx_backend.c")
     host_h = read("host/game_host.h")

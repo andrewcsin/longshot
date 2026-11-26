@@ -123,12 +123,14 @@ class Scenes(unittest.TestCase):
                 with open(os.path.join(menu, name), encoding="utf-8") as f:
                     for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
                         rows[m.group(1)] = (m.group(2), m.group(3), name)
-        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name>/mod.json declares them)
+        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name>/mod.json declares them; a key
+        # the renderer's rows still hold is theirs here: the area mods declare the same keys, #2434, until step f takes the
+        # rows away)
         for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "mod.json"))):
             with open(path, encoding="utf-8") as f:
                 manifest = json.load(f)
             for s in manifest.get("settings", []):
-                rows[s["id"]] = (s["label"], s, path)
+                rows.setdefault(s["id"], (s["label"], s, path))
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:
             skip_title_id = re.search(r"\bHOS_OPT_SKIP_TITLE = (\d+)", f.read()).group(1)
         # (Skip title screen: the skip-title system mod's toggle, its old number HOS_OPT_SKIP_TITLE's)

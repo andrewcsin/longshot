@@ -66,8 +66,6 @@ typedef struct MkwVkMonitor {
 } MkwVkMonitor;
 /* The option ids of the game's own features (Field of view, Damage taken, the cheats, the HUD's layout...) are the game's:
    game/options.h. The ones here are the renderer's and the host's. Every id is answered by the one option callback. */
-#include "../../game/settings_abi.h"   /* (version 71: LsSettings, generated from the area mods' mod.json) */
-#include "../../game/settings_caps.h"  /* (version 71: LsCapabilities, LsRendererStatus) */
 #include "../../game/game.h"   /* (and game/options.h, which it includes: the option ids; GameSettingRow, GamePassList) */
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */

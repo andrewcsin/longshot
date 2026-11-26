@@ -20,6 +20,8 @@
 extern "C" {
 #endif
 #include "phases.h"    /* (GamePhase, game_phase_run: the points of the game's frame where host code runs; game/crates/game-sites) */
+#include "settings_abi.h"   /* (LsSettings: the game's settings as the native sides read them, generated; #2434) */
+#include "settings_caps.h"  /* (LsCapabilities, LsRendererStatus: what the renderer alone knows; #2434) */
 
 struct HosControlGameWatch;   /* (host/control.h) */
 

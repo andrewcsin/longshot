@@ -14,9 +14,9 @@
 
 namespace mkwvk {
 
-namespace {
 #ifndef MENU_LAYOUT_ONLY
-/// (longshot) The Intel shader compiles row: Intel graphics on Windows, the only place IntelDriverGate holds the compiler
+/// (longshot) The Intel shader compiles row: Intel graphics on Windows, the only place IntelDriverGate holds the compiler.
+/// Outside the anonymous namespace: vk_menu.cpp's menu_capabilities asks it too (LS_CAP_INTEL)
 bool intel_compiler_row() {
 #ifdef _WIN32
     return dev.props.vendorID == 0x8086;
@@ -25,6 +25,7 @@ bool intel_compiler_row() {
 #endif
 }
 #endif
+namespace {
 const char* tx_intel_compiles(int v) { return v == 1 ? "Side by side" : v == 2 ? "One at a time" : "Auto"; }
 /// (the Intel shader compiles row's line: RX_VK_NO_INTEL_SERIAL holds it, as RX_VK_ASTC_RGBA8 the ASTC row)
 const char* hn_intel_compiles(int v, int variant) {

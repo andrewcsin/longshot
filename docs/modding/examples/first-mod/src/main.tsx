@@ -5,7 +5,13 @@
 import { update } from "longshot/game";
 import player from "longshot/player";
 import log from "longshot/log";
-import { Hud, Text, mount, useGame, useSetting } from "longshot/ui";
+import { Text, mount, styles, useGame, useSetting } from "longshot/ui";
+
+// The HUD's looks, made once: a style is a set of properties with a name (docs/modding/ui.md, Styles).
+const s = styles({
+  hearts: { color: "$ink" },
+  low: { color: "$danger", fontWeight: "bold" },
+});
 
 // The log. `update` fires once per game frame, where the game's state is read consistently.
 let last: number | null = null;
@@ -31,15 +37,14 @@ function Hearts() {
   });
   const [warnAt] = useSetting("warn_at");   // in hearts: the player changes it in the mod's page of the Mods tab
   if (!hearts)
-    return <Hud region="top-left" margin={24} />;
+    return null;   // (nothing shown)
   const low = hearts.life <= warnAt * 4;
   return (
-    <Hud region="top-left" margin={24}>
-      <Text color={low ? "danger" : "ink"} weight={low ? "bold" : "regular"}>
-        {hearts.life / 4} / {hearts.maxLife / 4} hearts
-      </Text>
-    </Hud>
+    <Text style={low ? s.low : s.hearts}>
+      {hearts.life / 4} / {hearts.maxLife / 4} hearts
+    </Text>
   );
 }
 
-mount(<Hearts />);
+// On the HUD, in the screen's top-left cell, 24 virtual px from its edges.
+mount(<Hearts />, { surface: "hud", region: "top-left", margin: 24 });

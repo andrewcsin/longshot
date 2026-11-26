@@ -2,13 +2,20 @@
 // unsafe tier's example (docs/modding/unsafe.md): it holds memory.read, which no mod with the network may hold, and the
 // Mods tab marks it Unsafe. TSX, compiled by the game as it loads it.
 
-import { Button, Column, List, Row, Text, TextInput, Window, mount, useGame, useState } from "longshot/ui";
+import { List, Text, TextInput, Window, mount, styles, useGame, useState } from "longshot/ui";
+import { Button, Column, Row } from "longshot/ui/kit";
 import { read, regions } from "longshot/memory";
 import { MemoryError } from "longshot";
 
 const LINES = 8;
 const WIDTH = 16;
 const hex = (n: number, digits: number) => n.toString(16).padStart(digits, "0");
+
+const s = styles({
+  muted: { color: "$muted" },
+  danger: { color: "$danger" },
+  field: { size: { width: 240 } },
+});
 
 /** A line of the dump: its address and its 16 bytes. */
 interface DumpLine {
@@ -34,7 +41,7 @@ function dump(address: number): Dump {
 function Line({ line }: { line: DumpLine }) {
   return (
     <Row gap={8}>
-      <Text color="muted">{hex(line.at, 10)}</Text>
+      <Text style={s.muted}>{hex(line.at, 10)}</Text>
       <Text>{line.bytes.map((b) => hex(b, 2)).join(" ")}</Text>
     </Row>
   );
@@ -48,18 +55,19 @@ function Viewer() {
   const shown = useGame(() => dump(address), (a, b) => JSON.stringify(a) === JSON.stringify(b));
   const go = (to: number) => setAddress(Math.max(0, to));
   return (
-    <Window id="memory" title="Memory" width={560}>
+    <Window title="Memory" width={560}>
       <Column gap={6}>
-        <Text color="muted">{`${parts.length} part${parts.length === 1 ? "" : "s"} of the game's memory`}</Text>
+        <Text style={s.muted}>{`${parts.length} part${parts.length === 1 ? "" : "s"} of the game's memory`}</Text>
         <Row gap={8}>
-          <TextInput value={draft} placeholder="Address (hex)" onChange={setDraft}
+          <TextInput style={s.field} value={draft} placeholder="Address (hex)" onChange={setDraft}
             onSubmit={(text) => { const n = parseInt(text, 16); if (Number.isSafeInteger(n)) go(n); setDraft(""); }} />
           <Button onPress={() => go(address - LINES * WIDTH)}>Back</Button>
           <Button onPress={() => go(address + LINES * WIDTH)}>On</Button>
         </Row>
         {shown.refused !== undefined
-          ? <Text color="danger">{`Refused: ${shown.refused}`}</Text>
-          : <List items={shown.lines} keyOf={(l) => l.at} render={(l) => <Line line={l} />} />}
+          ? <Text style={s.danger}>{`Refused: ${shown.refused}`}</Text>
+          // (a row every 30 virtual px: the game draws only the rows that show)
+          : <List items={shown.lines} itemSize={30} keyOf={(l) => l.at} render={(l) => <Line line={l} />} />}
       </Column>
     </Window>
   );

@@ -3,11 +3,17 @@
 // docs/modding/examples/enemy-names: this is the HUD's version.) TSX, compiled by the game as it loads it.
 
 import { died, list, spawned } from "longshot/actors";
-import { Badge, Column, Hud, Row, Text, mount, useGame } from "longshot/ui";
+import { Text, mount, styles, useGame } from "longshot/ui";
+import { Badge, Column, Row } from "longshot/ui/kit";
 import log from "longshot/log";
 
 const ENEMY = /^Enemy_/;   // (the game names its enemies' actors Enemy_<name>)
 const SHOWN = 8;
+
+const s = styles({
+  name: { flexGrow: 1 },
+  muted: { color: "$muted" },
+});
 
 let defeated = 0;
 died.on((e) => {
@@ -44,8 +50,8 @@ function EnemyRow({ enemy }: { enemy: Enemy }) {
   const low = enemy.maxLife && enemy.life * 4 <= enemy.maxLife;
   return (
     <Row gap={8}>
-      <Text grow>{enemy.type}</Text>
-      <Badge color={low ? "danger" : "accent"}>{enemy.maxLife ? `${enemy.life} / ${enemy.maxLife}` : `${enemy.life}`}</Badge>
+      <Text style={s.name}>{enemy.type}</Text>
+      <Badge tone={low ? "danger" : "accent"}>{enemy.maxLife ? `${enemy.life} / ${enemy.maxLife}` : `${enemy.life}`}</Badge>
     </Row>
   );
 }
@@ -54,13 +60,11 @@ function EnemyHud() {
   const shown = useGame(enemies, sameList);
   const count = useGame(() => defeated);
   return (
-    <Hud region="top-right" margin={24}>
-      <Column gap={4}>
-        {shown.map((enemy) => <EnemyRow key={enemy.key} enemy={enemy} />)}
-        <Text color="muted">{`${count} defeated`}</Text>
-      </Column>
-    </Hud>
+    <Column gap={4}>
+      {shown.map((enemy) => <EnemyRow key={enemy.key} enemy={enemy} />)}
+      <Text style={s.muted}>{`${count} defeated`}</Text>
+    </Column>
   );
 }
 
-mount(<EnemyHud />);
+mount(<EnemyHud />, { surface: "hud", region: "top-right", margin: 24 });

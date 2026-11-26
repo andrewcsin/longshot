@@ -1,6 +1,6 @@
 //! The Insert menu's fallback: a few rows drawn with the mods' UI (UI2, `api::services::ui2`) when the menu's system mods (`system/menu` and
 //! `system/mods-tab`, TypeScript) do not run (the script engine or a script failed to load or start). Engine code, not a
-//! mod: its tree is the engine's own (`engine:menu-fallback`, `api::services::ui::ENGINE_PREFIX`), so it is never in the
+//! mod: its tree is the engine's own (`engine:menu-fallback`, `api::services::ui2::ENGINE_PREFIX`), so it is never in the
 //! mods' list, `profile.json` or the trust file, and a player cannot list, switch or remove it (game/DESIGN.md: the one
 //! built-in part with no folder of its own). Never the normal path: it mounts only while one of the two does not run, and
 //! UI thread hosts its page in `system/menu`'s place whenever it has one (`game_ui::core::Host`'s `fallback`, set by
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn its_tree_is_the_engines_never_a_mods() {
-        assert!(api::services::ui::is_engine(&ModId::new(ID)));
+        assert!(api::services::ui2::is_engine(&ModId::new(ID)));
         assert!(!api::manifest::id_valid(ID), "no mod can have its id");
     }
 

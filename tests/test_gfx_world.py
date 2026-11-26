@@ -16,7 +16,7 @@ docs/modding/world.md, and ui.md's World drawn in the scene), game-free:
     effects after it, on every path that writes the picture; the scene camera kept for it; nothing of it with no list
     (one relaxed load: world_layer_any; the poll one call of version 55's game_world_draws and a generation compared);
     the game side's list copied at once; no wait on the GPU in it; World roots with occlude "depth" drawn in the scene
-    from the overlays' atlas; the stand-in (modui_world_off.cpp) gone; the shaders' headers made from their sources;
+    from the overlays' atlas, as UI2 publishes them; the shaders' headers made from their sources;
     its switch's row; has("gfx.world") true on the game side and a World root's permission gfx.world; the models drawn
     first in the same place, with their own pipeline and depth (shaders/model.vert, model.frag), from version 56's
     game_world_models, and has("gfx.model") true.
@@ -83,8 +83,9 @@ def check_headers(glslang, tmp, c):
 
 def check_wiring(c):
     vk = ROOT / "gpu/vk"
-    c.true("renderer: the stand-in that drew no world layer (modui_world_off.cpp) is gone",
-           not (vk / "modui_world_off.cpp").exists())
+    ui2 = (vk / "vk_ui2.cpp").read_text(encoding="utf-8")
+    c.true("renderer: UI2's World roots of occlude \"depth\" go to the world layer as labels (vk_ui2.cpp)",
+           "world_labels_publish(scene_out.data()" in ui2 and "world_labels_publish(nullptr, 0, 0)" in ui2)
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {")
     c.true("renderer: the world layer is drawn on the upscale's picture before the effects after it, then frame "
@@ -184,10 +185,10 @@ def check_wiring(c):
     hosts = (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8")
     c.true("game side: the renderer is said to draw the world layer (has(\"gfx.world\") true)",
            "Drawn { prompts: true, effects: true, world: true, models: true }" in hosts)
-    tree = (ROOT / "game/crates/api/src/services/ui/tree.rs").read_text(encoding="utf-8")
+    ui2 = (ROOT / "game/crates/api/src/services/ui2.rs").read_text(encoding="utf-8")
     runtime = (ROOT / "game/modapi/ui/runtime.js").read_text(encoding="utf-8")
-    c.true("game side: a World root's permission is gfx.world, in the service and in longshot/ui's mount()",
-           'Surf::World => Some("gfx.world"),' in tree and 'world: "gfx.world" }' in runtime)
+    c.true("game side: a World root's permission is gfx.world, in UI2's service and in longshot/ui's mount()",
+           'world: self.holds(id, "gfx.world"),' in ui2 and 'world: "gfx.world" }' in runtime)
 
 
 def main():

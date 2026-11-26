@@ -19,7 +19,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
-              "files", "lifecycle", "capture", "settingsHost", "modsHost"]
+              "files", "lifecycle", "settingsHost", "modsHost"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -129,10 +129,6 @@ doc = "The mod's own life in the game: `stopping`, before the player's switch in
 [[module]]
 name = "longshot/world"
 doc = "The game's world (spec 9): a ray against its own collision, answered after the game's next physics step. Preview: no game build answers it yet (`has(\"world.ray\")`)."
-
-[[module]]
-name = "longshot/capture"
-doc = """A thumbnail of the game's picture (spec 9, 18): copied by the renderer at a later present, without the overlays above the scene, and shown in the mod's UI by its `src` (an `<Image>`), but never read by the mod: its pixels are the game's (spec 12.5)."""
 
 [[module]]
 name = "longshot/gfx"
@@ -559,7 +555,7 @@ since = "0.1"
 # Volume still applies, and the mod's stop gives every group back.
 
 # The surfaces of longshot/ui (spec 11.6), checked by the game when a mod mounts a tree there (the UI's
-# service, api::services::ui):
+# service, api::services::ui2):
 # JavaScript the host ships, so no schema member names them.
 
 [[permission]]
@@ -567,21 +563,21 @@ name = "ui.hud"
 risk = "low"
 told = "Can draw on your screen over the game"
 since = "0.1"
-host = "longshot/ui's mount() of a Hud (api::services::ui)"
+host = "longshot/ui's mount() on the HUD (api::services::ui2)"
 
 [[permission]]
 name = "ui.window"
 risk = "low"
 told = "Can open its own windows"
 since = "0.1"
-# (longshot/ui's mount() of a Window, api::services::ui; and longshot/capture, whose members name it)
+host = "longshot/ui's mount() of a Window (api::services::ui2)"
 
 [[permission]]
 name = "ui.settings"
 risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
-host = "longshot/ui's mount() of a SettingsPage or a DebugPage (api::services::ui)"
+host = "longshot/ui's mount() on the settings or the debug surface (api::services::ui2)"
 
 [[permission]]
 name = "gfx.world"
@@ -589,7 +585,7 @@ risk = "low"
 told = "Can draw its own shapes and labels in the game's world"
 since = "0.1"
 # (spec 10.1, 10.2, 12.4.) Low, as ui.hud: what it adds is drawing, as data the game checks and caps (api::services::gfx,
-# and longshot/ui's mount() of a World: api::services::ui) and the renderer's own pipeline draws in the scene
+# and longshot/ui's mount() of a World: api::services::ui2) and the renderer's own pipeline draws in the scene
 # (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back (docs/modding/world.md).
 
 [[permission]]

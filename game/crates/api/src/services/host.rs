@@ -602,33 +602,7 @@ pub trait InPlace: Send + Sync {
     fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
 }
 
-/// A thumbnail of the picture the renderer took (`MKWVK_UI_EVENT_CAPTURED`): its ask's id, and its width, height and
-/// RGBA8 pixels, or `None` when it could not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedPixels {
-    /// The ask's id (`MkwVkUiCapture.id`).
-    pub id: u32,
-    /// Its pixels.
-    pub pixels: Option<(u32, u32, Vec<u8>)>,
-}
-
-/// Where the mods' UI goes (`longshot-game::ui`, the renderer's `game_ui_snapshot` and `game_ui_post`).
-pub trait UiSink: Send + Sync {
-    /// The newest snapshot, in place of the last (the renderer takes it at its next present).
-    fn publish(&self, s: Arc<super::ui::snapshot::Snapshot>);
-    /// The events the renderer posted since the last call, in the order they came.
-    fn take_events(&self) -> Vec<super::ui::UiEvent>;
-    /// Events dropped so far (more than `ui::EVENTS` waiting), all told.
-    fn dropped(&self) -> u64 {
-        0
-    }
-    /// The thumbnails the renderer took since the last call (`longshot/capture`), in the order they came.
-    fn take_captured(&self) -> Vec<CapturedPixels> {
-        Vec::new()
-    }
-}
-
-/// The game's own item icons, for `<Icon item>` (`ui/images.rs`): an item's icon in the pause menu's textures, a mod's
+/// The game's own item icons, for `<Icon item>` (`images.rs`): an item's icon in the pause menu's textures, a mod's
 /// new item's too (the file the game is served), made RGBA8 by the renderer's decoder. Called on the images' thread;
 /// the pixels go to the renderer alone, never to a script.
 pub trait ItemIcons: Send + Sync {
@@ -710,8 +684,6 @@ pub struct Hosts {
     pub reader: Option<Arc<dyn ContentReader>>,
     /// The mods' serial sites told in place (none: every visit is told at the next frame).
     pub in_place: Option<Arc<dyn InPlace>>,
-    /// Where the mods' UI goes.
-    pub ui: Option<Arc<dyn UiSink>>,
     /// Where UI2 goes (none: no UI thread, `longshot/ui` not available).
     pub ui2: Option<Arc<dyn super::ui2::Ui2Sink>>,
     /// The game's item icons, for `<Icon item>`.

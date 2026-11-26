@@ -204,10 +204,6 @@ What stands in for something not in this tree yet, or binds what will move:
 - `<Icon item>` reads an item's icon as `UI/Tex/Icon/<item>.bntx.zs` (`longshot-game`'s `textures.rs`, the path the
   content stage writes a new item's icon to), its first plain 2D texture's level 0 through the renderer's decoder; not
   seen in a game run, so an item whose icon the game keeps elsewhere shows an empty place.
-- `longshot/capture`'s thumbnails are asked of the renderer in the mods' UI snapshot (version 11's `captures`) and
-  answered through `game_ui_post` (`MKWVK_UI_EVENT_CAPTURED`), copied at the control bridge's shot's point of the
-  present (`vk_replay.cpp` `thumb_ask`); not run in the game yet. A frame generated between the game's is never the one
-  copied.
 - The mods are found in `game_init` (the loader's scan, which needs no main thread), but the mod runtime is made at the
   first acquire phase (it belongs to the main thread), which starts them; `game_shutdown`
   writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over

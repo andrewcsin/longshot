@@ -128,7 +128,7 @@ impl Input {
 
     /// What the game reads now: the player's pad, or a mod's replacement; less the buttons the mods consume; with the
     /// buttons the mods press held.
-    pub fn game_reads(&self, ui_captures: bool) -> J {
+    pub fn game_reads(&self) -> J {
         let player = HosPad {
             connected: self.pad.connected,
             buttons: hid_from_api(self.pad.buttons),
@@ -146,9 +146,9 @@ impl Input {
                 pad.buttons |= 1 << bit;
             }
         }
-        // (a mod's window with the input (the renderer's modui_captures_input): the game gets no button and the
-        // sticks at rest, as with the menu open)
-        if ui_captures {
+        // (a UI2 window with the focus takes the player's input: the game gets no button and the sticks at rest, as
+        // with the menu open)
+        if host_sys::input::input_taken() {
             pad.buttons = 0;
             pad.stick = [0; 4];
         }

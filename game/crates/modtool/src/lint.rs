@@ -65,7 +65,7 @@ const JS_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     ("longshot/net", &[("connect", "net"), ("fetch", "net")]),
 ];
 
-/// A `mount()` of a root needs its surface's permission (`api::services::ui`'s).
+/// A `mount()` of a root needs its surface's permission (`api::services::ui2`'s).
 const UI_SURFACES: &[(&str, &str)] = &[
     ("Hud", "ui.hud"),
     ("World", "gfx.world"),

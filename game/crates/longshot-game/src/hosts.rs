@@ -8,7 +8,6 @@
 //! - [`Ogg`]: Ogg Vorbis decoded whole and streamed, over lewton (WAV the audio service reads itself);
 //! - [`crate::reader::RomfsReader`]: for `content.read`;
 //! - [`InPlaceVisits`]: a mod's serial hook site's listeners told where the game reached it;
-//! - [`crate::ui::Sink`]: the mods' UI, for the renderer.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -161,7 +160,6 @@ pub fn hosts() -> Hosts {
         streams: Some(Arc::new(Ogg)),
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
         in_place: Some(Arc::new(InPlaceVisits)),
-        ui: Some(Arc::new(crate::ui::Sink)),
         ui2: crate::ui2::sink(),
         icons: Some(Arc::new(crate::textures::ItemIcons)),
         drawn: drawn(),

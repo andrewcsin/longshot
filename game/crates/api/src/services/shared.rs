@@ -669,7 +669,6 @@ impl Services {
         let ok = self.settings.borrow_mut().hud_layout_set(&mut self.storage.borrow_mut(), id, m.version, &text);
         if ok {
             self.shared.borrow_mut().hud.insert(mid, Arc::new(places));
-            self.ui_changed();
         }
         ok
     }
@@ -680,8 +679,7 @@ impl Services {
         let entries = self.builtin_entries("hud");
         let mut out = Vec::new();
         for id in order.iter().filter(|id| self.runs(id)) {
-            let mut roots = self.ui_hud_roots(id);
-            roots.extend(self.ui2_hud_roots(id));
+            let roots = self.ui2_hud_roots(id);
             if roots.is_empty() {
                 continue;
             }

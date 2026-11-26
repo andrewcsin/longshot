@@ -159,154 +159,6 @@ declare module "longshot/testing" {
     /** The server at an origin ("wss://echo.example.org"); { local: true } for one on the player's own network. */
     server(origin: string, options?: { local?: boolean }): FakeServer;
   }
-  /** A node of the mod's UI as the game's host holds it (read only). */
-  export interface UiNode {
-    readonly id: number;
-    /** The element: "Row", "Text", "Button"... */
-    readonly type: string;
-    /** Its props as sent: handlers are `true` ("onPress": true), never functions. */
-    readonly props: Readonly<Record<string, unknown>>;
-    /** A Text's text ("" for the rest). */
-    readonly text: string;
-    /** The slot it declares, or null. */
-    readonly slot: string | null;
-    /** Its parent's id, or null for a root. */
-    readonly parent: number | null;
-    readonly children: UiNode[];
-  }
-
-  /** What finds nodes: a node's text (a Text's, or the text inside a Button or a Badge), a RegExp of it, or fields. */
-  export type UiQuery = string | RegExp | {
-    type?: string;
-    text?: string | RegExp;
-    label?: string;
-    title?: string;
-    id?: string;
-    placeholder?: string;
-    props?: Record<string, unknown>;
-  };
-
-  export interface UiMount {
-    readonly surface: "hud" | "window" | "settings" | "debug" | "world" | "slot";
-    readonly root: UiNode;
-    /** A window's id. */
-    readonly id: string | null;
-    readonly opts: Readonly<Record<string, unknown>>;
-    /** false for a window the player closed. */
-    readonly open: boolean;
-    /** A window: whether it has the focus (the player's input: the game gets none meanwhile). */
-    readonly focused: boolean;
-  }
-
-  /**
-   * The mod's UI in the fake game: the batches its reconciler commits, applied with the game's host's
-   * rules and caps (a batch the game would refuse is refused whole, a fault), and the player's side. An action is an
-   * event the mod gets at its next frame, as from the renderer; it throws when the game could not send it (a node with
-   * no handler for it, disabled, on the HUD, in a closed window).
-   */
-  export interface FakeUi {
-    /** Batches applied so far; the last one; why each refused one was refused. */
-    readonly commits: number;
-    readonly lastBatch: readonly unknown[][] | null;
-    readonly refused: readonly string[];
-    node(id: number): UiNode | null;
-    mounts(): UiMount[];
-    hud(): UiNode[];
-    window(id: string): UiMount | null;
-    /** A window's tree as it is now, as one batch of ops (JSON text) the game's host takes: create, text, insert and mount,
-     *  no draw lists. The game's layout tests lay it out with the game's own code (tests/test_modui_layout.py). */
-    batch(id: string): string;
-    /** The windows shown (not closed by the player). */
-    windows(): UiMount[];
-    settingsPage(): UiNode | null;
-    /** The debug page, when the mod mounted one (a DebugPage): its root, title, whether it is open, and how the player
-     *  opened it ("mods": its Debug line in the Mods tab; "key": its key; null while closed). Null without one. */
-    debugPage(): { root: UiNode; title: string; open: boolean; from: "mods" | "key" | null } | null;
-    /** The player opens the debug page: from its Debug line in the Mods tab ("mods", the default) or by its key ("key", once
-     *  setDebugKey set one; game.input.holdKey of that key does too). Fullscreen with the input; onOpen hears it next frame. */
-    openDebugPage(from?: "mods" | "key"): this;
-    /** The player closes the debug page (Esc, B, a right click, or its key again): onClose hears it next frame. Returns
-     *  where the player is then: "mods" (opened from the Mods tab: the mod's page there, its Debug line selected) or "game". */
-    closeDebugPage(): "mods" | "game";
-    /** Where the last close of the debug page went ("mods" or "game"), null before. */
-    readonly debugBackTo: "mods" | "game" | null;
-    /** The player sets the debug page's key (its Open debug page row on the mod's page: none until set), or null for none. */
-    setDebugKey(key: string | null): this;
-    /** Each World root as the game's host places it this frame, in mount order. */
-    worlds(): UiWorld[];
-    /** The roots the mod put in slots (its own slots are composed into the tree as well). */
-    fills(): { mod: string; name: string; root: UiNode }[];
-    /** The text under a node, or on the whole screen, joined by spaces. */
-    text(of?: UiNode | number): string;
-    findAll(query: UiQuery, options?: { within?: UiNode | number }): UiNode[];
-    /** Exactly one node shown that matches, or it throws, printing the screen. */
-    find(query: UiQuery, options?: { within?: UiNode | number }): UiNode;
-    query(query: UiQuery, options?: { within?: UiNode | number }): UiNode | null;
-    /** The screen as indented text, one node a line. */
-    toString(): string;
-    /** A Button pressed; a List's item chosen (its index). */
-    press(target: UiQuery | UiNode, index?: number): this;
-    /** A Toggle, Choice, Slider, TextInput, Keybind, List or Tabs given a value by the player. */
-    change(target: UiQuery | UiNode, value: unknown): this;
-    /** Text typed into a TextInput (a change, when given), then submitted. */
-    submit(target: UiQuery | UiNode, text?: string): this;
-    focus(target: UiQuery | UiNode): this;
-    blur(target: UiQuery | UiNode): this;
-    /** The game lays a node out at `size`: its onLayout hears it next frame. A fullscreen Window's, left out, is the screen's
-     *  (its body between the title bar and the status bar: 1920 x 940). */
-    layout(target: UiQuery | UiNode, size?: { width: number; height: number }): this;
-    /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
-    close(windowId: string): this;
-    /** The player's Back (Esc, B, a right click): the window or debug page with the input closes (onClose hears it next
-     *  frame; no mod can keep it open). Returns the window's id, "debug", or null when none of the mod's has the input. A key
-     *  the mod binds (game.input.holdKey) closes it the same way while it has the input. */
-    back(): string | null;
-    /** The player drags a window by its title bar and drops it at `at` (its frame's top-left, kept on the 1920x1080 screen):
-     *  it has the input, and its onMove hears where next frame. A fullscreen one cannot be dragged (it throws). */
-    move(windowId: string, at: { x: number; y: number }): this;
-    /** The player resizes a resizable window by its corner (its width and its body's height, kept between 320 x 120 and the
-     *  screen): its onResize hears it next frame. A fullscreen one cannot be resized (it throws). */
-    resize(windowId: string, size: { width: number; height: number }): this;
-    /** The pointer over a Canvas of the window with the input, in its own virtual px: its onPointer hears it next frame
-     *  (kind "move" when left out). */
-    pointer(target: UiQuery | UiNode | undefined, at: { x: number; y: number; kind?: "move" | "down" | "up" | "leave" }): this;
-    /** The player clicks a window: it has the focus (the player's input) until closed or a click outside. */
-    click(windowId: string): this;
-    /** The player clicks outside every window: the game has its input back; the windows stay open. */
-    clickOutside(): this;
-    /** The id of the window with the focus, or null (the game has the input). */
-    focused(): string | null;
-    /** A Canvas's draw list as the game draws it, its commands as objects in order ([] when it draws nothing). target: the
-     *  node or a query (default: the one Canvas shown). */
-    canvas(target?: UiQuery | UiNode): DrawCommand[];
-    /** An image as the game shows it (read from the mod's folder with the game's caps). target: an Image node, a query or a
-     *  src (default: the one Image shown). */
-    image(target?: UiQuery | UiNode | string): UiImage;
-    /** Every image the mod's tree shows. */
-    images(): UiImage[];
-  }
-
-  /** An image of the mod's as the game's host has it: ready (its size), or failed (why: no file, not a PNG, a cap). */
-  export interface UiImage {
-    readonly src: string;
-    readonly state: "ready" | "failed";
-    readonly width?: number;
-    readonly height?: number;
-    readonly bytes?: number;
-    readonly why?: string;
-  }
-
-  /** One command of a Canvas's draw list (docs/modding/ui.md, Free drawing); colours as the mod gave them, null none. */
-  export type DrawCommand =
-    | { op: "rect"; x: number; y: number; w: number; h: number; fill: string | null; stroke: string | null; lineWidth: number; radius: number }
-    | { op: "line"; x1: number; y1: number; x2: number; y2: number; color: string | null; lineWidth: number }
-    | { op: "circle"; x: number; y: number; r: number; fill: string | null; stroke: string | null; lineWidth: number }
-    | { op: "path"; points: [number, number][]; fill: string | null; stroke: string | null; lineWidth: number; closed: boolean }
-    | { op: "text"; x: number; y: number; text: string; color: string | null; size: number; align: "start" | "center" | "end"; bold: boolean }
-    | { op: "image"; src: string; x: number; y: number; w: number; h: number; tint: string | null; fit: "contain" | "cover" | "fill" | "none" }
-    | { op: "clip"; x: number; y: number; w: number; h: number }
-    | { op: "unclip" };
-
   export interface FakeGameOptions {
     modDir?: string;
     manifest?: Manifest;
@@ -590,33 +442,6 @@ declare module "longshot/testing" {
     };
   }
 
-  /** A World root as the game's host places it this frame (ui.worlds()). */
-  export interface UiWorld {
-    readonly root: UiNode;
-    /** Its point, or the actor it follows (its handle's id and generation), as the host holds it. */
-    readonly at: Vec3 | { readonly actor: { readonly id: number; readonly generation: number } } | null;
-    readonly offset: Vec3;
-    readonly maxDistance: number;
-    readonly fade: number;
-    /** "hide", "fade", "none", or "depth" (drawn in the scene, each pixel tested against its depth). */
-    readonly occlude: "hide" | "fade" | "none" | "depth";
-    readonly occluded: boolean;
-    readonly visible: boolean;
-    readonly billboard: boolean;
-    readonly metres: number;
-    readonly metresPx: number;
-    /** Its at plus its offset (metres): where an occlude "depth" root stands in the scene. Null while hidden. */
-    readonly point: Vec3 | null;
-    /** Where on the screen (virtual px of 1920x1080), its fade's point, and its depth, distance and opacity. */
-    readonly x: number;
-    readonly y: number;
-    readonly fx: number;
-    readonly fy: number;
-    readonly depth: number;
-    readonly distance: number;
-    readonly alpha: number;
-  }
-
   /** The mod's own sites (longshot/hooks): its sites.toml, each site built unless notBuilt() says. */
   export interface FakeSites {
     /** The build did not take it (not found in this build): every site of the mod is then left out, as in the game. */
@@ -828,8 +653,6 @@ declare module "longshot/testing" {
     readonly writes: WriteRecord[];
     readonly started: boolean;
     readonly stopped: boolean;
-    /** The mod's UI (longshot/ui): its tree, and the player's side. */
-    readonly ui: FakeUi;
     /** longshot/ui as the game runs it: UI2's trees, layout and picture, and the player's side. */
     readonly ui2: FakeUi2;
     /** The controller and the camera. */

@@ -5,7 +5,6 @@
 //!   the game's own test runner (runner.js in its fake mode) running the test;
 //! - [`world`]: the game's records in the stand-in host's guest memory, as `oot` reads them;
 //! - [`hooks`] and `fake.js`: the members a test's `game` has on the fake game (setup and inspection) and their calls;
-//! - [`ui`]: the renderer's side of the mods' UI, and the batches mirrored for the test's side;
 //! - [`camera`]: the game's camera, and the view drawn with a mod's override;
 //! - [`input`]: the controller, the keyboard and the mouse, and what the game reads after the mods;
 //! - [`disk`]: the files: the mod's folder read, the stores kept in memory.
@@ -27,7 +26,6 @@ mod net;
 mod own_sites;
 mod reader;
 mod session;
-mod ui;
 mod ui2;
 mod world;
 

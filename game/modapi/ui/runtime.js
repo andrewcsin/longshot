@@ -1,15 +1,15 @@
 // longshot/ui and longshot/ui/jsx-runtime: Longshot's own reconciler for mods' UI (Modding API spec 11), in JavaScript,
 // run inside each mod's own runtime. It is the source of truth for both places it runs:
 //
-//   - the game: modapi/generate.py turns this file into host/modapi/ui_js.h (a C string), and host/modapi/ui_module.c
-//     evaluates it in the mod's QuickJS context the first time the mod imports "longshot/ui" or its jsx-runtime;
+//   - the game: the script engine (game/crates/script, modules.rs) evaluates it in the mod's QuickJS context the first
+//     time the mod imports "longshot/ui" or its jsx-runtime;
 //   - the fake game (`Longshot.exe mod test`): the same file, run on the game's own engine over a fake game
 //     (game/crates/modtool/src/testing_game/).
 //
 // It is one function expression (no `;` after it), called once a mod with:
 //
-//   native  the host's part (host/modapi/ui.h modui_js_define): commit(ops) -> bool, onEvents(fn), and when the host has
-//           them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
+//   native  the host's part (game/crates/script/src/natives.rs, the "ui" group): commit(ops) -> bool, onEvents(fn),
+//           and when the host has them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
 //           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
 //           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
 //           description as JSON text for <SettingRow>, "null" for an id mod.json does not declare); without requestFlush a batch is
@@ -22,8 +22,7 @@
 // own members are their exports (and the object itself their default).
 //
 // Its elements are UI2's primitives (Box, Text, Pressable, List ...; game/DESIGN.md, "The mods' UI in Rust"), its nodes
-// take interned styles (styles(), the "style" op) and its batches go to UI2's host (api::services::ui2). (The branches
-// on NEXT false are the old channel's, which no group evaluates any more: they go with the old path.)
+// take interned styles (styles(), the "style" op) and its batches go to UI2's host (api::services::ui2).
 //
 // Handlers never cross to the host: a node's "onPress" is sent as true, the function stays here. The host checks every
 // batch whole (game/crates/ui's ops and shadow; the wire format is game/DESIGN.md's).
@@ -38,8 +37,6 @@
     OBJECT_PROTO = ObjectC.prototype;
   const DISPOSE = typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : null;
   const symbolFor = SymbolC.for, stringifyJSON = JSONC.stringify;
-  // (UI2's channel: its own elements, styles and host; docs/modding/ui.md)
-  const NEXT = hasOwn.call(native, "next") && native.next === true;
   const LABEL = "longshot/ui";
   const game = api.game, L = api.longshot, P = api.permissions;
   // (each surface's permission, spec 11.6: the host refuses a mount without it, so it is asked here first and the mod gets
@@ -56,7 +53,6 @@
   // (one marker for both instances, old and next: an element TSX made through either jsx-runtime is an element of both)
   const ELEMENT = symbolFor("longshot/ui element");
   const FRAGMENT = symbolFor("longshot/ui fragment");
-  const SLOT = SymbolC("longshot/ui slot");
   const DRAW = SymbolC("longshot/ui draw");   // (a Canvas's draw list, made when it renders: sent as the "draw" op)
   const HOST = new MapC();    // the element components -> the host's element name
 
@@ -116,8 +112,8 @@
       depth: parent ? parent.depth + 1 : 0,
       serial: ++fiberSerial,
       alive: true, dirty: false,
-      // host: the node's id, its element's name, the props sent, its handlers, its text, its slot, its children's ids
-      id: 0, host: null, sent: null, handlers: null, text: null, slot: null, hostKids: [], drawn: null,
+      // host: the node's id, its element's name, the props sent, its handlers, its text, its children's ids
+      id: 0, host: null, sent: null, handlers: null, text: null, hostKids: [], drawn: null,
       styles: null,   // (the style ids it names, counted: holdStyles)
       // component: its hooks
       hooks: null,
@@ -143,7 +139,7 @@
 
   const wrapped = new WeakSetC();
 
-  // ---- styles (the next channel's: docs/modding/ui.md, Styles) ----
+  // ---- styles (docs/modding/ui.md, Styles) ----
   //
   // A definition is interned once, by its canonical JSON (its keys sorted), as one id of the mod's: styles() returns the
   // ids, and a node's style prop names them (or gives a plain object, interned the same way on the fly). Each is sent as
@@ -531,7 +527,7 @@
       if (k === "children")
         continue;   // ("key" is never in props: h() and jsx() take it out; ButtonPrompt's own key is its keyName)
       const v = props[k];
-      if (NEXT && k === "style") {   // (ids, interned here and sent before the op that names them)
+      if (k === "style") {   // (ids, interned here and sent before the op that names them)
         const ref = styleRef(v, "<" + f.host + ">'s style");
         holdStyles(f, ref);
         if (ref !== null) {
@@ -558,7 +554,7 @@
     // closed it, or opened it)
     if (f.host === "Window" || f.host === "DebugPage")
       out.onClose = true;
-    if (f.host === "DebugPage" || (NEXT && f.host === "Window"))   // (next: a debug page's root is a Window)
+    if (f.host === "Window")   // (a debug page's root is a Window)
       out.onOpen = true;
     f.handlers = handlers;
     return out;
@@ -763,7 +759,7 @@
     renderComponent(f);
   }
 
-  /** A host node's text or children, and its slot */
+  /** A host node's text or children */
   function hostBody(f, props, created) {
     if (f.host === "Text") {
       const t = textOf(props.children);
@@ -774,11 +770,6 @@
     } else {
       reconcile(f, props.children);
       place(f);
-    }
-    const slot = props[SLOT] === undefined ? null : props[SLOT];
-    if (slot !== f.slot) {
-      f.slot = slot;
-      ops.push(["slot", f.id, slot]);
     }
     if (f.host === "Canvas") {   // (its draw list: sent when it differs from the one the host has)
       const list = props[DRAW] === undefined ? null : props[DRAW];
@@ -1201,42 +1192,25 @@
 
   // ---- mounts ----
 
-  const SURFACE_OF = NEXT ? { Window: "window", World: "world" }
-    : { Hud: "hud", Window: "window", SettingsPage: "settings", DebugPage: "debug", World: "world" };
+  const SURFACE_OF = { Window: "window", World: "world" };
   const SURFACES = ["hud", "window", "settings", "debug", "world", "slot"];
-  const MOUNT_OPTS = NEXT ? ["surface", "open", "focus", "hideWithGame", "region", "id", "title", "anchor", "margin", "mod",
-    "name"]
-    : ["surface", "mod", "name", "open", "focus", "hideWithGame"];
+  const MOUNT_OPTS = ["surface", "open", "focus", "hideWithGame", "region", "id", "title", "anchor", "margin", "mod",
+    "name"];
   const REGIONS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 
   function mountOpts(r, f) {
     const o = {};
-    if (NEXT) {   // (the next channel's: a HUD root's region is the mount's, its root any element)
-      if (r.surface === "hud") {
-        for (const k of ["region", "id", "title", "anchor", "margin"])
-          if (r.opts[k] !== undefined)
-            o[k] = r.opts[k];
-        if (r.opts.hideWithGame === false)
-          o.hideWithGame = false;
-      }
-      if (r.surface === "window" && r.opts.focus !== undefined)
-        o.focus = !!r.opts.focus;
-      if (r.surface === "slot") {   // (the main thread makes the two one hash)
-        o.mod = r.opts.mod;
-        o.name = r.opts.name;
-      }
-      return o;
-    }
+    // (a HUD root's region is the mount's, its root any element)
     if (r.surface === "hud") {
-      for (const k of ["region", "anchor", "margin"])
-        if (f.sent[k] !== undefined)
-          o[k] = f.sent[k];
-      if (r.opts.hideWithGame === false)   // (the default, true, is the host's: not sent)
+      for (const k of ["region", "id", "title", "anchor", "margin"])
+        if (r.opts[k] !== undefined)
+          o[k] = r.opts[k];
+      if (r.opts.hideWithGame === false)
         o.hideWithGame = false;
     }
     if (r.surface === "window" && r.opts.focus !== undefined)
       o.focus = !!r.opts.focus;
-    if (r.surface === "slot") {
+    if (r.surface === "slot") {   // (the main thread makes the two one hash)
       o.mod = r.opts.mod;
       o.name = r.opts.name;
     }
@@ -1269,34 +1243,18 @@
     if (!id)
       return;
     const f = nodes.get(id);
-    if (NEXT) {   // (the surface is the mount's; a window's and a debug page's root is a Window, and only theirs)
-      const surface = r.opts.surface || SURFACE_OF[f.host] || null;
-      if (!surface)
-        throw uiError(new ErrorC("its root is a " + f.host + ": say where it goes, mount(element, { surface: \"hud\" }) "
-          + "(or \"settings\"); a window's root is a Window"), f, "cannot be mounted");
-      const windowed = surface === "window" || surface === "debug";
-      if (windowed !== (f.host === "Window"))
-        throw uiError(new ErrorC(windowed ? "a " + surface + "'s root is a Window (it was a " + f.host + ")"
-          : "a Window is mounted as a window or a debug page, not on the " + surface), f, "cannot be mounted");
-      if ((surface === "world") !== (f.host === "World"))
-        throw uiError(new ErrorC(surface === "world" ? "a World root is a World (it was a " + f.host + ")"
-          : "a World is mounted on the world, not on the " + surface), f, "cannot be mounted");
-      needSurface(surface, f.host);
-      r.surface = surface;
-      syncMount(r);
-      return;
-    }
-    const own = SURFACE_OF[f.host];
-    const surface = r.opts.surface === "slot" ? "slot" : own;
+    // (the surface is the mount's; a window's and a debug page's root is a Window, and only theirs)
+    const surface = r.opts.surface || SURFACE_OF[f.host] || null;
     if (!surface)
-      throw uiError(new ErrorC("its root is a " + f.host + ": mount a Hud, a Window, a SettingsPage, a DebugPage or a "
-        + "World, or fill "
-        + "another mod's slot with mount(element, { surface: \"slot\", mod, name })"), f, "cannot be mounted");
-    if (r.opts.surface === "slot" && own)
-      throw uiError(new ErrorC("a slot holds elements, not a " + f.host), f, "cannot be mounted");
-    if (r.opts.surface && r.opts.surface !== surface)
-      throw uiError(new ErrorC("mount() was asked for the surface \"" + r.opts.surface + "\" and its root is a "
-        + f.host), f, "cannot be mounted");
+      throw uiError(new ErrorC("its root is a " + f.host + ": say where it goes, mount(element, { surface: \"hud\" }) "
+        + "(or \"settings\"); a window's root is a Window"), f, "cannot be mounted");
+    const windowed = surface === "window" || surface === "debug";
+    if (windowed !== (f.host === "Window"))
+      throw uiError(new ErrorC(windowed ? "a " + surface + "'s root is a Window (it was a " + f.host + ")"
+        : "a Window is mounted as a window or a debug page, not on the " + surface), f, "cannot be mounted");
+    if ((surface === "world") !== (f.host === "World"))
+      throw uiError(new ErrorC(surface === "world" ? "a World root is a World (it was a " + f.host + ")"
+        : "a World is mounted on the world, not on the " + surface), f, "cannot be mounted");
     needSurface(surface, f.host);
     r.surface = surface;
     syncMount(r);
@@ -1385,7 +1343,7 @@
     if (o.surface !== undefined && !SURFACES.includes(o.surface))
       throw new TypeErrorC("mount()'s surface is " + SURFACES.slice(0, -1).map((x) => "\"" + x + "\"").join(", ")
         + " or \"" + SURFACES[SURFACES.length - 1] + "\"");
-    if (NEXT && o.region !== undefined && (!REGIONS.includes(o.region) || o.surface !== "hud"))
+    if (o.region !== undefined && (!REGIONS.includes(o.region) || o.surface !== "hud"))
       throw new TypeErrorC("mount()'s region is a HUD root's place: " + REGIONS.map((x) => "\"" + x + "\"").join(", ")
         + ", with surface \"hud\"");
     if (o.surface === "slot" && (typeof o.mod !== "string" || typeof o.name !== "string"))
@@ -1551,13 +1509,10 @@
         nodes.delete(f.id);
       f.id = newId();
       nodes.set(f.id, f);
-      if (NEXT)
-        sendStyles(f.sent.style);
+      sendStyles(f.sent.style);
       ops.push(["create", f.id, f.host, f.sent]);
       if (f.host === "Text")
         ops.push(["text", f.id, f.text]);
-      if (f.slot !== null)
-        ops.push(["slot", f.id, f.slot]);
       if (f.drawn && f.drawn.length)
         ops.push(["draw", f.id, f.drawn]);
     }
@@ -1582,7 +1537,7 @@
     try {
       if (resync) {   // (everything the host holds removed, whatever it kept; every live tree sent again)
         resync = false;
-        styleSent.clear();   // (the next channel's reset forgets the styles too: each sent again with its first node)
+        styleSent.clear();   // (a reset forgets the styles too: each sent again with its first node)
         styleAt.clear();
         ops.push(["reset"]);
         for (const r of roots) {
@@ -1619,7 +1574,7 @@
         if (!r.dead)
           syncMount(r);
       mountDirty.clear();
-      if (NEXT && styleIdle.size)
+      if (styleIdle.size)
         dropIdleStyles();
       if (ops.length) {
         const batch = ops;
@@ -1688,17 +1643,13 @@
     return fn;
   }
 
-  // (the next channel's elements are UI2's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
+  // (the elements are UI2's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
   const E = {};
-  for (const name of NEXT ? ["Box", "Text", "Image", "Icon", "Pressable", "Slider", "Choice", "Keybind", "TextInput",
-    "Scroll", "ButtonPrompt", "Window", "Compare"]
-    : ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tab", "Section", "Text", "Image",
-      "Icon", "Badge", "Progress", "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "Hud",
-      "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
+  for (const name of ["Box", "Text", "Image", "Icon", "Pressable", "Slider", "Choice", "Keybind", "TextInput",
+    "Scroll", "ButtonPrompt", "Window", "Compare"])
     E[name] = hostElement(name);
   const HostTabs = hostElement("Tabs"), HostList = hostElement("List"), HostCanvas = hostElement("Canvas"),
-    HostButtonPrompt = NEXT ? null : hostElement("ButtonPrompt"), HostWorld = hostElement("World"),
-    HostSlot = NEXT ? hostElement("Slot") : null;
+    HostWorld = hostElement("World"), HostSlot = hostElement("Slot");
 
   const internal = (fn, label) => {
     fn.internal = true;
@@ -1706,97 +1657,6 @@
       fn.displayName = label;
     return fn;
   };
-
-  /** ButtonPrompt: the glyph of an action on the player's controller or keyboard; for action "key", keyName is the key
-   *  (the host's prop "key", which JSX keeps for itself) */
-  function ButtonPrompt(props) {
-    const p = {};
-    for (const k of keysOf(props))
-      if (k !== "keyName")
-        p[k] = props[k];
-    if (props.keyName !== undefined)
-      p.key = props.keyName;
-    return element(HostButtonPrompt, p, null);
-  }
-  internal(ButtonPrompt, "ButtonPrompt");
-
-  /** SettingRow: one of the mod's declared settings (mod.json "settings", by its id) as the standard row (spec 11.5): its
-   *  label and the input its type takes, bound to its value as useSetting binds it, so a custom page keeps the rows the
-   *  generated page and the launcher show. A toggle is a Toggle, a choice a Choice, a slider a Slider, a keybind a
-   *  Keybind; a number, a text and a color a TextInput whose Enter sets it (a value that is not one of the setting's
-   *  leaves it as it was). Its other props are the input's layout. The setting's description comes from the game
-   *  (native.settings.spec(id): JSON, null for an id mod.json does not declare) */
-  function SettingRow(props) {
-    const id = props.id;
-    if (typeof id !== "string")
-      throw new TypeErrorC("<SettingRow> needs the id of one of the mod's declared settings (mod.json \"settings\")");
-    const s = hasOwn.call(native, "settings") ? native.settings : undefined;
-    if (!s || typeof s.spec !== "function")
-      throw new L.NotAvailableError("<SettingRow>: this build has no declared settings' rows for mods (spec 11.5)", {});
-    const [value, set] = useSetting(id);   // (an id mod.json does not declare: its UnknownNameError, as get's)
-    const spec = useMemo(() => JSONC.parse(s.spec(id)), [id]);
-    const [draft, setDraft] = useState(null);   // (a text field's typing, until its Enter)
-    if (spec === null || typeof spec !== "object")
-      throw new TypeErrorC("<SettingRow id=\"" + id + "\">: mod.json declares no setting \"" + id + "\"");
-    const p = {};
-    for (const k of keysOf(props))
-      if (k !== "id")
-        p[k] = props[k];
-    p.label = spec.label;
-    const typed = (parse, hidden) => {
-      p.value = draft !== null ? draft : hidden || value === null || value === undefined ? "" : StringC(value);
-      p.onChange = (t) => setDraft(t);
-      p.onSubmit = (t) => {
-        setDraft(null);
-        const v = parse(t);
-        if (v === undefined)
-          return;
-        try {
-          set(v);
-        } catch (e) {
-          // (not one of its values: the row shows the value it keeps)
-        }
-      };
-      return element(E.TextInput, p, null);
-    };
-    switch (spec.type) {
-      case "toggle":
-        p.value = value === true;
-        p.onChange = (v) => set(!!v);
-        return element(E.Toggle, p, null);
-      case "choice":
-        p.options = spec.options;
-        p.value = typeof value === "number" ? value : 0;
-        p.onChange = (i) => set(i);
-        return element(E.Choice, p, null);
-      case "slider":
-        p.value = typeof value === "number" ? value : spec.min;
-        p.min = spec.min, p.max = spec.max, p.step = spec.step;
-        if (spec.unit !== null && spec.unit !== undefined)
-          p.unit = spec.unit;
-        p.onChange = (v) => set(v);
-        return element(E.Slider, p, null);
-      case "keybind":
-        p.value = value !== null && typeof value === "object" && typeof value.key === "string" ? value.key : "";
-        p.onChange = (k) => set({ key: k === "" ? null : k, pad: value !== null && typeof value === "object" ? value.pad : null });
-        return element(E.Keybind, p, null);
-      case "number":
-        return typed((t) => {
-          const n = +t;
-          return t.trim() !== "" && n === n && n !== Infinity && n !== -Infinity ? n : undefined;
-        });
-      case "color":
-        p.maxLength = 7;
-        return typed((t) => t);
-      default:   // (a text: a secret's value is never shown, its field starts empty)
-        if (typeof spec.maxLength === "number")
-          p.maxLength = spec.maxLength;
-        if (spec.secret && value)
-          p.placeholder = "(set)";
-        return typed((t) => t, !!spec.secret);
-    }
-  }
-  internal(SettingRow, "SettingRow");
 
   /** Tabs: `selected` and onChange(index) as the other inputs; without `selected` it keeps the tab itself */
   function Tabs(props) {
@@ -1830,36 +1690,11 @@
     return a.render === b.render && (a.index === b.index || b.render.length === 1) && shallowEqual(a.item, b.item);
   }
 
-  /** List: items, keyOf(item, index) and render(item, index) (each item is a component of its own: it may use hooks);
-   *  onPress(item, index), onChange(index, item) as the selection moves; the host scrolls it and draws only what shows */
-  function List(props) {
-    const items = props.items, keyOf = props.keyOf, render = props.render;
-    if (!isArray(items))
-      throw new TypeErrorC("<List>'s items is an array");
-    if (typeof render !== "function")
-      throw new TypeErrorC("<List>'s render is a function (item, index) => element");
-    const p = {};
-    for (const k of keysOf(props))
-      if (k !== "items" && k !== "keyOf" && k !== "render" && k !== "onPress" && k !== "onChange")
-        p[k] = props[k];
-    if (props.onPress)
-      p.onPress = (i) => props.onPress(items[i], i);
-    if (props.onChange)
-      p.onChange = (i) => props.onChange(i, items[i]);
-    const kids = new ArrayC(items.length);
-    for (let i = 0; i < items.length; i++)
-      kids[i] = element(ListItem, { item: items[i], index: i, render }, typeof keyOf === "function" ?
-        keyOf(items[i], i) : i);
-    p.children = kids;
-    return element(HostList, p, null);
-  }
-  internal(List, "List");
 
-
-  // (the rows a next List renders before the UI thread says which show: a screenful of the menu's rows)
+  // (the rows a List renders before the UI thread says which show: a screenful of the menu's rows)
   const LIST_FIRST_ROWS = 24;
 
-  /** List (the next channel's): virtualised. `items` (an array) or `count` (render(index, index) then), every row
+  /** List: virtualised. `items` (an array) or `count` (render(index, index) then), every row
    *  `itemSize` virtual px along the list; render(item, index) makes a row (a component of its own: it may use hooks),
    *  keyOf(item, index) its key. Only the rows that show are rendered: the UI thread says which (its "range" event,
    *  with some to spare), and lays row k of the children out at (first + k) * itemSize. onPress(item, index),
@@ -1940,27 +1775,7 @@
     return freezeOne({ width: r && finite(r.width) ? r.width : 0, height: r && finite(r.height) ? r.height : 0 });
   }
 
-  const SLOT_AS = { Row: E.Row, Column: E.Column, Stack: E.Stack, Grid: E.Grid, Scroll: E.Scroll, Section: E.Section,
-    Button: E.Button, Badge: E.Badge };
-
-  /** Slot: a container (`as`, default Column) that other mods (and this one) fill by its name, with
-   *  mount(element, { surface: "slot", mod: "<this mod's id>", name }). Its own children come first. */
-  function Slot(props) {
-    const as = props.as === undefined ? "Column" : props.as;
-    if (!SLOT_AS[as])
-      throw new TypeErrorC("<Slot>'s as is " + keysOf(SLOT_AS).join(", ") + " (it was " + StringC(as) + ")");
-    if (typeof props.name !== "string")
-      throw new TypeErrorC("<Slot> needs its name");
-    const p = {};
-    for (const k of keysOf(props))
-      if (k !== "as" && k !== "name")
-        p[k] = props[k];
-    p[SLOT] = props.name;
-    return element(SLOT_AS[as], p, null);
-  }
-  internal(Slot, "Slot");
-
-  /** (the next channel's) Slot: a place other mods (and this one) fill by its name, with
+  /** Slot: a place other mods (and this one) fill by its name, with
    *  mount(element, { surface: "slot", mod: "<this mod's id>", name }): as wide as its parent gives it, as tall as
    *  what fills it */
   function NextSlot(props) {
@@ -1974,7 +1789,7 @@
   }
   internal(NextSlot, "Slot");
 
-  /** (the next channel's) ModPage: another mod's settings page (its "settings" root) drawn in its place, with its own
+  /** ModPage: another mod's settings page (its "settings" root) drawn in its place, with its own
    *  events (ui.settings; the Mods tab's) */
   function NextModPage(props) {
     if (typeof props.of !== "string" || !props.of)
@@ -1988,11 +1803,10 @@
 
   // ---- Canvas: a draw list made in JavaScript when the canvas renders (spec 11.2) ----
 
-  // The caps the host keeps (host/modapi/ui.h): over one, the call throws here, with what to do, before a batch is refused
+  // The caps the host keeps (game/crates/ui's caps): over one, the call throws here, with what to do, before a batch is refused
   const CANVAS_CMDS = 10000, PATH_POINTS = 1024, DRAW_TEXT = 1024, CLIP_DEPTH = 16, COORD = 16384;
-  const COLOR_TOKENS = ["accent", "muted", "danger", "ink"];
-  // (the next channel's canvas: its colours "#rrggbb", "#rrggbbaa" or the theme's tokens, "$accent"; its ink "$ink")
-  const INK = NEXT ? "$ink" : "ink";
+  // (the canvas's colours: "#rrggbb", "#rrggbbaa" or the theme's tokens, "$accent"; its ink "$ink")
+  const INK = "$ink";
   const HEX = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
   const ALIGNS = ["start", "center", "end"], FITS = ["contain", "cover", "fill", "none"];
 
@@ -2015,9 +1829,9 @@
     const color = (fn, name, v) => {
       if (v === undefined || v === null)
         return null;
-      if (typeof v !== "string" || !((NEXT ? TOKEN.test(v) : COLOR_TOKENS.includes(v)) || HEX.test(v)))
-        throw new TypeErrorC(where(fn) + ": " + name + " is " + (NEXT ? "a theme token (\"$accent\")"
-          : "\"accent\", \"muted\", \"danger\", \"ink\"") + ", \"#rrggbb\" or \"#rrggbbaa\" (it was " + StringC(v) + ")");
+      if (typeof v !== "string" || !(TOKEN.test(v) || HEX.test(v)))
+        throw new TypeErrorC(where(fn) + ": " + name + " is a theme token (\"$accent\"), \"#rrggbb\" or \"#rrggbbaa\" "
+          + "(it was " + StringC(v) + ")");
       return v;
     };
     const opts = (fn, o) => {
@@ -2130,14 +1944,7 @@
       measure(text, o) {
         const size = textSize("measure", o && o.size);
         const t = typeof text === "string" ? text : StringC(text);
-        if (NEXT && typeof native.measure === "function")   // (the next channel's: the game's own layout of it)
-          return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "regular" });
-        // (an estimate: the renderer's font is not the mod's to read. Its letters average about 0.52 em; bold 0.56)
-        const em = o && o.weight === "bold" ? 0.56 : 0.52;
-        let n = 0;
-        for (const ch of t)
-          n += ch === " " ? 0.55 : 1;
-        return freezeOne({ width: n * em * size, height: size });
+        return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "regular" });
       },
     };
     freezeOne(d);
@@ -2173,7 +1980,7 @@
   internal(Canvas, "Canvas");
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
-   *  `native.hideGameHud()` (a function that shows it again, host/modapi/ui_module.c: the game's 2D layer, counted with
+   *  `native.hideGameHud()` (a function that shows it again, api::services::ui2: the game's 2D layer, counted with
    *  every mod's hides) where the game's HUD can be hidden; without it, this build cannot, and the call says so */
   function hideGameHud() {
     const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
@@ -2281,31 +2088,13 @@
   }
   const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
 
-  if (NEXT) {   // (UI2's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
-    const next = {
-      h, Fragment, mount, memo, styles, measure, settingSpec,
-      useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
-      Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
-      Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
-      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,
-      hideGameHud, project,
-    };
-    for (const k of keysOf(next))
-      freeze(next[k]);
-    return { "longshot/ui": freeze(next), "longshot/ui/jsx-runtime": freeze(jsxRuntime) };
-  }
-
+  // (UI2's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
-    h, Fragment, mount, memo,
+    h, Fragment, mount, memo, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
-    Row: E.Row, Column: E.Column, Stack: E.Stack, Grid: E.Grid, Scroll: E.Scroll, Spacer: E.Spacer,
-    Divider: E.Divider, Tabs, Tab: E.Tab, Section: E.Section,
-    Text: E.Text, Image: E.Image, Icon: E.Icon, Badge: E.Badge, Progress: E.Progress, ButtonPrompt,
-    Canvas,
-    Button: E.Button, Toggle: E.Toggle, Choice: E.Choice, Slider: E.Slider, TextInput: E.TextInput,
-    Keybind: E.Keybind, List, SettingRow,
-    Hud: E.Hud, Window: E.Window, SettingsPage: E.SettingsPage, DebugPage: E.DebugPage, World, Slot,
-    Compare: E.Compare, ModPage: E.ModPage,
+    Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
+    Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
+    ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,
     hideGameHud, project,
   };
   for (const k of keysOf(ui))

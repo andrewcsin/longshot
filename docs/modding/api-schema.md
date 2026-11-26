@@ -33,7 +33,7 @@ fake game with `Longshot.exe mod test`.
 > ships as JavaScript, `game/modapi/together/runtime.js`, over `api::services::together` and `api::services::net` and
 > the script engine's `script::worker`, `script::export` and `script::natives`
 > ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)). The UI's game
-> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui`, and the mod inspector's members
+> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui2`, and the mod inspector's members
 > are `api::services::inspect`.
 >
 > Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), trusts its system
@@ -316,7 +316,7 @@ scope = "mod"                      # fired to one mod by the game (an Outgoing e
   param's `ts` its type. The bindings and the checks keep the schema's types.
 - **`scope = "mod"`** on an event: the game fires it to one mod (`ScriptHost::fire` with the mod as `to`), for what is the mod's own (its settings, its permissions, its reload).
 - A **permission's `host`** key names where it is checked when no function of the schema needs it: the UI's
-  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and by the UI's service, `api::services::ui`). A
+  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and by the UI's service, `api::services::ui2`). A
   JavaScript module's `permissions` (`longshot/net`'s `net:<origin>`, `net:*`, `net.lan`) are its users too: every
   permission has a user (a member, a JavaScript module, or its `host`), and one with a member or a module has no
   `host`. These features of the schema came with settings (callback, subscription, async, ts, scope, host) and with
@@ -689,7 +689,7 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
    way. A function added to the schema is there as soon as its service is.
 2. What is faked, in Rust, is the game under the services: its records in a stand-in host's guest memory, laid out
    as `oot` reads them (`world.rs`), so the services read the game through the same code; the controller, keyboard
-   and mouse (`input.rs`), the camera, the renderer's side of the mods' UI (`ui.rs`), the network engine
+   and mouse (`input.rs`), the camera, UI2's headless core (`ui2.rs`), the network engine
    (`net.rs`: a test's servers), the disk (`disk.rs`) and the mapped memory of the unsafe tier (`memory.rs`).
 3. Each test gets a game of its own (`session.rs`): the engine, the services, the mod started when the test asks
    (`game.start()`, or its first `frames()`). A frame is the game's: the world's frame, the permissions' switches,
@@ -752,7 +752,7 @@ library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc'
 | 9 | `audio` | `audio` | M7 | **In** ([audio.md](audio.md)): `Sound`, a mod's resource; `Voice`, a handle that ends rather than being released (its methods answer `false`, as a game object's); `playAt`/`playOn` as module methods, since a handle's own method makes no handle yet and an options record holds no handle or `Vec3`; setters (`setVolume`) rather than properties |
 | | `files` (`longshot/files`), JSON modules | none | | **In** ([data-files.md](data-files.md)): the mod's own files, read-only: `text`, `bytes` and `json` async in the mod's script (`bytes` an async `bytes` result), `textSync` and `bytesSync` in a worker and the content module, `list`, `exists` and `size` in all three; `NotFoundError`. A JSON file imported with `with { type: "json" }` (the runtime's loader takes import attributes) |
 | 9.7 | `session` | `session` | M9 | |
-| 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by `api::services::gfx`; the `Effect` handle's `set` takes the params as a `value` too. The world layer **in** (`gfx.world`, under its own `gfx.world`: [world.md](world.md)); models later |
+| 10 | `gfx` (`longshot/gfx`), later `world` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by `api::services::gfx`; the `Effect` handle's `set` takes the params as a `value` too. The world layer **in** (`gfx.world`, under its own `gfx.world`: [world.md](world.md)); models later |
 | 9 | `world` (`ray`) | `state.read` | | A Promise of the first hit on the scenery (no options yet: other layers wait for a run), cast by the game's physics step after the frame that asked it (at most 64 a frame a mod; null after 4 frames uncast). Preview: no build answers it yet (`has("world.ray")` is false), as `game/modapi/schema/world.toml` says |
 | 8.6 | `native` (`call`) and native source mods | none (the mod is marked unsafe) | M11 | **Removed**: native C mods are gone; Longshot's own native code is Rust system mods (game/DESIGN.md) |
 | | `behaviour` (`longshot/behaviour`: JavaScript) | `actors.read` | the actor kit | **In** ([behaviour.md](behaviour.md)): scripted components on actor types |

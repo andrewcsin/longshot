@@ -1,6 +1,6 @@
 //! UI2's main thread (game/DESIGN.md, "The mods' UI in Rust"): `longshot/ui`'s natives (group `Ui`), each
-//! mod's [`game_ui::shadow::Shadow`] that checks its batches whole, its images through the old channel's decoding
-//! (`ui::images::ImageSet`), and the hand-off to the UI thread through the host's [`Ui2Sink`]: the batches kept as
+//! mod's [`game_ui::shadow::Shadow`] that checks its batches whole, its images through the image decoding
+//! ([`images::ImageSet`]), and the hand-off to the UI thread through the host's [`Ui2Sink`]: the batches kept as
 //! [`Msg`]s, the events back to each mod's `onEvents` at its next frame. With no sink (a host with no UI thread) every
 //! commit is `NotAvailableError` and nothing here runs a frame.
 
@@ -22,11 +22,23 @@ use crate::script::ScriptHost;
 use crate::value::{CallbackId, Value};
 
 use super::Services;
-use super::ui::images::{self, ImageSet};
-use super::ui::snapshot::image_state;
+use super::images::{self, ImageSet, image_state};
 
 /// UI2's mods' serials have the top bit set: their events are told apart from the old channel's in the one queue.
 pub const SERIAL_BIT: u32 = 0x8000_0000;
+
+/// A mod's first flush may run this long (part of its start, not counted in its frame).
+pub const FIRST_FLUSH_NS: i64 = 50_000_000;
+
+/// An engine tree's id starts with this (`engine:<name>`): no mod, never in the mods' list, the profile or the trust
+/// file.
+pub const ENGINE_PREFIX: &str = "engine:";
+
+/// Whether `id` names an engine tree, not a mod.
+#[must_use]
+pub fn is_engine(id: &ModId) -> bool {
+    id.as_str().starts_with(ENGINE_PREFIX)
+}
 
 /// Where UI2 goes (`longshot-game::ui2`: the UI thread; `mod test`: a [`game_ui::core::Core`] of its own).
 pub trait Ui2Sink: Send + Sync {
@@ -54,6 +66,8 @@ pub struct Ui2Mod {
     live_key: Option<LiveKey>,
     /// Its HUD roots' names and titles (their mounts' `id` and `title`), by root.
     hud: BTreeMap<u32, HudName>,
+    /// The ops of its batches kept so far (`inspect()`'s).
+    ops: u64,
     /// An engine tree's events since they were last taken (it has no `onEvents`: [`Services::engine_ui2_take_events`]).
     engine_events: Vec<Event>,
     /// The World places told the UI thread, by root.
@@ -211,7 +225,7 @@ impl Services {
                 true
             }
         };
-        if made && !super::ui::is_engine(id) {
+        if made && !is_engine(id) {
             let owner = id.clone();
             let key = self.live_add(main, id, "its UI2".into(), move |s, _| s.ui2_gone(&owner));
             if let Some(u) = self.ui2.borrow_mut().mods.get_mut(id) {
@@ -240,8 +254,8 @@ impl Services {
     /// A batch (JSON text) for an engine tree (`engine:<name>`, no mod: the Insert menu's fallback page), with the
     /// settings page's grant alone and no `closeOn`: `Err` why it was refused or there is no UI thread.
     pub fn engine_ui2_commit(&self, main: &MainThread, id: &ModId, text: &str) -> Result<(), String> {
-        if !super::ui::is_engine(id) {
-            return Err(format!("{id} is no engine tree's id ({}...)", super::ui::ENGINE_PREFIX));
+        if !is_engine(id) {
+            return Err(format!("{id} is no engine tree's id ({}...)", ENGINE_PREFIX));
         }
         self.ui2_made(main, id).map_err(|e| e.to_string())?;
         let grants = Grants { hud: false, window: false, settings: true, world: false };
@@ -285,6 +299,7 @@ impl Services {
             let mut hud = u.hud.clone();
             mounts_read(&mut batch, &mut hud);
             let c = u.shadow.commit(&batch, grants, &|s| images::ui2_src_ok(s)).map_err(|e| e.to_string())?;
+            u.ops = u.ops.saturating_add(batch.as_array().map_or(0, |a| a.len() as u64));
             for ch in &c {
                 match ch {
                     game_ui::ops::Change::Style(sid, def) => u.styles.define(*sid, Arc::clone(def)),
@@ -350,7 +365,6 @@ impl Services {
     /// its bytes decoded), `"failed"` or `"loading"`; none when no node names it.
     #[must_use]
     pub fn ui2_image_state(&self, id: &ModId, src: &str) -> Option<(&'static str, u32, u32, usize)> {
-        use super::ui::snapshot::image_state;
         let g = self.ui2.borrow();
         let u = g.mods.get(id)?;
         let (iid, _) = u.srcs.get(src)?;
@@ -438,6 +452,12 @@ impl Services {
         let m = g.measurer.get_or_insert_with(game_ui::text::Measurer::new);
         let (w, h) = m.measure(text, &ts, width);
         Ok((f64::from(w), f64::from(h)))
+    }
+
+    /// The nodes of a mod's UI that are live now, and the ops of its batches kept so far (`inspect()`'s).
+    #[must_use]
+    pub fn ui2_numbers(&self, id: &ModId) -> (usize, u64) {
+        self.ui2.borrow().mods.get(id).map_or((0, 0), |u| (u.shadow.len(), u.ops))
     }
 
     /// A mod's HUD roots as the Mods tab's HUD layout lists them: each one's key (its mount's `id`, else `#` and its
@@ -582,7 +602,7 @@ impl Services {
             // (an engine tree's events kept for it to take: it has no onEvents)
             let mut g = self.ui2.borrow_mut();
             for (id, u) in &mut g.mods {
-                if super::ui::is_engine(id) {
+                if is_engine(id) {
                     u.engine_events.extend(taken.iter().filter(|e| e.mod_serial == u.serial).cloned());
                     let over = u.engine_events.len().saturating_sub(game_ui::caps::EVENTS);
                     u.engine_events.drain(..over);
@@ -630,7 +650,7 @@ impl Services {
                 (cb, first)
             };
             if first {
-                scripts.call_kept_long(main, self, &id, cb, &[], "longshot/ui flush", super::ui::FIRST_FLUSH_NS);
+                scripts.call_kept_long(main, self, &id, cb, &[], "longshot/ui flush", FIRST_FLUSH_NS);
             } else {
                 scripts.call_kept(main, self, &id, cb, &[], "longshot/ui flush");
             }
@@ -650,8 +670,7 @@ impl Services {
         let ids: Vec<ModId> = self.ui2.borrow().mods.keys().cloned().collect();
         for id in &ids {
             let root = self.mod_root(id);
-            let captured = |src: &str| self.capture_pixels(id, src);
-            let from = images::Sources { root: root.as_ref(), disk: &disk, icons: icons.as_ref(), captured: &captured };
+            let from = images::Sources { root: root.as_ref(), disk: &disk, icons: icons.as_ref() };
             let mut ready = Vec::new();
             {
                 let mut g = self.ui2.borrow_mut();

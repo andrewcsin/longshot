@@ -208,12 +208,6 @@ arrows, `check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `w
 own icon of an item** (`item="Item_Bomb"`, as `items.held()` and `content.read` name it), read from the game's files:
 the mod never sees its pixels; tinted only when `tint` is given; it counts among the mod's images.
 
-### Thumbnails of the picture: longshot/capture
-
-`thumbnail()` of `longshot/capture` (permission `ui.window`) takes a part of the game's picture as an image the mod shows
-but never reads: its handle's `src()` is an `<Image>`'s `src` (`capture:` and its number). Its place shows until the
-renderer has copied it (a frame or two), then the picture. See [longshot/capture](reference.md) for `save` and `load`.
-
 ### A live before and after
 
 `Compare` puts its two children over each other, each shown on its side of a divider the player drags (the mouse, or

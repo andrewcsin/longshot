@@ -7,7 +7,6 @@
 //! - [`runtime`]: the services, the loader and the script engine, made at the first acquire phase and stepped there;
 //! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`]: what the services and the loader
 //!   are given of the host and the renderer;
-//! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
 //! - [`mods_host`]: the Mods tab's side of the game (the loader's rows and edits, the keys the mods bind); [`mods_store`]: its Get
 //!   mods page; [`builder_link`]: the channel to the builder that started the game, which the mod operations and a
@@ -58,7 +57,6 @@ pub mod switches;
 pub mod sysmods;
 pub mod tables;
 pub mod textures;
-pub mod ui;
 pub mod ui2;
 pub mod world;
 

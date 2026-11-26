@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use api::ModId;
 use api::services::Services;
-use api::services::ui::UiEvent;
 use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
@@ -552,69 +551,6 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 "shown": r.shown, "presetExempt": r.preset_exempt, "hints": hints,
             }))
         }
-        "uiPlaced" => {
-            // (each World root as the game's host placed it in the last snapshot: on the picture, by its root's node)
-            use api::services::ui::snapshot::surface;
-            let Some(snap) = g.renderer.last() else { return Ok(json!({})) };
-            let mut out = serde_json::Map::new();
-            for sf in snap.surfaces.iter().filter(|s| s.kind == surface::WORLD) {
-                out.insert(
-                    sf.node.to_string(),
-                    json!({
-                        "visible": sf.visible,
-                        "fx": sf.fx, "fy": sf.fy, "x": f64::from(sf.fx) * 1920.0, "y": f64::from(sf.fy) * 1080.0,
-                        "depth": sf.depth, "alpha": sf.alpha, "metresPx": sf.metres_px,
-                        "point": if sf.visible { json!({ "x": sf.point[0], "y": sf.point[1], "z": sf.point[2] }) } else { J::Null },
-                    }),
-                );
-            }
-            Ok(J::Object(out))
-        }
-        "uiImages" => {
-            // (each Image node of the mod's in the last snapshot, by its node: its picture as the renderer has it)
-            use api::services::ui::snapshot::image_state;
-            let Some(snap) = g.renderer.last() else { return Ok(json!({})) };
-            let mut out = serde_json::Map::new();
-            for n in snap.nodes.iter().filter(|n| n.image >= 0) {
-                let Some(im) = usize::try_from(n.image).ok().and_then(|i| snap.images.get(i)) else { continue };
-                let state = match im.state {
-                    image_state::READY => "ready",
-                    image_state::FAILED => "failed",
-                    _ => "loading",
-                };
-                out.insert(
-                    n.id.to_string(),
-                    json!({ "state": state, "width": im.w, "height": im.h,
-                        "bytes": im.rgba.as_ref().map_or(0, |p| p.len()) }),
-                );
-            }
-            Ok(J::Object(out))
-        }
-        "uiBatches" => {
-            let id = g.id.clone();
-            let out: Vec<J> =
-                super::ui::take_batches().into_iter().filter(|(m, _)| *m == id).map(|(_, t)| J::String(t)).collect();
-            Ok(J::Array(out))
-        }
-        "uiPost" => {
-            let serial = g
-                .renderer
-                .last()
-                .and_then(|s| s.mods.iter().find(|m| &*m.id == g.id.as_str()).map(|m| m.serial))
-                .ok_or("the mod's UI is not shown (no snapshot names it yet: step a frame first)")?;
-            let num = |k: &str| a.get(k).and_then(J::as_f64).unwrap_or(0.0);
-            let byte = |k: &str| a.get(k).and_then(J::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
-            g.renderer.post(UiEvent {
-                mod_serial: serial,
-                node: a.get("node").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-                kind: byte("kind"),
-                value_kind: byte("valueKind"),
-                a: num("a"),
-                b: num("b"),
-                text: a.get("text").and_then(J::as_str).map(str::to_owned),
-            });
-            Ok(J::Null)
-        }
         "setActor" => {
             let key = str_of(&a["key"], "setActor(key, actor): the key")?;
             let s = &a["spec"];
@@ -823,11 +759,6 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "refuseSpawn" => {
             World::refuse_spawn(str_of(a, "refuseSpawn(name): the actor file's name")?);
-            Ok(J::Null)
-        }
-        "uiCaptures" => {
-            // (the renderer's modui_captures_input: the host's input taken from the game, as with its menu open)
-            host_sys::fake::set_input_taken(a.as_bool() == Some(true));
             Ok(J::Null)
         }
         "attached" => Ok(g.world.attached()),
@@ -1099,7 +1030,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "cameraView" => Ok(g.camera.view()),
-        "gameReads" => Ok(g.input.game_reads(a.as_bool() == Some(true))),
+        "gameReads" => Ok(g.input.game_reads()),
         "presses" => Ok(J::Array(g.input.presses.clone())),
         "rumbles" => Ok(J::Array(g.input.rumbles.clone())),
         "saveGame" | "loadSlot" | "reload" | "deleteSlot" | "copySlot" => {

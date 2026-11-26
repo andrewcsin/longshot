@@ -365,11 +365,10 @@ impl Services {
         }
     }
 
-    /// Whether a holder of `mods.host` may show its tab: its roots in slots are not all left out of the drawing (the
-    /// menu on another tab than the Mods tab).
+    /// Whether a holder of `mods.host` may show its tab.
     fn mods_tab_shown(&self) -> bool {
         let perms = self.perms.borrow();
-        self.running.borrow().keys().any(|id| perms.has(id.as_str(), "mods.host") && !self.ui_slot_hidden(id))
+        self.running.borrow().keys().any(|id| perms.has(id.as_str(), "mods.host"))
     }
 
     /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds

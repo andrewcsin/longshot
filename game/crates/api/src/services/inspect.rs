@@ -352,7 +352,7 @@ impl Services {
                 if r.script.is_some() {
                     running += 1;
                 }
-                let (nodes, ops) = self.ui_numbers(&id);
+                let (nodes, ops) = self.ui2_numbers(&id);
                 let claims: Vec<String> = self.claims.borrow().held_by(&r.id).into_iter().map(str::to_owned).collect();
                 // (its sites' last frame: hits and time, and whether one is over its budget)
                 let sites: Vec<J> = self

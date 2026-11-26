@@ -41,7 +41,6 @@ pub mod actors;
 pub mod audio;
 pub mod audio_mix;
 pub mod camera;
-pub mod capture;
 pub mod content;
 mod dev;
 pub mod features;
@@ -53,6 +52,7 @@ pub mod gfx_output;
 pub mod hooks;
 pub mod host;
 pub mod i18n;
+pub mod images;
 pub mod input;
 pub mod inspect;
 pub mod items;
@@ -71,7 +71,6 @@ mod slots;
 mod store;
 pub mod time;
 pub mod together;
-pub mod ui;
 pub mod ui2;
 pub mod world;
 pub mod writes;
@@ -161,12 +160,7 @@ pub struct Services {
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
     shared: RefCell<shared::SharedService>,
-    capture: RefCell<capture::CaptureService>,
-    /// `<user>/modstore/captures`: the mods' saved thumbnails (`capture.rs`), outside every folder a mod reads.
-    captures_root: PathBuf,
     net: RefCell<net::NetService>,
-    /// The mods' UI.
-    pub(crate) ui: RefCell<ui::UiService>,
     /// UI2 (`longshot/ui`'s channel).
     pub(crate) ui2: RefCell<ui2::Ui2Service>,
     /// The inspector's view and asks.
@@ -198,7 +192,6 @@ impl Services {
     #[must_use]
     pub fn new(cfg: ServicesConfig) -> Self {
         let items_file = cfg.storage_root.parent().map(|user| user.join(items::JOURNAL_NAME));
-        let captures_root = cfg.storage_root.join("captures");
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
@@ -243,9 +236,7 @@ impl Services {
             audio: RefCell::default(),
             together: RefCell::default(),
             shared: RefCell::default(),
-            capture: RefCell::default(),
             net: RefCell::default(),
-            ui: RefCell::default(),
             ui2: RefCell::default(),
             inspect: RefCell::default(),
             log_rings: inspect::LogRings::default(),
@@ -255,7 +246,6 @@ impl Services {
             removed_features: RefCell::default(),
             previews_on: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
-            captures_root,
         }
     }
 
@@ -383,7 +373,6 @@ impl Services {
         self.audio_gone(main, id);
         self.together_gone(id);
         self.net_gone(id);
-        self.ui_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

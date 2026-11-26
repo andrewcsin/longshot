@@ -213,7 +213,7 @@ declare module "longshot/ui" {
   /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
   export function Text(props: NodeProps & { maxLines?: number; children?: string | number | boolean | null | undefined |
     readonly (string | number | boolean | null | undefined)[] }): UiNode;
-  /** A PNG of the mod's folder (or a thumbnail's src, longshot/capture's), its pixels times tint ("#ffffff": as it is). */
+  /** A PNG of the mod's folder, its pixels times tint ("#ffffff": as it is). */
   export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none"; tint?: Color }): UiNode;
   /** A built-in icon (name), in the text's colour (or tint) and size; or the game's own picture of an item (item, its name
    *  as items.held() gives it: "Item_Bomb"), in that square, tinted only when tint is given. */

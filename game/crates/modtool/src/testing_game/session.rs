@@ -1,5 +1,5 @@
 //! One fake game: the mod under test in the real script engine over the real services, the game under them faked
-//! ([`World`], the stand-in host, [`FakeRenderer`]), and the game's own test runner (`longshot/testing`, runner.js in
+//! ([`World`], the stand-in host, UI2's headless core), and the game's own test runner (`longshot/testing`, runner.js in
 //! its fake mode) running one of the mod's tests in it. A game is made for each test and let go after it.
 //!
 //! A frame here is the game's: the world's frame (the clock, Link's update), the permissions' switches, the services'
@@ -27,7 +27,6 @@ use script::{QuickJsHost, ReportPoll};
 use super::beside::Side;
 use super::disk::TestDisk;
 use super::hooks::FakeHooks;
-use super::ui::FakeRenderer;
 use super::world::{FRAME_NS, World};
 
 /// The pid longshot/ipc gives the mods (`ipc.pid`) until a test sets `game.ipc.pid`.
@@ -86,8 +85,6 @@ pub struct Game {
     pub previews: Vec<String>,
     /// The seconds of each frame from now on (`frames(n, { dt })`), `None` the game's 1/60.
     pub dt: Option<f64>,
-    /// The renderer.
-    pub renderer: Arc<FakeRenderer>,
     /// UI2, headless (`game.ui2`).
     pub ui2: Arc<super::ui2::FakeUi2>,
     /// The content stage's result (`game.content`), `None` before it ran or with no content module.
@@ -234,10 +231,9 @@ impl Session {
     /// A new game for the mod at `root` (its manifest read), nothing started.
     pub fn new(root: &Path, manifest: Arc<ModManifest>) -> Self {
         let world = World::new();
-        super::ui::clear_batches();
         super::menu::reset();
         // (the mods' images decoded in the frame each is made: ready or failed at its end)
-        api::services::ui::images::set_inline(true);
+        api::services::images::set_inline(true);
         // (the mods' sites' slots are the process's: a game before this one's let go)
         game_sites::modsite::fake_reset();
         let disk = Arc::new(TestDisk::new());
@@ -260,14 +256,12 @@ impl Session {
         Services::set_fake_ipc_pid(std::num::NonZeroU32::new(FAKE_PID));
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
-        let renderer = Arc::new(FakeRenderer::default());
         let ui2 = super::ui2::new();
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
         let reader = Arc::new(super::reader::FakeReader::default());
         services.set_hosts(api::services::host::Hosts {
-            ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
             ui2: Some(Arc::clone(&ui2) as Arc<dyn api::services::ui2::Ui2Sink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
@@ -296,7 +290,7 @@ impl Session {
             s.set_log_rings(r);
             Box::new(s) as Box<dyn api::bindings::ApiServices>
         });
-        let scripts = QuickJsHost::new(super::ui::natives(), Box::new(script::ServiceHooks), workers);
+        let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), workers);
         let fault_rings = rings.clone();
         scripts.set_inspect_log(Box::new(move |id, level, line| {
             let level = match level {
@@ -331,7 +325,6 @@ impl Session {
             camera: super::camera::Camera::default(),
             rings: rings.clone(),
             worker_rings: Arc::clone(&worker_rings),
-            renderer,
             ui2,
             content: None,
             reader,
@@ -585,7 +578,6 @@ impl Session {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.services.mod_stopped(&self.main, &id);
-                super::ui::gone(id.as_str());
                 Err(e.0)
             }
         }
@@ -627,7 +619,6 @@ impl Session {
             let sm = ScriptMod { id: id.clone(), root, entry, system: true };
             if let Err(e) = self.scripts.start(&self.main, &mut self.services, &sm) {
                 self.services.mod_stopped(&self.main, &id);
-                super::ui::gone(id.as_str());
                 host_sys::log::warn(&format!("mods: {id}: it did not start: {}", e.0));
             }
         }
@@ -698,7 +689,6 @@ impl Session {
             Ok(()) => Side::Running,
             Err(e) => {
                 self.services.mod_stopped(&self.main, id);
-                super::ui::gone(id.as_str());
                 Side::Failed(e.0)
             }
         }
@@ -790,7 +780,6 @@ impl Session {
         let own = self.game.borrow().id.clone();
         for (gone, why) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
-            super::ui::gone(gone.as_str());
             let mut g = self.game.borrow_mut();
             if gone.as_str() == own {
                 g.stopped = Some(why);
@@ -891,7 +880,6 @@ impl Drop for Session {
         }
         for (gone, _) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
-            super::ui::gone(gone.as_str());
         }
         self.game.borrow_mut().world.frame(0.0);
         self.services.frame(&self.main, Phase::Acquire, u64::MAX / 2, 0.0, &mut self.scripts);

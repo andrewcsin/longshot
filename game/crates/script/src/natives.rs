@@ -13,7 +13,7 @@
 //!   (`api::services::net`, over the host's network engine);
 //! - the UI's `project(x, y, z)` (`state.read`), and `hideGameHud()` (`camera.write`), whose result is a function that
 //!   shows the HUD again once (through `showGameHud`);
-//! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui`): a UI member's array or object
+//! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui2`): a UI member's array or object
 //!   argument crosses as its JSON text (`JSON.stringify`), and a function argument of any member is a callback slot
 //!   kept past the call only when its service keeps it;
 //! - `longshot/ui`'s (UI2's channel: `api::services::ui2`): `commit(ops)`, `onEvents(fn)` and
@@ -666,8 +666,6 @@ pub(crate) fn define(m: &ModState, group: &str, native: &Val) -> JsResult<()> {
         NativeGroup::Ui => {
             define_settings(m, native)?;
             define_actor_ref(m, native)?;
-            // (what tells the source it is UI2's: its elements, styles and host)
-            cx_define(m, native, "next", m.cx.bool(true))?;
         }
         NativeGroup::Together => define_together(m, native)?,
         NativeGroup::Behaviour => {}

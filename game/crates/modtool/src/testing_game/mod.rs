@@ -13,6 +13,7 @@
 //! The game's crates keep some state of the game in globals (`oot`'s watches, Link's last update), so one game runs
 //! at a time in a process: [`run`] holds a lock while it runs.
 
+mod beside;
 mod camera;
 mod content;
 mod disk;

@@ -80,6 +80,7 @@ pub fn view(loader: &Loader, scripts: &QuickJsHost) -> InspectView {
                 can_restart: control.as_ref().is_some_and(|c| c.stopped && c.chosen),
                 can_reload: script_mod && control.as_ref().is_some_and(|c| c.folder && !c.system),
                 script,
+                given: None,
             }
         })
         .collect();

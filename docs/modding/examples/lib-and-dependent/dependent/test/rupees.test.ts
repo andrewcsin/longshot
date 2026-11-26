@@ -74,7 +74,8 @@ export default {
     await game.frames(1);
     assert.equal(game.logs.length, 1);
     assert.equal(game.logs[0].level, "warn");
-    assert.match(game.logs[0].text, /^example-lib: a call to local\/example-lib count\(\): local\/example-lib is not running$/);
+    assert.equal(game.logs[0].text,
+      "example-lib: local/example-lib is not running (not installed, off, failed or stopped)");
   },
 
   "starts again after the title screen": async (game, assert) => {

@@ -298,11 +298,12 @@ fn every_example_passes_its_tests() {
 
 /// The Insert menu's system mods (TypeScript, `game/mods/menu` and `game/mods/mods-tab`) pass their own tests on the fake
 /// game: the menu's parity with the C++ menu's every row, the Mods tab's lines and edits; and the system mods that were
-/// Rust (the CRT filter, Colour vision, Area names) theirs: the effects, rows and options lines the Rust mods made.
+/// Rust (the CRT filter, Colour vision, Area names) theirs: the effects, rows and options lines the Rust mods made; and
+/// the mod inspector its window over stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`).
 #[test]
 fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
-    for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names"] {
+    for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector"] {
         let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
         let failed: Vec<String> = r
             .tests
@@ -312,5 +313,204 @@ fn the_typescript_system_mods_pass_their_tests() {
             .collect();
         assert!(failed.is_empty(), "{}", failed.join("\n"));
         assert!(r.counts().0 >= 5, "{name}: its tests ran: {:?}", r.counts());
+    }
+}
+
+/// The test of a made-up mod (`dir`'s mod.json and src/main.js beside its other files) run alone: it must pass.
+fn passes(s: &Scratch, dir: &str) {
+    let r = run(&s.path().join(dir), None, false, &mut |_| {}).expect("a run");
+    let failed: Vec<String> =
+        r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(r.counts().0 >= 1, "its tests ran: {r:#?}");
+}
+
+#[test]
+fn a_stand_in_answers_throws_hears_emits_and_stops() {
+    let s = Scratch::new("stand-in");
+    s.write(
+        "t/mod.json",
+        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "dependencies": ["local/fake"] }"#,
+    );
+    s.write(
+        "t/src/main.js",
+        r#"import { update } from "longshot/game";
+import log from "longshot/log";
+import { event, emit } from "longshot/mods";
+import { twice, boom, later } from "mod:local/fake";
+let n = 0;
+event("local/fake:pong").on((d) => log.info(`pong ${JSON.stringify(d)}`));
+update.on(() => {
+  n += 1;
+  if (n === 1) {
+    twice(21).then((v) => log.info(`twice ${v}`));
+    boom().then(() => log.info("no throw"), (e) => log.info(`boom ${e.message}`));
+    later(1).then((v) => log.info(`later ${v}`));
+    emit("ping", { n });
+  }
+  if (n === 5)
+    twice(1).then(() => log.info("answered"), (e) => log.info(`refused ${e.message}`));
+});"#,
+    );
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "a stand-in": async (game, assert) => {
+    const fake = game.fakeMod("local/fake", { exports: {
+      twice(n) { return n * 2; },
+      boom() { throw new Error("no"); },
+      async later(n) { return n + 1; },
+    } });
+    fake.on("local/t:ping", () => {});
+    assert.equal(fake.running, false, "not before the game starts");
+    assert.deepEqual(fake.manifest.exports, ["twice", "boom", "later"]);
+    await game.frames(1);
+    assert.equal(fake.running, true);
+    fake.emit("pong", { hi: 1 });
+    await game.frames(3);
+    fake.stop();
+    await game.frames(2);
+    // (the async export's answer may come at the next frame, with the stand-in's event: their order is not the test's)
+    assert.deepEqual(game.logs.map((l) => l.text).sort(), ["twice 42", "boom local/fake's boom threw: Error: no",
+      "later 2", "pong {\"hi\":1}", "refused local/fake is not running (not installed, off, failed or stopped)"].sort());
+    assert.deepEqual(fake.calls.map((c) => [c.caller, c.name, c.args]),
+      [["local/t", "twice", [21]], ["local/t", "boom", []], ["local/t", "later", [1]]]);
+    assert.deepEqual(fake.heard, [{ name: "local/t:ping", data: { n: 1 }, from: "local/t" }]);
+    assert.equal(fake.running, false);
+    assert.equal(game.mod("local/fake"), fake);
+    assert.equal(game.mod("local/none"), null);
+    assert.throws(() => game.fakeMod("local/late", {}), /before the game starts/);
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
+#[test]
+fn an_added_mod_runs_before_the_mod_that_needs_it_and_off_keeps_that_one_off() {
+    let s = Scratch::new("added");
+    s.write(
+        "t/mod.json",
+        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "dependencies": ["local/lib"] }"#,
+    );
+    s.write(
+        "t/src/main.js",
+        r#"import log from "longshot/log";
+import { hello } from "mod:local/lib";
+hello("t").then((v) => log.info(v));"#,
+    );
+    s.write(
+        "lib/mod.json",
+        r#"{ "id": "local/lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "exports": ["hello"] }"#,
+    );
+    s.write(
+        "lib/src/main.js",
+        r#"import log from "longshot/log";
+import { caller } from "longshot/mods";
+export function hello(who) { return `hello ${who}, from ${caller()}`; }
+log.info("lib up");"#,
+    );
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "beside it": async (game, assert) => {
+    const lib = game.addMod("../lib");
+    assert.equal(lib.id, "local/lib");
+    assert.equal(lib.started, false);
+    await game.frames(2);
+    assert.deepEqual(lib.logs.map((l) => l.text), ["lib up"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["hello t, from local/t"]);
+    assert.ok(lib.started && !lib.stopped);
+    assert.equal(game.mod("local/lib"), lib);
+    lib.stop();
+    await game.frames(1);
+    assert.ok(lib.stopped);
+  },
+  "switched off": async (game, assert) => {
+    game.addMod("../lib", { off: true });
+    await assert.rejects(game.start(), /a mod it needs is off \(local\/lib\)/);
+  },
+  "an option the fake game lacks": async (game, assert) => {
+    assert.throws(() => game.addMod("../lib", { dev: true }), /not in the fake game yet/);
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
+#[test]
+fn a_system_mod_inspects_the_mods_beside_it_and_its_controls_are_listed() {
+    let s = Scratch::new("inspect");
+    s.write(
+        "insp/mod.json",
+        r#"{ "id": "system/insp", "name": "Insp", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["mods.inspect", "mods.control"],
+  "system": { "enabled": "with-mods", "required": false } }"#,
+    );
+    s.write(
+        "insp/src/main.js",
+        r#"import { update } from "longshot/game";
+import log from "longshot/log";
+import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
+let n = 0;
+update.on(() => {
+  n += 1;
+  if (n !== 2)
+    return;
+  const s = inspect();
+  log.info(JSON.stringify({ total: s.totalMs, native: s.nativeMs, running: s.running, faults: s.faults,
+    mods: s.mods.map((m) => [m.id, m.name, m.state, m.system, m.frameMs, m.budgetUsed, m.canRestart, m.canReload,
+      m.claims, m.native]) }));
+  log.info(JSON.stringify(logs("mooki/b")));
+  setEnabled("mooki/a", false);
+  restart("mooki/b");
+  reload("mooki/a");
+});"#,
+    );
+    s.write(
+        "insp/test/t.test.js",
+        r#"export default {
+  "inspect() and the controls": async (game, assert) => {
+    assert.equal(game.system, true);
+    game.fakeMod("mooki/a", { name: "A" });
+    const b = game.fakeMod("mooki/b", {});
+    game.modStats("mooki/a", { frameMs: 2, native: { frameMs: 0.5, sitesMs: 0.25 }, claims: ["camera"] });
+    game.modStats("mooki/b", { faults: 2, logs: [{ frame: 7, level: "warn", text: "b1" }] });
+    assert.throws(() => game.modStats("mooki/none", {}), /no mod of this game's/);
+    assert.throws(() => game.modStats("mooki/a", { speed: 1 }), /no number "speed"/);
+    await game.frames(1);
+    b.stop();
+    await game.frames(2);
+    const [snap, blog] = game.logs.map((l) => l.text).filter((t) => /^[[{]/.test(t)).map((t) => JSON.parse(t));
+    const native = { frameMs: 0.5, averageMs: 0, maxMs: 0, sitesMs: 0.25, siteCalls: 0, totalMs: 0, on: true };
+    assert.deepEqual(snap, { total: 2, native: 0.75, running: 2, faults: 2, mods: [
+      ["system/insp", "Insp", "running", true, 0, 0, false, false, [], null],
+      ["mooki/a", "A", "running", false, 2, 0.25, false, false, ["camera"], native],
+      ["mooki/b", "mooki/b", "stopped", false, 0, 0, true, false, [], null]] });
+    assert.deepEqual(blog, [{ frame: 7, level: "warn", text: "b1" }]);
+    assert.deepEqual(game.controls, [{ op: "setEnabled", id: "mooki/a", on: false }, { op: "restart", id: "mooki/b" }]);
+  },
+};"#,
+    );
+    passes(&s, "insp");
+}
+
+/// The two mods of the lib-and-dependent example (each in a folder of its own, beside the other) pass their tests.
+#[test]
+fn the_library_and_its_dependent_pass_their_tests() {
+    let dir = examples().join("lib-and-dependent");
+    for name in ["lib", "dependent"] {
+        let r = run(&dir.join(name), None, false, &mut |_| {}).expect("a run");
+        let failed: Vec<String> = r
+            .tests
+            .iter()
+            .filter(|t| t.status.failed())
+            .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | ")))
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        assert!(r.counts().0 >= 3, "{name}: its tests ran: {:?}", r.counts());
     }
 }

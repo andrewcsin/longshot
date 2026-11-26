@@ -24,6 +24,7 @@ use game_sites::{MainThread, Phase};
 use script::testing::RUNNER_GRANTS;
 use script::{QuickJsHost, ReportPoll};
 
+use super::beside::Side;
 use super::disk::TestDisk;
 use super::hooks::FakeHooks;
 use super::ui::FakeRenderer;
@@ -114,6 +115,20 @@ pub struct Game {
     pub notes_waiting: Vec<api::storage::Note>,
     /// The system mods the mod depends on, run beside it as the game runs the ones its build ships.
     pub systems: Vec<SystemMod>,
+    /// The mod is one of Longshot's system mods (`system/...`, from this checkout's folder): it runs as the game runs
+    /// its own, with every permission it lists and `longshot/mods`' inspect and control.
+    pub system: bool,
+    /// The mods the test added from their folders (`game.addMod`), in the order added.
+    pub added: Vec<super::beside::AddedMod>,
+    /// The mods the test stood in by functions (`game.fakeMod`), in the order made.
+    pub stand_ins: Vec<super::beside::StandIn>,
+    /// The numbers the test gave for mods (`game.modStats`).
+    pub stats: Vec<super::beside::GivenStats>,
+    /// What a system mod's `longshot/mods` control calls asked, in order (`game.controls`).
+    pub controls: Vec<serde_json::Value>,
+    /// The stand-ins' answers to calls of their exports, not yet handed over: (the call's key, the stand-in, the
+    /// export, its value or what it threw).
+    pub answers: Vec<(u64, String, String, Result<serde_json::Value, String>)>,
 }
 
 /// A system mod a tested mod names in its dependencies (`"system/discord"`): this build's own, run beside it.
@@ -322,6 +337,12 @@ impl Session {
             log_from: 0,
             notes_waiting: Vec::new(),
             systems: systems_of(&manifest_for_systems),
+            system: manifest_for_systems.id.starts_with("system/"),
+            added: Vec::new(),
+            stand_ins: Vec::new(),
+            stats: Vec::new(),
+            controls: Vec::new(),
+            answers: Vec::new(),
         };
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
     }
@@ -364,6 +385,8 @@ impl Session {
             };
             if start {
                 let outcome = self.start_mod();
+                // (the added mods that depend on it start after it, as the loader orders them)
+                self.start_added(true, outcome.is_ok());
                 let info = match &outcome {
                     Ok(()) => serde_json::json!({ "ok": true }),
                     Err(why) => serde_json::json!({ "ok": false, "error": why }),
@@ -420,12 +443,33 @@ impl Session {
 
     /// The mod's start, as the loader makes it: its grants, its services' state, its entry run.
     fn start_mod(&mut self) -> Result<(), String> {
-        let (id, root, manifest, grants, entry, settings) = {
+        let (id, root, manifest, grants, entry, settings, system) = {
             let mut g = self.game.borrow_mut();
             let entry = g.manifest.entry.clone().unwrap_or_default();
             let settings = std::mem::take(&mut g.settings_waiting);
-            (ModId::new(g.id.as_str()), g.root.clone(), Arc::clone(&g.manifest), g.grants.clone(), entry, settings)
+            let system = g.system;
+            (
+                ModId::new(g.id.as_str()),
+                g.root.clone(),
+                Arc::clone(&g.manifest),
+                g.grants.clone(),
+                entry,
+                settings,
+                system,
+            )
         };
+        // (a mod it needs that the player switched off keeps it off, as the resolver does)
+        let off = {
+            let g = self.game.borrow();
+            manifest
+                .dependencies
+                .iter()
+                .filter(|d| matches!(d.kind, api::manifest::DepKind::Required | api::manifest::DepKind::Unordered))
+                .find_map(|d| g.added.iter().find(|a| a.id == d.id && a.side == Side::Off).map(|a| a.id.clone()))
+        };
+        if let Some(dep) = off {
+            return Err(format!("a mod it needs is off ({dep})"));
+        }
         let names: Vec<&str> = grants.iter().map(String::as_str).collect();
         let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
         let grants = Grants::from_names(names.iter().copied());
@@ -436,12 +480,20 @@ impl Session {
         self.services.set_start(&root, true, Vec::new());
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
-        let mut resolved: Vec<(ModId, Arc<ModManifest>)> =
-            self.game.borrow().systems.iter().map(|m| (ModId::new(m.id.as_str()), Arc::clone(&m.manifest))).collect();
+        // (and the mods beside it the resolver chose: the stand-ins, the added mods not switched off)
+        let mut resolved: Vec<(ModId, Arc<ModManifest>)> = {
+            let g = self.game.borrow();
+            let systems = g.systems.iter().map(|m| (m.id.as_str(), &m.manifest));
+            let stand_ins = g.stand_ins.iter().map(|m| (m.id.as_str(), &m.manifest));
+            let added = g.added.iter().filter(|a| a.side != Side::Off).map(|m| (m.id.as_str(), &m.manifest));
+            systems.chain(stand_ins).chain(added).map(|(i, m)| (ModId::new(i), Arc::clone(m))).collect()
+        };
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
         self.start_systems();
-        self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
+        super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);
+        self.start_added(false, true);
+        self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(&id, Some(root.clone()));
         // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
         // the mod's grants, every permission it requires among them)
@@ -479,7 +531,7 @@ impl Session {
             }
             self.game.borrow_mut().sites = sites;
         }
-        self.services.mod_starting(&self.main, &id, &manifest, &grants, false);
+        self.services.mod_starting(&self.main, &id, &manifest, &grants, system);
         // (the game starts on the title screen, where its mods start: the stores see it there before any play, as a
         // new game's playthrough begins after it)
         {
@@ -497,7 +549,7 @@ impl Session {
         if self.services.holds(&id, "actors.read") {
             oot::actors::watch(&self.main, true);
         }
-        let sm = ScriptMod { id: id.clone(), root, entry, system: false };
+        let sm = ScriptMod { id: id.clone(), root, entry, system };
         // (its rules and handlers first, as the loader puts them in place before the entry runs)
         if let Err(e) =
             self.services.rules_start(&id).and_then(|()| self.services.handlers_start(&id, &mut self.scripts))
@@ -557,6 +609,98 @@ impl Session {
         }
     }
 
+    /// The added mods that wait, those that depend on the tested mod (`after`) or the others, started as the loader
+    /// starts a player's mod: their grants, their settings, their entries run. `deps_ok`: the tested mod started (a mod
+    /// that needs one that did not, does not start).
+    fn start_added(&mut self, after: bool, deps_ok: bool) {
+        type Start = (ModId, PathBuf, Arc<ModManifest>, BTreeSet<String>, Vec<(String, String)>);
+        let starts: Vec<Start> = {
+            let mut g = self.game.borrow_mut();
+            let tested = g.id.clone();
+            g.added
+                .iter_mut()
+                .filter(|a| a.side == Side::Waiting && a.after(&tested) == after)
+                .map(|a| {
+                    let settings = std::mem::take(&mut a.settings_waiting);
+                    (ModId::new(a.id.as_str()), a.root.clone(), Arc::clone(&a.manifest), a.grants.clone(), settings)
+                })
+                .collect()
+        };
+        for (id, root, m, grants, settings) in starts {
+            let side = if deps_ok {
+                self.start_one(&id, root, &m, &grants, settings)
+            } else {
+                Side::Failed(format!("a mod it needs did not start ({})", self.game.borrow().id))
+            };
+            if let Some(a) = self.game.borrow_mut().added.iter_mut().find(|a| a.id == id.as_str()) {
+                a.side = side;
+            }
+        }
+    }
+
+    /// A player's mod beside the tested one started: where it is after.
+    fn start_one(
+        &mut self,
+        id: &ModId,
+        root: PathBuf,
+        m: &Arc<ModManifest>,
+        grants: &BTreeSet<String>,
+        settings: Vec<(String, String)>,
+    ) -> Side {
+        let names: Vec<&str> = grants.iter().map(String::as_str).collect();
+        let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+        self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
+        self.services.set_mod_root(id, Some(root.clone()));
+        self.services.mod_starting(&self.main, id, m, &Grants::from_names(names.iter().copied()), false);
+        for (key, json) in settings {
+            self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
+        }
+        if let Err(e) = self.services.rules_start(id).and_then(|()| self.services.handlers_start(id, &mut self.scripts))
+        {
+            self.services.mod_stopped(&self.main, id);
+            return Side::Failed(e);
+        }
+        let Some(entry) = m.entry.clone() else { return Side::Running };
+        let sm = ScriptMod { id: id.clone(), root, entry, system: false };
+        match self.scripts.start(&self.main, &mut self.services, &sm) {
+            Ok(()) => Side::Running,
+            Err(e) => {
+                self.services.mod_stopped(&self.main, id);
+                super::ui::gone(id.as_str());
+                Side::Failed(e.0)
+            }
+        }
+    }
+
+    /// What the test asked of the mods beside its own since the last frame, done before it: the added mods it
+    /// stopped, the stand-ins' asks, their answers that came later (an export's promise), their log lines; and the
+    /// view `inspect()` reads, while a mod that may read it runs.
+    fn beside_frame(&mut self) {
+        let mut stops: Vec<ModId> = Vec::new();
+        for a in &mut self.game.borrow_mut().added {
+            if std::mem::take(&mut a.stop_wanted) && a.side == Side::Running {
+                stops.push(ModId::new(a.id.as_str()));
+            }
+        }
+        // (stopped and let go between the frames, as the loader stops a mod)
+        for id in &stops {
+            self.scripts.stop(&self.main, id, "the test stopped it");
+        }
+        if !stops.is_empty() {
+            self.reap();
+        }
+        super::beside::stand_in_asks(&self.main, &mut self.services, &self.game);
+        let answers = std::mem::take(&mut self.game.borrow_mut().answers);
+        for (key, callee, name, answer) in answers {
+            self.services.together_answer(key, super::beside::answer_of(&callee, &name, answer), None);
+        }
+        super::beside::stand_in_logs(&self.game);
+        if self.services.inspect_wanted() {
+            let view = super::beside::view(&self.game.borrow(), &self.services, &self.scripts);
+            self.services.inspect_set_view(view);
+        }
+    }
+
     /// The mod stopped and let go at once, as the loader stops one between frames: what it set up is taken down
     /// (its rules are taken back at the next frame's end).
     /// A hot reload of the mod, as the loader makes it (`Loader::reload`): its `dev.reloading`, what that listener
@@ -605,11 +749,21 @@ impl Session {
     fn stop_mod(&mut self, why: &str) {
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.stop(&self.main, &id, why);
+        self.reap();
+    }
+
+    /// The mods that stopped let go (what they set up taken down), each one's stop noted: the tested mod's, an added
+    /// one's.
+    fn reap(&mut self) {
+        let own = self.game.borrow().id.clone();
         for (gone, why) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
             super::ui::gone(gone.as_str());
-            if gone == id {
-                self.game.borrow_mut().stopped = Some(why);
+            let mut g = self.game.borrow_mut();
+            if gone.as_str() == own {
+                g.stopped = Some(why);
+            } else if let Some(a) = g.added.iter_mut().find(|a| a.id == gone.as_str()) {
+                a.side = Side::Stopped(why);
             }
         }
     }
@@ -626,7 +780,12 @@ impl Session {
         let _ = self.services.perms.get_mut().frame(&self.main);
         // (the workers' turns run between the frames: what they answer is there at this frame's together step)
         self.scripts.workers_settle(std::time::Duration::from_secs(5));
-        self.services.frame(&self.main, Phase::Acquire, n, dt, &mut self.scripts);
+        self.beside_frame();
+        {
+            let mut host = super::beside::Beside::new(&mut self.scripts, &self.game);
+            self.services.frame(&self.main, Phase::Acquire, n, dt, &mut host);
+        }
+        super::beside::take_controls(&self.services, &self.game);
         {
             // (the game builds its view after the mods' phase: a rig set this frame is drawn this frame)
             let mut g = self.game.borrow_mut();
@@ -635,14 +794,7 @@ impl Session {
             g.camera.build();
         }
         self.audio_frame(n);
-        let id = self.game.borrow().id.clone();
-        for (gone, why) in self.scripts.reap(&self.main) {
-            self.services.mod_stopped(&self.main, &gone);
-            super::ui::gone(gone.as_str());
-            if gone.as_str() == id {
-                self.game.borrow_mut().stopped = Some(why);
-            }
-        }
+        self.reap();
         self.step("frame", &serde_json::json!({ "frame": n }).to_string());
     }
 
@@ -691,6 +843,20 @@ impl Drop for Session {
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.cancel_tests();
         self.scripts.stop(&self.main, &id, "the test ended");
+        let (added, stand_ins): (Vec<ModId>, Vec<ModId>) = {
+            let g = self.game.borrow();
+            let running = |s: &Side| *s == Side::Running;
+            (
+                g.added.iter().filter(|a| running(&a.side)).map(|a| ModId::new(a.id.as_str())).collect(),
+                g.stand_ins.iter().filter(|a| running(&a.side)).map(|a| ModId::new(a.id.as_str())).collect(),
+            )
+        };
+        for a in &added {
+            self.scripts.stop(&self.main, a, "the test ended");
+        }
+        for s in &stand_ins {
+            self.services.mod_stopped(&self.main, s);
+        }
         for (gone, _) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
             super::ui::gone(gone.as_str());

@@ -78,6 +78,12 @@ declare module "longshot/testing" {
     stop(): this;
   }
 
+  /** A mod `game.addMod` runs beside the tested one: its own part of the game. */
+  export interface AddedFakeMod extends Pick<FakeGame, "modDir" | "manifest" | "logs" | "faults" | "granted" | "started"
+    | "stopped" | "stop"> {
+    readonly id: string;
+  }
+
   export interface FakeModSpec {
     /** Its manifest's name, what the player reads (inspect()'s name); none: its id. */
     name?: string;
@@ -1048,9 +1054,10 @@ declare module "longshot/testing" {
     /**
      * Runs another mod in this game, from its folder (relative to this mod's), before the first frame: mods run in load
      * order, each after the mods it depends on, sharing the game (map, Link, flags). Returns that mod's own game: its
-     * logs, faults, grants and storage. Only the game the test made steps frames.
+     * id, modDir, manifest, logs, faults, granted, started, stopped and stop() (the rest of FakeGame is the test's game's
+     * alone); options: grant and off. Only the game the test made steps frames.
      */
-    addMod(dir: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
+    addMod(dir: string, options?: Pick<FakeGameOptions, "grant" | "off">): AddedFakeMod;
     /**
      * One of Longshot's system mods in this game, from this checkout (game/mods/<name>), as the game runs the one its
      * build ships: "discord" or "system/discord". A mod naming one in its dependencies, or one of its settings in
@@ -1071,7 +1078,7 @@ declare module "longshot/testing" {
     /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. */
     fakeMod(id: string, spec?: FakeModSpec): FakeModStandIn;
     /** A mod of this game by id (this one, an added one, a stand-in), or null. */
-    mod(id: string): FakeGame | FakeModStandIn | null;
+    mod(id: string): FakeGame | AddedFakeMod | FakeModStandIn | null;
     /** The fake network (longshot/net): its servers. */
     readonly net: FakeNet;
     /** The fake programs at local endpoints (longshot/ipc). */

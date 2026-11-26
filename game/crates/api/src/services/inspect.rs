@@ -86,11 +86,17 @@ impl LogRings {
 
     /// A line of mod `id`'s, kept (past [`RINGS`] mods, a new mod's lines are not).
     pub fn push(&self, id: &ModId, level: LogLevel, line: &str) {
+        self.push_at(id, level, line, self.frame.load(Ordering::Relaxed));
+    }
+
+    /// A line of mod `id`'s written in `frame`, kept as [`LogRings::push`] keeps one (a fake game's stand-in's lines,
+    /// which a test gives with their frames).
+    pub fn push_at(&self, id: &ModId, level: LogLevel, line: &str, frame: i64) {
         let mut n = line.len().min(LINE_BYTES);
         while !line.is_char_boundary(n) {
             n -= 1;
         }
-        let l = LogLine { frame: self.frame.load(Ordering::Relaxed), level, text: line[..n].to_owned() };
+        let l = LogLine { frame, level, text: line[..n].to_owned() };
         let mut g = self.rings.lock().unwrap_or_else(PoisonError::into_inner);
         let keep = g.keep;
         let at = match g.rings.iter().position(|(m, _, _)| m == id) {
@@ -189,6 +195,9 @@ pub struct InspectRow {
     pub can_reload: bool,
     /// Its script's numbers, while it runs.
     pub script: Option<ScriptNumbers>,
+    /// Numbers the host gives for it itself, each over the one worked out from `script` (by `inspect()`'s names:
+    /// `native`, a native mod's time; the fake game's `modStats`). The totals count them.
+    pub given: Option<serde_json::Map<String, J>>,
 }
 
 /// The budgets `inspect()` says (the engine's).
@@ -242,6 +251,11 @@ const INSPECT_KEY: u64 = 0x15_0000_0000;
 fn ms(ns: i64) -> f64 {
     #[allow(clippy::cast_precision_loss)]
     let v = ns as f64 / 1e6;
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Milliseconds kept to the microsecond, as [`ms`] gives them.
+fn round_ms(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
@@ -318,7 +332,7 @@ impl Services {
         let g = self.inspect.borrow();
         let view = g.view.clone().unwrap_or_default();
         drop(g);
-        let (mut total, mut average, mut faults, mut running) = (0i64, 0i64, 0u32, 0u32);
+        let (mut total, mut average, mut native, mut faults, mut running) = (0.0f64, 0.0f64, 0.0f64, 0u64, 0u32);
         let mods: Vec<J> = view
             .rows
             .iter()
@@ -336,11 +350,8 @@ impl Services {
                     .collect();
                 let avg = if second.is_empty() { 0 } else { second.iter().sum::<i64>() / i64::try_from(second.len()).unwrap_or(1) };
                 if r.script.is_some() {
-                    total += last;
-                    average += avg;
                     running += 1;
                 }
-                faults += s.faults;
                 let (nodes, ops) = self.ui_numbers(&id);
                 let claims: Vec<String> = self.claims.borrow().held_by(&r.id).into_iter().map(str::to_owned).collect();
                 // (its sites' last frame: hits and time, and whether one is over its budget)
@@ -355,7 +366,7 @@ impl Services {
                     .collect();
                 #[allow(clippy::cast_precision_loss)]
                 let used = last as f64 / (view.budget.frame_fault_ms.max(1e-9) * 1e6);
-                json!({
+                let mut m = json!({
                     "id": r.id, "name": r.name, "version": r.version, "system": r.system, "required": r.required,
                     "state": r.state, "why": r.why, "live": r.live, "canRestart": r.can_restart, "canReload": r.can_reload,
                     "frameMs": ms(last), "averageMs": ms(avg), "maxMs": ms(s.max_ns),
@@ -367,7 +378,25 @@ impl Services {
                     "subscriptions": s.subscriptions, "ui": {"nodes": nodes, "ops": ops}, "claims": claims,
                     "sites": sites,
                     "native": J::Null,
-                })
+                });
+                for (k, v) in r.given.iter().flatten() {
+                    m[k.as_str()] = v.clone();
+                }
+                let n = |v: &J, k: &str| v[k].as_f64().unwrap_or(0.0);
+                // (a frame's time given, and no share of the budget with it: the share is of that time)
+                if r.given.as_ref().is_some_and(|g| g.contains_key("frameMs") && !g.contains_key("budgetUsed")) {
+                    let used = n(&m, "frameMs") / view.budget.frame_fault_ms.max(1e-9);
+                    m["budgetUsed"] = json!((used * 10_000.0).round() / 10_000.0);
+                }
+                if r.script.is_some() || r.given.is_some() {
+                    total += n(&m, "frameMs");
+                    average += n(&m, "averageMs");
+                }
+                if m["native"].is_object() {
+                    native += n(&m["native"], "frameMs") + n(&m["native"], "sitesMs");
+                }
+                faults += m["faults"].as_u64().unwrap_or(0);
+                m
             })
             .collect();
         let b = view.budget;
@@ -375,7 +404,7 @@ impl Services {
             "frame": self.frame_no(),
             "budget": {"callbackMs": b.callback_ms, "frameWarnMs": b.frame_warn_ms, "frameFaultMs": b.frame_fault_ms,
                        "allWarnMs": b.all_warn_ms, "heapBytes": b.heap_bytes},
-            "mods": mods, "totalMs": ms(total), "averageMs": ms(average), "nativeMs": 0.0,
+            "mods": mods, "totalMs": round_ms(total), "averageMs": round_ms(average), "nativeMs": round_ms(native),
             "faults": faults, "running": running,
         });
         Json::from_value(&v).map(Value::Json)

@@ -258,6 +258,9 @@ fn item_reason(name: &str) -> Option<oot::items::Reason> {
 
 /// One call of the fake game's.
 fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op: &str, a: &J) -> Result<J, String> {
+    if let Some(r) = super::beside::call(g, op, a) {
+        return r;
+    }
     let started = matches!(g.started, Some(Ok(())));
     match op {
         "frame" => Ok(json!(g.world.frame)),

@@ -181,7 +181,50 @@
     }
     pressedKeys = new Set();
   }
+  // ---- the stand-ins (game.fakeMod): their exports called and their events heard in the test's runtime ----
+
+  let standInsNow = null;   // (the game's stand-ins, by id: { s, exports, listeners })
+  let standInThrew = null;  // (what a stand-in's listener threw: the next frames() throws it)
+  const described = (x) => (x instanceof Error ? `${x.name}: ${x.message}` : String(x));
+  function standInExport(info) {
+    const e = standInsNow?.get(info.callee);
+    const answer = (ok, v) => call("standInAnswer", { key: info.key, callee: info.callee, name: info.name, ok,
+      value: ok && v !== undefined ? v : null, error: ok ? null : described(v) });
+    if (!e)
+      return answer(false, new Error(`${info.callee} is no stand-in`));
+    e.s.calls.push({ caller: info.caller, name: info.name, args: info.args });
+    // (the arguments copied, as each call of another mod's export copies them)
+    const args = JSON.parse(JSON.stringify(info.args));
+    try {
+      const r = e.exports[info.name].apply({ caller: info.caller }, args);
+      if (r && typeof r.then === "function")
+        r.then((v) => answer(true, v), (x) => answer(false, x));
+      else
+        answer(true, r);
+    } catch (x) {
+      answer(false, x);
+    }
+  }
+  function standInDeliver(info) {
+    const e = standInsNow?.get(info.id);
+    if (!e || info.kind !== "event")
+      return;
+    const [name, data, from] = info.args;
+    e.s.heard.push({ name, data, from });
+    for (const [full, fn] of e.listeners)
+      if (full === name)
+        try {
+          fn(JSON.parse(JSON.stringify(data)), from);
+        } catch (x) {
+          standInThrew ??= new Error(`the stand-in ${info.id}'s listener of ${name} threw: ${described(x)}`);
+        }
+  }
+
   function stepped(kind, info) {
+    if (kind === "export")
+      return standInExport(info);
+    if (kind === "deliver")
+      return standInDeliver(info);
     if (kind === "frame")
       debugKeyStep();
     if (kind === "frame" || kind === "stop")
@@ -928,12 +971,77 @@
     const status = () => call("status");
     // (the mod's log from its start, as the runner reads it in the game; its faults apart)
     const log = () => call("logs");
-    const faults = () => log().filter((l) => /^fault in /.test(l.text)).map((l) => {
+    const faultsIn = (lines) => lines.filter((l) => /^fault in /.test(l.text)).map((l) => {
       const t = l.text.replace(/^fault in /, "");
       const at = t.indexOf(": ");
       return faultOf({ frame: l.frame, time: 0, where: at < 0 ? t : t.slice(0, at), name: "Fault",
         message: at < 0 ? t : t.slice(at + 2), stack: "" });
     });
+    const faults = () => faultsIn(log());
+    const shown = (lines) => lines.filter((l) => !/^fault in |^stopped after /.test(l.text));
+    // (the mods beside this one: the stand-ins by id, { s, exports, listeners }, and the added mods' games)
+    const standIns = new Map();
+    standInsNow = standIns;
+    standInThrew = null;
+    const added = new Map();
+    function fakeMod(id, spec = {}) {
+      const exports = spec.exports ?? {};
+      for (const [k, f] of Object.entries(exports))
+        if (typeof f !== "function")
+          throw new TypeError(`fakeMod("${id}"): its export ${k} is a function`);
+      const manifest = Object.freeze(call("fakeMod", { id, spec: { name: spec.name, version: spec.version,
+        permissions: spec.permissions, claims: spec.claims, net: spec.net, exports: Object.keys(exports) } }));
+      const ask = (a) => call("standIn", { id, ...a });
+      const listeners = [];
+      const s = {
+        get manifest() { return manifest; },
+        get running() { return ask({ ask: "running" }); },
+        calls: [],
+        heard: [],
+        emit(name, data) { ask({ ask: "emit", name, data: data ?? null }); return s; },
+        on(fullName, fn) {
+          if (typeof fn !== "function")
+            throw new TypeError(`on("${fullName}", fn): fn is a function`);
+          listeners.push([fullName, fn]);
+          ask({ ask: "listen", full: fullName });
+          return s;
+        },
+        addEntry(registry, entry) {
+          const handle = ask({ ask: "add", registry, entry: entry ?? null });
+          let removed = false;
+          return () => {
+            if (!removed) {
+              removed = true;
+              ask({ ask: "remove", handle });
+            }
+          };
+        },
+        stop() { ask({ ask: "stop" }); return s; },
+      };
+      standIns.set(id, { s, exports, listeners });
+      return s;
+    }
+    function addMod(dir, options = {}) {
+      for (const k of Object.keys(options))
+        if (k !== "grant" && k !== "off")
+          throw new Error(`addMod("${dir}", { ${k} }): not in the fake game yet (grant and off are)`);
+      const r = call("addMod", { dir, options: { grant: options.grant, off: options.off } });
+      const ask = (a) => call("added", { id: r.id, ask: a });
+      const lines = () => call("logs", { mod: r.id });
+      const m = {
+        get id() { return r.id; },
+        get modDir() { return r.modDir; },
+        get manifest() { return r.manifest; },
+        get logs() { return shown(lines()); },
+        get faults() { return faultsIn(lines()); },
+        get granted() { return new Set(ask("granted")); },
+        get started() { return !["starting", "off"].includes(ask("state")); },
+        get stopped() { return ["stopped", "failed"].includes(ask("state")); },
+        stop() { ask("stop"); return m; },
+      };
+      added.set(r.id, m);
+      return m;
+    }
     let faultsTold = 0;   // (the faults a frames() call threw already: a strict game throws each new one once)
     let strict = true;    // (a lenient game, game.fresh({ strict: false }), throws none: the game's own rules act)
     const input = Object.freeze({
@@ -972,7 +1080,26 @@
       get input() { return input; },
       get camera() { return camera; },
       get faults() { return faults(); },
-      get logs() { return log().filter((l) => !/^fault in |^stopped after /.test(l.text)); },
+      get logs() { return shown(log()); },
+      /** One of Longshot's system mods (game/mods/<name>): it holds what it lists, mods.inspect and mods.control too */
+      get system() { return call("system"); },
+      /** What a system mod's mods.control calls asked, in order (the fake game switches nothing itself) */
+      get controls() { return call("controls"); },
+      /** The numbers inspect() gives for a mod from now on, each over the last given (the fake game times nothing) */
+      modStats(id, stats) {
+        call("modStats", { id, stats: stats ?? {} });
+        return self();
+      },
+      /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame */
+      fakeMod(id, spec) { return fakeMod(id, spec); },
+      /** Another mod run in this game from its folder (relative to this mod's), before the first frame: its game */
+      addMod(dir, options) { return addMod(dir, options); },
+      /** A mod of this game by id (this one, an added one, a stand-in), or null */
+      mod(id) {
+        if (id === info.id)
+          return self();
+        return standIns.get(id)?.s ?? added.get(id) ?? null;
+      },
       get modDir() { return info.modDir; },
       get manifest() { return info.manifest; },
       get frame() { return call("frame"); },
@@ -1026,6 +1153,11 @@
         for (let i = 0; i < count; i++) {
           await runner.framesLater(1);
           call("ui2.tick");   // (UI2's present: its layout, paint, and the events the mod hears at its next frame)
+          if (standInThrew) {
+            const e = standInThrew;
+            standInThrew = null;
+            throw e;
+          }
           const all = faults();
           if (strict && all.length > faultsTold) {
             const f = all[faultsTold];

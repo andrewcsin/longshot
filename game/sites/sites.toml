@@ -2342,6 +2342,16 @@ builds.e0f3ccfa = { data = 0x84ea1cf0 }
 [[location]]
 name = "camera.viewInputs"        # (the slot of the object the player camera's inputs are in: an input recording's)
 builds.e0f3ccfa = { data = 0x84c9ede0 }
+# the game's thread wrapper and its core cache (host/hos_thread.c reads them, by their names: the CPU pinning)
+[[location]]
+name = "thread.wrapperEntry"      # (the entry of the game's thread wrapper, whose argument's +0xb0 is the mask and +0xb8 the thread)
+builds.e0f3ccfa = { fn = "f_834a2e50" }
+[[location]]
+name = "thread.coreTlsKey"        # (the TLS slot of the core cache, which f_834aa7e0 allocates)
+builds.e0f3ccfa = { data = 0x84e9f7ac }
+[[location]]
+name = "thread.coreTlsOwner"      # (the slot of the object whose +0x48 is the core cache's TLS slot)
+builds.e0f3ccfa = { data = 0x84e9f668 }
 # the game's state and flags (oot::state, oot::flags)
 [[location]]
 name = "state.eventMgr"           # (the event manager's holder)

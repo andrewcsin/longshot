@@ -743,6 +743,11 @@ main's code stops it, naming each, as a signature not found does; the addresses 
 (`hos_locations_resolved`, the game module's `a64_locations_resolved` through its table, written for every build: none, NULL). A build a location has no entry for has 0 for it, so
 what needs it is off there. Struct offsets are not locations: they stay in `oot::layout`, beside what reads them.
 
+The host's C reads a few by their names too, through `hos_locations_resolved` (each still has its line in the Rust
+list): `thread.wrapperEntry`, `thread.coreTlsKey` and `thread.coreTlsOwner` (`host/hos_thread.c`'s CPU pinning: the
+game's thread wrapper and its core cache). No game
+address of a build is written in the host's C for these; a build that names none leaves that code inert.
+
 ## Adding a site
 
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each

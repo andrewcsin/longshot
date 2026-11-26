@@ -193,6 +193,14 @@ locations! {
     /// recording keeps them and a replay holds them to it.
     camera_viewInputs = "camera.viewInputs",
 
+    // ---- the game's thread wrapper and its core cache (host/hos_thread.c reads them, by their names) ----
+    /// The entry of the game's thread wrapper: its argument's +0xb0 is the thread's core mask, +0xb8 the thread.
+    thread_wrapperEntry = "thread.wrapperEntry",
+    /// The TLS slot of the game's core cache, where the trampoline writes the core + 1.
+    thread_coreTlsKey = "thread.coreTlsKey",
+    /// The slot of the object whose +0x48 is the core cache's TLS slot.
+    thread_coreTlsOwner = "thread.coreTlsOwner",
+
     // ---- the engine's sites' callbacks (crate::engine, and the widescreen mod's access) ----
     /// The time slot.
     time_slot = "time.slot",

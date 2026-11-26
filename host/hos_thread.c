@@ -14,6 +14,7 @@
 #endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdbool.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -134,8 +135,29 @@ void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {
 #endif
 }
 uint64_t hos_thread_mask(HosThread *t) { return t->core_mask; }
+/* The game's thread-wrapper and core-cache addresses, the named locations thread.* (game/sites/sites.toml, through
+   hos_locations_resolved): each 0 in a build that names none, and what needs it is inert there. Looked up once the game
+   module answers (its table is fixed for the run, so a racing first look finds the same values). */
+static struct {
+    uint64_t wrapper_entry, core_tls_key, core_tls_owner;
+    volatile int ready;
+} thread_loc;
+static void thread_locations(void) {
+    if (__atomic_load_n(&thread_loc.ready, __ATOMIC_ACQUIRE)) return;
+    const char *const *hos_locations_resolved(const uint64_t **at);
+    const uint64_t *at = NULL;
+    const char *const *names = hos_locations_resolved(&at);
+    if (!names || !at) return;   /* (no table yet, or this build names none: everything stays 0) */
+    for (size_t i = 0; names[i]; ++i) {
+        if (!strcmp(names[i], "thread.wrapperEntry")) thread_loc.wrapper_entry = at[i];
+        else if (!strcmp(names[i], "thread.coreTlsKey")) thread_loc.core_tls_key = at[i];
+        else if (!strcmp(names[i], "thread.coreTlsOwner")) thread_loc.core_tls_owner = at[i];
+    }
+    __atomic_store_n(&thread_loc.ready, 1, __ATOMIC_RELEASE);
+}
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
-    if (!t || t->entry != 0x834a2e50ULL || !t->arg) return 0;
+    thread_locations();
+    if (!t || !thread_loc.wrapper_entry || t->entry != thread_loc.wrapper_entry || !t->arg) return 0;
     uint64_t *tt = (uint64_t *)hos_guest_range(t->arg + 0xb8, 8);
     if (!tt || *tt != t->guest_tt) return 0;
     uint32_t *m = (uint32_t *)hos_guest_range(t->arg + 0xb0, 4);
@@ -1642,9 +1664,10 @@ HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
 
 /* ---- TLS slots --------------------------------------------------------------------------------------------- */
 static volatile LONG slot_used[HOS_TLS_SLOTS];
-/* the guest's core-cache key: f_834aa7e0 allocates 0x84e9f7ac; its slot is where the trampoline writes core+1.
-   The key, the wrapper entry 0x834a2e50 and its +0xb0/+0xb8 fields are this build's addresses: another build
-   matches nothing, core_tls_slot stays -1 and core_tls_alias_now() returns 1, so the code is inert. */
+/* the guest's core-cache key (the named location thread.coreTlsKey, which the game allocates); its slot is where the
+   trampoline writes core+1. The key, its owner (thread.coreTlsOwner, whose object's +0x48 is the slot), the wrapper
+   entry (thread.wrapperEntry) and its +0xb0/+0xb8 fields are per build: a build that names none matches nothing,
+   core_tls_slot stays -1 and core_tls_alias_now() returns 1, so the code is inert. */
 static volatile int core_tls_slot = -1;
 /* vc_sync_tls writes the slot on the scheduler's thread; allocation and freeing run on the game's. A free clears the
    slot before it is published as reusable, and a write keeps the validated slot it checked, so neither a freed slot
@@ -1653,7 +1676,9 @@ static volatile int core_tls_slot = -1;
 static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) {
     if (core_tls_slot < 0) return 1;
-    void *dp = hos_guest_range(0x84e9f668ULL, 8);
+    thread_locations();
+    if (!thread_loc.core_tls_owner) return 1;
+    void *dp = hos_guest_range(thread_loc.core_tls_owner, 8);
     if (!dp) return 0;
     const uint64_t d = *(const uint64_t *)dp;
     if (!d) return 0;
@@ -1667,7 +1692,8 @@ HLE(_ZN2nn2os15AllocateTlsSlotEPNS0_7TlsSlotEPFvmE) {
     for (int i = 0; i < HOS_TLS_SLOTS; i++) {
         if (!InterlockedCompareExchange(&slot_used[i], 1, 0)) {
             G32(ARG(0)) = (uint32_t)i;
-            if (ARG(0) == 0x84e9f7acULL) {
+            thread_locations();
+            if (thread_loc.core_tls_key && ARG(0) == thread_loc.core_tls_key) {
                 AcquireSRWLockExclusive(&tls_slot_lock);
                 core_tls_slot = i;   /* (in use before the scheduler can see it) */
                 ReleaseSRWLockExclusive(&tls_slot_lock);

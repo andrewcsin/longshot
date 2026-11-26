@@ -8,7 +8,7 @@
 use serde_json::Value as J;
 
 use crate::json;
-use crate::settings::{Section, Store};
+use crate::settings::{Codec, NativeUse, Reader, Section, Store};
 
 /// Settings one mod declares, at most.
 pub const SETTINGS_MAX: usize = 64;
@@ -160,6 +160,8 @@ pub struct SettingSpec {
     /// (system mods only, until input movies name settings by key: the clean break takes it away) its old `HOS_OPT_*`
     /// number, which an input movie recorded before holds.
     pub legacy_id: Option<u16>,
+    /// (Longshot's own area mods only) who reads it natively and how it is written: [`NativeUse`].
+    pub native: NativeUse,
 }
 
 impl SettingSpec {
@@ -420,14 +422,14 @@ pub fn json_of(s: &SettingSpec, v: &J) -> String {
     }
 }
 
-/// A setting's id as `mod.json` may give it: `line`, one kept in the options file or for the run, may hold a `-` (an
-/// options line's key: `no-clip_flight`).
+/// A setting's id as `mod.json` may give it: `line`, one kept in the options file or for the run, may hold a `-` or a
+/// `:` (an options line's key as players' files hold it: `no-clip_flight`, `autosave:`).
 fn id_ok(s: &str, line: bool) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= ID_MAX
         && b[0].is_ascii_lowercase()
-        && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || (line && c == b'-'))
+        && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || (line && (c == b'-' || c == b':')))
 }
 
 /// One of `"reads"`: another mod's id and one of its settings' (`system/cheats:debug_tools`).
@@ -646,6 +648,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         hints,
         default_text,
         legacy_id,
+        native: NativeUse::default(),
     };
     match ty {
         "toggle" => {
@@ -795,7 +798,127 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             spec.default = J::String(d);
         }
     }
+    spec.native = native_of(obj, system, &spec).map_err(|m| format!("{what}: {m}"))?;
     Ok(spec)
+}
+
+/// The fields of [`NativeUse`] (Longshot's own system mods only: a player's mod refused any of them).
+fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec) -> Result<NativeUse, String> {
+    const FIELDS: [&str; 12] = [
+        "abi",
+        "needs",
+        "choiceNeeds",
+        "choicesFrom",
+        "codec",
+        "first",
+        "shownIn",
+        "verb",
+        "confirm",
+        "stopsAtEnds",
+        "wraps",
+        "commitOnRelease",
+    ];
+    let mut n = NativeUse::default();
+    if !system {
+        return match FIELDS.iter().find(|f| obj.contains_key(**f)) {
+            Some(f) => Err(format!("\"{f}\" is for Longshot's own built-in mods")),
+            None => Ok(n),
+        };
+    }
+    let choice = matches!(spec.kind, SettingType::Choice { .. });
+    let text = |field: &str, max: usize| -> Result<Option<String>, String> {
+        match obj.get(field) {
+            None => Ok(None),
+            Some(J::String(t)) if text_ok(t, max) => Ok(Some(t.clone())),
+            Some(_) => Err(format!("\"{field}\" is text of 1 to {max} bytes")),
+        }
+    };
+    let flag = |field: &str| -> Result<bool, String> {
+        match obj.get(field) {
+            None => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| format!("\"{field}\" is true or false")),
+        }
+    };
+    if let Some(a) = obj.get("abi") {
+        let list = a.as_array().ok_or("\"abi\" is a list of \"renderer\" and \"host\"")?;
+        for r in list {
+            let r = r.as_str().and_then(Reader::by_name).ok_or("\"abi\" is a list of \"renderer\" and \"host\"")?;
+            if n.abi.contains(&r) {
+                return Err(format!("\"abi\" names \"{}\" twice", r.name()));
+            }
+            n.abi.push(r);
+        }
+        if matches!(spec.kind, SettingType::Button) && !n.abi.is_empty() {
+            return Err("a button has no value to read: no \"abi\"".into());
+        }
+    }
+    let capability = |c: &str| crate::settings::decl::CAPABILITIES.contains(&c);
+    n.needs = text("needs", 32)?;
+    if let Some(c) = &n.needs
+        && !capability(c)
+    {
+        return Err(format!("\"needs\" is one of {}", crate::settings::decl::CAPABILITIES.join(", ")));
+    }
+    if let Some(l) = obj.get("choiceNeeds") {
+        let SettingType::Choice { options } = &spec.kind else { return Err("\"choiceNeeds\" is for a choice".into()) };
+        let list = l.as_array().filter(|l| l.len() == options.len());
+        let Some(list) = list else {
+            return Err(format!("\"choiceNeeds\" has one entry an option: {}", options.len()));
+        };
+        for c in list {
+            match c.as_str() {
+                Some(c) if c.is_empty() || capability(c) => n.choice_needs.push(c.to_owned()),
+                _ => return Err("a \"choiceNeeds\" entry is \"\" or a capability".into()),
+            }
+        }
+    }
+    n.choices_from = text("choicesFrom", 32)?;
+    if let Some(c) = &n.choices_from {
+        if !choice {
+            return Err("\"choicesFrom\" is for a choice".into());
+        }
+        if !crate::settings::decl::CHOICE_LISTS.contains(&c.as_str()) {
+            return Err(format!("\"choicesFrom\" is one of {}", crate::settings::decl::CHOICE_LISTS.join(", ")));
+        }
+    }
+    if let Some(c) = text("codec", 16)? {
+        n.codec =
+            Codec::by_name(&c).ok_or("\"codec\" is int, size, device, monitor, mic, gpu, aspect, view or language")?;
+        if !matches!(spec.store, Store::Options) && n.codec != Codec::View {
+            return Err("\"codec\" is for a setting kept in the options file (\"store\": \"options\")".into());
+        }
+    }
+    if let Some(f) = obj.get("first") {
+        if !choice {
+            return Err("\"first\" is for a choice".into());
+        }
+        n.first =
+            f.as_i64().filter(|f| (-1000..=1000).contains(f)).ok_or("\"first\" is a whole number, -1000 to 1000")?;
+    }
+    if let Some(l) = obj.get("shownIn") {
+        if spec.shown_if.is_none() {
+            return Err("\"shownIn\" goes with a \"shownIf\"".into());
+        }
+        let list = l.as_array().filter(|l| (1..=OPTIONS_MAX).contains(&l.len()));
+        let Some(list) = list else { return Err("\"shownIn\" is a list of 1 or more whole numbers".into()) };
+        for v in list {
+            n.shown_in.push(v.as_i64().ok_or("\"shownIn\" is a list of whole numbers")?);
+        }
+    }
+    n.verb = text("verb", LABEL_MAX)?;
+    n.confirm = text("confirm", HELP_MAX)?;
+    if (n.verb.is_some() || n.confirm.is_some())
+        && !matches!(spec.kind, SettingType::Button | SettingType::Choice { .. })
+    {
+        return Err("\"verb\" and \"confirm\" are for a button (or a choice with a press)".into());
+    }
+    n.stops_at_ends = flag("stopsAtEnds")?;
+    n.wraps = flag("wraps")?;
+    n.commit_on_release = flag("commitOnRelease")?;
+    if n.wraps && n.stops_at_ends {
+        return Err("\"wraps\" or \"stopsAtEnds\": one, not both".into());
+    }
+    Ok(n)
 }
 
 /// A keybind's value: `{"key": key or null, "pad": pad or null}`.

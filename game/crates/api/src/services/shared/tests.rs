@@ -197,6 +197,7 @@ fn a_native_system_mods_keybinds_are_on_the_keybinds_page() {
         legacy_id: None,
         shown_if: None,
         format: Format::PLAIN,
+        native: crate::settings::NativeUse::default(),
     };
     s.settings.get_mut().declare_native("system/photo", native.version, &[decl]);
     s.mod_starting(&main, &ModId::new("system/photo"), &native, &Grants::default(), true);

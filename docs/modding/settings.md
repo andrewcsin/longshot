@@ -44,6 +44,7 @@ At most 64 settings. Every setting has:
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
+| `abi`, `needs`, `choiceNeeds`, `choicesFrom`, `codec`, `first`, `shownIn`, `verb`, `confirm`, `stopsAtEnds`, `wraps`, `commitOnRelease` | no | (Longshot's own area mods only: [The engine's settings](#the-engines-settings)) a player's mod that gives one is refused |
 
 and the fields of its type (a field of another type is refused, so a typo does not go unnoticed; fields the reader does
 not know are kept for later versions):
@@ -76,6 +77,30 @@ A setting with a `place` is also a row of the Insert menu, in that tab and secti
 the Quality presets off it. The player's change there is the same change as in the Mods tab: kept where the setting is
 kept, and told to the mod by `changed` (by `"player"`). The row goes when the mod stops. Longshot's own built-in mods
 declare their rows the same way (their keys are in `tests/test_menu_ini_keys.py`).
+
+### The engine's settings
+
+The renderer's and the host's settings (the Graphics tab's, the Audio tab's, the controls', the menu's own, the Debug
+tab's) are declared the same way, by Longshot's own **area mods**: `system/graphics`, `system/audio`,
+`system/controls`, `system/interface`, `system/gameplay` and `system/developer` (`game/mods/<area>`, Rust system mods
+with no code). The game owns their values as it owns every mod's; the renderer and the host read them as a typed
+snapshot, `LsSettings` (`game/settings_abi.h`, made by `cargo run -p schema-gen` from these files). Their keys are the
+lines players' files hold (`tests/test_menu_ini_keys.py`'s FROZEN, `tests/test_settings_area_keys.py`). Their own fields:
+
+| Field | |
+|---|---|
+| `abi` | the native sides that read it, `"renderer"` and `"host"`: each puts the setting's field in the snapshot |
+| `needs` | a capability of this PC (what the renderer reports, `game/settings_caps.h`) its row needs to be shown: `"dlss"`, `"reflex"`, `"intel"`... |
+| `choiceNeeds` | (choice) a capability per option, `""` always offered: an option this PC cannot run is greyed |
+| `choicesFrom` | (choice) the list its choices go on with after its `options`: `"outputSizes"`, `"monitors"`, `"gpus"`, `"audioOutputs"`... |
+| `codec` | how its line is written when not as its number: `"size"` (`output_res=3840x2160`), `"device"`, `"monitor"`, `"mic"`, `"gpu"` (by the device's id line), `"aspect"`, `"view"` (no line: a view of another setting), `"language"` (`language.txt`'s) |
+| `first` | (choice) the first option's value in the file and the snapshot (Menu size's `1`, Frame rate cap's `-1`) |
+| `shownIn` | `shownIf`'s values that show the row, when not every one but `0` (the HDR tone mapper's `[2]`) |
+| `verb`, `confirm` | (button) its prompt's word, and the question asked before it acts |
+| `stopsAtEnds`, `wraps`, `commitOnRelease` | how its arrows and its slider move |
+
+Until the renderer's own rows go (#2434), the settings service leaves the area mods' settings out
+(`api::settings::AREA_SETTINGS_LIVE`): the renderer still keeps the same keys.
 
 ### Setting the hints
 

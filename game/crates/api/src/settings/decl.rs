@@ -89,6 +89,187 @@ pub enum Store {
     Run,
 }
 
+/// Which native side reads a setting: each one named puts its field in the generated `LsSettings` snapshot
+/// (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reader {
+    /// The renderer (`gpu/vk`), through `MkwVkRenderer.settings_apply`.
+    Renderer,
+    /// The host's C (`host/`), through `game_settings()`.
+    Host,
+}
+
+impl Reader {
+    /// Its name in `mod.json`'s `"abi"`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::Renderer => "renderer",
+            Reader::Host => "host",
+        }
+    }
+
+    /// The reader of that name.
+    #[must_use]
+    pub fn by_name(s: &str) -> Option<Self> {
+        [Reader::Renderer, Reader::Host].into_iter().find(|r| r.name() == s)
+    }
+}
+
+/// How a setting's value is written in `longshot_options.ini` and in the snapshot, when not as its whole number.
+/// Every form is the one the renderer's file had, so a player's file reads the same (`tests/test_menu_ini_keys.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Codec {
+    /// `key=<number>` (a toggle's 0 or 1; a choice's `first` plus its index).
+    #[default]
+    Int,
+    /// `key=<w>x<h>` (`output_res=3840x2160`; `0x0` none): two fields in the snapshot, `<key>_w` and `<key>_h`.
+    Size,
+    /// No `key=` line: `audio_output_device_id=` and `audio_output_device_name=` (the Output device).
+    Device,
+    /// No `key=` line: `fullscreen_monitor_id=` and `fullscreen_monitor_name=`.
+    Monitor,
+    /// `microphone=<n>` and `microphone_device=<name>`.
+    Mic,
+    /// `gpu_device=<n>` and `gpu_device_id=<card>`.
+    Gpu,
+    /// The Aspect ratio: `ultrawide=1` for the monitor's own shape, else `0` (the shape itself is `output_res`'s).
+    Aspect,
+    /// Not kept: a view of another setting (Dynamic resolution of Resolution, the multiplier of Frame generation,
+    /// Custom output size of Output resolution).
+    View,
+    /// Not in the options file: the game's language is `language.txt`'s.
+    Language,
+}
+
+impl Codec {
+    /// Its name in `mod.json`'s `"codec"`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::Int => "int",
+            Codec::Size => "size",
+            Codec::Device => "device",
+            Codec::Monitor => "monitor",
+            Codec::Mic => "mic",
+            Codec::Gpu => "gpu",
+            Codec::Aspect => "aspect",
+            Codec::View => "view",
+            Codec::Language => "language",
+        }
+    }
+
+    /// The codec of that name.
+    #[must_use]
+    pub fn by_name(s: &str) -> Option<Self> {
+        [
+            Codec::Int,
+            Codec::Size,
+            Codec::Device,
+            Codec::Monitor,
+            Codec::Mic,
+            Codec::Gpu,
+            Codec::Aspect,
+            Codec::View,
+            Codec::Language,
+        ]
+        .into_iter()
+        .find(|c| c.name() == s)
+    }
+
+    /// Whether the setting has a `key=` line of its own (Device and Monitor write their id and name lines alone;
+    /// View and Language none).
+    #[must_use]
+    pub fn has_line(self) -> bool {
+        !matches!(self, Codec::Device | Codec::Monitor | Codec::View | Codec::Language)
+    }
+}
+
+/// The capabilities a declaration may name in `"needs"` and `"choiceNeeds"`: what the renderer alone knows of this
+/// PC (`LsCapabilities`, game/settings_abi.h), and the host's.
+pub const CAPABILITIES: &[&str] = &[
+    "dlss",
+    "dlaa",
+    "fsr3",
+    "fsr4",
+    "fsr4Aa",
+    "xess",
+    "xessAa",
+    "dlssFg",
+    "builtinFg",
+    "fsr3Fg",
+    "framegen",
+    "hdr",
+    "reflex",
+    "antiLag",
+    "intel",
+    "presentQueue",
+    "gyro",
+    "nfc",
+    "microphone",
+    "laptop",
+];
+
+/// The lists a declaration may take its choices from (`"choicesFrom"`), after its own fixed `options`.
+pub const CHOICE_LISTS: &[&str] = &[
+    "outputSizes",
+    "aspects",
+    "monitors",
+    "gpus",
+    "audioOutputs",
+    "microphones",
+    "reshadePresets",
+    "menuLanguages",
+    "gameLanguages",
+    "nfcTags",
+];
+
+/// What Longshot's own area mods (`system/graphics`, `system/audio`, ...) say of a setting beyond any mod's fields:
+/// who reads it natively, what it needs of the PC, how it is written. Empty for every other mod's setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NativeUse {
+    /// The native sides that read it (`"abi"`), each a field in the snapshot.
+    pub abi: Vec<Reader>,
+    /// A capability its row needs to be shown at all (`"needs"`: [`CAPABILITIES`]).
+    pub needs: Option<String>,
+    /// A choice's capability per option (`"choiceNeeds"`, `""` always offered): an option whose capability is
+    /// missing is greyed, with its reason.
+    pub choice_needs: Vec<String>,
+    /// The list its choices continue with after its own `options` (`"choicesFrom"`: [`CHOICE_LISTS`]).
+    pub choices_from: Option<String>,
+    /// How it is written ([`Codec`]).
+    pub codec: Codec,
+    /// A choice's first value as the file and the snapshot hold it (`"first"`): the value is `first` plus the index
+    /// (Menu size's 1 to 3, Frame rate cap's -1 for 30).
+    pub first: i64,
+    /// `shownIf`'s values that show the row (`"shownIn"`), when not every one but 0 (HDR's tone mapper: `[2]`).
+    pub shown_in: Vec<i64>,
+    /// What a button's press does, for a prompt (`"verb"`: `"Save"`).
+    pub verb: Option<String>,
+    /// The question asked before a button acts (`"confirm"`).
+    pub confirm: Option<String>,
+    /// A choice held at its ends, as a slider (`"stopsAtEnds"`).
+    pub stops_at_ends: bool,
+    /// A slider that goes round past its ends (`"wraps"`).
+    pub wraps: bool,
+    /// A heavy slider, set when its drag ends (`"commitOnRelease"`).
+    pub commit_on_release: bool,
+}
+
+impl NativeUse {
+    /// The value the file and the snapshot hold for the game's `v` (a choice's index, a toggle's 0 or 1).
+    #[must_use]
+    pub fn saved(&self, v: i64) -> i64 {
+        v.saturating_add(self.first)
+    }
+
+    /// The game's value for the file's or the snapshot's `n`.
+    #[must_use]
+    pub fn read(&self, n: i64) -> i64 {
+        n.saturating_sub(self.first)
+    }
+}
+
 /// How a slider's or a number's value reads on its row: `"50%"`, or the default's own text (`"100% (original)"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Format {
@@ -171,6 +352,8 @@ pub struct SettingDecl {
     pub shown_if: Option<Cow<'static, str>>,
     /// How a slider's or a number's value reads on its row (no effect on other kinds).
     pub format: Format,
+    /// What Longshot's own area mods say of it (empty for any other mod's).
+    pub native: NativeUse,
 }
 
 /// A text kept for as long as the game runs, once whatever its number of uses: a choice's labels and hints are the
@@ -255,6 +438,7 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
             unit: Cow::Owned(unit.unwrap_or("").to_owned()),
             default_text: s.default_text.clone().map(Cow::Owned),
         },
+        native: s.native.clone(),
     }
 }
 

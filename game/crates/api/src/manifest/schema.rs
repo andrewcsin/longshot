@@ -151,7 +151,7 @@ fn setting() -> J {
         of("button", json!({"properties": {"default": false}})),
         // (a setting kept in the options file or for the run may have a `-` in its id, its options line's key)
         json!({"if": {"required": ["store"]},
-               "then": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_-]{{0,{}}}$", ID_MAX - 1)}}},
+               "then": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_:-]{{0,{}}}$", ID_MAX - 1)}}},
                "else": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_]{{0,{}}}$", ID_MAX - 1)}}}}),
         json!({"if": {"required": ["store"]}, "then": {"not": {"required": ["scope"]}}}),
     ]);
@@ -259,8 +259,67 @@ fn setting() -> J {
             json!({"type": "integer", "minimum": 0, "maximum": 65535, "description":
                 "(Longshot's own system mods only, until input movies name settings by key) its old HOS_OPT_* number"}),
         ),
+        (
+            "abi",
+            json!({"type": "array", "uniqueItems": true, "items": {"enum": ["renderer", "host"]}, "description":
+                "(Longshot's own area mods only) the native sides that read it: each puts its field in the generated \
+                 LsSettings snapshot (game/settings_abi.h)"}),
+        ),
+        (
+            "needs",
+            json!({"enum": crate::settings::decl::CAPABILITIES, "description":
+                "(Longshot's own area mods only) a capability of this PC its row needs to be shown at all"}),
+        ),
+        (
+            "choiceNeeds",
+            json!({"type": "array", "items": {"enum": capability_or_none()}, "description":
+                "(Longshot's own area mods only; choice) a capability per option, \"\" always offered: an option \
+                 whose capability is missing is greyed"}),
+        ),
+        (
+            "choicesFrom",
+            json!({"enum": crate::settings::decl::CHOICE_LISTS, "description":
+                "(Longshot's own area mods only; choice) the list its choices continue with after its options"}),
+        ),
+        (
+            "codec",
+            json!({"enum": ["int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language"],
+                   "description": "(Longshot's own area mods only) how its line in longshot_options.ini is written, \
+                                   when not as its whole number"}),
+        ),
+        (
+            "first",
+            json!({"type": "integer", "minimum": -1000, "maximum": 1000, "description":
+                "(Longshot's own area mods only; choice) the first option's value in the file and the snapshot: the \
+                 value is first plus the index"}),
+        ),
+        (
+            "shownIn",
+            json!({"type": "array", "minItems": 1, "maxItems": OPTIONS_MAX, "items": {"type": "integer"},
+                   "description": "(Longshot's own area mods only) the values of shownIf's setting that show the row, \
+                                   when not every one but 0"}),
+        ),
+        ("verb", bounded(LABEL_MAX, "(Longshot's own area mods only; button) what its press does, for a prompt")),
+        ("confirm", bounded(HELP_MAX, "(Longshot's own area mods only; button) the question asked before it acts")),
+        (
+            "stopsAtEnds",
+            json!({"type": "boolean", "description": "(Longshot's own area mods only) a choice held at its ends"}),
+        ),
+        (
+            "wraps",
+            json!({"type": "boolean", "description": "(Longshot's own area mods only) a slider that goes round"}),
+        ),
+        (
+            "commitOnRelease",
+            json!({"type": "boolean", "description": "(Longshot's own area mods only) a heavy slider, set when its drag ends"}),
+        ),
     ]);
     json!({"type": "object", "required": ["id", "type", "label"], "properties": properties, "allOf": all})
+}
+
+/// `"choiceNeeds"`'s entries: a capability, or `""` for none.
+fn capability_or_none() -> Vec<&'static str> {
+    std::iter::once("").chain(crate::settings::decl::CAPABILITIES.iter().copied()).collect()
 }
 
 /// One entry of `"saveFlags"`.

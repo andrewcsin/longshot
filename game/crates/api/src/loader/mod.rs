@@ -1540,7 +1540,10 @@ impl Loader {
                 // (a native mod's settings: the game's own, its rows the menu's)
                 let m = self.natives[k].def.manifest();
                 let ver = Version::parse(&m.version, false).unwrap_or_default();
-                services.settings.get_mut().declare_native(&id, ver, &m.settings);
+                // (an area mod's settings wait for the renderer's own rows to go: crate::settings::AREA_SETTINGS_LIVE)
+                if crate::settings::declared_now(&id) {
+                    services.settings.get_mut().declare_native(&id, ver, &m.settings);
+                }
             }
             let system = self.rows[i].system;
             services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);

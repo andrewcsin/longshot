@@ -185,6 +185,7 @@ mod tests {
                 hints: Vec::new(),
                 default_text: None,
                 legacy_id: None,
+                native: api::settings::NativeUse::default(),
             },
             value: value.into(),
             is_default: false,

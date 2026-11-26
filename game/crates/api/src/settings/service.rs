@@ -136,6 +136,7 @@ fn host_row() -> SettingSpec {
         hints: Vec::new(),
         default_text: None,
         legacy_id: None,
+        native: crate::settings::NativeUse::default(),
     }
 }
 
@@ -198,6 +199,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         hints,
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
         legacy_id: d.legacy_id,
+        native: d.native.clone(),
     }
 }
 
@@ -1381,6 +1383,7 @@ mod tests {
                 legacy_id: Some(41),
                 shown_if: None,
                 format: Format::PLAIN,
+                native: crate::settings::NativeUse::default(),
             },
             SettingDecl {
                 key: "sprint_speed".into(),
@@ -1395,6 +1398,7 @@ mod tests {
                 legacy_id: None,
                 shown_if: Some("sprint".into()),
                 format: Format::PLAIN,
+                native: crate::settings::NativeUse::default(),
             },
         ]
     }
@@ -1444,6 +1448,7 @@ mod tests {
             legacy_id: None,
             shown_if: None,
             format: Format::PLAIN,
+            native: crate::settings::NativeUse::default(),
         };
         s.declare_native("system/cheats", Version::new(1, 0, 0), &[mark]);
         let id = crate::call::ModId::new("system/cheats");

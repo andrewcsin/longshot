@@ -206,6 +206,30 @@ mod prepare_tests {
     }
 
     #[test]
+    fn the_preparation_s_driver_links_the_game_s_rust() {
+        let tc = toolchain::Toolchain {
+            windows: false,
+            mingw: None,
+            cc: "clang".into(),
+            cxx: "clang++".into(),
+            cxx_mode: vec![],
+            target: vec![],
+            native_target: vec![],
+            native_link: vec![],
+            cpu: vec![],
+            third_party_cpu: vec![],
+            native_cpu: None,
+            nm: None,
+        };
+        let p = plan::Plan { ffmpeg_linux_libs: vec!["libavcodec.a".into()], ..Default::default() };
+        let rust = ["/w/rust-target/liblongshot_rs.a".to_string()];
+        let cmd = prepare_link_command(&tc, &p, Path::new("/w/prepare/longshot"), Path::new("/w/objs.rsp"), &rust, 4);
+        let at = |a: &str| cmd.iter().position(|x| x == a).unwrap_or_else(|| panic!("{a} in {cmd:?}"));
+        assert!(at("@/w/objs.rsp") < at(&rust[0]), "the objects that call into the Rust come before its archive");
+        assert!(at(&rust[0]) < at("-lpthread"), "the Rust's own needs after it");
+    }
+
+    #[test]
     fn the_names_a_link_left_undefined_become_stand_ins() {
         let said = "ld.lld: error: undefined symbol: a64_fn_count\n>>> referenced by hos_main.c\n\
                     ld.lld: error: undefined symbol: hos_main_base\nld.lld: error: undefined symbol: a64_fn_count\n\
@@ -902,16 +926,7 @@ fn links(
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
-        // (the game's Rust, longshot-rs: the library the program carries for this tree, else cargo's build: rust.rs)
-        let rust_target = rust::Target::of(tc);
-        let cc = rust::cc_env(rust_target, tc, s);
-        let rust_lib =
-            rust::library(&l.root, &l.work, rust_target, o.carried_rust.as_ref(), s.cargo.as_deref(), &cc, r)?;
-        let rust_link: Vec<String> = rust_lib
-            .iter()
-            .map(|p| p.display().to_string())
-            .chain(rust_lib.iter().flat_map(|_| rust_target.system_libs().iter().map(|l| l.to_string())))
-            .collect();
+        let rust_link = rust_link(o, r, tc, l)?;
         let mut cmd: Vec<String>;
         if linux {
             // (Tracy's client is C++: the C++ driver links, its runtime inside, its C API exported for the renderer)
@@ -1139,6 +1154,19 @@ pub fn in_prepare(u: &Unit) -> bool {
         }
 }
 
+/// The game's Rust on a link's command (longshot-rs: the library the program carries for this tree, else cargo's
+/// build, rust.rs) and the system libraries its standard library needs; nothing for a tree without Rust.
+fn rust_link(o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) -> Result<Vec<String>> {
+    let target = rust::Target::of(tc);
+    let cc = rust::cc_env(target, tc, &o.settings);
+    let lib = rust::library(&l.root, &l.work, target, o.carried_rust.as_ref(), o.settings.cargo.as_deref(), &cc, r)?;
+    Ok(lib
+        .iter()
+        .map(|p| p.display().to_string())
+        .chain(lib.iter().flat_map(|_| target.system_libs().iter().map(|l| l.to_string())))
+        .collect())
+}
+
 /// The names a link said were undefined (`undefined symbol: <name>`, lld's words), each once.
 fn undefined_names(said: &str) -> Vec<String> {
     let mut v: Vec<String> = said
@@ -1170,8 +1198,9 @@ fn stand_ins_c(names: &[String]) -> String {
 /// `--prepare-shaders` runs the game's own code for it (it returns before the image and the OS layer) while the
 /// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot`): NVIDIA's driver files
 /// its shader cache by the program's file name (host/hos_main.c driver_cache_folder), so play finds what it made. The
-/// lifted game's symbols the host still names (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for
-/// now (`None` elsewhere, and when it does not link, said in the log: the preparation then runs after the finish).
+/// game's Rust is linked in as the game's link has it ([`rust_link`]); the lifted game's symbols the host still names
+/// (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for now (`None` elsewhere, and when it does not
+/// link, said in the log: the preparation then runs after the finish).
 pub fn link_prepare(
     o: &Options,
     r: &Reporter,
@@ -1191,25 +1220,16 @@ pub fn link_prepare(
     let rsp = dir.join("objs.rsp");
     let objs: Vec<PathBuf> = p.units.iter().filter(|u| in_prepare(u)).map(|u| u.object.clone()).collect();
     let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));
+    // (the game's Rust as the game's link has it: without it every function of it the host calls would be a stand-in,
+    // data, and the driver's first call into it, before its first line of log, a SIGSEGV)
+    let rust = rust_link(o, r, tc, l)?;
     let cmd = |with_stand_ins: bool| -> Result<Vec<String>> {
         let mut all = objs.clone();
         if with_stand_ins {
             all.push(stand_o.clone());
         }
         link::response_file(&rsp, &all)?;
-        let mut cmd = vec![tc.cc.display().to_string()];
-        cmd.extend(tc.target.iter().cloned());
-        cmd.extend(["-fuse-ld=lld".into(), "-o".into(), exe.display().to_string()]);
-        cmd.extend([
-            "-Wl,--gc-sections".into(),
-            "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
-            "-Wl,--error-limit=0".into(),
-            format!("@{}", rsp.display()),
-        ]);
-        cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
-        cmd.extend(["-lpthread", "-ldl", "-lm"].map(String::from));
-        cmd.extend(tc.linker(&[format!("--threads={jobs}")]));
-        Ok(cmd)
+        Ok(prepare_link_command(tc, p, &exe, &rsp, &rust, jobs))
     };
     let t = Instant::now();
     let mut res = link::run(&cmd(stand_o.is_file())?, &exe, cc_id, &log)?;
@@ -1243,12 +1263,42 @@ pub fn link_prepare(
             r.log(format!("the shader preparation's driver did not link: {}", compile::short(&res.said, 600)));
             return Ok(None);
         }
-        r.log(format!("the shader preparation's driver: {} of the lifted game's symbols stood in for", names.len()));
+        r.log(format!(
+            "the shader preparation's driver: {} of the lifted game's symbols stood in for: {}",
+            names.len(),
+            names.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     if !res.skipped {
         r.log(format!("linked {} ({:.1}s)", exe.display(), compile::since(t)));
     }
     Ok(Some(exe))
+}
+
+/// The shader preparation's driver's link (Linux): the objects in `rsp`, then FFmpeg's libraries, the game's Rust
+/// (`rust`, [`rust_link`]) and the host's system libraries, as the game's own link has them.
+fn prepare_link_command(
+    tc: &toolchain::Toolchain,
+    p: &plan::Plan,
+    exe: &Path,
+    rsp: &Path,
+    rust: &[String],
+    jobs: usize,
+) -> Vec<String> {
+    let mut cmd = vec![tc.cc.display().to_string()];
+    cmd.extend(tc.target.iter().cloned());
+    cmd.extend(["-fuse-ld=lld".into(), "-o".into(), exe.display().to_string()]);
+    cmd.extend([
+        "-Wl,--gc-sections".into(),
+        "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
+        "-Wl,--error-limit=0".into(),
+        format!("@{}", rsp.display()),
+    ]);
+    cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
+    cmd.extend(rust.iter().cloned());
+    cmd.extend(["-lpthread", "-ldl", "-lm"].map(String::from));
+    cmd.extend(tc.linker(&[format!("--threads={jobs}")]));
+    cmd
 }
 
 #[cfg(test)]

@@ -1231,7 +1231,7 @@ impl Core {
             let first = self.roots.get(&k).and_then(|r| {
                 let hits = &r.painted.hits;
                 hits.iter()
-                    .find(|h| h.props.auto_focus && h.kind.focusable())
+                    .find(|h| h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List))
                     .or_else(|| {
                         // (a List takes the focus as the D-pad's walk does: its rows are its own)
                         hits.iter().find(|h| (h.kind.focusable() && !h.props.disabled) || h.kind == Kind::List)

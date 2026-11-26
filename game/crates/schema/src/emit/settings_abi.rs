@@ -100,10 +100,7 @@ pub fn fields(root: &std::path::Path) -> Result<Vec<Field>, SchemaError> {
                 return fail(&rel, format!("\"{key}\" makes no field name"));
             }
             if let Some(o) = out.iter().find(|o| o.name == field.name) {
-                return fail(
-                    &rel,
-                    format!("\"{key}\" and {}'s \"{}\" make the same field, {}", o.area, o.key, o.name),
-                );
+                return fail(&rel, format!("\"{key}\" and {}'s \"{}\" make the same field, {}", o.area, o.key, o.name));
             }
             out.push(field);
         }

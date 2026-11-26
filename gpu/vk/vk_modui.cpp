@@ -630,7 +630,7 @@ ImU32 draw_color(uint8_t kind, uint32_t rgba, ImU32 ink) {
     }
 }
 
-// doc: docs/modding/ui-channel.md#canvas (a draw list in the canvas's own virtual px, cut to its box)
+// doc: docs/modding/ui.md#free-drawing-canvas (a draw list in the canvas's own virtual px, cut to its box)
 /// A Canvas's draw list in its box r (pixels), at the screen's scale: its commands in order, each clip inside the last
 void draw_canvas(const Draw& d, const MkwVkUiDrawList& L, Rect r, ImU32 ink) {
     ImDrawList* dl = d.k.d;

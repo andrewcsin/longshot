@@ -239,7 +239,23 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatL
 /// `{ index, point, on, playerOn, state, gpuMs, why }`; none with no renderer.
 #[must_use]
 pub fn effects_of(mod_id: &str) -> Vec<J> {
-    let Some(s) = host_sys::renderer_settings::state(&format!("@fx:{mod_id}")) else { return Vec::new() };
+    effects_in(host_sys::renderer_settings::state(&format!("@fx:{mod_id}")).as_ref())
+}
+
+/// The screen effects of every page (a mod's manifest id, `None` none), in one call to the renderer (one hold of its
+/// menu's lock, not one a mod: the tab's read is a frame's work, the list's first read most of all).
+fn effects_all(pages: &[Option<String>]) -> Vec<Vec<J>> {
+    let keys: Vec<String> = pages.iter().flatten().map(|id| format!("@fx:{id}")).collect();
+    if keys.is_empty() {
+        return vec![Vec::new(); pages.len()];
+    }
+    let mut got = host_sys::renderer_settings::states(&keys.iter().map(String::as_str).collect::<Vec<_>>()).into_iter();
+    pages.iter().map(|p| if p.is_some() { effects_in(got.next().flatten().as_ref()) } else { Vec::new() }).collect()
+}
+
+/// The effects an `@fx:` row's state says.
+fn effects_in(s: Option<&host_sys::renderer_settings::State>) -> Vec<J> {
+    let Some(s) = s else { return Vec::new() };
     let whys: Vec<&str> = s.hint.split('\n').collect();
     s.text
         .lines()
@@ -437,8 +453,7 @@ impl ModsHostApi for Services {
         let (base, pages) = match memo {
             Some(m) => {
                 // (each page's screen effects: the renderer's, by the mod's manifest id; they change as it runs)
-                let effects: Vec<Vec<J>> =
-                    m.pages.iter().map(|p| p.as_deref().map_or_else(Vec::new, effects_of)).collect();
+                let effects = effects_all(&m.pages);
                 if effects == m.effects {
                     let out = m.out.clone();
                     sv.tab = Some(m);
@@ -456,7 +471,7 @@ impl ModsHostApi for Services {
                 (base, pages)
             }
         };
-        let effects: Vec<Vec<J>> = pages.iter().map(|p| p.as_deref().map_or_else(Vec::new, effects_of)).collect();
+        let effects = effects_all(&pages);
         let mut t = base.clone();
         if let Some(mods) = t.get_mut("mods").and_then(J::as_array_mut) {
             for (m, e) in mods.iter_mut().zip(&effects) {
@@ -589,6 +604,34 @@ impl ModsHostApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pages_effects_are_read_together_each_by_its_mod() {
+        use host_sys::fake::settings;
+        use host_sys::renderer_settings::State;
+        host_sys::fake::reset();
+        let fx = |text: &str, hint: &str| State { text: text.into(), hint: hint.into(), ..State::default() };
+        settings::put_state("@fx:a", fx("0\t1\t1\t1\t1500", ""));
+        settings::put_state("@fx:b", fx("2\t0\t1\t3\t0\n1\t1\t1\t2\t0", "no compute\nfaulted"));
+        let pages = [Some("a".to_owned()), None, Some("missing".to_owned()), Some("b".to_owned())];
+        let got = effects_all(&pages);
+        assert_eq!(got.len(), 4, "one list a page, in order");
+        assert_eq!(
+            got[0],
+            vec![json!({ "index": 0, "point": "beforeUpscale", "on": true, "playerOn": true,
+            "state": "running", "gpuMs": 1.5, "why": "" })]
+        );
+        assert!(got[1].is_empty() && got[2].is_empty(), "no page, and a mod the renderer has no row of");
+        assert_eq!(got[3].len(), 2);
+        assert_eq!(got[3][0]["state"], "unsupported");
+        assert_eq!(got[3][1]["why"], "faulted");
+        assert_eq!(
+            got.iter().map(|e| e.len()).collect::<Vec<_>>(),
+            pages.iter().map(|p| p.as_deref().map_or(0, |id| effects_of(id).len())).collect::<Vec<_>>(),
+            "the same as each read alone"
+        );
+        assert!(effects_all(&[None, None]).iter().all(Vec::is_empty), "no read with no page");
+    }
 
     #[test]
     fn a_hud_place_round_trips_by_its_name() {

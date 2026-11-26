@@ -4,7 +4,7 @@
 // game presents its own HDR. The pixels are tests/test_output_fx_parity.py's (the same shaders on a Vulkan device).
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { BYPASSED_HINTS, FILTERS, ORDER, RASTER_LINES, options, wanted } from "../src/crt.js";
+import { BYPASSED_HINTS, FILTERS, ORDER, RASTER_LINES, options, wanted } from "../src/crt.ts";
 
 /** Each filter's second pass, as the Rust mod made it: its shader and how it samples the raster. */
 const SHADERS: [number, string, "nearest" | "linear"][] = [

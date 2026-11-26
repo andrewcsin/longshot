@@ -138,7 +138,8 @@ What it does:
 
 - **Imports, not globals.** The API is a set of modules: `longshot/game` (the game and its frame), `longshot/player`
   (Link), `longshot/log` and the others ([the module layout](api-guide.md#the-modules)). A mod reaches nothing it does
-  not import.
+  not import. Your own files are imported by their real name: `import { format } from "./format.ts"`
+  ([imports](scripting.md#the-script)).
 - **The top level runs once**, when the mod starts. That is where you subscribe to events. After that, your code runs
   only in event callbacks, at fixed points of the game's frame.
 - **`update`** fires once per game frame, where the game's state is read consistently (it needs `state.read`). `on()`

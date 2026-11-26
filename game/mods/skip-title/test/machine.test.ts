@@ -2,7 +2,7 @@
 // the waits told at the input after they began. Game-free; Longshot.exe mod test game/mods/skip-title runs them.
 
 import type { Assert, Tests } from "longshot/testing";
-import { Machine, TAP_FRAMES, type Env, type Press, type Start, type Wait } from "../src/machine.js";
+import { Machine, TAP_FRAMES, type Env, type Press, type Start, type Wait } from "../src/machine.ts";
 
 class Fake implements Env {
   on = false;

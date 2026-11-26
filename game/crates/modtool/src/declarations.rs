@@ -317,11 +317,13 @@ fn target(dir: &Path, from: &str, spec: &str) -> Option<String> {
     let base = parts.join("/");
     let mut tries = vec![base.clone()];
     if let Some(stem) = base.strip_suffix(".js") {
-        tries.insert(0, format!("{stem}.ts"));
+        tries.splice(0..0, [format!("{stem}.ts"), format!("{stem}.tsx")]);
     } else if let Some(stem) = base.strip_suffix(".mjs") {
         tries.insert(0, format!("{stem}.mts"));
     } else {
-        tries.extend([format!("{base}.ts"), format!("{base}/index.ts")]);
+        if !base.ends_with(".ts") && !base.ends_with(".tsx") && !base.ends_with(".mts") {
+            tries.extend([format!("{base}.ts"), format!("{base}.tsx"), format!("{base}/index.ts")]);
+        }
     }
     tries.into_iter().find(|t| dir.join(t).is_file())
 }

@@ -3,7 +3,7 @@
 // the fake game's lens draws with it. The lens itself is oot::camera::lens's test.
 
 import type { Tests } from "longshot/testing";
-import { fovScale } from "../src/fov.js";
+import { fovScale } from "../src/fov.ts";
 
 /** The angle the fake game draws, in degrees: the game's lens is an f32 in radians, so within a thousandth. */
 const near = (a: number | null | undefined, b: number) => a != null && Math.abs(a - b) < 1e-3;

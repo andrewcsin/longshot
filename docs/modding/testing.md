@@ -69,7 +69,7 @@ lacks: `if (!game.hasFeature("world.ray")) game.skip("world.ray is not in this b
 
 Import only types from `longshot/testing` in a test (`import type`): it is a module of declarations, which
 `Longshot.exe mod types` writes into `types/longshot-testing.d.ts` for your editor and tsgo; nothing of it runs. A test may import your
-mod's own modules (`../src/format.js`): the game finds `../src/format.ts`, as it does for your mod's own imports.
+mod's own modules by their real name (`../src/format.ts`), as your mod's own imports do.
 
 ## The setup API
 

@@ -7,8 +7,8 @@
 // timer's split). The large picture, its text and the application stay the player's (the mod's settings): they say
 // which game and build this is, so another mod never passes for a different game or hides the version.
 
-import { line, imageOk } from "./discord.js";
-import { utf8 } from "./status.js";
+import { line, imageOk } from "./discord.ts";
+import { utf8 } from "./status.ts";
 
 /** A slot's priority when the call gives none */
 export const PRIORITY_DEFAULT = 50;

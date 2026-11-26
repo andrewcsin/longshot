@@ -17,7 +17,7 @@ import type { Effect } from "longshot";
 import gfx from "longshot/gfx";
 import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
-import { modeOf, options } from "./correct.js";
+import { modeOf, options } from "./correct.ts";
 
 let effect: Effect | null = null;
 let mode: number | null = null;

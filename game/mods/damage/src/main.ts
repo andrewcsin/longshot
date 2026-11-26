@@ -10,7 +10,7 @@
 
 import { damageTaken } from "longshot/rules";
 import settings, { changed } from "longshot/settings";
-import { damageScale } from "./damage.js";
+import { damageScale } from "./damage.ts";
 
 /** The Cheats mod's Debug tools row, read only (null while that mod does not run). */
 const TOOLS = "system/cheats:debug_tools";

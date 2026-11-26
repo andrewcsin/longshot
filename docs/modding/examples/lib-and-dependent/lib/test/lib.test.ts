@@ -4,7 +4,7 @@
 // stand-in that only listens (game.fakeMod).
 
 import type { Tests } from "longshot/testing";
-import { count } from "../src/format.js";
+import { count } from "../src/format.ts";
 
 export default {
   "says it is ready when it loads": async (game, assert) => {

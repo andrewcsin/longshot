@@ -24,10 +24,10 @@ import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
-import { langNow, t } from "./tr.js";
+import { langNow, t } from "./tr.ts";
 import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
-  safeLine, share, statusText, up } from "./view.js";
-import type { Page } from "./view.js";
+  safeLine, share, statusText, up } from "./view.ts";
+import type { Page } from "./view.ts";
 
 /** The slot of the menu's tree the tab is drawn in (its Mods tab's body), and its owner. */
 const SLOT = { mod: "system/menu", name: "mods" } as const;

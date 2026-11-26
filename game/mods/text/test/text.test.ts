@@ -3,7 +3,7 @@
 // native mod had them. The rules themselves are game-sites' test (program/tests.rs, this rules.toml on written hits).
 
 import type { Tests } from "longshot/testing";
-import { INSTANT, sizeScale, speedScale } from "../src/text.js";
+import { INSTANT, sizeScale, speedScale } from "../src/text.ts";
 
 export default {
   "the rows are the menu's, with their keys, kept in the options file": async (game, assert) => {

@@ -4,8 +4,8 @@
 // (oot::travel's test). The map files are the test's own fixtures, not the game's.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { CONTAINER_GYAML, DUNGEONS, mapFile as path } from "../src/containers.js";
-import { bigMapFile, mapFile } from "./map-file.js";
+import { CONTAINER_GYAML, DUNGEONS, mapFile as path } from "../src/containers.ts";
+import { bigMapFile, mapFile } from "./map-file.ts";
 
 /** A container's id in the fixtures: the dungeon's number in its last digit. */
 const idOf = (i: number) => `00000000c0ffee0${i}`;

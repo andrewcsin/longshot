@@ -7,8 +7,8 @@
 // <JSON, UTF-8>, Handshake 0, Frame 1, Close 2, Ping 3, Pong 4. The handshake {"v":1,"client_id":...} is answered by a
 // Ready frame; a SET_ACTIVITY frame by a frame; a Ping is echoed as a Pong; a Close ends it.
 
-import { text, utf8 } from "./status.js";
-import type { Activity } from "./status.js";
+import { text, utf8 } from "./status.ts";
+import type { Activity } from "./status.ts";
 
 export const OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2, OP_PING = 3, OP_PONG = 4;
 /** Discord's: a line's bytes at most (details, state, the hover text) */

@@ -3,7 +3,7 @@
 // turned on and off while the game runs. The machine's own tests are machine.test.ts (the native mod's, one for one).
 
 import type { Tests } from "longshot/testing";
-import { CAPTURES, KEY, OPENING_EVENTS, RULES, SITES } from "../src/skip.js";
+import { CAPTURES, KEY, OPENING_EVENTS, RULES, SITES } from "../src/skip.ts";
 
 export default {
   "the rows are the menu's, with their keys, kept in the options file": async (game, assert) => {

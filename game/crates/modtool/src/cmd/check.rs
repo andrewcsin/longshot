@@ -323,26 +323,6 @@ fn compile(shipped: &[Shipped], report: &mut Report) {
     }
 }
 
-/// The module a relative import names, as the game finds it: `./x.js` is `./x.js` when the mod has it, else `./x.ts`,
-/// else `./x.tsx` (`.mjs`: `.mts`).
-fn find_module(shipped: &BTreeSet<&str>, path: &str) -> String {
-    let has = |p: &str| shipped.contains(p);
-    if !has(path) {
-        if let Some(stem) = path.strip_suffix(".js") {
-            for ext in [".ts", ".tsx"] {
-                if has(&format!("{stem}{ext}")) {
-                    return format!("{stem}{ext}");
-                }
-            }
-        } else if let Some(stem) = path.strip_suffix(".mjs")
-            && has(&format!("{stem}.mts"))
-        {
-            return format!("{stem}.mts");
-        }
-    }
-    path.to_owned()
-}
-
 /// The modules reached from `start` linked as the game links them. `content`: the content module's, which imports
 /// fewer of the API and no other mod (spec 6.2).
 fn link(m: &ModDir, shipped: &[Shipped], start: &str, content: bool, report: &mut Report) {
@@ -385,7 +365,7 @@ fn link(m: &ModDir, shipped: &[Shipped], start: &str, content: bool, report: &mu
                 continue;
             }
             let path = match script::modules::resolve_relative(&format!("/{rel}"), spec) {
-                Ok(p) => find_module(&names, p.trim_start_matches('/')),
+                Ok(p) => script::modules::find_module(p.trim_start_matches('/'), |f| names.contains(f)),
                 Err(why) => {
                     refuse(why);
                     continue;

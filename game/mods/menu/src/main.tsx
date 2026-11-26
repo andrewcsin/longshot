@@ -24,14 +24,14 @@ import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Wind
   useFrame, useMemo, useState } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
-import * as host from "./host.js";   // (longshot/settings-host, its texts in the menu's language)
+import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import log from "longshot/log";
 import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
-  questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.js";
-import type { Asking, View } from "./view.js";
-import { tr, trRefresh } from "./tr.js";
-import { CREDITS, MARKS, vendorOf } from "./credits.js";
+  questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.ts";
+import type { Asking, View } from "./view.ts";
+import { tr, trRefresh } from "./tr.ts";
+import { CREDITS, MARKS, vendorOf } from "./credits.ts";
 
 const st = styles({
   /** The page: the hosted body whole, its Tabs filling it. */

@@ -4,10 +4,10 @@
 // `map_file_as`). Game-free: no fake game is needed.
 
 import type { Tests } from "longshot/testing";
-import { bymlActorIds } from "../src/byml.js";
+import { bymlActorIds } from "../src/byml.ts";
 import { CONTAINER_GYAML, CONTAINERS, DUNGEONS, MAP_DICTIONARY, containerId, loadedLine, mapFile as path, taken }
-  from "../src/containers.js";
-import { mapFile } from "./map-file.js";
+  from "../src/containers.ts";
+import { mapFile } from "./map-file.ts";
 
 export default {
   "the container is found by its Gyaml (the native test's cases)": async (_game, assert) => {

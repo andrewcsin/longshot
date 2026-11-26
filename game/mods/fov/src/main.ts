@@ -10,7 +10,7 @@
 
 import camera from "longshot/camera";
 import settings, { changed } from "longshot/settings";
-import { fovScale } from "./fov.js";
+import { fovScale } from "./fov.ts";
 
 function update() {
   camera.setFovScale(fovScale(Number(settings.get("field_of_view"))));

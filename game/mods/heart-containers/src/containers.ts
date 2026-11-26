@@ -6,7 +6,7 @@
 // from the player's own RomFS, never written here: the map files are zstd frames made with the game's dictionary
 // `bcett.byml.zsdic`, a BYML inside (./byml.ts).
 
-import { bymlActorIds, scanActorIds } from "./byml.js";
+import { bymlActorIds, scanActorIds } from "./byml.ts";
 
 /** The eight dungeons with a boss, by their folder in the RomFS's `Banc`. */
 export const DUNGEONS = [

@@ -349,6 +349,21 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                     }
                 }
             }
+            if !imp.json
+                && (spec.starts_with("./") || spec.starts_with("../"))
+                && let Ok(path) = script::modules::resolve_relative(&format!("/{rel}"), spec)
+            {
+                let found = script::modules::find_module(path.trim_start_matches('/'), |f| shipped_names.contains(f));
+                if let Some(ts) = script::modules::ts_form(spec, &found) {
+                    report.at(
+                        Severity::Warning,
+                        "import.extension",
+                        rel,
+                        at,
+                        format!("imports \"{spec}\", which loads {found}: name the file as it is, \"{ts}\""),
+                    );
+                }
+            }
             if (spec == "longshot" || spec.starts_with("longshot/")) && !api_module(spec) {
                 report.at(
                     Severity::Error,
@@ -693,6 +708,27 @@ mod tests {
         assert!(has(&l, &["error", "uses state.write", "main.js:3 player.set"]), "{l:#?}");
         assert!(has(&l, &["error", "uses state.read", "game.update"]), "{l:#?}");
         assert!(has(&l, &["warning mod.json", "declares storage, which the code does not seem to use"]), "{l:#?}");
+    }
+
+    #[test]
+    fn a_typescript_file_imported_by_an_older_form_is_a_warning_naming_its_ts_form() {
+        let s = test_mod(
+            "lint-ts-form",
+            json!({"entry": "main.ts"}),
+            &[
+                (
+                    "main.ts",
+                    "import { a } from \"./a.js\";\nimport { b } from \"./b\";\nimport { c } from \"./c.ts\";\n",
+                ),
+                ("a.ts", "export const a = 1;\n"),
+                ("b.tsx", "export const b = 1;\n"),
+                ("c.ts", "export const c = 1;\n"),
+            ],
+        );
+        let l = lint_of(s.path());
+        assert!(has(&l, &["warning main.ts:1", "\"./a.js\"", "\"./a.ts\""]), "{l:#?}");
+        assert!(has(&l, &["warning main.ts:2", "\"./b\"", "\"./b.tsx\""]), "{l:#?}");
+        assert!(!has(&l, &["./c.ts"]), "{l:#?}");
     }
 
     #[test]

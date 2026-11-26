@@ -112,26 +112,50 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
              relative path (\"./x.js\"), and nothing else (spec 7.2). Bundle npm packages into the mod first"
         )));
     }
-    let mut path = resolve_relative(base, name).map_err(|why| cx.throw_reference(&why))?;
-    // (spec 7.2) a TypeScript source imports a module by its JavaScript name, as tsc's resolution wants it: "./x.js" is
-    // ./x.js when the mod has it, else ./x.ts, else ./x.tsx (".mjs": ./x.mts)
-    let rel = |p: &str| p[1..].to_string();
-    if let Some(stem) = path.strip_suffix(".js").map(str::to_string) {
-        if !files::file_is(&m.root, &rel(&path)) {
-            for ext in [".ts", ".tsx"] {
-                if files::file_is(&m.root, &rel(&format!("{stem}{ext}"))) {
-                    path = format!("{stem}{ext}");
-                    break;
-                }
-            }
-        }
-    } else if let Some(stem) = path.strip_suffix(".mjs").map(str::to_string)
-        && !files::file_is(&m.root, &rel(&path))
-        && files::file_is(&m.root, &rel(&format!("{stem}.mts")))
-    {
-        path = format!("{stem}.mts");
+    let path = resolve_relative(base, name).map_err(|why| cx.throw_reference(&why))?;
+    Ok(find_module(&path, |p| files::file_is(&m.root, p.strip_prefix('/').unwrap_or(p))))
+}
+
+/// The file a relative import's resolved path (`path`, from [`resolve_relative`]) loads, given what files the mod has
+/// (`has`) (spec 7.2). A TypeScript source names a TypeScript file by its own name (`./x.ts`, `./x.tsx`), and that is
+/// the file. The older forms still load: `./x.js` is ./x.js when the mod has it, else ./x.ts, else ./x.tsx (`.mjs`:
+/// ./x.mts), and an extensionless `./x` is ./x.ts, ./x.tsx, ./x.js or ./x.mjs, the first the mod has. `mod check`
+/// warns about those ([`ts_form`]). A path no file matches is returned as it is, for the load to say it is missing.
+pub fn find_module(path: &str, has: impl Fn(&str) -> bool) -> String {
+    if has(path) {
+        return path.to_owned();
     }
-    Ok(path)
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let (stem, tries): (&str, &[&str]) = if let Some(stem) = path.strip_suffix(".js") {
+        (stem, &[".ts", ".tsx"])
+    } else if let Some(stem) = path.strip_suffix(".mjs") {
+        (stem, &[".mts"])
+    } else if !file.contains('.') {
+        (path, &[".ts", ".tsx", ".js", ".mjs"])
+    } else {
+        return path.to_owned();
+    };
+    tries.iter().map(|ext| format!("{stem}{ext}")).find(|p| has(p)).unwrap_or_else(|| path.to_owned())
+}
+
+/// The TypeScript form of a relative import `spec` that loads the TypeScript file `found` by an older form (`./x.js` or
+/// `./x` for x.ts): `./x.ts`, which `mod check` suggests; `None` when `spec` already names it so or `found` is not
+/// TypeScript.
+#[must_use]
+pub fn ts_form(spec: &str, found: &str) -> Option<String> {
+    if !is_ts(found) {
+        return None;
+    }
+    let ext = &found[found.rfind('.')?..];
+    if spec.ends_with(ext) {
+        return None;
+    }
+    let file = spec.rsplit('/').next().unwrap_or(spec);
+    let stem = match file.rfind('.') {
+        Some(dot) => &spec[..spec.len() - file.len() + dot],
+        None => spec,
+    };
+    Some(format!("{stem}{ext}"))
 }
 
 /// A module of the mod's folder (`name`: "/<path>") compiled from its source: the compiled module's value.
@@ -379,6 +403,38 @@ mod tests {
         assert!(resolve_relative("/main.js", "../x.js").is_err());
         assert!(resolve_relative("/main.js", "./dir/").is_err());
         assert!(resolve_relative("/main.js", "./").is_err());
+    }
+
+    #[test]
+    fn a_relative_import_finds_its_file_by_its_name_or_an_older_form() {
+        let files = ["/a.ts", "/b.tsx", "/c.js", "/c.ts", "/d.mts", "/e.mjs"];
+        let has = |p: &str| files.contains(&p);
+        // the TypeScript names
+        assert_eq!(find_module("/a.ts", has), "/a.ts");
+        assert_eq!(find_module("/b.tsx", has), "/b.tsx");
+        // the older forms load the TypeScript file
+        assert_eq!(find_module("/a.js", has), "/a.ts");
+        assert_eq!(find_module("/b.js", has), "/b.tsx");
+        assert_eq!(find_module("/a", has), "/a.ts");
+        assert_eq!(find_module("/b", has), "/b.tsx");
+        assert_eq!(find_module("/d.mjs", has), "/d.mts");
+        assert_eq!(find_module("/e", has), "/e.mjs");
+        // a .js the mod has is that file
+        assert_eq!(find_module("/c.js", has), "/c.js");
+        // a missing file stays as named, for the load to say so
+        assert_eq!(find_module("/gone.ts", has), "/gone.ts");
+        assert_eq!(find_module("/gone", has), "/gone");
+        assert_eq!(find_module("/gone.js", has), "/gone.js");
+    }
+
+    #[test]
+    fn an_older_form_has_its_typescript_name() {
+        assert_eq!(ts_form("./a.js", "src/a.ts").as_deref(), Some("./a.ts"));
+        assert_eq!(ts_form("../ui/b", "ui/b.tsx").as_deref(), Some("../ui/b.tsx"));
+        assert_eq!(ts_form("./d.mjs", "d.mts").as_deref(), Some("./d.mts"));
+        assert_eq!(ts_form("./v1.2/a", "v1.2/a.ts").as_deref(), Some("./v1.2/a.ts"));
+        assert_eq!(ts_form("./a.ts", "a.ts"), None);
+        assert_eq!(ts_form("./c.js", "c.js"), None);
     }
 
     #[test]

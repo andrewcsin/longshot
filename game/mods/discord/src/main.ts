@@ -32,11 +32,11 @@ import player from "longshot/player";
 import settings from "longshot/settings";
 import { after, every, gameStarted } from "longshot/time";
 import { Frames, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG, appIdOk, frame, handshake, imageOk,
-  setActivity as setActivityJson } from "./discord.js";
-import { CALL_WINDOW_S, CALLS_PER_WINDOW, slotOf, winner } from "./mods.js";
-import type { Reason, Slot } from "./mods.js";
-import { activity, IN_MAP_MS } from "./status.js";
-import type { Activity } from "./status.js";
+  setActivity as setActivityJson } from "./discord.ts";
+import { CALL_WINDOW_S, CALLS_PER_WINDOW, slotOf, winner } from "./mods.ts";
+import type { Reason, Slot } from "./mods.ts";
+import { activity, IN_MAP_MS } from "./status.ts";
+import type { Activity } from "./status.ts";
 
 /** Seconds between sweeps of Discord's endpoints while none answers, and the least between two activities sent */
 const RETRY_S = 15;

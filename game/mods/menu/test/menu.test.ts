@@ -6,7 +6,7 @@
 // questions asked first, the bindings and what goes back to the renderer.
 
 import rows from "./menu_rows.json" with { type: "json" };
-import { BIND, DIALOG, bindValue } from "../src/view.js";
+import { BIND, DIALOG, bindValue } from "../src/view.ts";
 
 type Decl = { page: string; kind: string; key: string; label: string; opens: string; [k: string]: unknown };
 type Game = any;

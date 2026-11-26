@@ -3,9 +3,9 @@
 // stepped alone and through the game's state), what it draws, and its row and its line in longshot_options.ini.
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { Banner, FADE_S, SHOWN_S, opacityOf } from "../src/banner.js";
-import type { Step } from "../src/banner.js";
-import { areaName } from "../src/places.js";
+import { Banner, FADE_S, SHOWN_S, opacityOf } from "../src/banner.ts";
+import type { Step } from "../src/banner.ts";
+import { areaName } from "../src/places.ts";
 
 const show = (name: string): Step => ({ kind: "show", name });
 const NOTHING: Step = { kind: "nothing" };

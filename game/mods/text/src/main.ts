@@ -9,7 +9,7 @@
 
 import { publish } from "longshot/hooks";
 import settings, { changed } from "longshot/settings";
-import { sizeScale, speedScale } from "./text.js";
+import { sizeScale, speedScale } from "./text.ts";
 
 function update() {
   publish({ speed: speedScale(Number(settings.get("text_speed"))), size: sizeScale(Number(settings.get("text_size"))) });

@@ -16,7 +16,7 @@ import log from "longshot/log";
 import player from "longshot/player";
 import romfs from "longshot/romfs";
 import { after, every } from "longshot/time";
-import { CONTAINERS, DUNGEONS, MAP_DICTIONARY, loadedLine, mapFile, scanContainerId, taken } from "./containers.js";
+import { CONTAINERS, DUNGEONS, MAP_DICTIONARY, loadedLine, mapFile, scanContainerId, taken } from "./containers.ts";
 
 /** How often the count is looked at, in seconds (Longshot's map refresh reads it as often). */
 const EVERY_S = 2;

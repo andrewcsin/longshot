@@ -22,7 +22,7 @@ gen.post({ seed: 1234 });
 ```ts
 // src/generate.ts: the worker
 import { parent } from "longshot/worker";
-import { shuffle } from "./shuffle.js";   // the mod's own src/shuffle.ts, imported as .js
+import { shuffle } from "./shuffle.ts";   // the mod's own src/shuffle.ts
 
 parent.message.on((m) => {
   const { seed } = m as { seed: number };

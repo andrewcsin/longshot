@@ -9,7 +9,7 @@
 
 import log from "longshot/log";
 import { caller, event } from "longshot/mods";
-import { count as words } from "./format.js";
+import { count as words } from "./format.ts";
 
 /** Heard by other mods as "local/example-lib:counted": the counts made for other mods so far. */
 const counted = event<{ total: number }>("counted");

@@ -124,10 +124,12 @@ Every module of the API has named exports and a default export, its namespace ob
 "longshot/log"; log.info(...)` and `import { info } from "longshot/log"; info(...)` are the same function. Use
 whichever reads better.
 
-A mod imports its own files by relative path, with an extension:
-`import { format } from "./format.js"` in `src/main.ts` imports `src/format.ts` (the game takes `./format.js` when that
-file exists, else `./format.ts`, else `./format.tsx`; `.mjs` names a `.mts`). `"./format.ts"` written out works too. An
-import with no extension does not resolve. Nothing else resolves either: no `node:` modules, no bare npm names, no
+A mod imports its own files by relative path, by the file's real name: `import { format } from "./format.ts"` in
+`src/main.ts` imports `src/format.ts`, and `"./panel.tsx"` a `.tsx` (the template's `tsconfig.json` has
+`allowImportingTsExtensions` for it, which tsgo allows with `noEmit`). The older forms still load: `./format.js` is
+`format.js` when the mod has it, else `format.ts`, else `format.tsx` (`.mjs`: `.mts`), and `./format` with no extension
+is the first of `format.ts`, `.tsx`, `.js` and `.mjs` the mod has. `mod check` warns about an older form that loads a
+TypeScript file, naming its `.ts` form. Nothing else resolves: no `node:` modules, no bare npm names, no
 `longshot/...` module this API version does not have, and no `import()`: a mod's modules are its static imports. An
 npm package that is plain JavaScript is copied into the mod's `vendor/`, its imports rewritten to it, by
 `Longshot.exe mod vendor` ([vendor](tools.md#vendor)). `mod check` refuses a package whose scripts come to more than
@@ -161,7 +163,7 @@ transformer, built into the game. It compiles one file at a time and checks no t
 - it lowers what is newer than ES2023, the language the game's QuickJS-ng runs: `using` and `await using` work (oxc's
   helper for them, `usingCtx`, comes with the game), and a module that needs any other of oxc's runtime helpers is
   refused, naming it;
-- as TypeScript does, it drops an import none of whose names the module uses (write `import "./x.js"` for a module you
+- as TypeScript does, it drops an import none of whose names the module uses (write `import "./x.ts"` for a module you
   import for what it does when it loads);
 - it keeps a source map of the module, so a fault names your source's line and column: `at tick (src/main.ts:12:5)`.
 
@@ -190,7 +192,8 @@ types` again after an update. `tsconfig.json`, as `mod init` writes it:
     "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game (the API's types add `using`)
     "module": "ESNext",
     "moduleDetection": "force",         // every file is a module, as the game loads it
-    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "moduleResolution": "Bundler",      // imports name a file as it is: ./x.ts, as the game finds it
+    "allowImportingTsExtensions": true, // (with noEmit, below)
     "jsx": "react-jsx",                 // a .tsx: longshot/ui's JSX runtime, as the game compiles it
     "jsxImportSource": "longshot/ui",
     "types": [],
@@ -303,7 +306,7 @@ export default {
 ```
 
 A test imports your own modules as `src/` does, by path with an extension: `import { count } from
-"../src/format.js"`. Import only types from `longshot/testing` (`import type`): nothing of it runs. Make up map and
+"../src/format.ts"`. Import only types from `longshot/testing` (`import type`): nothing of it runs. Make up map and
 flag names: tests, like everything you publish, carry nothing taken from the game's files.
 
 ### The fake game

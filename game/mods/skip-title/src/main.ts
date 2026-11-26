@@ -24,8 +24,8 @@ import log from "longshot/log";
 import { skips } from "longshot/rules";
 import settings, { changed } from "longshot/settings";
 import { saves } from "longshot/storage";
-import { Machine, TAP_FRAMES, screenOf, type Env, type Press, type Start, type Wait } from "./machine.js";
-import { CAPTURES, KEY, OPENING_EVENTS, OPENING_KEY, PRESS_SECONDS, RULES, SITES } from "./skip.js";
+import { Machine, TAP_FRAMES, screenOf, type Env, type Press, type Start, type Wait } from "./machine.ts";
+import { CAPTURES, KEY, OPENING_EVENTS, OPENING_KEY, PRESS_SECONDS, RULES, SITES } from "./skip.ts";
 
 // ---- Skip opening ----
 

@@ -4,7 +4,7 @@
 // up in turn. English, or a text no table has, is shown as it is.
 
 import { lang, t } from "longshot/i18n";
-import { FORMATS } from "./formats.js";
+import { FORMATS } from "./formats.ts";
 
 const CONVERSION = /%(?:\.\d+)?[dsucf]|%%/g;
 

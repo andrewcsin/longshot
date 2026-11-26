@@ -2,7 +2,7 @@
 // declares the component, and the Brave Octoroks (content.ts's `scripts`) run it from then on; `attach` would give it to
 // one of the game's own types too. The game places no Brave Octorok of its own, so the mod asks for one
 // (actors.spawn, by the mod's own id, ":Brave"), 3 s after a map is entered, 8 m from Link; the game takes it with its map.
-import flee from "./flee.js";
+import flee from "./flee.ts";
 import { spawn } from "longshot/actors";
 import { after, mapLoaded } from "longshot/game";
 import log from "longshot/log";

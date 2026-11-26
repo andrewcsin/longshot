@@ -4,7 +4,7 @@
 
 import * as raw from "longshot/settings-host";
 import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
-import { tr } from "./tr.js";
+import { tr } from "./tr.ts";
 
 export { raw };
 export const { state, set, press, putText, bind, changed } = raw;

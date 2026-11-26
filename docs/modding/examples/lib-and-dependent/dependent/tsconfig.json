@@ -8,7 +8,8 @@
     "lib": ["ES2023"],
     "module": "ESNext",
     "moduleDetection": "force",
-    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "moduleResolution": "Bundler",      // imports name a file as it is: ./x.ts, as the game finds it
+    "allowImportingTsExtensions": true, // (with noEmit, below)
     "jsx": "react-jsx",
     "jsxImportSource": "longshot/ui",
     "types": [],

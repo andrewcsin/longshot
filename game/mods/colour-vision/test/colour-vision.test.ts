@@ -4,7 +4,7 @@
 // HDR, are tests/test_output_fx_parity.py's and test_colour_vision.py's (the same shader).
 
 import type { FakeGame, Tests } from "longshot/testing";
-import { MODES, ORDER, modeOf, options } from "../src/correct.js";
+import { MODES, ORDER, modeOf, options } from "../src/correct.ts";
 
 const effects = (game: FakeGame) => game.gfx.effects.filter((e) => e.at === "output");
 

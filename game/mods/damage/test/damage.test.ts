@@ -4,7 +4,7 @@
 // writes is oot::rules' test.
 
 import type { Tests } from "longshot/testing";
-import { damageScale } from "../src/damage.js";
+import { damageScale } from "../src/damage.ts";
 
 export default {
   "the row is the menu's, with its key, kept in the options file": async (game, assert) => {

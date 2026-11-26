@@ -21,7 +21,7 @@ import { frame } from "longshot/game";
 import gfx from "longshot/gfx";
 import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
-import { BYPASSED_HINTS, options, wanted } from "./crt.js";
+import { BYPASSED_HINTS, options, wanted } from "./crt.ts";
 
 let effect: Effect | null = null;
 let made: string | null = null;   // (what the effect was made for: "filter/lines")

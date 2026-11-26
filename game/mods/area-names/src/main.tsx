@@ -16,9 +16,9 @@ import game, { frame, update } from "longshot/game";
 import settings, { changed } from "longshot/settings";
 import { Box, Text, mount, styles } from "longshot/ui";
 import type { Mounted } from "longshot/ui";
-import { Banner, HEIGHT, TEXT_SIZE, opacityOf, seenOf } from "./banner.js";
-import type { Step } from "./banner.js";
-import { areaName } from "./places.js";
+import { Banner, HEIGHT, TEXT_SIZE, opacityOf, seenOf } from "./banner.ts";
+import type { Step } from "./banner.ts";
+import { areaName } from "./places.ts";
 
 const s = styles({
   // (a dark box as wide as the name, at least 320 and at most 1200 virtual px)

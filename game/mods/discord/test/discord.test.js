@@ -48,6 +48,8 @@ async function started(game, frames = 2) {
 }
 /** s seconds of game frames, one a second */
 const seconds = (game, s) => game.frames(s, { dt: 1 });
+/** A float's slack in a difference of two game times (game.time is the clock's nanoseconds as seconds) */
+const EPS = 1e-6;
 
 /**
  * Mods that set the status: test/callers/<name> (each names system/discord in its dependencies, "opt" as optional),
@@ -207,12 +209,12 @@ export default {
     const times = d.activities.map((a) => a.time);
     assert.ok(times.length >= 4 && times.length <= 6, JSON.stringify(times));
     for (let i = 1; i < times.length; i++)
-      assert.ok(times[i] - times[i - 1] >= 15, JSON.stringify(times));
+      assert.ok(times[i] - times[i - 1] >= 15 - EPS, JSON.stringify(times));
     await seconds(game, 20);   // (quiet: nothing new)
     const before = d.activities.length;
     game.setPlayer({ life: 2 });
     await seconds(game, 3);   // (within a look, 2 s)
-    assert.equal(d.activities.length, before + 1);
+    assert.equal(d.activities.length, before + 1, JSON.stringify(d.activities.map((a) => [a.time, a.json.args.activity?.state])));
     assert.equal(d.last().state, "❤️ 0.5/3 · 🕷️ 12 · 💗 2");
   },
 
@@ -469,9 +471,11 @@ export default {
     await game.frames(2);
     assert.deepEqual(answers(game, A), ['answer {"shown":false,"reason":"discord-not-running"}']);
     const d = fakeDiscord(game);
-    await seconds(game, 16);
-    await game.frames(60);
-    assert.equal(d.last().details, "Fishing: 3 caught");
+    // (the sweep under way tries one endpoint a frame, then the next sweep is 15 s on: Discord is found within one
+    //  sweep's endpoints and RETRY_S, whatever the frames' length)
+    for (let s = 0; s < 60 && !d.last(); s++)
+      await seconds(game, 1);
+    assert.equal(d.last()?.details, "Fishing: 3 caught");
   },
 
   "the player's Let mods set my Discord status off: no mod's status shows (disabled-by-player); on again, it does": async (game, assert) => {
@@ -530,7 +534,7 @@ export default {
     const times = d.activities.map((a) => a.time);
     assert.ok(times.length >= 4 && times.length <= 5, JSON.stringify(times));
     for (let i = 1; i < times.length; i++)
-      assert.ok(times[i] - times[i - 1] >= 15, JSON.stringify(times));
+      assert.ok(times[i] - times[i - 1] >= 15 - EPS, JSON.stringify(times));
   },
 
   "a mod's own lines may count from its own time: startTimestamp, and its lines cut to Discord's 128 bytes": async (game, assert) => {

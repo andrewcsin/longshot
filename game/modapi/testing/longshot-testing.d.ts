@@ -293,7 +293,7 @@ declare module "longshot/testing" {
     readonly placements?: readonly { readonly op: "add"; readonly hash: string; readonly value: {
       readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
       readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
-    readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string }[];
+    readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string; readonly saved?: true }[];
     readonly from?: string;
   }
 

@@ -1,6 +1,6 @@
 # Example mods
 
-Forty-one example script mods live in [`docs/modding/examples/`](examples) (lib-and-dependent holds two), each
+Forty-three example script mods live in [`docs/modding/examples/`](examples) (lib-and-dependent holds two), each
 with its `mod.json`, its code, its tests in the fake game and a README. They use only API 0.1 (the
 [reference](reference.md)), and hold no game data: map and flag names and placement ids in them are made up; item names
 are the game's own actor names, which the repository already holds ([items.md](../dev/reference/items.md)).
@@ -10,7 +10,7 @@ for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-
 `test/*.test.ts` typed with `satisfies Tests` (from `"longshot/testing"`), the `tsconfig.json` `Longshot.exe mod init`
 writes (with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` for TSX), and `"entry": "src/main.ts"` (or
 `.tsx`) in `mod.json` (seven-rupee's, custom-enemy's and magic-item's content modules too: `"content":
-"src/content.ts"`; red-cucco and puffed-cucco have only a content module, `src/content.ts`, and no entry). There is no
+"src/content.ts"`; red-cucco, puffed-cucco, kept-chest and tough-octoroks have only a content module, `src/content.ts`, and no entry). There is no
 `dist/` and no `package.json`: the game compiles each example's `src/` as it loads it. first-mod is the mod [your first
 mod](getting-started.md) builds step by step, whole.
 `types/` is not committed: `Longshot.exe mod types` (and `mod check --types`) writes it, `types/longshot-env.d.ts` from
@@ -47,6 +47,8 @@ examples' tests use parts of it the builder has not taken over, and fail there f
 | [seven-rupee](examples/seven-rupee) | Adding to the game ([Content](content.md)): a content module declaring a new item (a copy of the blue rupee, worth seven, in the purple frame, named in three languages), a new actor (a pot) placed in Kokiri Forest to drop it, `grant(":Rupee7", { key })` by the item's id, and its name read back with `read.actorName` (`content.read`); its tests read `game.content`'s names and files | `Longshot.exe mod test docs/modding/examples/seven-rupee` |
 | [custom-enemy](examples/custom-enemy) | The actor kit ([Components](content.md#components), [Behaviour](behaviour.md)): a copy of the Octorok with three times its life (`components`, a path through the file the life component names, `{ $mul: 3 }`), a drop of its own (three files down), a copy of its behaviour tree in its main slot (`tree()`) whose first command starts at two [new nodes](behaviour.md#new-nodes) (`add`: a sequence of a hop, then what the command ran), its name (`text()`), and a scripted component, `custom-enemy.Flee` (`scripts`; `longshot/behaviour`'s `component`): below half its life it runs from Link, each with a state of its own; and one spawned 3 s after Link enters a map ([spawning](actors.md#spawning) by the mod's own id, `:Brave`) | `Longshot.exe mod test docs/modding/examples/custom-enemy` |
 | [red-cucco](examples/red-cucco) | A skin ([Assets](assets.md#skins)): a copy of the cucco whose body wears a PNG the mod ships, made into the copy's own model and texture on the player's PC; placed in Kokiri Forest | `Longshot.exe mod test docs/modding/examples/red-cucco` |
+| [kept-chest](examples/kept-chest) | A [saved flag](content.md#saved-flags) (`save.flags`): a chest of the mod's own whose done flag the game keeps in the save, put in the game's sorted flag list so no offset of the save moves | `Longshot.exe mod test docs/modding/examples/kept-chest` |
+| [tough-octoroks](examples/tough-octoroks) | A [typed patch](content.md#typed-patches) (`content.patch`): `patch()` from a content module, written as a `patches/` file of the mod's | `Longshot.exe mod test docs/modding/examples/tough-octoroks` |
 | [puffed-cucco](examples/puffed-cucco) | A clip ([Assets](assets.md#animations)): a copy of the cucco whose `Wait` is the mod's (its body puffing), an animation file written by `Longshot.exe mod anim` from the mod's own glTF and put first in its AnimationResources | `Longshot.exe mod test docs/modding/examples/puffed-cucco` |
 | [magic-item](examples/magic-item) | A new item with a behaviour: a copy of the bomb, named, placed in Kokiri Forest, whose scripted component (`onLifted`) throws back the enemies near it (`list({ near })`, `setVelocity`) and counts its uses in its state | `Longshot.exe mod test docs/modding/examples/magic-item` |
 | [rupee-rain](examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `Longshot.exe mod test docs/modding/examples/rupee-rain` |

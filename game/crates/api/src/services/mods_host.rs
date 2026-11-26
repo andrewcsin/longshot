@@ -387,57 +387,8 @@ impl Services {
         self.running.borrow().keys().any(|id| perms.has(id.as_str(), "mods.host"))
     }
 
-    /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds
-    /// `mods.host`: the snapshot moved on, its channel, the start's order or switches, the code waiting for a build.
-    pub(crate) fn mods_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        if !self.held_by_any("mods.host") {
-            return;
-        }
-        let Some(host) = self.mods_tab_host() else { return };
-        // (the tab is read while it is shown: the Insert menu open, a holder's root in the menu's slot for it not left
-        // out of the drawing, as the old drawing read it while its tab was drawn. Else nothing is built a frame and nothing fires but a
-        // channel's change: the Mods tab's data is built when it is first shown, not when the menu opens on another
-        // tab, nor at every frame of a menu showing another)
-        let open = host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0 && self.mods_tab_shown();
-        let channel_now = read_only_why(Some(&host)).is_none();
-        if !open && self.mods_host.get_mut().channel == Some(channel_now) {
-            return;
-        }
-        let snap = host.snapshot(open);
-        let channel = channel_now;
-        let st = self.mods_host.get_mut();
-        // (moved: its content, not only a new snapshot: the loader builds one at every frame the tab is read, and a
-        // stateChanged a frame had the tab read and drawn again at every frame, 2 ms of its script each)
-        let moved =
-            st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
-        let code = snap.rebuild != st.rebuild;
-        let profile = st.seen.is_some() && (snap.changed != st.changed || code);
-        st.changed = snap.changed;
-        st.rebuild.clone_from(&snap.rebuild);
-        st.seen = Some(snap);
-        st.channel = Some(channel);
-        if profile && let Some(n) = super::event_number("modsHost.profileChanged") {
-            scripts.fire(main, self, n, &ModsHostProfileChanged { code_changed: code }.to_value(), None);
-        }
-        if moved && let Some(n) = super::event_number("modsHost.stateChanged") {
-            scripts.fire(main, self, n, &ModsHostStateChanged { channel }.to_value(), None);
-        }
-    }
-}
-
-impl ModsHostApi for Services {
-    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let host = self.mods_tab_host();
-        let why = read_only_why(host.as_ref());
-        let ops: &[&str] = match (&host, why) {
-            (None, _) => &[],
-            (Some(_), Some(_)) => &["tab", "restartToApply"],
-            (Some(_), None) => &OPS,
-        };
-        Json::from_value(&json!({ "channel": why.is_none(), "why": why, "ops": ops }))
-    }
-
-    fn tab(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+    /// `tab()`'s answer: the memo's when nothing it was made from changed, else made again (and remembered).
+    fn mods_tab_json(&self) -> ApiResult<Json> {
         let Some(h) = self.mods_tab_host() else {
             return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, &[]));
         };
@@ -483,6 +434,66 @@ impl ModsHostApi for Services {
         let out = Json::from_value(&t)?;
         sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, base, pages, effects, out: out.clone() });
         Ok(out)
+    }
+
+    /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds
+    /// `mods.host`: the snapshot moved on, its channel, the start's order or switches, the code waiting for a build.
+    pub(crate) fn mods_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        if !self.held_by_any("mods.host") {
+            return;
+        }
+        let Some(host) = self.mods_tab_host() else { return };
+        // (the tab is read while it is shown: the Insert menu open, a holder's root in the menu's slot for it not left
+        // out of the drawing, as the old drawing read it while its tab was drawn. Else nothing is built a frame and nothing fires but a
+        // channel's change: the Mods tab's data is built when it is first shown, not when the menu opens on another
+        // tab, nor at every frame of a menu showing another)
+        let open = host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0 && self.mods_tab_shown();
+        let channel_now = read_only_why(Some(&host)).is_none();
+        if !open && self.mods_host.get_mut().channel == Some(channel_now) {
+            return;
+        }
+        let snap = host.snapshot(open);
+        let channel = channel_now;
+        let st = self.mods_host.get_mut();
+        // (moved: its content, not only a new snapshot: the loader builds one at every frame the tab is read, and a
+        // stateChanged a frame had the tab read and drawn again at every frame, 2 ms of its script each)
+        let moved =
+            st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
+        let code = snap.rebuild != st.rebuild;
+        let profile = st.seen.is_some() && (snap.changed != st.changed || code);
+        st.changed = snap.changed;
+        st.rebuild.clone_from(&snap.rebuild);
+        st.seen = Some(snap);
+        st.channel = Some(channel);
+        // (the tab's answer made here, outside the scripts' CPU budget, while the tab is shown or before its first
+        // read: the Mods tab's script asks for it as it draws, and made there its first answer (every mod's rows,
+        // settings and pages, into fresh memory) cost the script up to 5.6 ms of its 5 ms a frame at boot)
+        if open || self.mods_host.get_mut().tab.is_none() {
+            let _ = self.mods_tab_json();
+        }
+        if profile && let Some(n) = super::event_number("modsHost.profileChanged") {
+            scripts.fire(main, self, n, &ModsHostProfileChanged { code_changed: code }.to_value(), None);
+        }
+        if moved && let Some(n) = super::event_number("modsHost.stateChanged") {
+            scripts.fire(main, self, n, &ModsHostStateChanged { channel }.to_value(), None);
+        }
+    }
+}
+
+impl ModsHostApi for Services {
+    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        let host = self.mods_tab_host();
+        let why = read_only_why(host.as_ref());
+        let ops: &[&str] = match (&host, why) {
+            (None, _) => &[],
+            (Some(_), Some(_)) => &["tab", "restartToApply"],
+            (Some(_), None) => &OPS,
+        };
+        Json::from_value(&json!({ "channel": why.is_none(), "why": why, "ops": ops }))
+    }
+
+    fn tab(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        self.mods_tab_json()
     }
 
     fn set_mods(&self, _cx: &mut CallCx<'_>, mods: &Json, promise: Promise) -> ApiResult<()> {

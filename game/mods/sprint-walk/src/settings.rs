@@ -73,7 +73,7 @@ mod tests {
             assert!(s.preset_exempt, "{}", s.key);
             assert!(!s.restart, "{}", s.key);
             assert_eq!(s.section.tab, "controls");
-            assert_eq!(s.section.before.as_deref(), Some("@Controls"));
+            assert_eq!(s.section.before.as_deref(), Some("controls_page"));
         }
     }
 

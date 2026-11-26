@@ -17,14 +17,18 @@
 //! the id of the mod's placement of its id ("0x..."), its key. A tree's name is `<word>_<id>.<kind>` (its source's
 //! kind: "action.root"). A path's id is its rail's hash, made as a placement's from "longshot content path"
 //! ([`path_hash`]), and each of its points' from "longshot content path point", the rail's hash and the point's number.
+//! A place a schedule goes to is a placement of the stage's own (an anchor), its id made from "longshot content
+//! anchor", the mod's id, the map's file, the walker's placement and the anchor's number ([`anchor_hash`]).
 //!
 //! **The outputs** ([`Content::outputs`]), in the stage's folder (`modcache/content/<key>/`):
 //!
 //! - `patches/rows-<table>.json`, `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`,
 //!   `patches/change-<n>.json`, `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
 //!   `patches/pouch.json` (the pause menu's slots), `patches/rails-<n>.json` (each map file's new rails),
-//!   `patches/walk-<n>.json` (the placements that follow them: named so it applies after the rails' and the
-//!   placements' own) and `patches/schedule-<n>.json` (each patrolling actor's schedule): typed patches;
+//!   `patches/anchors-<n>.json` (the places schedules go to), `patches/walk-<n>.json` (the placements that follow
+//!   the rails and are linked to the anchors: named so it applies after theirs and the placements' own) and
+//!   `patches/schedule-<n>.json` (each of the game's actors' schedule; a mod's own actor's is a component of its
+//!   pack): typed patches;
 //! - `packs/<name>.txt` and `packs/<name>/<ref>.json`: each new or changed actor's pack spec and its component patches
 //!   (the format [`crate::pack`] reads);
 //! - `trees/<name>.json`: each tree's changes;
@@ -59,6 +63,15 @@ pub const PATH_POINTS: usize = 64;
 /// rails keep their points further apart than a walker's reach of one
 /// (docs/dev/reference/content.md#paths-and-patrols).
 pub const PATH_SPACING: f64 = 0.65;
+/// Seconds a walker waits at a path's point, at most.
+pub const PATH_WAIT: f64 = 3600.0;
+/// The frames of a second, as a rail's point counts its wait (`WaitFrame`).
+pub const WAIT_FRAMES: f64 = 30.0;
+/// Actions of one schedule, at most.
+pub const SCHEDULE_ACTIONS: usize = 10;
+/// Places one schedule goes to, at most: the game's actions of that kind (`Action1` to `Action9`, each with its
+/// anchor).
+pub const SCHEDULE_PLACES: usize = 9;
 
 /// A kind of declaration, as the content module names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,12 +104,14 @@ pub enum Kind {
     Sound,
     /// `content.path`: a path through a map, one of the game's Guide rails.
     Path,
-    /// `content.patrol`: one of the game's placements walking a path.
+    /// `content.patrol`: a placed character walking a path.
     Patrol,
+    /// `content.schedule`: a placed character's day, by the hour.
+    Schedule,
 }
 
 impl Kind {
-    const ALL: [Kind; 15] = [
+    const ALL: [Kind; 16] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -112,6 +127,7 @@ impl Kind {
         Kind::Sound,
         Kind::Path,
         Kind::Patrol,
+        Kind::Schedule,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -133,6 +149,7 @@ impl Kind {
             Kind::Sound => "sound",
             Kind::Path => "path",
             Kind::Patrol => "patrol",
+            Kind::Schedule => "schedule",
         }
     }
 
@@ -150,7 +167,7 @@ impl Kind {
     /// Named by the mod's own id. The others are named by what they name: a text by its label, a change by the
     /// placement's id, a modelOf by the name given, a changeActor by the game's actor (its id the stage's own, "C" and
     /// 8 hex digits, for its skin's and animations' names), a patch by nothing, a message file by its file, a sound by
-    /// the stream it replaces, a patrol by the placement that walks.
+    /// the stream it replaces, a patrol and a schedule by the placement that walks.
     fn has_id(self) -> bool {
         !matches!(
             self,
@@ -162,7 +179,13 @@ impl Kind {
                 | Kind::Messages
                 | Kind::Sound
                 | Kind::Patrol
+                | Kind::Schedule
         )
+    }
+
+    /// A patrol or a schedule: what a placed character does, written as its actor's schedule.
+    fn is_routine(self) -> bool {
+        matches!(self, Kind::Patrol | Kind::Schedule)
     }
 
     /// An item, an actor or a changed game actor: a pack spec of its own.
@@ -518,6 +541,16 @@ pub fn path_point_hash(rail: u64, index: usize) -> u64 {
     fnv64_part(fnv64_part(h, &rail.to_le_bytes()), &(index as u64).to_le_bytes()).max(1)
 }
 
+/// The id of the `number`-th place a schedule goes to (from 1), a placement of the stage's own: the FNV-1a 64 of
+/// "longshot content anchor", the mod's id and the map's file (a NUL after each), the walker's placement and the
+/// number (each 8 bytes, little-endian, a NUL after each); never 0.
+#[must_use]
+pub fn anchor_hash(mod_id: &str, file: &str, placement: u64, number: usize) -> u64 {
+    let h = fnv64_part(0xcbf2_9ce4_8422_2325, b"longshot content anchor");
+    let h = fnv64_part(fnv64_part(h, mod_id.as_bytes()), file.as_bytes());
+    fnv64_part(fnv64_part(h, &placement.to_le_bytes()), &(number as u64).to_le_bytes()).max(1)
+}
+
 /// Whether `id` is a declaration's id: a letter, then letters and digits, 1 to [`ID`] bytes.
 #[must_use]
 pub fn id_ok(id: &str) -> bool {
@@ -567,6 +600,9 @@ mod tests {
         assert!(!id_ok(&"a".repeat(ID + 1)));
         assert_eq!(Kind::from_name("changeActor"), Some(Kind::ChangeActor));
         assert_eq!(Kind::from_name("patrol"), Some(Kind::Patrol));
+        assert_eq!(Kind::from_name("schedule"), Some(Kind::Schedule));
+        assert_ne!(anchor_hash("a/b", "f", 7, 1), anchor_hash("a/b", "f", 7, 2));
+        assert_ne!(anchor_hash("a/b", "f", 7, 1), anchor_hash("a/b", "f", 8, 1));
         assert_eq!(Kind::from_name("boat"), None);
         let rail = path_hash("local/seven-rupee", "Banc/Field/Field_Adult_Static.bcett.byml.zs", "Loop");
         assert_ne!(rail, path_hash("local/seven-rupee", "Banc/Field/Field_Child_Static.bcett.byml.zs", "Loop"));

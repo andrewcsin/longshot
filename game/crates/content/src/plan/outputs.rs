@@ -5,11 +5,12 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    TABLES, anim_file, anim_last, icon_file, model_texture_file, path_closed, path_files, path_knots, patrol_gait,
-    place_file, ref_stem, skin_file, skin_format, texture_name_of,
+    Action, TABLES, anim_file, anim_last, icon_file, model_texture_file, own_actor, own_place, path_closed, path_files,
+    path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
+    texture_name_of,
 };
 use super::raw::Src;
-use super::{Content, Decl, Kind, count, path_hash, path_point_hash, place_hash, str_field};
+use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
 use crate::byml::{Document, Node};
 use crate::json::Json;
 
@@ -133,9 +134,11 @@ pub enum OutputError {
         /// Why (the reader's, or "this build reads no game models").
         why: String,
     },
-    /// A patrol names a placement or an actor the game does not have so.
-    #[error("content.patrol of the placement {placement}: {why}")]
+    /// A patrol or a schedule names a placement or an actor the game does not have so.
+    #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
+        /// The declaration's kind: "patrol" or "schedule".
+        kind: &'static str,
         /// The placement's id.
         placement: String,
         /// Why (the map's file has no such placement, the placement is another actor's, the actor has no schedule).
@@ -290,7 +293,8 @@ impl Content {
         // (the pause menu's slots, the modelOfs and the patrols, read from the player's game first: one the game
         // lacks makes nothing)
         let pouch = self.pouch_patch(g)?;
-        let schedules = self.patrol_schedules(g)?;
+        let routines = self.routines();
+        let schedules = self.routine_schedules(g, &routines)?;
         let mut models = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ModelOf) {
             let m = match g.files {
@@ -316,10 +320,11 @@ impl Content {
         self.place_patches(&mut o);
         self.change_patches(&mut o);
         self.rails_patches(&mut o);
-        self.walk_patches(&mut o);
-        self.schedule_patches(&mut o, &schedules);
+        self.anchor_patches(&mut o, &routines);
+        self.walk_patches(&mut o, &routines);
+        self.schedule_patches(&mut o, &routines, &schedules);
         self.flags_patch(&mut o, g);
-        self.pack_specs(&mut o);
+        self.pack_specs(&mut o, &routines, &schedules);
         self.tree_specs(&mut o);
         self.assets(&mut o);
         if let Some(p) = pouch {
@@ -610,59 +615,74 @@ impl Content {
         }
     }
 
-    /// The path a patrol walks (declared before it).
-    fn patrol_path(&self, patrol: &Decl) -> Option<&Decl> {
-        let name = str_field(&patrol.json, "path")?;
-        self.decls.iter().find(|e| e.kind == Kind::Path && e.name == name)
-    }
-
-    /// The map file a patrol's placement and its path's rail are in (the path is of one age).
-    fn patrol_file(&self, patrol: &Decl) -> String {
-        self.patrol_path(patrol).and_then(|p| path_files(&p.json).into_iter().next()).unwrap_or_default()
-    }
-
-    /// Each patrolling actor's schedule as the player's game has it, once an actor, with the gait it walks at; and
-    /// each patrol's placement checked against the map's file where the game has it to read (the placement is
-    /// there, and it is the actor's).
-    fn patrol_schedules(&self, g: &Game<'_>) -> Result<Vec<(&str, &str, GameSchedule)>, OutputError> {
-        let mut out: Vec<(&str, &str, GameSchedule)> = Vec::new();
-        let mut maps: Vec<(String, Option<Document>)> = Vec::new();
-        for e in self.decls.iter().filter(|e| e.kind == Kind::Patrol) {
-            let fail = |why: String| OutputError::Patrol { placement: e.name.clone(), why };
-            let Some(files) = g.files else { return Err(fail("this build reads no game files".to_owned())) };
+    /// The mod's routines, in their order: each patrol and each schedule, with who walks it and what it does.
+    fn routines(&self) -> Vec<Routine<'_>> {
+        let mut out = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind.is_routine()) {
+            let actions = routine_actions(e.kind, &e.json);
+            let rail = actions.iter().find_map(|a| a.walk);
+            let file = if e.kind == Kind::Schedule {
+                schedule_file(&e.json)
+            } else {
+                // (a patrol's: its path's, a path of one age)
+                let path = rail.and_then(|r| self.decls.iter().find(|p| p.kind == Kind::Path && p.name == r));
+                path.and_then(|p| path_files(&p.json).into_iter().next()).unwrap_or_default()
+            };
+            let placement = u64::from_str_radix(e.name.trim_start_matches("0x"), 16).unwrap_or(0);
             let actor = str_field(&e.json, "actor").unwrap_or_default();
-            let file = self.patrol_file(e);
-            if !maps.iter().any(|(f, _)| *f == file) {
-                let doc = files.file(&file).and_then(|b| Document::read(&b).ok());
-                maps.push((file.clone(), doc));
-            }
-            let map = maps.iter().find(|(f, _)| *f == file).and_then(|(_, d)| d.as_ref());
-            if let Some(actors) =
-                map.and_then(|d| d.root.as_ref()).and_then(|r| r.get("Actors")).and_then(Node::as_array)
-            {
-                let hash = u64::from_str_radix(e.name.trim_start_matches("0x"), 16).unwrap_or(0);
-                let placed = actors.iter().find(|a| match a.get("Hash") {
-                    Some(&Node::UInt64(h)) => h == hash,
-                    Some(&Node::Int64(h)) => h as u64 == hash,
-                    _ => false,
-                });
-                let Some(placed) = placed else {
-                    return Err(fail(format!("{file} has no placement of that id")));
-                };
-                let is = placed.get("Gyaml").and_then(Node::text).unwrap_or_default();
-                if is != actor {
-                    return Err(fail(format!("the placement is {is}, not {actor}")));
+            out.push(Routine { decl: e, actor, placement, file, rail, actions });
+        }
+        out
+    }
+
+    /// Each routine's actor's schedule as the player's game has it, once an actor (`(the routine's index, the
+    /// schedule)`: a mod's own actor's is the game actor's it copies); and each routine's placement checked against
+    /// the map's file where the game has it to read (a game's placement is there, and it is the actor's).
+    fn routine_schedules(
+        &self,
+        g: &Game<'_>,
+        routines: &[Routine<'_>],
+    ) -> Result<Vec<(usize, GameSchedule)>, OutputError> {
+        let mut out: Vec<(usize, GameSchedule)> = Vec::new();
+        let mut maps: Vec<(&str, Option<Document>)> = Vec::new();
+        for (i, r) in routines.iter().enumerate() {
+            let fail =
+                |why: String| OutputError::Patrol { kind: r.decl.kind.name(), placement: r.decl.name.clone(), why };
+            let Some(files) = g.files else { return Err(fail("this build reads no game files".to_owned())) };
+            let own = own_actor(self, r.actor);
+            if own_place(self, &r.decl.name).is_none() {
+                if !maps.iter().any(|(f, _)| *f == r.file) {
+                    maps.push((&r.file, files.file(&r.file).and_then(|b| Document::read(&b).ok())));
+                }
+                let map = maps.iter().find(|(f, _)| *f == r.file).and_then(|(_, d)| d.as_ref());
+                let actors = map.and_then(|d| d.root.as_ref()).and_then(|r| r.get("Actors")).and_then(Node::as_array);
+                if let Some(actors) = actors {
+                    let placed = actors.iter().find(|a| match a.get("Hash") {
+                        Some(&Node::UInt64(h)) => h == r.placement,
+                        Some(&Node::Int64(h)) => h as u64 == r.placement,
+                        _ => false,
+                    });
+                    let Some(placed) = placed else {
+                        return Err(fail(format!("{} has no placement of that id", r.file)));
+                    };
+                    // (a mod's own actor there is the mod's change of the placement, made after this file was read)
+                    let is = placed.get("Gyaml").and_then(Node::text).unwrap_or_default();
+                    if own.is_none() && is != r.actor {
+                        return Err(fail(format!("the placement is {is}, not {}", r.actor)));
+                    }
                 }
             }
-            if !out.iter().any(|(a, _, _)| *a == actor) {
-                out.push((actor, patrol_gait(&e.json), files.schedule_of(actor).map_err(fail)?));
+            if !out.iter().any(|(k, _)| routines[*k].actor == r.actor) {
+                let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
+                out.push((i, files.schedule_of(game_actor).map_err(fail)?));
             }
         }
         Ok(out)
     }
 
     /// The new rails: a patch of add ops for each map file the paths go into, each path the game's Guide rail through
-    /// its points ([`curve::rail`]).
+    /// its points ([`curve::rail`]), a point's stop written as the game's rails have one (its wait in frames, its
+    /// animation, and the way it faces as the point's rotation).
     fn rails_patches(&self, o: &mut Out<'_>) {
         let mut files: Vec<String> = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::Path) {
@@ -682,6 +702,7 @@ impl Content {
                 let rail = path_hash(&self.mod_id, file, &e.id);
                 let closed = path_closed(&e.json);
                 let smooth = str_field(&e.json, "curve") != Some("straight");
+                let stops = path_stops(&e.json);
                 b.sep(&mut any, ",");
                 b.s(&format!(
                     "\n  {{\"op\": \"add\", \"hash\": \"0x{rail:016x}\", \"value\": {{\"Gyaml\": \"Guide\", \"Name\": \
@@ -704,6 +725,21 @@ impl Content {
                             b.s(&format!(", \"{key}\": {}", fmt_g9(d)));
                         }
                     }
+                    if let Some(stop) = stops.get(i).copied().flatten() {
+                        if let Some(face) = stop.face {
+                            b.s(&format!(", \"Rotate\": {}", triple(&[0.0, face * PI / 180.0, 0.0])));
+                        }
+                        b.s(", \"Dynamic\": {");
+                        if stop.face.is_some() {
+                            b.s("\"IsAdjustPosAndDirToPoint\": true, ");
+                        }
+                        if let Some(animation) = stop.animation {
+                            b.s("\"WaitASKeyName\": ");
+                            b.js(animation);
+                            b.s(", ");
+                        }
+                        b.s(&format!("\"WaitFrame\": {}}}", fmt_g9(stop.wait * WAIT_FRAMES)));
+                    }
                     b.s("}");
                 }
                 b.s("]}}");
@@ -715,29 +751,74 @@ impl Content {
         }
     }
 
-    /// The patrols' placements: a patch for each map file, each placement made to follow its path's rail (the patch
-    /// applier writes its Rails reference and its MoveRadius from the rail as the file has it).
-    fn walk_patches(&self, o: &mut Out<'_>) {
-        let mut files: Vec<String> = Vec::new();
-        for e in self.decls.iter().filter(|e| e.kind == Kind::Patrol) {
-            let f = self.patrol_file(e);
-            if !files.contains(&f) {
-                files.push(f);
+    /// The map files the routines are in, each once, in the routines' order.
+    fn routine_files<'r>(routines: &'r [Routine<'_>]) -> Vec<&'r str> {
+        let mut files: Vec<&str> = Vec::new();
+        for r in routines {
+            if !files.contains(&r.file.as_str()) {
+                files.push(&r.file);
             }
         }
-        for (fi, file) in files.iter().enumerate() {
+        files
+    }
+
+    /// The places the schedules go to: a patch for each map file that adds each as a placement of the game's own kind
+    /// for it (`AnchorAction<n>`, the place the schedule's `Action<n>` goes to), turned the way the walker stands.
+    fn anchor_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+        for (fi, file) in Self::routine_files(routines).iter().enumerate() {
             let mut b = Buf::default();
             let mut any = 0;
-            b.s("{\"description\": \"the content stage: patrols\", \"target\": ");
+            b.s("{\"description\": \"the content stage: the places schedules go to\", \"target\": ");
             b.js(file);
             b.s(", \"placements\": [");
-            for e in self.decls.iter().filter(|e| e.kind == Kind::Patrol && self.patrol_file(e) == *file) {
-                b.sep(&mut any, ",");
-                b.s(&format!(
-                    "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"rail\": \"{}\"}}",
-                    e.name,
-                    str_field(&e.json, "path").unwrap_or_default()
-                ));
+            for r in routines.iter().filter(|r| r.file == *file) {
+                for (n, a) in r.places() {
+                    let Some(at) = a.go else { continue };
+                    let turn = [0.0, a.face.unwrap_or(0.0) * PI / 180.0, 0.0];
+                    let srt = [1.0, 1.0, 1.0, turn[0], turn[1], turn[2], at[0], at[1], at[2]];
+                    b.sep(&mut any, ",");
+                    b.s(&format!(
+                        "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": \"AnchorAction{n}\", \
+                         \"SRTHash\": {}, \"Translate\": {}",
+                        anchor_hash(&self.mod_id, file, r.placement, n),
+                        srt_hash(&srt),
+                        triple(&at)
+                    ));
+                    if a.face.is_some() {
+                        b.s(&format!(", \"Rotate\": {}", triple(&turn)));
+                    }
+                    b.s("}}");
+                }
+            }
+            b.s("\n]}\n");
+            if any > 0 {
+                o.emit(format!("patches/anchors-{fi}.json"), b);
+            }
+        }
+    }
+
+    /// The routines' placements: a patch for each map file, each placement made to follow its path's rail and linked
+    /// to each place it goes to (the patch applier writes its Rails, Links and MoveRadius from the file as it is).
+    fn walk_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+        for (fi, file) in Self::routine_files(routines).iter().enumerate() {
+            let mut b = Buf::default();
+            let mut any = 0;
+            b.s("{\"description\": \"the content stage: patrols and schedules\", \"target\": ");
+            b.js(file);
+            b.s(", \"placements\": [");
+            for r in routines.iter().filter(|r| r.file == *file) {
+                if let Some(rail) = r.rail {
+                    b.sep(&mut any, ",");
+                    b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"rail\": \"{rail}\"}}", r.decl.name));
+                }
+                for (n, _) in r.places() {
+                    b.sep(&mut any, ",");
+                    b.s(&format!(
+                        "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"link\": \"0x{:016x}\"}}",
+                        r.decl.name,
+                        anchor_hash(&self.mod_id, file, r.placement, n)
+                    ));
+                }
             }
             b.s("\n]}\n");
             if any > 0 {
@@ -746,48 +827,96 @@ impl Content {
         }
     }
 
-    /// Each patrolling actor's schedule: a keys patch of its schedule file that leaves one action, the game's own
-    /// walk along the rail its placement names (`Wander1`) at every hour (`Always`), in place of its actions and of
-    /// the schedules the story's flags turn on. The names are written as the game's files have them: the 32-bit hash
-    /// of each, a uint.
-    fn schedule_patches(&self, o: &mut Out<'_>, schedules: &[(&str, &str, GameSchedule)]) {
-        for (k, (actor, gait, s)) in schedules.iter().enumerate() {
-            let run = if *gait == "run" { "\"MovingAS\": \"Run\", " } else { "" };
-            let slot = format!(
-                "{{\"Setting\": {{\"IsTurnToTargetFromVeryClose\": false, {run}\"WaitMovePostTalkTime\": 0}}}}"
-            );
-            let mut ops: Vec<String> = Vec::new();
-            if s.conditional {
-                ops.push("{\"op\": \"set\", \"path\": \"ConditionalSchedule\", \"value\": []}".to_owned());
-            }
-            ops.push(match (s.default, s.actions) {
-                (false, _) => format!(
-                    "{{\"op\": \"add\", \"path\": \"DefaultSchedule\", \"value\": {{\"ActionSchedule\": [{slot}]}}}}"
-                ),
-                (true, false) => {
-                    format!("{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slot}]}}")
+    /// A routine as the ops of its actor's schedule file: its actions in place of the file's, each the game's own
+    /// action of its kind (a walk along the rail the placement names: `Wander1`; a place gone to: `Action<n>`, to the
+    /// anchor of that number the placement is linked to), and no schedule the story's flags turn on. One action holds
+    /// at every hour (`Always`); several each start at their hour (`Free`, the game's own for a day of many). The
+    /// names are written as the game's files have them: the 32-bit hash of each, a uint.
+    fn schedule_ops(r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
+        let many = r.actions.len() > 1;
+        let mut place = 0;
+        let mut slots = Vec::new();
+        let mut typed: Vec<(usize, &str, u32)> = Vec::new();
+        for (i, a) in r.actions.iter().enumerate() {
+            let run = if a.run { "\"MovingAS\": \"Run\", " } else { "" };
+            let kind = if a.go.is_some() {
+                place += 1;
+                let mut b = Buf::default();
+                b.s("{\"Setting\": {");
+                if let Some(animation) = a.animation {
+                    b.s("\"ArrivalAS\": ");
+                    b.js(animation);
+                    b.s(", ");
                 }
-                (true, true) => {
-                    format!("{{\"op\": \"set\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slot}]}}")
+                if a.face.is_some() {
+                    b.s("\"IsAlignmentWaitPosition\": true, ");
                 }
-            });
-            for (key, name) in [("ActionTimeDivision", SCHEDULE_ALWAYS), ("ActionType", SCHEDULE_WANDER)] {
-                ops.push(format!(
-                    "{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule/0/{key}\", \"value\": {}, \"type\": \
-                     \"uint\"}}",
-                    crate::patch::flag_hash(name.as_bytes())
+                b.s(&format!("{run}\"IsTurnToTargetFromVeryClose\": false}}}}"));
+                slots.push(String::from_utf8_lossy(&b.0).into_owned());
+                format!("Action{place}")
+            } else {
+                slots.push(format!(
+                    "{{\"Setting\": {{\"IsTurnToTargetFromVeryClose\": false, {run}\"WaitMovePostTalkTime\": 0}}}}"
                 ));
+                SCHEDULE_WANDER.to_owned()
+            };
+            let division = if many { SCHEDULE_FREE } else { SCHEDULE_ALWAYS };
+            typed.push((i, "ActionTimeDivision", crate::patch::flag_hash(division.as_bytes())));
+            typed.push((i, "ActionType", crate::patch::flag_hash(kind.as_bytes())));
+            if let Some((hour, minute)) = a.at.filter(|_| many) {
+                typed.push((i, "StartTime", hour));
+                typed.push((i, "StartTime_Minutes", minute));
+            }
+        }
+        let slots = slots.join(", ");
+        let mut ops: Vec<String> = Vec::new();
+        if s.conditional {
+            ops.push("{\"op\": \"set\", \"path\": \"ConditionalSchedule\", \"value\": []}".to_owned());
+        }
+        ops.push(match (s.default, s.actions) {
+            (false, _) => format!(
+                "{{\"op\": \"add\", \"path\": \"DefaultSchedule\", \"value\": {{\"ActionSchedule\": [{slots}]}}}}"
+            ),
+            (true, false) => {
+                format!("{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slots}]}}")
+            }
+            (true, true) => {
+                format!("{{\"op\": \"set\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slots}]}}")
+            }
+        });
+        for (i, key, value) in typed {
+            ops.push(format!(
+                "{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule/{i}/{key}\", \"value\": {value}, \
+                 \"type\": \"uint\"}}"
+            ));
+        }
+        ops
+    }
+
+    /// Each of the game's actors with a routine: a keys patch of its schedule file ([`Content::schedule_ops`]). A
+    /// mod's own actor's schedule is a component of its pack ([`Content::pack_specs`]).
+    fn schedule_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+        let mut k = 0;
+        for (i, s) in schedules {
+            let r = &routines[*i];
+            if own_actor(self, r.actor).is_some() {
+                continue;
             }
             let mut b = Buf::default();
-            b.s(&format!("{{\"description\": \"the content stage: the patrol of {actor}\", \"target\": "));
+            b.s(&format!(
+                "{{\"description\": \"the content stage: the {} of {}\", \"target\": ",
+                r.decl.kind.name(),
+                r.actor
+            ));
             b.js(&s.file);
             b.s(", \"ops\": [");
-            for (i, op) in ops.iter().enumerate() {
-                b.s(if i > 0 { ",\n  " } else { "\n  " });
+            for (n, op) in Self::schedule_ops(r, s).iter().enumerate() {
+                b.s(if n > 0 { ",\n  " } else { "\n  " });
                 b.s(op);
             }
             b.s("\n]}\n");
             o.emit(format!("patches/schedule-{k}.json"), b);
+            k += 1;
         }
     }
 
@@ -843,7 +972,7 @@ impl Content {
     }
 
     /// Each new or changed actor's pack spec (`packs/<name>.txt`) and its component patches.
-    fn pack_specs(&self, o: &mut Out<'_>) {
+    fn pack_specs(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for e in self.decls.iter().filter(|e| e.kind.packed()) {
             // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
             let from = if e.kind == Kind::ChangeActor {
@@ -889,6 +1018,20 @@ impl Content {
                         o.emit(format!("packs/{}/{r}.json", e.name), p);
                     }
                 }
+            }
+            // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
+            // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
+            let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
+            if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
+                spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
+                let mut p = Buf::default();
+                p.s("{\"target\": \"component\", \"ops\": [");
+                for (n, op) in Self::schedule_ops(routine, schedule).iter().enumerate() {
+                    p.s(if n > 0 { ",\n  " } else { "\n  " });
+                    p.s(op);
+                }
+                p.s("\n]}\n");
+                o.emit(format!("packs/{}/AIScheduleRef.json", e.name), p);
             }
             for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
                 let r = str_field(a, "ref").unwrap_or_default();
@@ -1127,9 +1270,35 @@ impl Content {
     }
 }
 
+/// A patrol or a schedule: who walks, in which map file, and what it does through the day.
+struct Routine<'a> {
+    /// Its declaration, named by the placement's id.
+    decl: &'a Decl,
+    /// The actor placed there: the game's, or the mod's own (its game name).
+    actor: &'a str,
+    /// The placement's id.
+    placement: u64,
+    /// The map file of the placement, the rail and the places gone to.
+    file: String,
+    /// The path walked (its id, its rail's), if any action walks.
+    rail: Option<&'a str>,
+    /// Its actions, in their order.
+    actions: Vec<Action<'a>>,
+}
+
+impl<'a> Routine<'a> {
+    /// The actions that go to a place, each with its number among them from 1: the number of its anchor
+    /// (`AnchorAction<n>`) and of the schedule's action that goes there (`Action<n>`).
+    fn places(&self) -> impl Iterator<Item = (usize, &Action<'a>)> {
+        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(|(k, a)| (k + 1, a))
+    }
+}
+
 /// The schedule's time division that holds at every hour, as the game's schedules name it (its hash is what the
 /// file has: 3710534274).
 const SCHEDULE_ALWAYS: &str = "Always";
+/// The time division of a day of several actions, each from its start time (2456755292).
+const SCHEDULE_FREE: &str = "Free";
 /// The schedule's action of walking the Guide rail the placement names (1644798398).
 const SCHEDULE_WANDER: &str = "Wander1";
 
@@ -1320,6 +1489,11 @@ mod tests {
     fn the_schedules_names_are_the_games_hashes() {
         assert_eq!(crate::patch::flag_hash(SCHEDULE_ALWAYS.as_bytes()), 3_710_534_274);
         assert_eq!(crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()), 1_644_798_398);
+        assert_eq!(crate::patch::flag_hash(SCHEDULE_FREE.as_bytes()), 2_456_755_292);
+        // (the actions that go to a place, as the game's schedules have them)
+        assert_eq!(crate::patch::flag_hash(b"Action1"), 4_013_411_249);
+        assert_eq!(crate::patch::flag_hash(b"Action2"), 3_610_578_669);
+        assert_eq!(crate::patch::flag_hash(b"Action9"), 4_233_844_540);
     }
 
     #[test]
@@ -1438,6 +1612,181 @@ mod tests {
                 .outputs(&Game { files: Some(&unread), ..Game::default() })
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_points_stop_is_the_rails_own() {
+        let mut c = Content::new("a/b", "");
+        c.declare(
+            "path",
+            br#"{"id": "Beat", "map": "Village", "age": "adult", "curve": "straight", "points": [
+                {"at": [0, 0, 0], "wait": 4, "animation": "Act_LookAround", "face": 90}, [6, 0, 0],
+                {"at": [6, 0, 8], "wait": 1.5}]}"#,
+        )
+        .unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut map = village_map();
+        applied(&mut map, output(&out, "patches/rails-0.json"));
+        let root = map.root.unwrap();
+        let points = root.get("Rails").unwrap().as_array().unwrap()[0].get("Points").unwrap().as_array().unwrap();
+        let stop = points[0].get("Dynamic").unwrap();
+        assert_eq!(stop.get("WaitFrame"), Some(&Node::Float(120.0)), "four seconds of thirty frames");
+        assert_eq!(stop.get("WaitASKeyName"), Some(&Node::string("Act_LookAround")));
+        assert_eq!(stop.get("IsAdjustPosAndDirToPoint"), Some(&Node::Bool(true)));
+        let turn = points[0].get("Rotate").unwrap().as_array().unwrap();
+        assert_eq!(turn[0], Node::Float(0.0));
+        assert!(matches!(turn[1], Node::Float(y) if (y - std::f32::consts::FRAC_PI_2).abs() < 1e-6), "{turn:?}");
+        assert!(points[1].get("Dynamic").is_none() && points[1].get("Rotate").is_none());
+        let stop = points[2].get("Dynamic").unwrap();
+        assert_eq!(stop.get("WaitFrame"), Some(&Node::Float(45.0)));
+        assert!(stop.get("WaitASKeyName").is_none() && stop.get("IsAdjustPosAndDirToPoint").is_none());
+        assert!(points[2].get("Rotate").is_none());
+    }
+
+    #[test]
+    fn a_schedule_makes_its_places_its_links_and_its_day() {
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare(
+                "path",
+                br#"{"id": "Loop", "map": "Village", "age": "adult", "closed": true,
+                    "points": [[0, 0, 0], [8, 0, 0], [8, 0, 6]]}"#,
+            )
+            .unwrap();
+        let def = format!(
+            r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult", "actions": [
+                {{"at": "6:00", "walk": "{rail}"}},
+                {{"at": "12:30", "go": [4, 0, 2], "face": 180, "animation": "Act_Think_Wait"}},
+                {{"at": "20:00", "go": [1, 0, 30], "gait": "run"}}]}}"#
+        );
+        c.declare("schedule", def.as_bytes()).unwrap();
+        let game = village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
+        let anchor = |n| anchor_hash("a/b", file, 0x00a1_b2c3_d4e5_f607, n);
+
+        // the places, then the walker's rail and links, in their files' order
+        let mut order = vec!["patches/walk-0.json", "patches/rails-0.json", "patches/anchors-0.json"];
+        order.sort_unstable();
+        assert_eq!(order.last(), Some(&"patches/walk-0.json"));
+        let mut map = village_map();
+        applied(&mut map, output(&out, "patches/anchors-0.json"));
+        applied(&mut map, output(&out, "patches/rails-0.json"));
+        applied(&mut map, output(&out, "patches/walk-0.json"));
+        let root = map.root.unwrap();
+        let actors = root.get("Actors").unwrap().as_array().unwrap();
+        assert_eq!(actors.len(), 3);
+        assert_eq!(actors[1].get("Gyaml"), Some(&Node::string("AnchorAction1")));
+        assert_eq!(actors[1].get("Hash"), Some(&Node::UInt64(anchor(1))));
+        assert_eq!(actors[1].get("Phive").unwrap().get("Placement").unwrap().get("ID"), Some(&Node::UInt64(anchor(1))));
+        assert!(matches!(actors[1].get("SRTHash"), Some(Node::UInt(_))));
+        let turn = actors[1].get("Rotate").unwrap().as_array().unwrap();
+        assert!(matches!(turn[1], Node::Float(y) if (y - std::f32::consts::PI).abs() < 1e-6), "{turn:?}");
+        assert_eq!(actors[2].get("Gyaml"), Some(&Node::string("AnchorAction2")));
+        assert!(actors[2].get("Rotate").is_none(), "no way to face: as it arrives");
+        let villager = &actors[0];
+        assert_eq!(villager.get("Rails").unwrap().len(), 1);
+        let links = villager.get("Links").unwrap().as_array().unwrap();
+        assert_eq!(
+            links.iter().map(|l| l.get("Dst").cloned()).collect::<Vec<_>>(),
+            [Some(Node::UInt64(anchor(1))), Some(Node::UInt64(anchor(2)))]
+        );
+        assert_eq!(links[0].get("Src"), Some(&Node::UInt64(0x00a1_b2c3_d4e5_f607)));
+        // (placed at (1, 0, 2): the far place (1, 0, 30) is 28 away, further than the loop)
+        assert_eq!(villager.get("MoveRadius"), Some(&Node::Float(28.0)));
+
+        let mut schedule = village_schedule();
+        applied(&mut schedule, output(&out, "patches/schedule-0.json"));
+        let root = schedule.root.unwrap();
+        assert_eq!(root.get("ConditionalSchedule").unwrap().len(), 0);
+        let actions = root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().as_array().unwrap();
+        assert_eq!(actions.len(), 3);
+        let field = |i: usize, key: &str| actions[i].get(key).cloned();
+        for i in 0..3 {
+            assert_eq!(field(i, "ActionTimeDivision"), Some(Node::UInt(2_456_755_292)), "Free");
+        }
+        assert_eq!(field(0, "ActionType"), Some(Node::UInt(1_644_798_398)), "Wander1");
+        assert_eq!(field(1, "ActionType"), Some(Node::UInt(4_013_411_249)), "Action1");
+        assert_eq!(field(2, "ActionType"), Some(Node::UInt(3_610_578_669)), "Action2");
+        assert_eq!((field(0, "StartTime"), field(0, "StartTime_Minutes")), (Some(Node::UInt(6)), Some(Node::UInt(0))));
+        assert_eq!(
+            (field(1, "StartTime"), field(1, "StartTime_Minutes")),
+            (Some(Node::UInt(12)), Some(Node::UInt(30)))
+        );
+        assert_eq!(field(2, "StartTime"), Some(Node::UInt(20)));
+        let there = actions[1].get("Setting").unwrap();
+        assert_eq!(there.get("ArrivalAS"), Some(&Node::string("Act_Think_Wait")));
+        assert_eq!(there.get("IsAlignmentWaitPosition"), Some(&Node::Bool(true)));
+        assert_eq!(there.get("MovingAS"), None);
+        let far = actions[2].get("Setting").unwrap();
+        assert_eq!(far.get("MovingAS"), Some(&Node::string("Run")));
+        assert!(far.get("ArrivalAS").is_none() && far.get("IsAlignmentWaitPosition").is_none());
+
+        // a schedule that only goes to places names no rail
+        let mut c = Content::new("a/b", "");
+        let def = r#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"go": [4, 0, 2]}]}"#;
+        c.declare("schedule", def.as_bytes()).unwrap();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        assert!(!out.iter().any(|o| o.path.starts_with("patches/rails")));
+        let walk = String::from_utf8_lossy(output(&out, "patches/walk-0.json")).into_owned();
+        assert!(walk.contains("\"link\"") && !walk.contains("\"rail\""), "{walk}");
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("3710534274") && !day.contains("StartTime"), "one action holds at every hour: {day}");
+    }
+
+    #[test]
+    fn a_mods_own_actor_patrols_by_a_schedule_of_its_pack() {
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare("path", br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#)
+            .unwrap();
+        let actor = c.declare("actor", br#"{"id": "Guard", "from": "Npc_Villager"}"#).unwrap();
+        let placed = c
+            .declare(
+                "place",
+                format!(
+                    r#"{{"id": "Post", "map": "Village", "age": "adult", "layer": "static", "actor": "{actor}",
+                        "position": [2, 0, 0]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let def = format!(r#"{{"path": "{rail}", "actor": "{actor}", "placement": "{placed}", "gait": "run"}}"#);
+        c.declare("patrol", def.as_bytes()).unwrap();
+        let game = village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        assert!(!out.iter().any(|o| o.path.starts_with("patches/schedule")), "the game's actor's schedule is left");
+        let spec = String::from_utf8_lossy(output(&out, &format!("packs/{actor}.txt"))).into_owned();
+        assert_eq!(
+            spec,
+            format!(
+                "longshot content pack 1\nname {actor}\nfrom Npc_Villager\ncomponent AIScheduleRef \
+                 packs/{actor}/AIScheduleRef.json\n"
+            )
+        );
+        // (the copied actor's schedule file, changed by the pack builder as a component of the new actor's)
+        let mut schedule = village_schedule();
+        let patch = output(&out, &format!("packs/{actor}/AIScheduleRef.json"));
+        assert!(String::from_utf8_lossy(patch).starts_with("{\"target\": \"component\""));
+        applied(&mut schedule, patch);
+        let root = schedule.root.unwrap();
+        let actions = root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().as_array().unwrap();
+        assert_eq!(actions[0].get("ActionType"), Some(&Node::UInt(1_644_798_398)));
+        assert_eq!(actions[0].get("Setting").unwrap().get("MovingAS"), Some(&Node::string("Run")));
+        // the mod's placement, then its rail's reference: the walk's patch applies after the placement's
+        let mut order = vec!["patches/walk-0.json", "patches/place-0.json"];
+        order.sort_unstable();
+        assert_eq!(order.last(), Some(&"patches/walk-0.json"));
+        let mut map = village_map();
+        applied(&mut map, output(&out, "patches/place-0.json"));
+        applied(&mut map, output(&out, "patches/rails-0.json"));
+        applied(&mut map, output(&out, "patches/walk-0.json"));
+        let root = map.root.unwrap();
+        let guard = &root.get("Actors").unwrap().as_array().unwrap()[1];
+        assert_eq!(guard.get("Gyaml"), Some(&Node::string(&actor)));
+        assert_eq!(guard.get("Rails").unwrap().len(), 1);
+        assert_eq!(guard.get("MoveRadius"), Some(&Node::Float(6.0)));
     }
 
     #[test]

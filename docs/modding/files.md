@@ -181,6 +181,17 @@ added when it named none, and its `MoveRadius` becomes the distance from where i
 place, unless it was larger already. A rail or a placement the file does not have does not apply. A content module's
 [`patrol`](content.md#paths-and-patrols) writes these.
 
+A `set` with `"link"` links the placement to **another placement** of the same file, as the game links a character to
+the places its schedule goes to:
+
+```json
+{ "op": "set", "hash": "0x1234567890abcdef", "link": "0x0fedcba987654321" }
+```
+
+Its `Links` leads to that placement, in place of its link to a placement of the same actor (a character has one anchor
+of each kind) or added when it has none, and its `MoveRadius` reaches it. A content module's
+[`schedule`](content.md#a-schedule) writes these.
+
 **Rails of a map** (`"rails"`): a map's static file also lists its rails, the lines its actors move along (a walker's
 path, a moving platform's), each named by its 64-bit `Hash`.
 
@@ -200,8 +211,9 @@ path, a moving platform's), each named by its 64-bit `Hash`.
 `Points`, 2 to 256, each with a `Hash` of its own (`"0x..."` or a whole number) and a `Translate`. The way from a
 point to the next is a curve that leaves toward the point's `Control1` and arrives from the next point's `Control0`; a
 point without them is a corner. `NextDistance` and `PrevDistance` are the length of the way to the next point and from
-the one before. The numbers are written as the game's types whatever the JSON says: a `Hash` a uint64, the three-number
-lists and the distances floats. `set` changes a path inside the rail, `remove` takes the rail out; a placement that
+the one before. A point may have a `Rotate` and a `Dynamic` (a walker's wait there: `WaitFrame`, `WaitASKeyName`,
+`IsAdjustPosAndDirToPoint`). The numbers are written as the game's types whatever the JSON says: a `Hash` a uint64, the
+three-number lists, the distances and `WaitFrame` floats. `set` changes a path inside the rail, `remove` takes the rail out; a placement that
 still names it is not changed. A content module's [`path`](content.md#paths-and-patrols) writes a `Guide` rail from
 your points, handles and lengths made for you.
 
@@ -252,7 +264,7 @@ not yet seen in a game run ([content.md](content.md#saved-flags)). A content mod
 
 Conflicts are as for keys: two mods adding one row's key, setting one path of one row, placement or rail, one label,
 or adding one flag's name, to different values are named, the lower mod's used. Two mods giving one placement different
-rails are one too.
+rails are one too; two links of one placement to different placements both apply.
 
 ## The merged-file cache
 

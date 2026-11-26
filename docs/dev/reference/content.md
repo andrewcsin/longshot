@@ -32,7 +32,8 @@ the FNV-1a 64 of `longshot content place`, the mod's id, the map's file and the 
 placement's SRTHash is not known: the FNV-1a 32 of its scale, rotation and position stands in.
 
 **The outputs**, in the stage's folder (`modcache/content/<key>/`): typed patches (`patches/rows-<table>.json`,
-`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json`, `walk-<n>.json`, `schedule-<n>.json`,
+`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json`, `anchors-<n>.json`, `walk-<n>.json`,
+`schedule-<n>.json`,
 `flags.json`, `patch-<n>.json`, `pouch.json`), each new or changed actor's pack spec (`packs/`), behaviour-tree changes (`trees/`), the mod's files copied or made on the player's
 PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), and `plan.json` last.
 
@@ -55,14 +56,17 @@ log says so.
 
 ## Paths and patrols
 
-`content.path` and `content.patrol` make what the game's own patrolling characters have, read from the game's files:
+`content.path`, `content.patrol` and `content.schedule` make what the game's own scheduled characters have, read from
+the game's files:
 
 **The rail.** A map's static file (`..._Static.bcett.byml.zs`) has a `Rails` array beside its `Actors`. A walker's rail
 has `Gyaml` and `Name` `Guide`, its `Hash` (a uint64), `IsClosed` and `Points`; a point has `Gyaml` `Guide`, its own
 `Hash` (a uint64), `Translate`, and where the rail curves `Control0` and `Control1`, `PrevDistance` and
 `NextDistance` (floats; an open rail's first point has no `PrevDistance`, its last no `NextDistance`). A point may have
 a `Rotate` and a `Dynamic` with a wait (`WaitFrame`, a float), an animation (`WaitASKeyName`) and
-`IsAdjustPosAndDirToPoint`: not written yet.
+`IsAdjustPosAndDirToPoint` (true wherever the point has a `Rotate`, and only there): a path's point with `wait` is
+written so, its seconds as 30 frames each. The game's waits are on corners and on rounded points, on closed and on open
+rails alike; most are 60 to 900 frames. A point may also wait for a flag (`OnFlagName`, `OffFlagName`): not written.
 
 **The curve.** The way from a point to the next is the cubic Bezier from the point by its `Control1` and the next
 point's `Control0` (a point without them standing for its own handle): over the game's 1,296 Guide spans, that curve's
@@ -93,8 +97,27 @@ the game's wanderers do, and `MovingAS: "Run"` for a run (no `MovingAS` is the a
 player's schedule file first (`GameFiles::schedule_of`) to set what is there and add what is not, and the map's file to
 refuse a placement that is not there or is another actor's.
 
-**The order.** One mod's patches of one file apply in their files' names' order: `rails-<n>.json` (the rail added)
-before `walk-<n>.json` (the placement that follows it), and `place-<n>.json` before both.
+**A day of several actions.** The game's schedules of one action are `Always`; its days of two are a `Noon` and a
+`Night` action with a start hour each; its days of more (up to twelve) are `Free` actions, each with `StartTime` and
+often `StartTime_Minutes` (uints). `content.schedule` writes one action as `Always` and several as `Free` with both
+times. An action that goes to a place is `Action1` to `Action9` (the hashes of those names); the character's placement
+has a link (`Links`: `{ Dst, Src, Gyaml: "Reference", Name: "Reference" }`, `Src` its own hash) to a placement of the
+actor `AnchorAction<n>`, which is only a place and a rotation. Its `Setting` has `ArrivalAS` (what it does there) and
+`IsAlignmentWaitPosition` (it takes the anchor's rotation). The stage adds each place as such an anchor
+(`patches/anchors-<n>.json`, its id [`anchor_hash`]) and links the placement to it with a placements `set` with
+`"link"`: the applier's `link` replaces the link to a placement of the same actor (the game's character has an anchor
+of that number already) and makes `MoveRadius` reach it.
+
+**A mod's own actor.** A copy's ActorParam inherits the `AIScheduleRef` of the actor it copies, a file of the RomFS
+both would share. The pack builder (`pack::make`) takes a component file the pack does not hold from the RomFS
+(`read("romfs:<path>")`), changes it and puts the copy in the new actor's pack under its name, so a routine of a mod's
+actor is a `component AIScheduleRef` line of its pack spec with the same ops, and the game's actor's file is left. A
+mod's own placement is added by `place-<n>.json` before the walk's patch applies; the stage does not look for it in
+the game's file.
+
+**The order.** One mod's patches of one file apply in their files' names' order: `anchors-<n>.json`, `place-<n>.json`
+and `rails-<n>.json` (the places, placements and rails added) before `walk-<n>.json` (the placement that follows and
+is linked).
 
 A path's points are kept at least 0.65 apart: the village tests of the hand-written rails found a walker stalling
 between points closer than its reach of one.
@@ -131,7 +154,10 @@ Built from reading the game's files; the feature tests are its only runs in the 
 - A replaced music stream plays, and loops where it is set to.
 - A saved flag is kept through a save and a load, an older save loads with it unset, and a save made with it loads
   with the mod off.
-- A patrol: the game's placed character walks to the path and around it, on a slope and round a bend, without sliding
-  or snapping; it stops while Link stands in its way and goes on when he steps aside; it stops to talk and goes on
-  after; the game reads the rail's and the schedule's numbers as written (a rail the game refuses leaves the character
-  standing where it is placed).
+- A patrol: **seen in a run** (Windows, the adult village): the game's placed character walks to a closed path and
+  around it, on a slope and round bends.
+- A path's stops: the walker waits the seconds given (30 frames a second is read from the game's values, not measured),
+  plays the animation and turns the way given; an open path is walked to its end and back.
+- A schedule: the character changes action at each start, walks to a place by itself and stands there as given; whether
+  the village's clock moves, and what a `Free` day does before its first start.
+- A mod's own actor and placement: the copy patrols by the schedule in its pack while the game's actor keeps its own.

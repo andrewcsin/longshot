@@ -159,10 +159,20 @@ export type ContentChange = {
   readonly params?: { readonly [key: string]: string | number | boolean };
 };
 /** A point of a path: where, in the map's units (`[x, y, z]`, as `player.state().position` gives it standing there), or
- *  the place and whether it is a corner (`corner: true`: a smooth path does not round it). */
+ *  the place with what happens there. */
 export type ContentPathPoint =
   | readonly [number, number, number]
-  | { readonly at: readonly [number, number, number]; readonly corner?: boolean };
+  | {
+      readonly at: readonly [number, number, number];
+      /** A corner: a smooth path does not round it. */
+      readonly corner?: boolean;
+      /** A walker stands here this many seconds (above 0, at most 3600) before it walks on. */
+      readonly wait?: number;
+      /** What it does while it waits: the walker's own name for an animation (`Act_LookAround`). With `wait`. */
+      readonly animation?: string;
+      /** It stands on the point turned this way: degrees about y, as a placement's rotation. With `wait`. */
+      readonly face?: number;
+    };
 export type ContentPath = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
   readonly id: string;
@@ -181,13 +191,42 @@ export type ContentPath = {
 export type ContentPatrol = {
   /** The path walked: `path()`'s result, of one age. */
   readonly path: string;
-  /** The game's actor placed there (`Npc_...`): its schedule becomes the walk, for every placement of it. */
+  /** The actor placed there: the game's (`Npc_...`: its schedule becomes the walk, for every placement of it), or one
+   *  this mod's `actor()` made of a game actor (it gets a schedule of its own). */
   readonly actor: string;
-  /** The actor's placement in the path's map, by its id: 16 hex digits, as `read.placements` gives it (of the map's
-   *  static file, where the game keeps its rails). */
+  /** The actor's placement in the path's map, by its id: the game's (16 hex digits, as `read.placements` gives it, of
+   *  the map's static file), or this mod's own (`place()`'s result, placed with `layer: "static"` and the path's age). */
   readonly placement: string;
   /** `"walk"` (when left out): the actor's own walk. `"run"`: its run. */
   readonly gait?: "walk" | "run";
+};
+/** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
+export type ContentScheduleAction = {
+  /** When it starts: `"6:30"`, `"18:00"`, or a whole hour (`20`). Every action of a schedule of several has one, in
+   *  the order of the hours; the one action of a schedule has none (it holds at every hour). */
+  readonly at?: string | number;
+  /** `"walk"` (when left out) or `"run"`: how it walks the path, or goes to the place. */
+  readonly gait?: "walk" | "run";
+} & (
+  | { /** The path walked: `path()`'s result, of the schedule's map and age. A schedule walks one path. */
+      readonly walk: string }
+  | { /** The place it goes to and stays at: [x, y, z]. At most 9 places a schedule. */
+      readonly go: readonly [number, number, number];
+      /** It stands there turned this way: degrees about y. Left out: as it arrives. */
+      readonly face?: number;
+      /** What it does there: the actor's own name for an animation (`Act_Think_Wait`). */
+      readonly animation?: string });
+export type ContentSchedule = {
+  /** The actor placed there: the game's, or one this mod's `actor()` made of a game actor (as `patrol`'s). */
+  readonly actor: string;
+  /** Its placement, by its id (as `patrol`'s). */
+  readonly placement: string;
+  /** The map: `KakarikoVillage`. */
+  readonly map: string;
+  /** Which of the map's two versions the placement is in. */
+  readonly age: "child" | "adult";
+  /** Its day: 1 to 10 actions. */
+  readonly actions: readonly ContentScheduleAction[];
 };
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
@@ -273,6 +312,8 @@ export type ContentPatchPlacementOp = {
   readonly type?: ContentPatchKeyOp["type"];
   /** On a `set`, in place of `path` and `value`: the hash of a rail of the file the placement follows from now on. */
   readonly rail?: string;
+  /** On a `set`, in place of `path` and `value`: the hash of another placement of the file this one is linked to. */
+  readonly link?: string;
 };
 /** A rail of a map's file (a path its actors follow), by its hash: `add` gives the rail (its `Points`, each with its
  *  own `Hash`), `set` a value inside it, `remove` takes it out (docs/modding/files.md). */
@@ -497,9 +538,10 @@ doc = """A path through one of the game's maps, from points of the mod's: the ga
 the points, each rounded by its two neighbours, with the handles and lengths the game's own rails have; a point with \
 `corner: true` is not rounded, and `curve: "straight"` rounds none. `closed: true` is a circuit. The points are where a \
 walker's feet go: take each standing there (`player.state().position`), on ground the map's walkers can reach, a slope's \
-top and bottom among them. A path does nothing until something walks it: `patrol` \
-(docs/modding/content.md#paths-and-patrols). **Preview**: made from reading the game's rails; a game run has yet to \
-confirm each part."""
+top and bottom among them. A point may hold the walker a while (`wait`, in seconds), with what it does meanwhile \
+(`animation`) and the way it stands (`face`): the game's rails' own. A path does nothing until something walks it: \
+`patrol`, or a `schedule`'s action (docs/modding/content.md#paths-and-patrols). **Preview**: a game run has confirmed \
+a closed path walked on a slope and round bends; waits and open paths are yet to be seen."""
 params = [
   { name = "def", type = "value", doc = "The path: `{ id, map, points, age?, closed?, curve? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
@@ -511,18 +553,39 @@ name = "patrol"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
-doc = """One of the game's placed actors walks a path of the mod's, at every hour: the placement names the path's rail (and \
+doc = """A placed character walks a path of the mod's, at every hour: the placement names the path's rail (and \
 reaches as far as the rail goes), and the actor's schedule becomes the game's own walk along the rail its placement \
 names, in place of its other actions and of the schedules the story's flags turn on. Its talk and its other events \
-stay. The schedule is the actor's, so every placement of that actor follows it: the game names an actor for each place \
-it schedules differently. The game's walkers find their own way onto the path and back to it when something moves them \
-off. A placement the map's file does not have, one that is another actor's, or an actor with no schedule is the stage's \
-error at the start: the mod's content is not added. A mod's own actors and placements do not patrol yet \
-(docs/modding/content.md#paths-and-patrols). **Preview**."""
+stay. The schedule is the actor's, so every placement of a game actor follows it: the game names an actor for each \
+place it schedules differently. An actor this mod made of a game actor (`actor({ from })`) gets a schedule of its own, \
+a changed copy of the copied actor's, and a placement of the mod's own may walk (`place` with `layer: "static"` and \
+the path's age). The game's walkers find their own way onto the path and back to it when something moves them off. A \
+game placement the map's file does not have, one that is another actor's, or an actor with no schedule is the stage's \
+error at the start: the mod's content is not added (docs/modding/content.md#paths-and-patrols). **Preview**: a game \
+run has confirmed a game character's patrol; a mod's own actor's is yet to be seen."""
 params = [
   { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
 ts = "patrol(def: ContentPatrol): string"
+returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
+
+[[function]]
+name = "schedule"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A placed character's day, by the hour: a list of actions, each a path walked (`walk`) or a place gone to (`go`, \
+with the way it stands there and what it does), from its hour (`at`) until the next action's. One action alone holds \
+at every hour. It is the actor's schedule, as `patrol` writes one walk: the game's own actions of each kind, in place \
+of the actor's other actions and of the schedules the story's flags turn on; its talk stays. A place gone to is made a \
+placement of the game's own kind for it in the map's static file (an anchor), which the character's placement is linked \
+to; the character walks there by itself when the hour comes. A schedule walks one path and goes to at most 9 places. \
+The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \
+**Preview**: read from the game's schedules; a game run has yet to confirm it."""
+params = [
+  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions }` (docs/modding/content.md#a-schedule)" },
+]
+ts = "schedule(def: ContentSchedule): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
 
 [[function]]

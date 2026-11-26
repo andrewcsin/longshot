@@ -4886,7 +4886,9 @@
    "mod": "local/walkers",
    "game": {
     "mals": [],
-    "tables": {}
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
    },
    "decls": [
     {
@@ -4894,8 +4896,6 @@
      "def": {
       "id": "Loop",
       "map": "Village",
-      "age": "adult",
-      "closed": true,
       "points": [
        [
         0,
@@ -4920,7 +4920,9 @@
         0,
         6
        ]
-      ]
+      ],
+      "age": "adult",
+      "closed": true
      }
     },
     {
@@ -4928,8 +4930,6 @@
      "def": {
       "id": "Lane",
       "map": "Village",
-      "age": "child",
-      "curve": "straight",
       "points": [
        [
         0,
@@ -4946,7 +4946,9 @@
         0,
         10
        ]
-      ]
+      ],
+      "age": "child",
+      "curve": "straight"
      }
     },
     {
@@ -5020,7 +5022,6 @@
      "def": {
       "id": "Two",
       "map": "Village",
-      "closed": true,
       "points": [
        [
         0,
@@ -5032,7 +5033,8 @@
         0,
         0
        ]
-      ]
+      ],
+      "closed": true
      }
     },
     {
@@ -5040,7 +5042,6 @@
      "def": {
       "id": "Round",
       "map": "Village",
-      "curve": "round",
       "points": [
        [
         0,
@@ -5052,7 +5053,8 @@
         0,
         0
        ]
-      ]
+      ],
+      "curve": "round"
      }
     },
     {
@@ -5121,7 +5123,7 @@
      "kind": "patrol",
      "def": {
       "path": "0xabab7d4cd83dd683",
-      "actor": "Npc_Md1ae3e9c_Mine",
+      "actor": "Npc_M00000000_Theirs",
       "placement": "0000000000000002"
      }
     },
@@ -5183,7 +5185,7 @@
      "error": "a path has the field \"width\""
     },
     {
-     "error": "patrols already: one patrol a placement"
+     "error": "has a patrol or a schedule already: one a placement"
     },
     {
      "error": "a patrol's \"path\" is a path's id that content.path gave"
@@ -5192,7 +5194,7 @@
      "error": "a patrol's path is of one age"
     },
     {
-     "error": "is a mod's own"
+     "error": "is another mod's"
     },
     {
      "error": "Npc_Villager patrols at a run already"
@@ -5419,7 +5421,7 @@
      ]
     },
     "patches/walk-0.json": {
-     "description": "the content stage: patrols",
+     "description": "the content stage: patrols and schedules",
      "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
      "placements": [
       {
@@ -5474,8 +5476,6 @@
        "def": {
         "id": "Loop",
         "map": "Village",
-        "age": "adult",
-        "closed": true,
         "points": [
          [
           0,
@@ -5500,7 +5500,9 @@
           0,
           6
          ]
-        ]
+        ],
+        "age": "adult",
+        "closed": true
        }
       },
       {
@@ -5508,8 +5510,6 @@
        "def": {
         "id": "Lane",
         "map": "Village",
-        "age": "child",
-        "curve": "straight",
         "points": [
          [
           0,
@@ -5526,7 +5526,9 @@
           0,
           10
          ]
-        ]
+        ],
+        "age": "child",
+        "curve": "straight"
        }
       },
       {
@@ -5555,6 +5557,919 @@
         "actor": "Npc_Villager",
         "placement": "00A1B2C3D4E5F607",
         "gait": "run"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "schedules by the hour, stops at a path's points, a mod's own actor and placement walking, and refusals",
+   "mod": "local/walkers",
+   "game": {
+    "mals": [],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "path",
+     "def": {
+      "id": "Beat",
+      "map": "Village",
+      "points": [
+       {
+        "at": [
+         0,
+         0,
+         0
+        ],
+        "wait": 4,
+        "animation": "Act_LookAround",
+        "face": 90
+       },
+       [
+        6,
+        0,
+        0
+       ],
+       {
+        "at": [
+         6,
+         0,
+         8
+        ],
+        "wait": 1.5
+       }
+      ],
+      "age": "adult",
+      "curve": "straight"
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Villager",
+      "placement": "00A1B2C3D4E5F607",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "at": "6:00",
+        "walk": "0x7f23574254c25c95"
+       },
+       {
+        "at": "12:30",
+        "go": [
+         4,
+         0,
+         2
+        ],
+        "face": 180,
+        "animation": "Act_Think_Wait"
+       },
+       {
+        "at": 20,
+        "go": [
+         1,
+         0,
+         30
+        ],
+        "gait": "run"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Guard",
+      "from": "Npc_Keeper"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Post",
+      "map": "Village",
+      "age": "adult",
+      "layer": "static",
+      "actor": "Npc_Md1ae3e9c_Guard",
+      "position": [
+       2,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Round",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        8,
+        0,
+        0
+       ],
+       [
+        8,
+        0,
+        6
+       ]
+      ],
+      "age": "adult",
+      "closed": true
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xf37d14b5bc943f4b",
+      "actor": "Npc_Md1ae3e9c_Guard",
+      "placement": "0xb344adb7cebc1f5b"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Dyn",
+      "map": "Village",
+      "age": "adult",
+      "actor": "Npc_Other",
+      "position": [
+       2,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xf37d14b5bc943f4b",
+      "actor": "Npc_Other",
+      "placement": "0x961967afda558ceb"
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Baker",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "at": "6:00",
+        "go": [
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Baker",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "at": "6:00",
+        "walk": "0x7f23574254c25c95"
+       },
+       {
+        "at": "5:30",
+        "go": [
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Baker",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "at": "6:00",
+        "walk": "0x7f23574254c25c95",
+        "go": [
+         1,
+         0,
+         1
+        ]
+       },
+       {
+        "at": 7,
+        "go": [
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Baker",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "at": "6:00",
+        "walk": "0x7f23574254c25c95"
+       },
+       {
+        "at": 7,
+        "walk": "0xf37d14b5bc943f4b"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Villager",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "adult",
+      "actions": [
+       {
+        "go": [
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "schedule",
+     "def": {
+      "actor": "Npc_Baker",
+      "placement": "0000000000000002",
+      "map": "Village",
+      "age": "both",
+      "actions": [
+       {
+        "go": [
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Turn",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       {
+        "at": [
+         4,
+         0,
+         0
+        ],
+        "face": 90
+       }
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Long",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       {
+        "at": [
+         4,
+         0,
+         0
+        ],
+        "wait": 4000
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "0x7f23574254c25c95"
+    },
+    {
+     "result": "0x00a1b2c3d4e5f607"
+    },
+    {
+     "result": "Npc_Md1ae3e9c_Guard"
+    },
+    {
+     "result": "0xb344adb7cebc1f5b"
+    },
+    {
+     "result": "0xf37d14b5bc943f4b"
+    },
+    {
+     "result": "0xb344adb7cebc1f5b"
+    },
+    {
+     "result": "0x961967afda558ceb"
+    },
+    {
+     "error": "is not in the map's file of rails"
+    },
+    {
+     "error": "a schedule of one action holds at every hour"
+    },
+    {
+     "error": "a schedule's actions are in the order of their hours"
+    },
+    {
+     "error": "a schedule's action 1 has \"walk\" (a path) or \"go\" (a place), one of them"
+    },
+    {
+     "error": "a schedule walks one path"
+    },
+    {
+     "error": "Npc_Villager has a patrol or a schedule already"
+    },
+    {
+     "error": "a schedule's \"age\" is \"child\" or \"adult\""
+    },
+    {
+     "error": "\"animation\" and \"face\" go with \"wait\""
+    },
+    {
+     "error": "a path's point 2: \"wait\" is the seconds"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Npc_Md1ae3e9c_Guard",
+       "from": "Npc_Keeper"
+      }
+     ]
+    },
+    "patches/place-0.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0xb344adb7cebc1f5b",
+       "value": {
+        "Gyaml": "Npc_Md1ae3e9c_Guard",
+        "SRTHash": 1536370568,
+        "Translate": [
+         2,
+         0,
+         0
+        ]
+       }
+      }
+     ]
+    },
+    "patches/place-1.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/Village/Village_Adult_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0x961967afda558ceb",
+       "value": {
+        "Gyaml": "Npc_Other",
+        "SRTHash": 1536370568,
+        "Translate": [
+         2,
+         0,
+         0
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rails-0.json": {
+     "description": "the content stage: paths",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "rails": [
+      {
+       "op": "add",
+       "hash": "0x7f23574254c25c95",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": false,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x7f598c8fc32f5ffb",
+          "Translate": [
+           0,
+           0,
+           0
+          ],
+          "NextDistance": 6,
+          "Rotate": [
+           0,
+           1.57079633,
+           0
+          ],
+          "Dynamic": {
+           "IsAdjustPosAndDirToPoint": true,
+           "WaitASKeyName": "Act_LookAround",
+           "WaitFrame": 120
+          }
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xebef37322e9469e8",
+          "Translate": [
+           6,
+           0,
+           0
+          ],
+          "PrevDistance": 6,
+          "NextDistance": 8
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xa62e374aec654c21",
+          "Translate": [
+           6,
+           0,
+           8
+          ],
+          "PrevDistance": 8,
+          "Dynamic": {
+           "WaitFrame": 45
+          }
+         }
+        ]
+       }
+      },
+      {
+       "op": "add",
+       "hash": "0xf37d14b5bc943f4b",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": true,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xdccfef715b0dc0ca",
+          "Translate": [
+           0,
+           0,
+           0
+          ],
+          "Control0": [
+           -2,
+           0,
+           2.66666667
+          ],
+          "Control1": [
+           1.6,
+           0,
+           -2.13333333
+          ],
+          "PrevDistance": 12.1568133,
+          "NextDistance": 8.89810856
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x703a44ceefa8b6dd",
+          "Translate": [
+           8,
+           0,
+           0
+          ],
+          "Control0": [
+           6.4,
+           0,
+           -2.13333333
+          ],
+          "Control1": [
+           9.2,
+           0,
+           1.6
+          ],
+          "PrevDistance": 8.89810856,
+          "NextDistance": 6.36517712
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xb5fb44b631d7d4a4",
+          "Translate": [
+           8,
+           0,
+           6
+          ],
+          "Control0": [
+           9.2,
+           0,
+           4.4
+          ],
+          "Control1": [
+           6,
+           0,
+           8.66666667
+          ],
+          "PrevDistance": 6.36517712,
+          "NextDistance": 12.1568133
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "patches/anchors-0.json": {
+     "description": "the content stage: the places schedules go to",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0x6795c1cd0ccda636",
+       "value": {
+        "Gyaml": "AnchorAction1",
+        "SRTHash": 1530371283,
+        "Translate": [
+         4,
+         0,
+         2
+        ],
+        "Rotate": [
+         0,
+         3.14159265,
+         0
+        ]
+       }
+      },
+      {
+       "op": "add",
+       "hash": "0xd42b6c6f7832b023",
+       "value": {
+        "Gyaml": "AnchorAction2",
+        "SRTHash": 1454492098,
+        "Translate": [
+         1,
+         0,
+         30
+        ]
+       }
+      }
+     ]
+    },
+    "patches/walk-0.json": {
+     "description": "the content stage: patrols and schedules",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "rail": "0x7f23574254c25c95"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "link": "0x6795c1cd0ccda636"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "link": "0xd42b6c6f7832b023"
+      },
+      {
+       "op": "set",
+       "hash": "0xb344adb7cebc1f5b",
+       "rail": "0xf37d14b5bc943f4b"
+      }
+     ]
+    },
+    "patches/schedule-0.json": {
+     "description": "the content stage: the schedule of Npc_Villager",
+     "target": "Component/AIScheduleParam/Npc_Villager.game__component__AIScheduleParam.bgyml",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ConditionalSchedule",
+       "value": []
+      },
+      {
+       "op": "set",
+       "path": "DefaultSchedule/ActionSchedule",
+       "value": [
+        {
+         "Setting": {
+          "IsTurnToTargetFromVeryClose": false,
+          "WaitMovePostTalkTime": 0
+         }
+        },
+        {
+         "Setting": {
+          "ArrivalAS": "Act_Think_Wait",
+          "IsAlignmentWaitPosition": true,
+          "IsTurnToTargetFromVeryClose": false
+         }
+        },
+        {
+         "Setting": {
+          "MovingAS": "Run",
+          "IsTurnToTargetFromVeryClose": false
+         }
+        }
+       ]
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionTimeDivision",
+       "value": 2456755292,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionType",
+       "value": 1644798398,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/StartTime",
+       "value": 6,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/StartTime_Minutes",
+       "value": 0,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/1/ActionTimeDivision",
+       "value": 2456755292,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/1/ActionType",
+       "value": 4013411249,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/1/StartTime",
+       "value": 12,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/1/StartTime_Minutes",
+       "value": 30,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/2/ActionTimeDivision",
+       "value": 2456755292,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/2/ActionType",
+       "value": 3610578669,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/2/StartTime",
+       "value": 20,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/2/StartTime_Minutes",
+       "value": 0,
+       "type": "uint"
+      }
+     ]
+    },
+    "packs/Npc_Md1ae3e9c_Guard/AIScheduleRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ConditionalSchedule",
+       "value": []
+      },
+      {
+       "op": "set",
+       "path": "DefaultSchedule/ActionSchedule",
+       "value": [
+        {
+         "Setting": {
+          "IsTurnToTargetFromVeryClose": false,
+          "WaitMovePostTalkTime": 0
+         }
+        }
+       ]
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionTimeDivision",
+       "value": 3710534274,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionType",
+       "value": 1644798398,
+       "type": "uint"
+      }
+     ]
+    },
+    "packs/Npc_Md1ae3e9c_Guard.txt": "longshot content pack 1\nname Npc_Md1ae3e9c_Guard\nfrom Npc_Keeper\ncomponent AIScheduleRef packs/Npc_Md1ae3e9c_Guard/AIScheduleRef.json\n",
+    "plan.json": {
+     "content": 1,
+     "mod": "local/walkers",
+     "decls": [
+      {
+       "kind": "path",
+       "def": {
+        "id": "Beat",
+        "map": "Village",
+        "points": [
+         {
+          "at": [
+           0,
+           0,
+           0
+          ],
+          "wait": 4,
+          "animation": "Act_LookAround",
+          "face": 90
+         },
+         [
+          6,
+          0,
+          0
+         ],
+         {
+          "at": [
+           6,
+           0,
+           8
+          ],
+          "wait": 1.5
+         }
+        ],
+        "age": "adult",
+        "curve": "straight"
+       }
+      },
+      {
+       "kind": "schedule",
+       "def": {
+        "actor": "Npc_Villager",
+        "placement": "00A1B2C3D4E5F607",
+        "map": "Village",
+        "age": "adult",
+        "actions": [
+         {
+          "at": "6:00",
+          "walk": "0x7f23574254c25c95"
+         },
+         {
+          "at": "12:30",
+          "go": [
+           4,
+           0,
+           2
+          ],
+          "face": 180,
+          "animation": "Act_Think_Wait"
+         },
+         {
+          "at": 20,
+          "go": [
+           1,
+           0,
+           30
+          ],
+          "gait": "run"
+         }
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Guard",
+        "from": "Npc_Keeper"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Post",
+        "map": "Village",
+        "age": "adult",
+        "layer": "static",
+        "actor": "Npc_Md1ae3e9c_Guard",
+        "position": [
+         2,
+         0,
+         0
+        ]
+       }
+      },
+      {
+       "kind": "path",
+       "def": {
+        "id": "Round",
+        "map": "Village",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          8,
+          0,
+          0
+         ],
+         [
+          8,
+          0,
+          6
+         ]
+        ],
+        "age": "adult",
+        "closed": true
+       }
+      },
+      {
+       "kind": "patrol",
+       "def": {
+        "path": "0xf37d14b5bc943f4b",
+        "actor": "Npc_Md1ae3e9c_Guard",
+        "placement": "0xb344adb7cebc1f5b"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Dyn",
+        "map": "Village",
+        "age": "adult",
+        "actor": "Npc_Other",
+        "position": [
+         2,
+         0,
+         0
+        ]
        }
       }
      ]

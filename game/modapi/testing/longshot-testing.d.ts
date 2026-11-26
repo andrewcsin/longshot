@@ -293,9 +293,11 @@ declare module "longshot/testing" {
     readonly file?: string;
     readonly create?: boolean;
     readonly texts?: readonly { readonly op: "set" | "remove"; readonly label: string; readonly text?: string }[];
-    /** A new placement (content.place: an add, with its value); a patrol's (content.patrol: a set with `rail`, the
-     *  rail the placement follows, and no value). */
-    readonly placements?: readonly { readonly op: "add" | "set"; readonly hash: string; readonly rail?: string; readonly value: {
+    /** A new placement (content.place, or a place a schedule goes to: an add, with its value); a walker's
+     *  (content.patrol, content.schedule: a set with `rail`, the rail the placement follows, or `link`, the place it
+     *  is linked to, and no value). */
+    readonly placements?: readonly { readonly op: "add" | "set"; readonly hash: string; readonly rail?: string;
+      readonly link?: string; readonly value: {
       readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
       readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
     /** A map's new rails (content.path): each the game's Guide rail through the path's points, a point's handles
@@ -304,7 +306,11 @@ declare module "longshot/testing" {
       readonly Gyaml: string; readonly Name: string; readonly IsClosed: boolean; readonly Points: readonly {
         readonly Gyaml: string; readonly Hash: string; readonly Translate: readonly number[];
         readonly Control0?: readonly number[]; readonly Control1?: readonly number[];
-        readonly PrevDistance?: number; readonly NextDistance?: number }[] } }[];
+        readonly PrevDistance?: number; readonly NextDistance?: number;
+        /** A stop: the way the walker stands (radians about x, y and z) and its wait in frames, with its animation. */
+        readonly Rotate?: readonly number[];
+        readonly Dynamic?: { readonly WaitFrame: number; readonly WaitASKeyName?: string;
+          readonly IsAdjustPosAndDirToPoint?: boolean } }[] } }[];
     readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string; readonly saved?: true }[];
     readonly from?: string;
   }

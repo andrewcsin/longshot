@@ -1,7 +1,7 @@
 # Content: adding items, actors, models, placements, texts, flags and sounds
 
 A mod can **add** to the game, not only change it: a new item, a new enemy or character, a model of its own, an actor
-placed in one of the game's maps, a path through a map and a villager who walks it, new texts and message files, flags
+placed in one of the game's maps, a path through a map and a villager's day along it, new texts and message files, flags
 of the game's own list, its own music in place of the game's, and any typed patch. The game reads its definition tables while it loads, before a script's first
 frame, so what a mod adds is declared in a **content module** that runs once at the start (as Factorio's data stage
 does), and Longshot makes the game's own kinds of files of it on your PC. The reference is
@@ -379,15 +379,15 @@ patrol({
 });
 ```
 
-> **Preview.** Made from reading the game's own rails and schedules, and tested without the game. What a game run has
-> confirmed, and what it has yet to, is in
-> [docs/dev/reference/content.md](../dev/reference/content.md#paths-and-patrols).
+> **Preview.** Made from reading the game's own rails and schedules. A game run has confirmed a game character's
+> patrol of a closed path, on a slope and round bends. The rest is tested without the game: what a run has yet to
+> confirm is in [docs/dev/reference/content.md](../dev/reference/content.md#paths-and-patrols).
 
-Two declarations: a **path** is a line through a map, and a **patrol** has one of the game's placed characters walk it.
-From them Longshot makes the three things the game's own walkers have: the rail in the map's file, the placement's
-reference to it, and the character's schedule. Nothing moves the character from your script: the game's own schedule
-walks it, as it walks the game's villagers, so it stops to talk, steps around what is in its way and finds the path
-again by itself.
+Three declarations: a **path** is a line through a map, a **patrol** has a placed character walk it at every hour, and
+a **schedule** gives a character a day of several actions. From them Longshot makes what the game's own walkers have:
+the rail in the map's file, the placement's reference to it, and the character's schedule. Nothing moves the character
+from your script: the game's own schedule walks it, as it walks the game's villagers, so it stops to talk, steps
+around what is in its way and finds the path again by itself.
 
 ### A path
 
@@ -398,7 +398,7 @@ A path is the game's own kind of rail for walkers (a `Guide` rail), put in the m
 |---|---|---|
 | `id` | your name for it: a letter, then letters and digits, at most 24 | (required) |
 | `map` | the map: `SomeVillage` | (required) |
-| `points` | 2 to 64 points (a closed path 3 or more) in the order walked: `[x, y, z]`, or `{ at: [x, y, z], corner: true }` | (required) |
+| `points` | 2 to 64 points (a closed path 3 or more) in the order walked: `[x, y, z]`, or `{ at: [x, y, z], ... }` with what happens there ([below](#stopping-at-a-point)) | (required) |
 | `age` | `"child"`, `"adult"` or `"both"`: which of the map's two versions | `"both"` (a rail in each) |
 | `closed` | `true`: a circuit, its last point leading back to its first | `false`: it ends at its last point |
 | `curve` | `"smooth"`: a curve through the points; `"straight"`: straight from point to point | `"smooth"` |
@@ -420,12 +420,34 @@ none. A wide bend takes three or four points around it; the further apart they a
 - Two points that follow each other are at least 0.65 apart (a closed path's last and first too). Closer than that is
   refused, saying which.
 
+### Stopping at a point
+
+```ts
+path({ id: "Rounds", map: "SomeVillage", age: "adult", points: [
+  { at: [12, 40.2, -8], wait: 6, animation: "Act_LookAround", face: 90 },   // stands 6 seconds, looking about
+  [20, 40.2, -8],
+  { at: [24, 41.6, -2], wait: 2 },                                           // a short stop, as it arrived
+] });
+```
+
+A point given as an object may hold the walker a while before it walks on, as the game's own rails do:
+
+| Field | What | Left out |
+|---|---|---|
+| `corner` | `true`: a smooth path does not round the point | rounded |
+| `wait` | seconds it stands there, above 0 and at most 3600 | it walks through |
+| `animation` | what it does while it waits: the actor's own name for an animation, with `wait` | it stands |
+| `face` | the way it stands on the point, in degrees about y as a placement's rotation (0 faces along z, 90 along x), with `wait` | as it arrived |
+
+An animation's name is the actor's own (`Act_LookAround`, `Act_Think_Wait`): a name the actor does not have is not
+played. The game counts a wait in frames, 30 to a second.
+
 ### A patrol
 
 | Field | What | Left out |
 |---|---|---|
 | `path` | the path walked: `path()`'s result, a path of one age | (required) |
-| `actor` | the game's actor that is placed there | (required) |
+| `actor` | the actor that is placed there: the game's, or [your own](#your-own-actors-and-placements) | (required) |
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
 
@@ -440,7 +462,72 @@ It returns the placement's id. What it makes:
 
 **The schedule is the actor's, not the placement's.** Every placement of that actor follows it. The game itself names
 an actor for each place it schedules differently, so most characters are placed once; one placed in several maps
-patrols in the map your path is in and would stand in the others.
+patrols in the map your path is in and would stand in the others. So an actor has one patrol or one schedule (several
+placements of one actor may each patrol a path, at the same gait).
+
+### A schedule
+
+```ts
+import { path, schedule } from "longshot/content";
+
+const rounds = path({ id: "Rounds", map: "SomeVillage", age: "adult", closed: true, points: [...] });
+
+schedule({
+  actor: "Npc_SomeVillager",
+  placement: "00a1b2c3d4e5f607",
+  map: "SomeVillage",
+  age: "adult",
+  actions: [
+    { at: "6:00", walk: rounds },                                                  // the morning's rounds
+    { at: "12:30", go: [14, 40.2, 3], face: 180, animation: "Act_Think_Wait" },    // noon by the well
+    { at: "20:00", go: [30, 41.0, -12], gait: "run" },                             // home, in a hurry
+  ],
+});
+```
+
+A schedule is a character's day: each action holds from its hour (`at`) until the next action's, and the last one
+through the night until the first. A schedule of one action has no `at`: it holds at every hour (`patrol` is that, with
+a walk).
+
+| An action's field | What | Left out |
+|---|---|---|
+| `at` | when it starts: `"6:30"`, `"18:00"`, or a whole hour (`20`); in the order of the hours | (required, but for a schedule of one action) |
+| `walk` | a path walked: `path()`'s result, of the schedule's map and age | one of `walk` and `go` |
+| `go` | a place gone to and stayed at: `[x, y, z]` | one of `walk` and `go` |
+| `face` | the way it stands at the place, in degrees about y | as it arrived |
+| `animation` | what it does at the place: the actor's own name for an animation | it stands |
+| `gait` | `"walk"` or `"run"`: how it walks the path or goes to the place | `"walk"` |
+
+It returns the placement's id. What it makes, beside what a patrol makes:
+
+- **Each place is an anchor.** A place gone to is put in the map's static file as a placement of the game's own kind
+  for it, and the character's placement is linked to it (and reaches it). The game's own characters have theirs the
+  same way.
+- **The schedule is the day.** Each action is the game's own action of its kind (a walk along the rail, or going to
+  the anchor of its number), with its start. The character walks to the place by itself when the hour comes.
+
+A schedule walks **one path** (its placement names one rail; several actions may walk it) and goes to **at most 9
+places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds.
+
+### Your own actors and placements
+
+```ts
+import { actor, path, patrol, place } from "longshot/content";
+
+const guard = actor({ id: "Guard", from: "Npc_SomeVillager" });
+const post = place({ id: "Post", map: "SomeVillage", age: "adult", layer: "static", actor: guard, position: [12, 40.2, -8] });
+patrol({ path: path({ id: "Beat", map: "SomeVillage", age: "adult", points: [...] }), actor: guard, placement: post });
+```
+
+A patrol's or a schedule's `actor` may be one your `actor()` made of a game actor, and its `placement` one your
+`place()` made:
+
+- **The actor gets a schedule of its own**: a copy of the schedule of the actor it copies, changed, in its own pack.
+  The game's actor keeps its own, so a copy is how one of several placements, or a stand-in for a game character, gets a
+  different day. Not with a change of its `AISchedule` component in the same `actor()`: one of them. An actor that
+  copies another mod actor is refused.
+- **The placement is in the map's static file**, where the rails are: `layer: "static"`, and one age (the path's).
+  A game placement you gave your actor with [`change`](#changing-the-games-placements) walks too.
 
 **Finding the placement.** From your entry, in an earlier session: `await read.placements("SomeVillage_Adult", { actor:
 "Npc_SomeVillager" })` gives each placement's `id`. It must be one of the map's static file (`layer: "static"`), the
@@ -449,12 +536,11 @@ another actor's, or an actor with no schedule stops your content, and the log sa
 
 ### What is not yet
 
-- **Your own actors and placements.** A patrol takes the game's. A copy of an actor (`actor({ from })`) has the
-  schedule file of the actor it copies, so a patrol of the copy would change both.
-- **Waiting, and an animation, at a point.** The game's rails have them (a point's wait, its animation and which way
-  to face): the next step of this API.
-- **A schedule by the hour** (walk to a place at a time, do something there, walk on): the game's schedules have
-  actions with start times and places; `patrol` writes the one that walks at every hour.
+- **A schedule under a flag of the story.** A patrol or a schedule takes the place of the schedules the story's flags
+  turn on; one of your own under a flag is not yet.
+- **More than one path a schedule**, sleeping, and the other settings of the game's actions (what a character does
+  when Link comes near, what it holds).
+- **A point's wait until a flag**, which the game's rails have beside the wait in seconds.
 - **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
   adds any.
 
@@ -758,8 +844,7 @@ Not in the game at all yet:
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
-- A patrol of a mod's own actor or placement, a wait or an animation at a path's point, and a schedule by the hour
-  ([Paths and patrols](#what-is-not-yet)).
+- A schedule under a flag of the story, and more than one path a schedule ([Paths and patrols](#what-is-not-yet)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.
 - Saved flags of the kinds other than `bool64` (`save.flags`): a new item the game would remember by a flag of its own

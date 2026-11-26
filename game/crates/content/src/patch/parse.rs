@@ -126,6 +126,7 @@ fn new_op(op: OpKind) -> PatchOp {
         key: None,
         hash: 0,
         rail: None,
+        link: None,
         from: None,
         raw: None,
     }
@@ -281,8 +282,8 @@ pub(super) fn hash_text(s: &str) -> Option<u64> {
 
 /// A placements op.
 fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "hash", "path", "value", "type", "rail"], "op, hash, path, value, type, rail")?;
-    let (path, val, rail) = (o.get("path"), o.get("value"), o.get("rail"));
+    keys_only(o, &["op", "hash", "path", "value", "type", "rail", "link"], "op, hash, path, value, type, rail, link")?;
+    let (path, val, rail, link) = (o.get("path"), o.get("value"), o.get("rail"), o.get("link"));
     let mut op = new_op(op_name(o.get("op"), true)?);
     op.hash = o
         .get("hash")
@@ -300,9 +301,28 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
             .and_then(hash_text)
             .filter(|h| *h != 0)
             .ok_or("\"rail\" is the hash of a rail of the file: \"0x\" and up to 16 hex digits")?;
+        if link.is_some() {
+            return Err("an op has \"rail\" or \"link\", one of them".to_owned());
+        }
         op.rail = Some(hash);
         set_value(&mut op, &Value::Str(format!("0x{hash:016x}")));
         key_path(&mut op, &key, Some("Rails"))?;
+        return Ok(op);
+    }
+    if let Some(link) = link {
+        // (the placement is linked to another of the file: its Links and MoveRadius, made by the applier)
+        if op.op != OpKind::Set || path.is_some() || val.is_some() || o.get("type").is_some() {
+            return Err("\"link\" goes with a set op, in place of its path, value and type".to_owned());
+        }
+        let hash = link
+            .as_str()
+            .and_then(hash_text)
+            .filter(|h| *h != 0 && *h != op.hash)
+            .ok_or("\"link\" is the hash of another placement of the file: \"0x\" and up to 16 hex digits")?;
+        op.link = Some(hash);
+        let to = format!("0x{hash:016x}");
+        set_value(&mut op, &Value::Str(to.clone()));
+        key_path(&mut op, &key, Some(&format!("Links/{to}")))?;
         return Ok(op);
     }
     match op.op {
@@ -932,6 +952,25 @@ mod tests {
         assert_eq!(
             bad(r#"{"op": "set", "hash": "0x1", "rail": 2}"#),
             "op 1: \"rail\" is the hash of a rail of the file: \"0x\" and up to 16 hex digits"
+        );
+        let p = parse(
+            br#"{"target": "Banc/a_Static.bcett.byml.zs", "placements": [
+              {"op": "set", "hash": "0xAB", "link": "0xCD"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.ops[0].link, Some(0xCD));
+        assert_eq!(p.ops[0].path, "0x00000000000000ab/Links/0x00000000000000cd");
+        assert_eq!(
+            bad(r#"{"op": "set", "hash": "0x1", "link": "0x1"}"#),
+            "op 1: \"link\" is the hash of another placement of the file: \"0x\" and up to 16 hex digits"
+        );
+        assert_eq!(
+            bad(r#"{"op": "set", "hash": "0x1", "rail": "0x2", "link": "0x3"}"#),
+            "op 1: an op has \"rail\" or \"link\", one of them"
+        );
+        assert_eq!(
+            bad(r#"{"op": "remove", "hash": "0x1", "link": "0x3"}"#),
+            "op 1: \"link\" goes with a set op, in place of its path, value and type"
         );
     }
 

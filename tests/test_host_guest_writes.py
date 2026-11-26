@@ -96,10 +96,6 @@ ALLOWED = {
         (["memcpy(gw(at, sizeof mark), mark, sizeof mark)"],
          "16 bytes in a command buffer's control memory, which NVN keeps for the CPU: the GPU reads command memory, not control memory"),
     ],
-    "host/prompts.c": [
-        (["memcpy(q, b + 8, (size_t)n - 8)"],
-         "the font file's bytes, which the game's own (lifted, marked) code rasterizes: the GPU reads the glyphs it draws, not the font"),
-    ],
 }
 
 

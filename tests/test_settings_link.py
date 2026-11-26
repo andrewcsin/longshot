@@ -58,8 +58,8 @@ def main():
     true("vk_menu.cpp: menu_settings_apply refuses a snapshot of another layout first",
          apply.index("snapshot_ok(now)") < apply.index("LS_SETTINGS_INTS"), apply)
     true("vk_menu.cpp: menu_settings_apply sets a restart's row from at_start", "r.restart ? f.start : f.now" in apply, apply)
-    true("vk_menu.cpp: a snapshot is never saved by the renderer (its rows' lines go back to the game)", "save()" not in apply
-         and "save()" not in block(menu, "void apply_from_game(Row& r, int v) {"))
+    true("vk_menu.cpp: a snapshot is never saved by the renderer (its rows' lines go back to the game)", not re.search(r"\bsave\(\)", apply)
+         and not re.search(r"\bsave\(\)", block(menu, "void apply_from_game(Row& r, int v) {")))   # (not sync_transition_autosave())
     backend = read("host/rx_backend.c")
     host_h = read("host/game_host.h")
     ffi = re.sub(r"\s+", " ", read("game/crates/host-sys/src/ffi.rs"))

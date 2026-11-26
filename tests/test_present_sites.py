@@ -32,14 +32,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from srccut import block   # noqa: E402
 from sitecheck import engine_callback, site   # noqa: E402
 
-# (name, function, form, offset, engine callback, the return address the HLE matched: the call's at offset + 4)
+# (name, function, form, offset, engine callback, the return address the HLE matched, whether the site is on the call
+# itself (the call returns to its offset + 4) or on the instruction after it)
 SITES = (
-    ("present.eventPoll", "f_805902c0", "replace", 0x1dc, "hos_site_present_event_poll", 0x805904a0),
-    ("present.eventPollLoop", "f_805902c0", "replace", 0x26c, "hos_site_present_event_poll", 0x80590530),
-    ("present.pollSleep", "f_805902c0", "before", 0x25c, "hos_site_present_poll_sleep", 0x80590520),
-    ("present.queueWait", "f_834a3060", "before", 0x20, "hos_site_present_queue_wait", 0x834a3084),
-    ("present.preAcquire", "f_81207a50", "before", 0x1c, "hos_site_present_pre_acquire", 0x81207a6c),
-    ("present.windowMade", "f_8114e4f0", "replace", 0x480, "hos_site_present_window_made", 0x8114e974),
+    ("present.eventPoll", "f_805902c0", "replace", 0x1dc, "hos_site_present_event_poll", 0x805904a0, True),
+    ("present.eventPollLoop", "f_805902c0", "replace", 0x26c, "hos_site_present_event_poll", 0x80590530, True),
+    ("present.pollSleep", "f_805902c0", "before", 0x25c, "hos_site_present_poll_sleep", 0x80590520, True),
+    ("present.queueWait", "f_834a3060", "before", 0x20, "hos_site_present_queue_wait", 0x834a3084, True),
+    ("present.preAcquire", "f_81207a50", "before", 0x1c, "hos_site_present_pre_acquire", 0x81207a6c, False),
+    ("present.windowMade", "f_8114e4f0", "replace", 0x480, "hos_site_present_window_made", 0x8114e974, True),
 )
 FRAMEWORK = 0x84ea2de0   # (the framework's slot, in the build the table names)
 
@@ -55,12 +56,13 @@ def read(rel):
 
 def table():
     engine = read("game/crates/oot/src/engine.rs")
-    for name, fn, at, offset, callback, ret in SITES:
+    for name, fn, at, offset, callback, ret, on_call in SITES:
         x = site(name, fn, at, offset)
-        # (a `before` site at the instruction after the call is where the HLE's return address was; a replace site
-        # is on the call itself, which returns there)
+        # (a replace site, and a `before` site on the call, are on the call, which returns to ret; a `before` site
+        # after the call is where the HLE's return address was)
         here = int(fn[2:], 16) + offset
-        check(here == (ret if at == "before" else ret - 4), "%s is not at the call that returned to %#x" % (name, ret))
+        check(on_call or at == "before", "%s: only a before site sits after its call" % name)
+        check(here == (ret - 4 if on_call else ret), "%s is not at the call that returned to %#x" % (name, ret))
         check(engine_callback(x.ident) == callback, "%s's row does not name %s" % (name, callback))
         short = callback.removeprefix("hos_site_")
         check('site: "%s", handler: Handler::C(host_sys::sites::%s())' % (name, short) in engine,
@@ -82,7 +84,7 @@ def sources():
     for p in files:
         text = p.read_text(encoding="utf-8", errors="replace")
         rel = p.relative_to(ROOT)
-        for *_, ret in SITES:
+        for *_, ret, _ in SITES:
             check(not re.search(r"0x0*%x\b" % ret, text, re.I), "%s still names the return address %#x" % (rel, ret))
         check(not re.search(r"0x0*%x\b" % FRAMEWORK, text, re.I), "%s still names the framework's slot %#x" % (rel, FRAMEWORK))
         check("HOS_PRESENT_POLL" not in text, "%s still has the HOS_PRESENT_POLL experiment" % rel)

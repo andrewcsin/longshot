@@ -132,17 +132,18 @@ pub fn choice_value(p: &NodeProps, dir: i32) -> f64 {
 }
 
 /// The first and last items of a List that show in a view of `view` px scrolled by `offset`, with `spare` more each
-/// way: what the mod is asked to render.
+/// way: what the mod is asked to render. The view's, whatever the count: the mod renders those of them it has (a list
+/// that grows shows its new rows at once, not a frame after a range moved on by its count).
 #[must_use]
 pub fn list_range(p: &NodeProps, offset: f32, view: f32, spare: u32) -> (u32, u32) {
-    if p.count == 0 || p.item_size <= 0.0 {
+    if p.item_size <= 0.0 {
         return (0, 0);
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let first = (offset.max(0.0) / p.item_size).floor() as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let last = ((offset.max(0.0) + view.max(0.0)) / p.item_size).ceil() as u32;
-    (first.saturating_sub(spare), last.saturating_add(spare).min(p.count - 1))
+    (first.saturating_sub(spare), last.saturating_add(spare))
 }
 
 /// Whether a kind's state block applies by the focus being on it or inside it.
@@ -233,7 +234,11 @@ mod tests {
         assert_eq!(choice_value(&p, -1), 2.0);
         let l = NodeProps { count: 10_000, item_size: 40.0, ..NodeProps::default() };
         assert_eq!(list_range(&l, 400.0, 480.0, 4), (6, 26));
-        assert_eq!(list_range(&l, 1e9, 480.0, 4).1, 9999);
+        // (a short list's range is its view's: grown, its new rows show without waiting for a range event)
+        let short = NodeProps { count: 1, item_size: 40.0, ..NodeProps::default() };
+        assert_eq!(list_range(&short, 0.0, 200.0, 4), (0, 9));
+        let empty = NodeProps { count: 0, ..short };
+        assert_eq!(list_range(&empty, 0.0, 200.0, 4), (0, 9));
     }
 
     #[test]

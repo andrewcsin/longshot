@@ -541,7 +541,7 @@ pub fn setting_spec_json(man: &api::manifest::ModManifest, id: &str) -> Option<S
         T::Text { max_length, .. } => ("text", J::Null, None, None, None, None, Some(*max_length)),
         T::Keybind => ("keybind", J::Null, None, None, None, None, None),
         T::Color => ("color", J::Null, None, None, None, None, None),
-        T::Button => return None,
+        T::Button | T::Binding { .. } => return None,
     };
     Some(
         json!({

@@ -107,9 +107,9 @@ fn setting() -> J {
     ]});
     let pad = json!({"type": "string", "minLength": 1, "maxLength": KEY_MAX,
                      "description": "A controller button, or a chord joined with +, such as \"ZR\" or \"L+R\""});
-    let types = ["toggle", "choice", "slider", "number", "text", "keybind", "color", "button"];
+    let types = ["toggle", "choice", "slider", "number", "text", "keybind", "color", "button", "binding"];
     // (a field of another type's is refused)
-    let own: [(&str, &[&str]); 9] = [
+    let own: [(&str, &[&str]); 11] = [
         ("options", &["choice"]),
         ("hints", &["choice"]),
         ("defaultText", &["slider", "number"]),
@@ -119,6 +119,8 @@ fn setting() -> J {
         ("unit", &["slider", "number"]),
         ("maxLength", &["text"]),
         ("secret", &["text"]),
+        ("pad", &["keybind", "binding"]),
+        ("toggle", &["binding"]),
     ];
     let mut all: Vec<J> = own
         .iter()
@@ -149,6 +151,11 @@ fn setting() -> J {
         ),
         of("color", json!({"properties": {"default": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}}})),
         of("button", json!({"properties": {"default": false}})),
+        of(
+            "binding",
+            json!({"required": ["store"], "properties": {"default": {"type": "boolean"}, "pad": {"type": "boolean"},
+                                                                  "codec": false}}),
+        ),
         // (a setting kept in the options file or for the run may have a `-` in its id, its options line's key)
         json!({"if": {"required": ["store"]},
                "then": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_:-]{{0,{}}}$", ID_MAX - 1)}}},
@@ -184,7 +191,8 @@ fn setting() -> J {
         (
             "type",
             json!({"enum": types, "description":
-                "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in mods only)"}),
+                "toggle, choice, slider, number, text, keybind or color (button and binding: Longshot's own built-in \
+                 mods only)"}),
         ),
         ("label", bounded(LABEL_MAX, "Its row's name, 1 to 128 bytes, no control character")),
         ("help", bounded(HELP_MAX, "What the help box says when its row is selected, up to 1024 bytes")),
@@ -223,9 +231,14 @@ fn setting() -> J {
         ("secret", json!({"type": "boolean", "description": "(text) Shown as dots, never logged"})),
         (
             "pad",
-            json!({"anyOf": [pad, {"type": "null"}], "description":
+            json!({"anyOf": [pad, {"type": "null"}, {"type": "boolean"}], "description":
                 "(keybind) beside a default that is a key's name: a controller chord for its action while the value \
-                 has no button (\"L+R\")"}),
+                 has no button (\"L+R\"); (binding) true: the control takes gamepad inputs"}),
+        ),
+        (
+            "toggle",
+            json!({"type": "boolean", "description":
+                "(binding; Longshot's own built-in mods only) the control has a Toggle column: its value"}),
         ),
         (
             "store",

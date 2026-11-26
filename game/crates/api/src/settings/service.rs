@@ -174,6 +174,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         SettingKind::Color => SettingType::Color,
         SettingKind::Keybind => SettingType::Keybind,
         SettingKind::Button => SettingType::Button,
+        SettingKind::Binding { pad, toggle } => SettingType::Binding { pad: *pad, toggle: *toggle },
     };
     let scope = match d.store {
         Store::Global | Store::Options | Store::Run => SettingScope::Global,
@@ -220,7 +221,7 @@ pub fn to_json(v: &SettingValue) -> J {
 #[must_use]
 pub fn from_json(s: &SettingSpec, v: &J) -> SettingValue {
     match &s.kind {
-        SettingType::Toggle => SettingValue::Bool(v.as_bool().unwrap_or(false)),
+        SettingType::Toggle | SettingType::Binding { .. } => SettingValue::Bool(v.as_bool().unwrap_or(false)),
         SettingType::Choice { .. } | SettingType::Slider { .. } => SettingValue::Int(v.as_f64().unwrap_or(0.0) as i64),
         SettingType::Number { .. } => SettingValue::Number(v.as_f64().unwrap_or(0.0)),
         SettingType::Text { .. } | SettingType::Color => SettingValue::Text(v.as_str().unwrap_or("").to_owned()),
@@ -236,7 +237,7 @@ pub fn from_json(s: &SettingSpec, v: &J) -> SettingValue {
 #[must_use]
 pub fn options_text(s: &SettingSpec, v: &J) -> String {
     match &s.kind {
-        SettingType::Toggle => if v.as_bool() == Some(true) { "1" } else { "0" }.into(),
+        SettingType::Toggle | SettingType::Binding { .. } => if v.as_bool() == Some(true) { "1" } else { "0" }.into(),
         SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => {
             json::number(v.as_f64().unwrap_or(0.0))
         }
@@ -258,7 +259,7 @@ pub fn options_text(s: &SettingSpec, v: &J) -> String {
 #[must_use]
 pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
     let v = match &s.kind {
-        SettingType::Toggle => match text {
+        SettingType::Toggle | SettingType::Binding { .. } => match text {
             "0" | "false" => J::Bool(false),
             "1" | "true" => J::Bool(true),
             _ => return None,
@@ -344,6 +345,8 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
+        // (a binding's Toggle: its toggle_<name> line, 1 on and anything else off, as the renderer read it)
+        Codec::Binding => J::Bool(leading_int(&options.line(&n.codec.binding_line(&s.id)?)?)? == 1),
         _ => return line_value(s, &options.line(&s.id)?),
     };
     setting::value_ok(s, &v).ok().map(|()| v)
@@ -386,6 +389,10 @@ fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String
                 out.push(("gpu_device_id".to_owned(), String::new()));
             }
             out
+        }
+        Codec::Binding => {
+            let line = n.codec.binding_line(&s.id).ok_or("no toggle line")?;
+            vec![(line, options_text(s, v))]
         }
         _ => vec![(s.id.clone(), options_text(s, v))],
     })
@@ -521,6 +528,9 @@ pub struct MenuRow {
     pub default: SettingValue,
     /// Shown now (its `shown_if` setting is on).
     pub shown: bool,
+    /// What Longshot's own area mods say of it (empty for another mod's): its prompt's verb and question, a choice's
+    /// first value and list, how its arrows move.
+    pub native: super::NativeUse,
 }
 
 #[derive(Default)]
@@ -1311,6 +1321,7 @@ impl Settings {
                     format: d.format.clone(),
                     default: d.default.clone(),
                     shown,
+                    native: d.native.clone(),
                 });
             }
         }
@@ -1322,7 +1333,9 @@ impl Settings {
 #[must_use]
 pub fn value_text(s: &SettingSpec, v: &J) -> String {
     match &s.kind {
-        SettingType::Toggle => if v.as_bool() == Some(true) { "On" } else { "Off" }.into(),
+        SettingType::Toggle | SettingType::Binding { .. } => {
+            if v.as_bool() == Some(true) { "On" } else { "Off" }.into()
+        }
         SettingType::Choice { options } => options.get(v.as_f64().unwrap_or(0.0) as usize).cloned().unwrap_or_default(),
         SettingType::Slider { unit, .. } | SettingType::Number { unit, .. } => {
             format!("{}{}", json::printf_g(v.as_f64().unwrap_or(0.0), 6), unit.as_deref().unwrap_or(""))

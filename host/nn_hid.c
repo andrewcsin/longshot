@@ -66,7 +66,7 @@ static int64_t sampling;
 
 int rx_option(int id, int otherwise);
 /* (the Insert menu takes the keyboard while it is open) */
-static int key(int vk) { return !rx_option(1, 0) && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+static int key(int vk) { return !hos_input_held() && (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);   /* display.c */
 
@@ -1367,7 +1367,7 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     if (game_note_wait() != 1) return buttons;
     /* (no notes where read_input gives the game no player input either: menu open, background; the pads' inputs
        still held after the menu are left out in oc_notes) */
-    if (rx_option(1, 0) || !game_in_front()) return buttons;
+    if (hos_input_held() || !game_in_front()) return buttons;
     static const uint64_t note_to[5] = {1ULL << HOS_SW_L, 1ULL << HOS_SW_R, 1ULL << HOS_SW_A,
                                         1ULL << HOS_SW_Y, 1ULL << HOS_SW_X};
     uint64_t w = buttons;
@@ -1400,7 +1400,10 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     binds_load();
     AcquireSRWLockShared(&input_bind_lock);
     sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
-    sprint_toggle_frame = (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
+    {   /* (Sprint's Toggle: the game's bind_sprint once it owns the settings; else the renderer's, published by bind) */
+        const LsSettings *now = game_settings();
+        sprint_toggle_frame = now ? now->bind_sprint != 0 : (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
+    }
     for (int i = 0; i < HOS_KEY_N; i++)
         for (int k = 0; k < 2; k++) input_keys[i][k] = (int)key_bind[i][k], input_pads[i][k] = pad_bind[i][k];
     input_snapshot_active = 1;
@@ -1462,7 +1465,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         pads_read(&pb, ps, &deck_builtin_input);
         down = pb;
         static int menu_was;
-        const int menu = rx_option(1, 0);
+        const int menu = hos_input_held();
         if (menu || menu_was) pad_after_menu |= (uint32_t)pad_raw_now;   /* (the first read after the close too) */
         else pad_after_menu &= (uint32_t)pad_raw_now;
         menu_was = menu;
@@ -1522,7 +1525,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
        must not fire them too. Menus keep their pointer and clicks. Arm every read, so a button held while this
        applies is let go before counting again.) */
     mouse_buttons_arm(captured && !deck_builtin_input, menu_mouse);
-    hud_shortcut(!rx_option(1, 0), captured || menu_mouse);
+    hud_shortcut(!hos_input_held(), captured || menu_mouse);
     captured |= menu_mouse;   /* (from here on: whether a mouse button can be a control; the armed ones are) */
     if (captured)
         for (int i = 0; i < HOS_SW_N; i++)
@@ -1530,7 +1533,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     if (bound_down(HOS_KEY_SPRINT, captured)) sprint_now |= SPRINT_KEY, player_used();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: game_walk_read) */
-    const int walk = game_walk_read(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0));
+    const int walk = game_walk_read(bound_down(HOS_KEY_WALK, captured), !hos_input_held());
     int32_t move[2];
     game_walk_stick(bound_down(HOS_KEY_MOVE_RIGHT, captured) - bound_down(HOS_KEY_MOVE_LEFT, captured),
                     bound_down(HOS_KEY_MOVE_UP, captured) - bound_down(HOS_KEY_MOVE_DOWN, captured), walk, move);
@@ -1611,8 +1614,8 @@ static void npad_states(Ctx *c) {
         const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
-        const int menu_open = rx_option(1, 0);
-        const uint64_t enabled = (uint32_t)rx_option(HOS_OPT_HOLD_TOGGLE, 0) &
+        const int menu_open = hos_input_held();
+        const uint64_t enabled = hos_hold_toggles(game_settings()) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
         const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), HOS_SETTING(controller_in_background, 4, 0));
         const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&

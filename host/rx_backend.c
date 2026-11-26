@@ -837,6 +837,19 @@ int rx_renderer_status(LsRendererStatus *out) {
     return vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0;
 }
 
+/* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
+   the zstd answer, the render thread): asked at most once a millisecond on each thread, NULL with no renderer status */
+const LsRendererStatus *rx_status(void) {
+    static _Thread_local LsRendererStatus kept;
+    static _Thread_local int64_t at;
+    static _Thread_local int have;
+    const int64_t now = hos_now_ns();
+    if (at && now - at >= 0 && now - at < 1000000) return have ? &kept : NULL;
+    at = now;
+    have = rx_renderer_status(&kept) == 1 && kept.layout == LS_CAPS_LAYOUT;
+    return have ? &kept : NULL;
+}
+
 /* (version 69) what is up in the renderer, a JSON object for the control bridge's status; 0 none */
 int rx_control_state(char *out, size_t cap) {
     if (cap) out[0] = 0;

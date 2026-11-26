@@ -8,7 +8,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 2;
+pub const CAPS_LAYOUT: u32 = 3;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -155,7 +155,14 @@ pub struct LsRendererStatus {
     pub hdr_native: u8,
     pub vibration: u8,
     pub menu_open: u8,
-    pub reserved: u8,
+    pub input_held: u8,
+    pub dynres: u8,
+    pub native_zstd: u8,
+    pub render_state: u8,
+    pub dynres_scale: i32,
+    pub jitter: [i32; 3],
+    pub preview_seconds: i32,
+    pub question: i32,
     pub mic_state: i32,
     pub mic_levels: [i32; 2],
 }
@@ -172,7 +179,14 @@ impl Default for LsRendererStatus {
             hdr_native: 0,
             vibration: 0,
             menu_open: 0,
-            reserved: 0,
+            input_held: 0,
+            dynres: 0,
+            native_zstd: 0,
+            render_state: 0,
+            dynres_scale: 0,
+            jitter: [0; 3],
+            preview_seconds: 0,
+            question: 0,
             mic_state: 0,
             mic_levels: [0; 2],
         }
@@ -209,6 +223,21 @@ pub fn capabilities() -> Option<LsCapabilities> {
     #[cfg(feature = "fake")]
     {
         fake::lock(&fake::CAPS).clone()
+    }
+}
+
+/// Whether the Insert menu is open or the mods' UI holds the game's input (`input_held`, as the renderer's option 1
+/// said it), from [`status`]; that option where the renderer gives no status (the fake game's).
+#[must_use]
+pub fn menu_open() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        status().map_or_else(|| crate::options::renderer(1, 0) != 0, |s| s.input_held != 0)
+    }
+    #[cfg(feature = "fake")]
+    {
+        // (the fake game's menu opens by its option, whatever status a test gives)
+        crate::options::renderer(1, 0) != 0
     }
 }
 
@@ -319,7 +348,14 @@ mod tests {
                 "hdr_native",
                 "vibration",
                 "menu_open",
-                "reserved",
+                "input_held",
+                "dynres",
+                "native_zstd",
+                "render_state",
+                "dynres_scale",
+                "jitter",
+                "preview_seconds",
+                "question",
                 "mic_state",
                 "mic_levels"
             ]
@@ -330,7 +366,7 @@ mod tests {
             44 + 8 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
             "C's padding to 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 28);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 60);
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_LAYOUT {CAPS_LAYOUT}u")));
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_SIZES {CAPS_SIZES} ")));
     }

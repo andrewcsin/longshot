@@ -105,6 +105,14 @@ pub enum SettingType {
     Color,
     /// A button of a native mod's: no value (`null`), an action when pressed.
     Button,
+    /// A control of the Controls page (Longshot's own `system/controls`): `true` or `false`, its Toggle column; its
+    /// inputs are the host's lines (`api::settings::SettingKind::Binding`).
+    Binding {
+        /// It takes gamepad inputs (`"pad": true`).
+        pad: bool,
+        /// It has a Toggle column (`"toggle": true`).
+        toggle: bool,
+    },
 }
 
 impl SettingType {
@@ -120,6 +128,7 @@ impl SettingType {
             SettingType::Keybind => "keybind",
             SettingType::Color => "color",
             SettingType::Button => "button",
+            SettingType::Binding { .. } => "binding",
         }
     }
 }
@@ -405,6 +414,11 @@ pub fn value_ok(s: &SettingSpec, v: &J) -> Result<(), String> {
                 Err("a button has no value".into())
             }
         }
+        SettingType::Binding { toggle, .. } => match v.as_bool() {
+            Some(on) if on && !toggle => Err("a binding with no Toggle column is false".into()),
+            Some(_) => Ok(()),
+            None => Err("a binding's value is its Toggle, true or false".into()),
+        },
     }
 }
 
@@ -413,7 +427,9 @@ pub fn value_ok(s: &SettingSpec, v: &J) -> Result<(), String> {
 #[must_use]
 pub fn json_of(s: &SettingSpec, v: &J) -> String {
     match &s.kind {
-        SettingType::Toggle => if v.as_bool() == Some(true) { "true" } else { "false" }.into(),
+        SettingType::Toggle | SettingType::Binding { .. } => {
+            if v.as_bool() == Some(true) { "true" } else { "false" }.into()
+        }
         SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => {
             json::number(v.as_f64().unwrap_or(0.0))
         }
@@ -520,10 +536,10 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         return bad("there is no \"native\" object: its fields (store, presetExempt, shownIf, hints, defaultText) are the setting's own".into());
     }
     let ty = obj.get("type").and_then(J::as_str).unwrap_or("");
-    if ty == "button" && !system {
-        return bad("\"button\" is for Longshot's own built-in mods".into());
+    if (ty == "button" || ty == "binding") && !system {
+        return bad(format!("\"{ty}\" is for Longshot's own built-in mods"));
     }
-    if !["toggle", "choice", "slider", "number", "text", "keybind", "color", "button"].contains(&ty) {
+    if !["toggle", "choice", "slider", "number", "text", "keybind", "color", "button", "binding"].contains(&ty) {
         return bad("\"type\" is one of toggle, choice, slider, number, text, keybind, color".into());
     }
     let label = match obj.get("label").and_then(J::as_str) {
@@ -617,7 +633,8 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         },
     };
     // (a field of another type's is refused, so a mistyped setting is found here and not by a player)
-    let own: [(&str, &[&str]); 6] = [
+    let own: [(&str, &[&str]); 7] = [
+        ("toggle", &["binding"]),
         ("options", &["choice"]),
         ("min", &["slider", "number"]),
         ("max", &["slider", "number"]),
@@ -783,6 +800,22 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             };
             spec.default = keybind(key.as_deref(), pad.as_deref());
         }
+        "binding" => {
+            let flag = |f: &str| match obj.get(f) {
+                None => Ok(false),
+                Some(J::Bool(b)) => Ok(*b),
+                Some(_) => Err(format!("{what}: \"{f}\" is true or false")),
+            };
+            spec.kind = SettingType::Binding { pad: flag("pad")?, toggle: flag("toggle")? };
+            let d = def.cloned().unwrap_or(J::Bool(false));
+            if let Err(why) = value_ok(&spec, &d) {
+                return bad(format!("its default: {why}"));
+            }
+            if spec.store != Store::Options {
+                return bad("a binding is kept in the options file (\"store\": \"options\")".into());
+            }
+            spec.default = d;
+        }
         "button" => {
             if def.is_some() {
                 return bad("a button has no default".into());
@@ -886,9 +919,16 @@ fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec)
             return Err(format!("\"choicesFrom\" is one of {}", crate::settings::decl::CHOICE_LISTS.join(", ")));
         }
     }
+    if matches!(spec.kind, SettingType::Binding { .. }) {
+        n.codec = Codec::Binding; // (its line is its toggle_<name>: a binding names no codec)
+        if obj.contains_key("codec") {
+            return Err("a binding's codec is its own: no \"codec\"".into());
+        }
+    }
     if let Some(c) = text("codec", 16)? {
-        n.codec =
-            Codec::by_name(&c).ok_or("\"codec\" is int, size, device, monitor, mic, gpu, aspect, view or language")?;
+        n.codec = Codec::by_name(&c)
+            .filter(|c| *c != Codec::Binding)
+            .ok_or("\"codec\" is int, size, device, monitor, mic, gpu, aspect, view or language")?;
         if !matches!(spec.store, Store::Options) && n.codec != Codec::View {
             return Err("\"codec\" is for a setting kept in the options file (\"store\": \"options\")".into());
         }
@@ -1045,5 +1085,27 @@ mod tests {
         assert!(pad_ok("zl+zr") && pad_ok("minus+RS") && pad_ok("L+R") && !pad_ok("l+") && !pad_ok("q"));
         assert_eq!(pad_chord("l+R"), Some(1 << 4 | 1 << 5));
         assert_eq!(pad_chord("Up"), pad_chord("dpadUp"));
+    }
+
+    #[test]
+    fn a_binding_is_the_controls_toggle_kept_in_its_toggle_line() {
+        let b = read(
+            &json!({"id": "bind_a", "type": "binding", "label": "A", "pad": true, "toggle": true, "store": "options"}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(b.kind, SettingType::Binding { pad: true, toggle: true });
+        assert_eq!((b.default.clone(), b.native.codec), (J::Bool(false), Codec::Binding));
+        assert_eq!(b.native.codec.binding_line(&b.id).as_deref(), Some("toggle_a"));
+        assert!(value_ok(&b, &J::Bool(true)).is_ok() && value_ok(&b, &J::from(1)).is_err());
+        let keys = json!({"id": "bind_walk", "type": "binding", "label": "Walk", "store": "options", "default": true});
+        assert!(read(&keys, true).unwrap_err().contains("no Toggle column"), "a control with no Toggle is off");
+        let mine = json!({"id": "bind_x", "type": "binding", "label": "X", "store": "options"});
+        assert!(read(&mine, false).unwrap_err().contains("built-in"), "a player's mod has none");
+        let loose = json!({"id": "bind_x", "type": "binding", "label": "X"});
+        assert!(read(&loose, true).unwrap_err().contains("options file"));
+        let coded = json!({"id": "bind_x", "type": "binding", "label": "X", "store": "options", "codec": "int"});
+        assert!(read(&coded, true).unwrap_err().contains("codec"));
+        assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "toggle": true}), true).is_err());
     }
 }

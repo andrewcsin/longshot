@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xfced7da9c3a9e208ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x178055afd35e9a01ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -46,6 +46,21 @@ typedef struct LsSettings {
     int32_t invert_motion_x;                 /* invert_motion_x (controls: host) */
     int32_t invert_motion_y;                 /* invert_motion_y (controls: host) */
     int32_t motion_deadzone;                 /* motion_deadzone (controls: host) */
+    int32_t bind_a;                          /* bind_a (controls: host) */
+    int32_t bind_b;                          /* bind_b (controls: host) */
+    int32_t bind_x;                          /* bind_x (controls: host) */
+    int32_t bind_y;                          /* bind_y (controls: host) */
+    int32_t bind_l;                          /* bind_l (controls: host) */
+    int32_t bind_r;                          /* bind_r (controls: host) */
+    int32_t bind_zl;                         /* bind_zl (controls: host) */
+    int32_t bind_zr;                         /* bind_zr (controls: host) */
+    int32_t bind_ls;                         /* bind_ls (controls: host) */
+    int32_t bind_rs;                         /* bind_rs (controls: host) */
+    int32_t bind_up;                         /* bind_up (controls: host) */
+    int32_t bind_down;                       /* bind_down (controls: host) */
+    int32_t bind_left;                       /* bind_left (controls: host) */
+    int32_t bind_right;                      /* bind_right (controls: host) */
+    int32_t bind_sprint;                     /* bind_sprint (controls: host) */
     int32_t autosave;                        /* autosave: (developer: renderer, host) */
     int32_t frame_pacing;                    /* frame_pacing (developer: renderer) */
     int32_t robust_buffers;                  /* robust_buffers (developer: renderer, at the next start) */
@@ -212,5 +227,24 @@ typedef struct LsSettings {
     X(microphone, "microphone") \
     X(fullscreen_monitor, "fullscreen_monitor") \
     X(gpu_device, "gpu_device") \
+    /* (end) */
+
+/* Every control's Toggle (the Controls page's bindings, the host's), 1 on, as X(name, key) */
+#define LS_SETTINGS_BINDINGS(X) \
+    X(bind_a, "bind_a") \
+    X(bind_b, "bind_b") \
+    X(bind_x, "bind_x") \
+    X(bind_y, "bind_y") \
+    X(bind_l, "bind_l") \
+    X(bind_r, "bind_r") \
+    X(bind_zl, "bind_zl") \
+    X(bind_zr, "bind_zr") \
+    X(bind_ls, "bind_ls") \
+    X(bind_rs, "bind_rs") \
+    X(bind_up, "bind_up") \
+    X(bind_down, "bind_down") \
+    X(bind_left, "bind_left") \
+    X(bind_right, "bind_right") \
+    X(bind_sprint, "bind_sprint") \
     /* (end) */
 

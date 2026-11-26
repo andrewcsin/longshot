@@ -312,7 +312,16 @@ impl PostSink for Sink {
     }
 
     fn renderer(&self) -> RendererFacts {
-        facts(host_sys::options::renderer(RENDER_STATE_OPTION, 0), host_sys::options::renderer(MEMORY_TIER_OPTION, 0))
+        // (the renderer's status; its options where it gives none)
+        host_sys::settings_link::status().map_or_else(
+            || {
+                facts(
+                    host_sys::options::renderer(RENDER_STATE_OPTION, 0),
+                    host_sys::options::renderer(MEMORY_TIER_OPTION, 0),
+                )
+            },
+            |s| facts(i32::from(s.render_state), i32::from(s.memory_tier)),
+        )
     }
 
     fn reshade_split(&self, split: Option<f32>) {

@@ -1233,7 +1233,9 @@ int hos_site_present_event_poll(Ctx *A64_NOESC c) {
     int now = nowait;
     if (now < 0) {
         const char *e = getenv("HOS_PRESENT_NOWAIT");
-        now = nvn_present_nowait(e, e ? 0 : rx_option(HOS_OPT_RENDER_THREAD, -1));
+        const LsRendererStatus *rx_status(void);   /* (rx_backend.c: the renderer's status, NULL with none) */
+        const LsRendererStatus *st = e ? NULL : rx_status();
+        now = nvn_present_nowait(e, e ? 0 : st ? (st->render_thread & 1) : rx_option(HOS_OPT_RENDER_THREAD, -1));
         if (now >= 0) nowait = now;
     }
     if (now > 0) {

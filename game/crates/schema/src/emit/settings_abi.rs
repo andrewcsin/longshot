@@ -9,7 +9,8 @@
 //! A field is named by its setting's key, each byte that is not a letter or a digit made `_` and a `_` at the end
 //! dropped (`amd_anti-lag_2` is `amd_anti_lag_2`, `autosave:` is `autosave`). Its type by the setting's `"codec"`:
 //! a whole number (`int32_t`), a size's two (`<name>_w`, `<name>_h`), or a device's choice and its id (`<name>` and
-//! `<name>_id`, a NUL-ended UTF-8 text of [`ID_BYTES`] bytes at most).
+//! `<name>_id`, a NUL-ended UTF-8 text of [`ID_BYTES`] bytes at most). A binding (the Controls page's) is its Toggle's
+//! whole number.
 
 use std::fmt::Write as _;
 
@@ -92,7 +93,12 @@ pub fn fields(root: &std::path::Path) -> Result<Vec<Field>, SchemaError> {
                 key: key.to_owned(),
                 name: field_name(key),
                 area: area.to_owned(),
-                codec: s.get("codec").and_then(J::as_str).unwrap_or("int").to_owned(),
+                // (a binding's codec is its type's own: its Toggle's toggle_<name> line)
+                codec: if s.get("type").and_then(J::as_str) == Some("binding") {
+                    "binding".to_owned()
+                } else {
+                    s.get("codec").and_then(J::as_str).unwrap_or("int").to_owned()
+                },
                 readers,
                 restart: s.get("restart").and_then(J::as_bool).unwrap_or(false),
             };
@@ -168,6 +174,12 @@ pub fn header(fields: &[Field]) -> String {
         "Every device's choice, its fields <name> and <name>_id",
         "LS_SETTINGS_DEVICES",
         &["device", "monitor", "mic", "gpu"],
+    );
+    list(
+        &mut o,
+        "Every control's Toggle (the Controls page's bindings, the host's), 1 on",
+        "LS_SETTINGS_BINDINGS",
+        &["binding"],
     );
     o
 }

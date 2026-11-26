@@ -100,6 +100,10 @@ pub fn setting(s: &SettingSpec) -> J {
             o["unit"] = json!(unit);
         }
         SettingType::Text { max_length, .. } => o["maxLength"] = json!(max_length),
+        SettingType::Binding { pad, toggle } => {
+            o["pad"] = json!(pad);
+            o["toggle"] = json!(toggle);
+        }
         SettingType::Toggle | SettingType::Keybind | SettingType::Color | SettingType::Button => {}
     }
     o

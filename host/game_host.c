@@ -2,6 +2,7 @@
    own, for the game's Rust (game/crates/host-sys binds every function of game_host.h by its name; Rust cannot call a static
    inline or name a macro). Each says which host part it stands on. */
 #include "game_host.h"
+#include "game_settings.h"   /* (#2434) the renderer's status: hos_input_held */
 #include <stdlib.h>
 #include <string.h>
 
@@ -73,7 +74,7 @@ int hos_bridge_key_held(void);   /* (posix/win32_posix.c: a key the control brid
    game's window in front: a scripted run's window has no focus (headless, or unfocused), and its key (a mod's action
    key, F8's inspector) must reach hos_key_down as a player's does */
 int hos_input_taken(void) {
-    if (rx_option(1, 0)) return 1;
+    if (hos_input_held()) return 1;
     HWND front = GetForegroundWindow();
     DWORD owner = 0;
 #ifndef _WIN32

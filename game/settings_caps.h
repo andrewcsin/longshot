@@ -7,7 +7,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 2u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 3u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -74,10 +74,17 @@ typedef struct LsRendererStatus {
     uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (menu_memory_tier) */
     uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (menu_auto_tune) */
     uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
-    uint8_t hdr_native;       /* the game's own HDR presented now: HDR Native on an HDR10 swapchain */
+    uint8_t hdr_native;       /* the game presents in native HDR now: an HDR display, HDR set to Native (host/nn_vi.c) */
     uint8_t vibration;        /* what plays the controller used last (menu_vibration_status_option) */
     uint8_t menu_open;
-    uint8_t reserved;
+    uint8_t input_held;       /* the Insert menu or the mods' UI holds the game's input: the host's presses go nowhere */
+    uint8_t dynres;           /* dynamic resolution runs now (an Auto resolution, not a full-scale upscaler) */
+    uint8_t native_zstd;      /* host/hos_zstd.c's GPU zstd answer: 0 until the device is made, then 1 or 2 */
+    uint8_t render_state;     /* HOS_RENDER_* bits (gpu/vk/vk_api.h): longshot/gfx's renderer() */
+    int32_t dynres_scale;     /* the render scale now, in 1/10000 (10000 at full scale) */
+    int32_t jitter[3];        /* the upscaler's jitter: the scene's width and height in pixels, its sequence's length */
+    int32_t preview_seconds;  /* the Output resolution preview's seconds left to keep it (the menu mod's countdown), 0 none */
+    int32_t question;         /* the menu's question the renderer waits on: 0 none, 1 Restart Needed, 2 keep the output */
     int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
     int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
 } LsRendererStatus;

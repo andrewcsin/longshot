@@ -32,6 +32,7 @@ pub const MENU: &str = "system/menu";
 /// The renderer's row of the output resolution.
 pub const RESOLUTION: &str = "output_res";
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
+#[cfg(test)]
 const MENU_OPEN: i32 = 1;
 /// The most options a `Choice` takes (the UI channel's cap).
 const CHOICES: usize = 64;
@@ -381,7 +382,7 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
         }
         return;
     }
-    if host_sys::options::renderer(MENU_OPEN, 0) == 0 && st.shown {
+    if !host_sys::settings_link::menu_open() && st.shown {
         return;
     }
     let b = build(&facts(down), st.asking, st.turned_off);

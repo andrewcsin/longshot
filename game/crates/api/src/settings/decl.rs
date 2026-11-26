@@ -47,6 +47,15 @@ pub enum SettingKind {
     Color,
     /// A key and controller buttons.
     Keybind,
+    /// A control of the Controls page (Longshot's own `system/controls`): its gamepad's two inputs and its two keys,
+    /// which the host keeps (`pad_<name>`, `key_<name>`), and its Toggle column, the value (on: a press holds the
+    /// button until the next press). Its value is the Toggle's, a [`SettingValue::Bool`].
+    Binding {
+        /// It takes gamepad inputs (the Switch's buttons, Sprint, the note rows, the HUD's); else keys alone.
+        pad: bool,
+        /// It has a Toggle column (the Switch's buttons but Plus and Minus, and Sprint).
+        toggle: bool,
+    },
     /// A button: no value, an action when pressed (the menu's "Restart", "Open folder").
     Button,
 }
@@ -140,6 +149,9 @@ pub enum Codec {
     View,
     /// Not in the options file: the game's language is `language.txt`'s.
     Language,
+    /// A control of the Controls page (`bind_<name>`): its Toggle column's `toggle_<name>=0|1` line. Its inputs'
+    /// lines, `pad_<name>=` and `key_<name>=`, are the host's (`host/nn_hid.c` `binds_load`), kept as they are.
+    Binding,
 }
 
 impl Codec {
@@ -156,6 +168,7 @@ impl Codec {
             Codec::Aspect => "aspect",
             Codec::View => "view",
             Codec::Language => "language",
+            Codec::Binding => "binding",
         }
     }
 
@@ -172,6 +185,7 @@ impl Codec {
             Codec::Aspect,
             Codec::View,
             Codec::Language,
+            Codec::Binding,
         ]
         .into_iter()
         .find(|c| c.name() == s)
@@ -181,7 +195,13 @@ impl Codec {
     /// View and Language none).
     #[must_use]
     pub fn has_line(self) -> bool {
-        !matches!(self, Codec::Device | Codec::Monitor | Codec::View | Codec::Language)
+        !matches!(self, Codec::Device | Codec::Monitor | Codec::View | Codec::Language | Codec::Binding)
+    }
+
+    /// The options file's line a binding's value is kept in (`bind_a`: `toggle_a`), `None` for another codec's.
+    #[must_use]
+    pub fn binding_line(self, key: &str) -> Option<String> {
+        (self == Codec::Binding).then(|| format!("toggle_{}", key.strip_prefix("bind_").unwrap_or(key)))
     }
 }
 
@@ -421,6 +441,11 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
             (SettingKind::Keybind, SettingValue::Keybind { key: part("key"), pad: part("pad") }, None)
         }
         SettingType::Button => (SettingKind::Button, SettingValue::None, None),
+        SettingType::Binding { pad, toggle } => (
+            SettingKind::Binding { pad: *pad, toggle: *toggle },
+            SettingValue::Bool(s.default.as_bool().unwrap_or(false)),
+            None,
+        ),
     };
     SettingDecl {
         key: Cow::Owned(s.id.clone()),

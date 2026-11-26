@@ -3,7 +3,8 @@ renderer row (a value "&...") is declared by exactly one of Longshot's own area 
 api::settings::AREA_MODS), so the game, which owns every setting, reads and writes the same line of
 longshot_options.ini; no area mod declares a saved key FROZEN does not hold (a new one goes in FROZEN on purpose); a key
 FROZEN names as a system mod's (MOVED, "game:...") or RETIRED is no area mod's; and the label-built keys the menu had
-(@Controls, @Custom output size) have keys of their own. Each area mod's fields are the reader's: "abi" names
+(@Controls, @Custom output size) have keys of their own; the Controls page's every control is a "binding" of
+system/controls. Each area mod's fields are the reader's: "abi" names
 "renderer" or "host", a "codec" is one the game writes, "first" goes with a choice. No game, no compiler.
 
     python -I -B tests/test_settings_area_keys.py
@@ -18,6 +19,10 @@ import test_menu_ini_keys as ini   # noqa: E402
 
 AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
 CODECS = {"int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language"}
+# (the Controls page's controls, host/nn_hid.c bind_names: each a "binding" bind_<name>, its Toggle saved as toggle_<name>)
+BINDINGS = ["a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
+            "move_up", "move_down", "move_left", "move_right", "cam_up", "cam_down", "cam_left", "cam_right", "note_l",
+            "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud", "sprint"]
 # (keys of FROZEN that are views of another row's value, never a line of their own: kept as the run's)
 VIEWS = {"dynamic_resolution", "frame_generation_multiplier"}
 
@@ -59,6 +64,10 @@ def main():
     for key, (area, s) in sorted(decls.items()):
         if key in others:
             fail(f"{key} (system/{area}): FROZEN gives it to a system mod of its own, or it is retired")
+        if s.get("type") == "binding":
+            if key[5:] not in BINDINGS or not key.startswith("bind_") or area != "controls" or "codec" in s:
+                fail(f"{key} (system/{area}): a binding is system/controls' bind_<one of host/nn_hid.c's bind_names>")
+            continue
         if s.get("store") == "options" and key not in renderer_keys:
             fail(f"{key} (system/{area}): a saved key FROZEN does not hold (add it to FROZEN on purpose)")
         for r in s.get("abi", []):
@@ -76,6 +85,9 @@ def main():
             fail(f"{key}: the old label-built key's setting is missing")
         if key == "controls_page" and not any(p.get("before") == key or p.get("after") == key for p in places):
             fail("controls_page: no row is placed by it (the old \"@Controls\")")
+    bound = sorted(k[5:] for k, (_, s) in decls.items() if s.get("type") == "binding")
+    if bound != sorted(BINDINGS):
+        fail(f"the Controls page's bindings are not host/nn_hid.c's controls: {bound}")
     if any("@" in json.dumps(s.get("place", {})) for _, s in decls.values()):
         fail("a place names a label-built key (\"@...\")")
     print(f"ok: {len(decls)} area settings, every FROZEN renderer key among them")

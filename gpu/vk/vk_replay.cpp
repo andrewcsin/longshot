@@ -8333,7 +8333,20 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;
-    t.renderer_status = menu_renderer_status;
+    t.renderer_status = [](LsRendererStatus* out) -> int {   // (the menu's, and what the frame's code alone knows)
+        if (!menu_renderer_status(out)) return 0;
+        out->input_held = menu_is_open() || ui_captures_input();
+        out->hdr_native = dev.hdr && opts.hdr == 2;
+        out->dynres = resolution_auto() && !temporal_full_scale();
+        out->dynres_scale = temporal_full_scale() ? 10000 : resolution_scale();
+        out->native_zstd = (uint8_t)std::clamp(native_zstd_default.load(std::memory_order_acquire), 0, 255);
+        out->render_state = (uint8_t)((dev.hdr ? HOS_RENDER_HDR : 0) |
+                                      (present_native_pq.load(std::memory_order_relaxed) ? HOS_RENDER_NATIVE_HDR : 0) |
+                                      (menu_is_open() ? HOS_RENDER_MENU_OPEN : 0));
+        for (int i = 0; i < 3; i++) out->jitter[i] = jitter_option(HOS_OPT_DLSS_JITTER_W + i);
+        out->render_thread = (uint8_t)((async_on() ? 1 : 0) | (out->render_thread & 2));   // (bit 0: the present poll's)
+        return 1;
+    };
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;

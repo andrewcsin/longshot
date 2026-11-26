@@ -69,7 +69,7 @@ pub(crate) fn env_types(m: &ModManifest) -> String {
 /// A setting's value's TypeScript type.
 fn ts_type(kind: &SettingType) -> String {
     match kind {
-        SettingType::Toggle => "boolean".into(),
+        SettingType::Toggle | SettingType::Binding { .. } => "boolean".into(),
         SettingType::Choice { options } if !options.is_empty() => {
             (0..options.len()).map(|i| i.to_string()).collect::<Vec<_>>().join(" | ")
         }

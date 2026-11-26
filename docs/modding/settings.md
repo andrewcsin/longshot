@@ -99,8 +99,15 @@ lines players' files hold (`tests/test_menu_ini_keys.py`'s FROZEN, `tests/test_s
 | `verb`, `confirm` | (button) its prompt's word, and the question asked before it acts |
 | `stopsAtEnds`, `wraps`, `commitOnRelease` | how its arrows and its slider move |
 
-Until the renderer's own rows go (#2434), the settings service leaves the area mods' settings out
-(`api::settings::AREA_SETTINGS_LIVE`): the renderer still keeps the same keys.
+One type is theirs alone, `"binding"`: a control of the Controls page (`system/controls`' `bind_<name>`, one for each
+of the host's controls). Its value is its Toggle column, `true` or `false` (on: a press holds the button until the next
+press), kept as the line `toggle_<name>=1` or `0`; `"pad": true` says the control takes gamepad inputs, `"toggle": true`
+that it has the Toggle column (one without is always `false`). Its inputs are the host's own lines, `pad_<name>=` and
+`key_<name>=` (`host/nn_hid.c`), which the file keeps as they are. It names no `codec`.
+
+The game owns these settings and the file (#2434). The Insert menu's system mod (`system/menu`) lays them out: its tabs,
+pages, headings and order are its own, by each setting's key (`game/mods/menu/src/layout.ts`); a `place` here says where
+another menu than Longshot's would put the row.
 
 ### Setting the hints
 

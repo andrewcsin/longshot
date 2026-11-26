@@ -99,7 +99,10 @@ impl Upscaler {
 /// The vendor's upscaler that runs now; `None` for none, no renderer, or one older than [`UPSCALER_OPTION`].
 #[must_use]
 pub fn upscaler() -> Option<Upscaler> {
-    Upscaler::from_c(crate::options::renderer(UPSCALER_OPTION, 0))
+    // (the renderer's status, LS_RUNNING_* the same numbers; its option where it gives none)
+    let running = crate::settings_link::status()
+        .map_or_else(|| crate::options::renderer(UPSCALER_OPTION, 0), |s| i32::from(s.upscaler));
+    Upscaler::from_c(running)
 }
 
 /// (version 70) What ends a text's English when it was made from a format (`MKWVK_TEXT_SEP`, `gpu/vk/menu_text.h`): then

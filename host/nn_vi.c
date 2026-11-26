@@ -102,7 +102,8 @@ HLE(_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE) {
 /* (longshot) the Insert menu's HDR set to Native on an HDR10 swapchain: an HDR10 display (format 1, which makes the game present PQ
    codes in 10 bits) of the menu's peak; otherwise SDR, as a desktop window is */
 HLE(_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE) {
-    const int native = rx_option(HOS_OPT_HDR_NATIVE, 0);
+    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; its options with none) */
+    const int native = st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0);
     *(uint8_t *)GP(ARG(0)) = (uint8_t)native;
     if (ARG(1)) G32(ARG(1)) = native ? 1 : 0;
     if (ARG(2)) *(uint16_t *)GP(ARG(2)) = native ? (uint16_t)hos_setting_clamp(rx_option(HOS_OPT_HDR_PEAK, 1000), 400, 10000) : 0;
@@ -112,7 +113,8 @@ HLE(_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE)
 }
 /* nn::vi::QueryDisplayHdrPaperWhite(unsigned short*, Display const*) -> Result */
 HLE(_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE) {
-    *(uint16_t *)GP(ARG(0)) = rx_option(HOS_OPT_HDR_NATIVE, 0) ? (uint16_t)hos_setting_clamp(rx_option(HOS_OPT_HDR_WHITE, 203), 80, 500) : 203;
+    const LsRendererStatus *st = rx_status();
+    *(uint16_t *)GP(ARG(0)) = (st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0)) ? (uint16_t)hos_setting_clamp(rx_option(HOS_OPT_HDR_WHITE, 203), 80, 500) : 203;
     RET(0);
 }
 /* nn::vi::QueryDisplayVrrSupported(bool*, Display const*) -> Result */
@@ -336,11 +338,12 @@ static void realtime_step(int64_t now) {
     fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
-    hos_fixed_resolution = !rx_option(2, 1) && hos_dynres_runs >= 30;
-    hos_scene_rgba16f = hos_scene_rgba16f_wanted && rx_option(HOS_OPT_HDR_NATIVE, 0) != 0;
+    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; its options with none) */
+    hos_fixed_resolution = !(st ? st->dynres : rx_option(2, 1)) && hos_dynres_runs >= 30;
+    hos_scene_rgba16f = hos_scene_rgba16f_wanted && (st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0)) != 0;
     {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE
            below stays over it) */
-        const int scale = rx_option(3, 0);
+        const int scale = st ? st->dynres_scale : rx_option(3, 0);
         if (scale > 0 && !getenv("HOS_RES_SCALE")) {
             const float v = scale / 10000.0f;
             memcpy((void *)&hos_fixed_scale_bits, &v, 4);

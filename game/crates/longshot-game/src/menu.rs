@@ -131,6 +131,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                     format: d.format.clone(),
                     default: d.default.clone(),
                     shown: true,
+                    native: d.native.clone(),
                 });
             }
         }
@@ -167,7 +168,7 @@ fn kind_of(k: &SettingKind) -> (i32, i32, i32, i32) {
     #[allow(clippy::cast_possible_truncation)]
     let round = |v: f64| int(v.round() as i64);
     match k {
-        SettingKind::Toggle => (kind::TOGGLE, 0, 1, 1),
+        SettingKind::Toggle | SettingKind::Binding { .. } => (kind::TOGGLE, 0, 1, 1),
         SettingKind::Choice { choices, .. } => (kind::CHOICE, 0, int(choices.len() as i64 - 1).max(0), 1),
         SettingKind::Slider { lo, hi, step } => (kind::SLIDER, int(*lo), int(*hi), int(*step).max(1)),
         SettingKind::Number { lo, hi, step } => (kind::SLIDER, round(*lo), round(*hi), round(*step).max(1)),
@@ -268,7 +269,7 @@ pub fn int_of(v: &SettingValue) -> i32 {
 #[must_use]
 pub fn value_of(k: &SettingKind, v: i32) -> Option<SettingValue> {
     match k {
-        SettingKind::Toggle => Some(SettingValue::Bool(v != 0)),
+        SettingKind::Toggle | SettingKind::Binding { .. } => Some(SettingValue::Bool(v != 0)),
         SettingKind::Choice { .. } | SettingKind::Slider { .. } => Some(SettingValue::Int(i64::from(v))),
         SettingKind::Number { .. } => Some(SettingValue::Number(f64::from(v))),
         SettingKind::Button => Some(SettingValue::None),
@@ -446,6 +447,7 @@ mod tests {
             format: api::settings::Format::PERCENT,
             default: SettingValue::Int(45),
             shown: true,
+            native: api::settings::NativeUse::default(),
         }
     }
 

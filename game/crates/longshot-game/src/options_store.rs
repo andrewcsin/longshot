@@ -184,7 +184,7 @@ pub fn device_lines(codec: Codec) -> Option<(&'static str, Option<&'static str>)
 fn range(d: &SettingDecl) -> (Option<i64>, Option<i64>) {
     let first = d.native.first;
     match &d.kind {
-        SettingKind::Toggle => (Some(0), Some(1)),
+        SettingKind::Toggle | SettingKind::Binding { .. } => (Some(0), Some(1)),
         SettingKind::Choice { choices, .. } => {
             let last = first.saturating_add(i64::try_from(choices.len()).unwrap_or(i64::MAX)).saturating_sub(1);
             (Some(first), if d.native.choices_from.is_some() { None } else { Some(last) })
@@ -228,7 +228,8 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
         if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::Language) {
             continue;
         }
-        let key = d.key.as_ref();
+        let line = line_key(d);
+        let (key, line) = (d.key.as_ref(), line.as_ref());
         let mut v = default_saved(d);
         match (&mut v, d.native.codec) {
             (Saved::Size(w, h), _) => {
@@ -249,7 +250,7 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
                 }
             }
             (Saved::Int(n), _) => {
-                if let Some(t) = doc.value_text(key) {
+                if let Some(t) = doc.value_text(line) {
                     *n = held(d, atoi(t));
                 }
             }
@@ -257,6 +258,11 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
         out.insert(key.to_owned(), v);
     }
     out
+}
+
+/// The line a setting's value is kept in: its key, or a binding's `toggle_<name>`.
+fn line_key(d: &SettingDecl) -> std::borrow::Cow<'_, str> {
+    d.native.codec.binding_line(&d.key).map_or(std::borrow::Cow::Borrowed(d.key.as_ref()), std::borrow::Cow::Owned)
 }
 
 /// A number held to the setting's range, as the renderer's reader held it.
@@ -272,7 +278,8 @@ fn held(d: &SettingDecl, n: i64) -> i64 {
 pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeMap<String, Saved>) {
     for d in decls {
         let Some(v) = values.get(d.key.as_ref()) else { continue };
-        let key = d.key.as_ref();
+        let line = line_key(d);
+        let key = line.as_ref();
         if doc.value_text(key).is_none() && *v == default_saved(d) {
             continue;
         }

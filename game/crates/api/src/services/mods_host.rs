@@ -98,6 +98,7 @@ pub fn setting_json(r: &SettingRow) -> J {
         SettingType::Color => ("color", Vec::new(), None, None, None, None, None, false),
         SettingType::Keybind => ("keybind", Vec::new(), None, None, None, None, None, false),
         SettingType::Button => ("button", Vec::new(), None, None, None, None, None, false),
+        SettingType::Binding { .. } => ("binding", Vec::new(), None, None, None, None, None, false),
     };
     // (a secret's value never leaves: the page shows it empty)
     let value = if secret { J::String(String::new()) } else { value };
@@ -406,7 +407,7 @@ impl Services {
         let Some(h) = self.mods_tab_host() else {
             return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, &[]));
         };
-        let snap = h.snapshot(host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0);
+        let snap = h.snapshot(host_sys::settings_link::menu_open());
         let (builder, safe_start, cheats) = (h.builder(), h.safe_start(), h.cheats());
         let mut sv = self.mods_host.borrow_mut();
         let memo = sv.tab.take().filter(|m| {
@@ -461,7 +462,7 @@ impl Services {
         // out of the drawing, as the old drawing read it while its tab was drawn. Else nothing is built a frame and nothing fires but a
         // channel's change: the Mods tab's data is built when it is first shown, not when the menu opens on another
         // tab, nor at every frame of a menu showing another)
-        let open = host_sys::options::renderer(super::settings_host::MENU_OPEN, 0) != 0 && self.mods_tab_shown();
+        let open = host_sys::settings_link::menu_open() && self.mods_tab_shown();
         let channel_now = read_only_why(Some(&host)).is_none();
         if !open && self.mods_host.get_mut().channel == Some(channel_now) {
             return;

@@ -6,7 +6,7 @@
 // done long before the menu shows the tab: the tab is mounted at the start. After it, a change heard is read once at the
 // next frame; the tab read is shared with the one before (share: what did not change keeps its objects), so a read that
 // changed nothing draws nothing, and a mod's line (ModLine, memo's) is drawn again only when its own row changed. Its
-// words are looked up once a language (tr.ts).
+// words come from longshot/i18n's t, which keeps each lookup until the language changes.
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
 // Pages: the list (Reload the map, Restart now, each mod a line: its name opens its page, a Toggle its switch; a mod
@@ -24,7 +24,7 @@ import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
-import { langNow, t } from "./tr.ts";
+import { lang as langNow, t } from "longshot/i18n";
 import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
   safeLine, share, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
@@ -88,7 +88,7 @@ interface Cx {
   readonly st: State;
   readonly set: (next: State) => void;
   readonly writable: boolean;
-  /** The menu's language (tr.ts langNow). */
+  /** The menu's language (longshot/i18n lang). */
   readonly lang: string;
 }
 

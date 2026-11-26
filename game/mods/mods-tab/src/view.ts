@@ -4,7 +4,7 @@
 // and the loader's (a row's detail, note, state, warning and changes). The tab's own words are in the menu's language
 // (longshot/i18n: strings/<lang>.json, keyed by the English, `{name}` a part filled in); the loader's are as it says them.
 
-import { t } from "./tr.ts";
+import { t } from "longshot/i18n";
 import type { ModsHostMod, ModsHostTab } from "longshot/mods-host";
 
 /** A page of the tab. */

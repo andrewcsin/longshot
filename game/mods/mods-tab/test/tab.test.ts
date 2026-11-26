@@ -14,34 +14,30 @@ const MODS = [
 async function start(game: Game, tab: object) {
   game.modsTab.put(tab);
   game.menu.open(true);
-  await game.frames(2);
+  await game.frames(8);   // (the list's first drawing is spread over frames, a part a frame)
 }
 
-/** The tab's tree: its mount in the menu's slot. */
+/** The tab's tree (UI2's): its root in the menu's slot. */
 function root(game: Game) {
-  const f = game.ui.fills().find((x: any) => x.mod === "system/menu" && x.name === "mods");
+  const f = game.ui2.tree().find((r: any) => r.surface === "slot");
   if (!f)
-    throw new Error(`the tab is not mounted in system/menu's slot "mods":\n${game.ui.toString()}`);
-  return f.root;
+    throw new Error("the tab is not mounted in system/menu's slot \"mods\"");
+  return { ...f.node, mod: f.mod };
 }
-const all = (game: Game, q: object) => game.ui.findAll(q, { within: root(game) });
+const all = (game: Game, q: object | string) => game.ui2.findAll(q, { within: root(game) });
 const key = (game: Game, k: string) => {
-  const found = all(game, { props: { focusKey: k } });
+  const found = all(game, { focusKey: k });
   if (found.length !== 1)
     throw new Error(`${found.length} inputs have the focus key ${k}`);
   return found[0];
 };
-const keys = (game: Game) => {
-  const out: string[] = [];
-  const walk = (n: any) => {
-    if (typeof n.props.focusKey === "string")
-      out.push(n.props.focusKey);
-    for (const c of n.children)
-      walk(c);
-  };
-  walk(root(game));
-  return out;
-};
+const keys = (game: Game) => game.ui2.nodes("slot").map((n: any) => n.props?.focusKey)
+  .filter((k: unknown): k is string => typeof k === "string");
+/** Pressed, and a frame for the tab to hear it and draw again. */
+async function press(game: Game, k: string) {
+  game.ui2.activate(key(game, k));
+  await game.frames(2);
+}
 
 export default {
   "the list: each mod's line, its switch, and the lines across mods": async (game: Game, assert: Assert) => {
@@ -49,31 +45,28 @@ export default {
     assert.deepEqual(keys(game), ["system/settings", "system/settings:on", "local/heart-log", "local/heart-log:on",
       "local/lib", "local/lib:on", "local/cheats", "local/cheats:on"]);
     assert.equal(key(game, "system/settings:on").props.disabled, true, "a required mod's switch");
-    assert.equal(game.ui.text(key(game, "local/heart-log").id), "Heart Log >");
+    assert.equal(game.ui2.text(key(game, "local/heart-log")), "Heart Log >");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. By mooki\.\n\n/);
-    assert.equal(all(game, { type: "Button", props: { focusKey: "@safe" } }).length, 0, "no safe start: no line");
+    assert.equal(all(game, { focusKey: "@safe" }).length, 0, "no safe start: no line");
   },
 
   "a switch goes to the loader, and Off of a mod others need asks once": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS });
-    game.ui.change(key(game, "local/heart-log:on"), false);
-    await game.frames(2);
+    await press(game, "local/heart-log:on");
     assert.deepEqual(game.modsTab.edits(), ["switch local/heart-log off"]);
-    game.ui.change(key(game, "local/lib:on"), false);
-    await game.frames(2);
+    await press(game, "local/lib:on");
     assert.deepEqual(game.modsTab.edits(), [], "asked first: its help names who needs it");
     assert.match(key(game, "local/lib:on").props.help, /Turning it off stops Heart Log too/);
-    game.ui.change(key(game, "local/lib:on"), false);
-    await game.frames(2);
+    await press(game, "local/lib:on");
     assert.deepEqual(game.modsTab.edits(), ["switch local/lib off"]);
   },
 
   "Restart now and the reload of the map are the list's own lines": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
-    assert.equal(game.ui.text(key(game, "@restart").id), "Build, then start");
-    assert.equal(game.ui.text(key(game, "@reload").id), "Reload");
-    game.ui.press(key(game, "@reload"));
-    game.ui.press(key(game, "@restart"));
+    assert.equal(game.ui2.text(key(game, "@restart")), "Build, then start");
+    assert.equal(game.ui2.text(key(game, "@reload")), "Reload");
+    game.ui2.activate(key(game, "@reload"));
+    game.ui2.activate(key(game, "@restart"));
     await game.frames(2);
     assert.deepEqual(game.modsTab.edits(), ["reloadMap", "restartToApply"]);
   },
@@ -81,8 +74,8 @@ export default {
   "the tab speaks the menu's language: its words, and the parts filled in": async (game: Game, assert: Assert) => {
     game.menu.setLang("fr");
     await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
-    assert.equal(game.ui.text(key(game, "@restart").id), "Construire, puis lancer");
-    assert.equal(game.ui.text(key(game, "@reload").id), "Recharger");
+    assert.equal(game.ui2.text(key(game, "@restart")), "Construire, puis lancer");
+    assert.equal(game.ui2.text(key(game, "@reload")), "Recharger");
     assert.match(key(game, "@reload").props.help, /^2 fichiers modifiés ont été chargés/, "a part filled in");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. Par mooki\.\n\n/, "the loader's own text as it is");
     game.menu.setLang("en");
@@ -92,8 +85,7 @@ export default {
     await start(game, { mods: MODS, safeStart: 2, changed: 1 });
     assert.ok(all(game, "Started without mods (safe start)").length === 1);
     assert.equal(key(game, "local/heart-log:on").props.disabled, true);
-    game.ui.press(key(game, "@restart"));   // (the restart is posted all the same: to have the mods again)
-    await game.frames(2);
+    await press(game, "@restart");   // (the restart is posted all the same: to have the mods again)
     assert.deepEqual(game.modsTab.edits(), ["restartToApply"]);
   },
 
@@ -102,24 +94,38 @@ export default {
       { name: "Infinite", folder: "cheats", kind: 0 },
       { name: "Moon Jump", folder: "cheats", kind: 1, on: false },
     ] });
-    game.ui.press(key(game, "local/cheats"));
-    await game.frames(2);
+    await press(game, "local/cheats");
     assert.equal(key(game, "@back").props.autoFocus, true);
-    game.ui.change(key(game, "@cheat:1"), true);
-    await game.frames(2);
+    await press(game, "@cheat:1");
     assert.deepEqual(game.modsTab.edits(), ["cheat 1 on"]);
-    game.ui.press(key(game, "@move"));
-    await game.frames(2);
-    game.ui.press(key(game, "local/cheats:up"));
-    await game.frames(2);
+    await press(game, "@move");
+    await press(game, "local/cheats:up");
     assert.deepEqual(game.modsTab.edits(), ["move local/cheats up"]);
-    game.ui.press(key(game, "@back"));   // (Put down)
-    await game.frames(2);
+    await press(game, "@back");   // (Put down)
     assert.equal(key(game, "local/cheats").props.autoFocus, true, "the line it was put down on");
-    game.ui.press(key(game, "local/heart-log"));
-    await game.frames(2);
-    game.ui.press(key(game, "@back"));
-    await game.frames(2);
+    await press(game, "local/heart-log");
+    await press(game, "@back");
     assert.equal(key(game, "local/heart-log").props.autoFocus, true, "Back focuses the line that opened the page");
+  },
+  "a mod's permissions page draws each permission's names under it": async (game: Game, assert: Assert) => {
+    await start(game, { mods: [...MODS.slice(0, 1), { id: "local/reader", name: "Reader", page: { permissions: [
+      { name: "settings.read", told: "Read other mods' settings", granted: true, names: ["local/fov:scale"] },
+    ] } }] });
+    await press(game, "local/reader");
+    await press(game, "@permissions");
+    assert.equal(all(game, "Read other mods' settings").length, 1, "the permission");
+    assert.equal(all(game, "local/fov:scale").length, 1, "what it names, under it");
+  },
+
+  "the list's first drawing is spread over frames, the mod's names once each": async (game: Game, assert: Assert) => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ id: `local/m${i}`, name: `Mod ${i}` }));
+    game.modsTab.put({ mods: many });
+    game.menu.open(true);
+    await game.frames(1);
+    const early = keys(game).length;
+    await game.frames(10);
+    assert.ok(early < 80, `a part at first (${early} inputs)`);
+    assert.equal(keys(game).length, 80, "then every line: its button and its switch");
+    assert.equal(all(game, /^Mod 7/).length, 1, "a mod's name once on its line");
   },
 };

@@ -1,6 +1,8 @@
 // The Mods tab, a system mod (system/mods-tab): the loader's list of mods, each mod's page, the lines across mods, the
-// cheats folders bring and the permission prompt (longshot/mods-host), drawn with the mods' UI in the menu's Mods tab (the
-// slot "mods" of system/menu, which the menu hosts as its body).
+// cheats folders bring and the permission prompt (longshot/mods-host), drawn with longshot/ui in the menu's Mods tab (it
+// fills the slot "mods" of system/menu, which the menu hosts as its body). A mod's own page (its "settings" root) is
+// drawn on its page here through a ModPage. The list's first drawing is spread over frames, a part a frame (the lines
+// above, each slice of the mods, the cheats, the lines across mods), so that no frame's script passes about 2 ms.
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
 // Pages: the list (Reload the map, Restart now, each mod a line: its name opens its page, a Toggle its switch; a mod
@@ -12,9 +14,9 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Button, Choice, Column, Keybind, ModPage, Row, Section, Slider, Text, TextInput, Toggle, mount, useEvent,
-  useState } from "longshot/ui";
+import { Choice, Keybind, ModPage, Slider, Text, TextInput, mount, styles, useEvent, useFrame, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
+import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
@@ -29,6 +31,20 @@ const SLOT = { mod: "system/menu", name: "mods" } as const;
 const OFF_ASKED_MS = 5000;
 /** The most options a Choice takes (the UI channel's cap). */
 const CHOICES = 64;
+/** The mods drawn in one frame's part of the list's first drawing. */
+const MODS_A_PART = 12;
+
+const look = styles({
+  grow: { flexGrow: 1 },
+  muted: { color: "$muted" },
+  danger: { color: "$danger" },
+  small: { fontSize: "$text.small" },
+  aboutLabel: { size: { width: 260 }, color: "$muted" },
+  /** A permission's names, under it. */
+  names: { flexDirection: "column", padding: { left: "$space.5" } },
+  tab: { flexDirection: "column", gap: "$space.3", size: { width: "100%" }, padding: "$space.4" },
+});
+
 /** Where a screen effect runs, as its line says it. */
 const EFFECT_POINT = { beforeUpscale: "before upscaling", afterUpscale: "after upscaling", beforeHud: "before the HUD" } as const;
 
@@ -79,9 +95,9 @@ function ActionLine({ cx, focus, name, value, help, onPress }: { cx: Cx; focus: 
   help: string; onPress: (() => void) | null }) {
   return (
     <Row align="center">
-      <Text grow>{name}</Text>
+      <Text style={look.grow}>{name}</Text>
       {onPress ? <Button {...focusOf(cx, focus, help)} onPress={onPress}><Text>{value}</Text></Button>
-        : <Text color="muted">{value}</Text>}
+        : <Text style={look.muted}>{value}</Text>}
     </Row>
   );
 }
@@ -90,7 +106,7 @@ function OpenLine({ cx, focus, name, value, page }: { cx: Cx; focus: string; nam
   return (
     <Row align="center">
       <Button {...focusOf(cx, focus)} onPress={() => open(cx, page)}><Text>{`${name} >`}</Text></Button>
-      {value ? <Text color="muted">{value}</Text> : null}
+      {value ? <Text style={look.muted}>{value}</Text> : null}
     </Row>
   );
 }
@@ -118,61 +134,89 @@ function CheatLines({ cx, folder }: { cx: Cx; folder: string }) {
       {lines.map((c) => c.kind === "data"
         ? <Toggle key={`cheat${c.index}`} label={c.name} {...focusOf(cx, `@cheat:${c.index}`, c.note)} value={c.on}
             disabled={!cx.writable} onChange={(on) => edit("cheat", { index: c.index, on })} />
-        : <Text key={`cheat${c.index}`} color={c.kind === "heading" ? undefined : "muted"}>
+        : <Text key={`cheat${c.index}`} style={c.kind === "heading" ? undefined : look.muted}>
             {c.kind === "heading" ? c.name : `${c.name}${c.note ? `: ${c.note}` : ""}`}
           </Text>)}
     </>
   );
 }
 
-function List({ cx }: { cx: Cx }) {
-  const { tab, st } = cx;
+/** A permission's names (settings.read's other mods' settings), one a line under it. */
+function Names({ names }: { names: readonly string[] }) {
+  if (!names.length)
+    return null;
+  return <Column gap={0} style={look.names}>{names.map((n) => <Text key={n} style={[look.muted, look.small]}>{n}</Text>)}</Column>;
+}
+
+/** The list's parts, in order: the lines above, each slice of the mods, the loose cheats, the lines across mods, the
+ *  safe start's line. */
+function partsOf(tab: ModsHostTab): number {
+  return 1 + Math.ceil(tab.mods.length / MODS_A_PART) + 3;
+}
+
+/** One mod's line: its name opens its page, its switch; picked up, its moves. */
+function ModLine({ cx, r, i, offAsked }: { cx: Cx; r: ModsHostMod; i: number; offAsked: string | null }) {
+  const { tab, st: s } = cx;
+  const help = modHelp(tab, r, offAsked, false);
+  if (s.grab === r.id) {
+    // (picked up: Up and Down buttons move it, Put down ends (Back too); never above a system mod)
+    const aboveSystem = i === 0 || tab.mods[i - 1]?.system === true;
+    return (
+      <Row align="center">
+        <Text style={look.grow}>{modName(r)}</Text>
+        <Button {...focusOf(cx, `${r.id}:up`)} disabled={aboveSystem}
+          onPress={() => edit("move", { id: r.id, up: true })}><Text>{t("Move up")}</Text></Button>
+        <Button {...focusOf(cx, `${r.id}:down`)} disabled={i + 1 === tab.mods.length}
+          onPress={() => edit("move", { id: r.id, up: false })}><Text>{t("Move down")}</Text></Button>
+        <Button focusKey="@back" autoFocus help={t("Its place applies at the next start.")}
+          onPress={() => cx.set({ ...s, grab: null, focus: r.id })}><Text>{t("Put down")}</Text></Button>
+      </Row>
+    );
+  }
+  return (
+    <Row align="center">
+      <Button {...focusOf(cx, r.id, help)} label={modName(r)} onPress={() => open(cx, { kind: "mod", id: r.id })}
+        style={look.grow}>
+        <Text>{`${modName(r)} >`}</Text>
+        {danger(r) ? <Text style={look.danger}>!</Text> : null}
+      </Button>
+      {/* (its name once: the line's button says it, the switch draws none) */}
+      <Toggle {...focusOf(cx, `${r.id}:on`, help)} value={r.enabled}
+        disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(cx, r, on)} />
+    </Row>
+  );
+}
+
+/** The list; its first `budget` parts drawn (the first drawing spread over frames: partsOf). */
+function List({ cx, budget }: { cx: Cx; budget?: number }) {
+  const { tab, st: s } = cx;
+  const has = (part: number) => budget === undefined || part < budget;
   const reload = reloadLine(tab);
   const restart = tab.changed !== 0 ? restartLine(tab) : null;
-  const offAsked = st.offAsked && Date.now() - st.offAsked.at < OFF_ASKED_MS ? st.offAsked.id : null;
+  const offAsked = s.offAsked && Date.now() - s.offAsked.at < OFF_ASKED_MS ? s.offAsked.id : null;
   const folders = new Set(tab.mods.map((m) => m.cheatsFolder).filter((f) => f !== ""));
   const loose = [...new Set(tab.cheats.map((c) => c.folder))].filter((f) => !folders.has(f));
   const safe = safeLine(tab.safeStart);
   const across = tab.keybinds.length > 0 || tab.commands.length > 0 || tab.hud.length > 0;
   const clashes = tab.keybinds.filter((k) => k.clashes.length > 0).length;
+  const slices = Math.ceil(tab.mods.length / MODS_A_PART);
+  const after = 1 + slices;
   return (
     <Column>
-      {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
+      {has(0) && reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
         help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
-      {restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
+      {has(0) && restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
         onPress={() => settle("restart", host.restartToApply())} /> : null}
-      <Section title={t("Mods")}>
-        {tab.mods.map((r, i) => {
-          const help = modHelp(tab, r, offAsked, false);
-          if (st.grab === r.id) {
-            // (picked up: Up and Down buttons move it, Put down ends (Back too); never above a system mod)
-            const aboveSystem = i === 0 || tab.mods[i - 1]?.system === true;
-            return (
-              <Row key={r.id} align="center">
-                <Text grow>{modName(r)}</Text>
-                <Button {...focusOf(cx, `${r.id}:up`)} disabled={aboveSystem}
-                  onPress={() => edit("move", { id: r.id, up: true })}><Text>{t("Move up")}</Text></Button>
-                <Button {...focusOf(cx, `${r.id}:down`)} disabled={i + 1 === tab.mods.length}
-                  onPress={() => edit("move", { id: r.id, up: false })}><Text>{t("Move down")}</Text></Button>
-                <Button focusKey="@back" autoFocus help={t("Its place applies at the next start.")}
-                  onPress={() => cx.set({ ...st, grab: null, focus: r.id })}><Text>{t("Put down")}</Text></Button>
-              </Row>
-            );
-          }
-          return (
-            <Row key={r.id} align="center">
-              <Button {...focusOf(cx, r.id, help)} onPress={() => open(cx, { kind: "mod", id: r.id })}>
-                <Text>{`${modName(r)} >`}</Text>
-                {danger(r) ? <Text color="danger">!</Text> : null}
-              </Button>
-              <Toggle label={modName(r)} {...focusOf(cx, `${r.id}:on`, help)} value={r.enabled}
-                disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(cx, r, on)} />
-            </Row>
-          );
-        })}
-      </Section>
-      {loose.map((f) => <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}><CheatLines cx={cx} folder={f} /></Section>)}
-      {across ? (
+      {has(1) ? (
+        <Section title={t("Mods")}>
+          {tab.mods.map((r, i) => has(1 + Math.floor(i / MODS_A_PART))
+            ? <ModLine key={r.id} cx={cx} r={r} i={i} offAsked={offAsked} /> : null)}
+        </Section>
+      ) : null}
+      {has(after) ? loose.map((f) => (
+        <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}><CheatLines cx={cx} folder={f} /></Section>
+      )) : null}
+      {has(after + 1) && across ? (
         <Section title={t("Across mods")}>
           {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
             value={clashes > 0 ? t("{n} share a key", { n: clashes }) : t("{n} keys", { n: tab.keybinds.length })} /> : null}
@@ -182,11 +226,11 @@ function List({ cx }: { cx: Cx }) {
             value={tab.hud.length === 1 ? t("1 root") : t("{n} roots", { n: tab.hud.length })} /> : null}
         </Section>
       ) : null}
-      {tab.safeStart !== 0 ? (
+      {has(after + 2) && tab.safeStart !== 0 ? (
         // (a safe start is the builder's (LONGSHOT_SAFE_START) or the game's: nothing to press, a line for its help)
         <Row align="center">
-          <Text grow>{safe.label}</Text>
-          <Button focusKey="@safe" help={safe.help} disabled><Text color="muted">{safe.value}</Text></Button>
+          <Text style={look.grow}>{safe.label}</Text>
+          <Button focusKey="@safe" help={safe.help} disabled><Text style={look.muted}>{safe.value}</Text></Button>
         </Row>
       ) : null}
     </Column>
@@ -218,23 +262,40 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
     case "toggle":
       return <Toggle {...props} value={s.value === true} onChange={set} />;
     case "choice":
-      return <Choice {...props} options={s.options.slice(0, CHOICES)} value={typeof s.value === "number" ? s.value : 0}
-        onChange={set} />;
+      return (
+        <Field label={s.label}>
+          <Choice {...props} options={s.options.slice(0, CHOICES)} value={typeof s.value === "number" ? s.value : 0}
+            onChange={set} />
+        </Field>
+      );
     case "slider":
-      return <Slider {...props} value={typeof s.value === "number" ? s.value : s.min ?? 0} min={s.min ?? 0}
-        max={s.max ?? 1} step={s.step ?? 1} unit={s.unit ?? undefined} onChange={set} />;
+      return (
+        <Field label={s.label}>
+          <Slider {...props} value={typeof s.value === "number" ? s.value : s.min ?? 0} min={s.min ?? 0}
+            max={s.max ?? 1} step={s.step ?? 1} unit={s.unit ?? undefined} onChange={set} />
+        </Field>
+      );
     case "number":
-      return <TextInput {...props} value={s.value === null ? "" : String(s.value)}
-        onSubmit={(t) => { const n = Number(t.trim()); if (t.trim() !== "" && Number.isFinite(n)) set(n); }} />;
+      return (
+        <Field label={s.label}>
+          <TextInput {...props} value={s.value === null ? "" : String(s.value)}
+            onSubmit={(t) => { const n = Number(t.trim()); if (t.trim() !== "" && Number.isFinite(n)) set(n); }} />
+        </Field>
+      );
     case "color":
     case "text":
-      return <TextInput {...props} value={s.secret ? "" : typeof s.value === "string" ? s.value : ""}
-        maxLength={s.maxLength === null ? undefined : Math.min(Math.max(s.maxLength, 1), 4096)} onSubmit={set} />;
+      return (
+        <Field label={s.label}>
+          <TextInput {...props} value={s.secret ? "" : typeof s.value === "string" ? s.value : ""}
+            maxLength={s.maxLength === null ? undefined : Math.min(Math.max(s.maxLength, 1), 4096)} onSubmit={set} />
+        </Field>
+      );
     case "keybind": {
       const v = s.value as { key?: string | null; pad?: string | null } | null;
       // (its key, and its gamepad button: a pad Keybind takes the next button pressed)
       return (
         <Row>
+          <Text style={look.grow}>{s.label}</Text>
           <Keybind {...props} value={v?.key ?? ""} onChange={(key) => set({ key: key === "" ? null : key, pad: v?.pad ?? null })} />
           <Keybind label={s.label} focusKey={`@setting:${s.id}:pad`} pad disabled={props.disabled} value={v?.pad ?? ""}
             onChange={(pad) => set({ key: v?.key ?? null, pad: pad === "" ? null : pad })} />
@@ -246,7 +307,7 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
   }
 }
 
-function ModPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
+function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   const p = r.page;
   const offAsked = cx.st.offAsked && Date.now() - cx.st.offAsked.at < OFF_ASKED_MS ? cx.st.offAsked.id : null;
   const help = modHelp(cx.tab, r, offAsked, true);
@@ -256,10 +317,10 @@ function ModPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   return (
     <Column>
       <Head cx={cx} title={modName(r)}>
-        {modName(r) !== r.id ? <Text color="muted" size="small">{r.id}</Text> : null}
+        {modName(r) !== r.id ? <Text style={[look.muted, look.small]}>{r.id}</Text> : null}
         <Toggle label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
           disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(cx, r, on)} />
-        {r.asks && r.warning ? <Text color="danger">{r.warning}</Text> : null}
+        {r.asks && r.warning ? <Text style={look.danger}>{r.warning}</Text> : null}
         {r.asks && r.warning && !r.acceptElsewhere ? (
           <Button {...focusOf(cx, "@accept", r.warning)} disabled={!cx.writable}
             onPress={() => edit("accept", { id: r.id })}><Text>{t("Accept")}</Text></Button>
@@ -271,7 +332,7 @@ function ModPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
               t("Enter shows them, with their risks; the optional ones are switched there.")))} onPress={() => open(cx, { kind: "permissions", id: r.id })}>
               <Text>{`${t("Permissions")} >`}</Text>
             </Button>
-            <Text color="muted">{t("{n} of {all} granted", { n: granted, all: p.permissions.length })}</Text>
+            <Text style={look.muted}>{t("{n} of {all} granted", { n: granted, all: p.permissions.length })}</Text>
           </Row>
         ) : null}
       </Head>
@@ -299,7 +360,7 @@ function ModPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         ? <Section title={t("Cheats")}><CheatLines cx={cx} folder={r.cheatsFolder} /></Section> : null}
       <Section title={t("About")}>
         {about(r).map(([label, text]) => (
-          <Row key={label}><Text width={260} color="muted">{label}</Text><Text grow>{text}</Text></Row>
+          <Row key={label}><Text style={look.aboutLabel}>{label}</Text><Text style={look.grow}>{text}</Text></Row>
         ))}
       </Section>
       {p && p.canRestart ? (
@@ -329,11 +390,21 @@ function PermissionsPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
           const told = p.told || p.name;
           const risk = riskWords(p.risk);
           if (p.switchable)
-            return <Toggle key={p.name} label={told} {...focusOf(cx, `@perm:${k}`, `${p.name}${risk}`)} value={p.granted}
-              disabled={!cx.writable} onChange={(on) => edit("permission", { id: r.id, name: p.name, on })} />;
+            return (
+              <Column key={p.name} gap="$space.1">
+                <Toggle label={told} {...focusOf(cx, `@perm:${k}`, `${p.name}${risk}`)} value={p.granted}
+                  disabled={!cx.writable} onChange={(on) => edit("permission", { id: r.id, name: p.name, on })} />
+                <Names names={p.names} />
+              </Column>
+            );
           const v = p.optional ? (p.granted ? t("Granted") : t("Not granted"))
             : p.granted ? t("Required, granted") : t("Required, not granted");
-          return <Row key={p.name}><Text grow>{told}</Text><Text color={risk ? "danger" : "muted"}>{v}</Text></Row>;
+          return (
+        <Column key={p.name} gap="$space.1">
+          <Row><Text style={look.grow}>{told}</Text><Text style={risk ? look.danger : look.muted}>{v}</Text></Row>
+          <Names names={p.names} />
+        </Column>
+      );
         })}
       </Head>
     </Column>
@@ -347,11 +418,12 @@ function KeybindsPage({ cx }: { cx: Cx }) {
       <Head cx={cx} title={t("Keybinds")}>
         {tab.keybinds.map((k, i) => {
           const label = `${nameOf(tab, k.modId)}: ${k.label}`;
-          const color = k.clashes.length ? "danger" : "muted";
+          const color = k.clashes.length ? look.danger : look.muted;
           if (k.setting) {
             // (a mod's keybind setting: rebound here, its key and its gamepad button)
             return (
               <Row key={`${k.modId}:${k.action}`}>
+                <Text style={k.clashes.length ? [look.grow, look.danger] : look.grow}>{label}</Text>
                 <Keybind label={label} {...focusOf(cx, `@keybind:${i}`, k.clashes.length ? t("It shares a key.") : "")}
                   value={k.key ?? ""} disabled={!cx.writable}
                   onChange={(key) => edit("setting", { id: rowIdOf(tab, k.modId), key: k.action,
@@ -363,7 +435,7 @@ function KeybindsPage({ cx }: { cx: Cx }) {
             );
           }
           const keys = [k.key, k.pad].filter((x): x is string => !!x).join(", ");
-          return <Row key={`${k.modId}:${k.action}`}><Text grow>{label}</Text><Text color={color}>{keys || t("None")}</Text></Row>;
+          return <Row key={`${k.modId}:${k.action}`}><Text style={look.grow}>{label}</Text><Text style={color}>{keys || t("None")}</Text></Row>;
         })}
       </Head>
     </Column>
@@ -394,16 +466,24 @@ function ArgInput({ a, value, set }: { a: ModsHostArg; value: unknown; set: (v: 
       return <Toggle {...props} value={value === true} onChange={set} />;
     case "choice": {
       const i = Math.max(a.options.indexOf(String(value)), 0);
-      return <Choice {...props} options={a.options.slice(0, CHOICES)} value={i} onChange={(k) => set(a.options[k])} />;
+      return (
+        <Field label={a.label}>
+          <Choice {...props} options={a.options.slice(0, CHOICES)} value={i} onChange={(k) => set(a.options[k])} />
+        </Field>
+      );
     }
     case "number":
-      return a.min !== null && a.max !== null
-        ? <Slider {...props} value={typeof value === "number" ? value : a.min} min={a.min} max={a.max}
-            step={a.step || 1} onChange={set} />
-        : <TextInput {...props} value={String(value ?? "")}
-            onSubmit={(t) => { const n = Number(t); if (Number.isFinite(n)) set(n); }} />;
+      return (
+        <Field label={a.label}>
+          {a.min !== null && a.max !== null
+            ? <Slider {...props} value={typeof value === "number" ? value : a.min} min={a.min} max={a.max}
+                step={a.step || 1} onChange={set} />
+            : <TextInput {...props} value={String(value ?? "")}
+                onSubmit={(t) => { const n = Number(t); if (Number.isFinite(n)) set(n); }} />}
+        </Field>
+      );
     default:
-      return <TextInput {...props} value={String(value ?? "")} onSubmit={set} />;
+      return <Field label={a.label}><TextInput {...props} value={String(value ?? "")} onSubmit={set} /></Field>;
   }
 }
 
@@ -416,7 +496,7 @@ function CommandPage({ cx, index }: { cx: Cx; index: number }) {
   return (
     <Column>
       <Head cx={cx} title={c.label}>
-        {c.help ? <Text color="muted">{c.help}</Text> : null}
+        {c.help ? <Text style={look.muted}>{c.help}</Text> : null}
         {c.args.map((a) => <ArgInput key={a.name} a={a} value={args[a.name]}
           set={(v) => setArgs({ ...args, [a.name]: v })} />)}
         <Button focusKey="@run" disabled={!cx.writable}
@@ -432,9 +512,11 @@ function HudPage({ cx }: { cx: Cx }) {
     <Column>
       <Head cx={cx} title={t("HUD layout")}>
         {cx.tab.hud.map((h, k) => (
-          <Choice key={`${h.modId}:${h.key}`} label={`${h.modId}: ${h.label}`} {...focusOf(cx, `@hud:${k}`)} options={options}
-            value={Math.max(cx.tab.hudPlaces.indexOf(h.place), 0)} disabled={!cx.writable}
-            onChange={(i) => edit("hud", { id: h.modId, key: h.key, place: cx.tab.hudPlaces[i] ?? "own" })} />
+          <Field key={`${h.modId}:${h.key}`} label={`${h.modId}: ${h.label}`}>
+            <Choice label={`${h.modId}: ${h.label}`} {...focusOf(cx, `@hud:${k}`)} options={options}
+              value={Math.max(cx.tab.hudPlaces.indexOf(h.place), 0)} disabled={!cx.writable}
+              onChange={(i) => edit("hud", { id: h.modId, key: h.key, place: cx.tab.hudPlaces[i] ?? "own" })} />
+          </Field>
         ))}
       </Head>
     </Column>
@@ -452,8 +534,11 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
       <Section title={`${p.modName} ${p.version}`}>
         <Text>{t(says, { name: p.modName })}</Text>
         {p.asked.map((a) => (
-          <Row key={a.name}><Text grow>{a.told || a.name}</Text><Text color={a.risk === "low" ? "muted" : "danger"}>
-            {a.risk}</Text></Row>
+          <Column key={a.name} gap="$space.1">
+            <Row><Text style={look.grow}>{a.told || a.name}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>
+              {a.risk}</Text></Row>
+            <Names names={a.names} />
+          </Column>
         ))}
         <Row>
           <Button focusKey="@yes" onPress={() => edit("answer", { serial: p.serial, allow: true })}><Text>{t("Allow")}</Text></Button>
@@ -475,6 +560,13 @@ function ModsTab() {
     setState(host.state());
   });
   useEvent(host.profileChanged, () => setTab(host.tab()));
+  // (the list's first drawing a part a frame, then whole)
+  const [budget, setBudget] = useState(1);
+  const parts = partsOf(tab);
+  useFrame(() => {
+    if (budget < parts)
+      setBudget(budget + 1);
+  });
   const cx: Cx = { tab, st, set, writable: state.channel };
   if (tab.prompt)
     return <Prompt tab={tab} />;
@@ -482,17 +574,17 @@ function ModsTab() {
   const row = (id: string) => tab.mods.find((m) => m.id === id);
   let body: UiNode;
   switch (p.kind) {
-    case "mod": { const r = row(p.id); body = r ? <ModPage cx={cx} r={r} /> : <List cx={cx} />; break; }
+    case "mod": { const r = row(p.id); body = r ? <ModView cx={cx} r={r} /> : <List cx={cx} />; break; }
     case "permissions": { const r = row(p.id); body = r ? <PermissionsPage cx={cx} r={r} /> : <List cx={cx} />; break; }
     case "keybinds": body = <KeybindsPage cx={cx} />; break;
     case "commands": body = <CommandsPage cx={cx} />; break;
     case "command": body = <CommandPage key={`command:${p.index}`} cx={cx} index={p.index} />; break;
     case "hud": body = <HudPage cx={cx} />; break;
-    default: body = <List cx={cx} />;
+    default: body = <List cx={cx} budget={budget < parts ? budget : undefined} />;
   }
   return (
-    <Column>
-      {!state.channel && state.why && tab.safeStart === 0 ? <Text color="muted">{state.why}</Text> : null}
+    <Column style={look.tab}>
+      {!state.channel && state.why && tab.safeStart === 0 ? <Text style={look.muted}>{state.why}</Text> : null}
       {body}
     </Column>
   );

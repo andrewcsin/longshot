@@ -48,6 +48,8 @@ FIXTURE = r"""
 #include <cstring>
 #include <iterator>
 #include <mutex>   // (save() locks since the control bridge, #926)
+#include <atomic>   // (save(): whether the game owns the file, #2434 d)
+#include <cstdarg>   // (appendf)
 #include <cerrno>   // (save(): what failed, the options file's mode, its move)
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -128,7 +130,8 @@ struct { int steps = 0; bool went_down = false; } auto_tuning;   // (and its tun
 constexpr int HOS_KEY_N = 1, HOS_SW_N = 1, HOS_BIND_PAD = 0, HOS_BIND_KEY = 1, HOS_BIND_SPRINT_AUTO = 2;
 constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1, HOS_KEY_TOGGLE_HUD = 1, HOS_KEY_SPRINT = 1;   /* outside the stub's one row */
 const char* const bind_names[1] = {"a"};
-struct Host { int (*binding)(int, int, int); } host_value{nullptr}, *host = &host_value;
+struct Host { int (*binding)(int, int, int); void (*game_options_load)(const char*, const char*); } host_value{nullptr, nullptr},
+    *host = &host_value;
 bool can_bind() { return host->binding != nullptr; }
 bool toggle_on(int b) { return ((opts.hold_toggle >> b) & 1) != 0; }   // (the Controls page's Toggle column, as vk_menu.cpp's)
 void logf(const char*, ...) {}   // (save()'s line when the file cannot be written)
@@ -246,6 +249,16 @@ def fixture(source):
                  "RX_VK_ASTC_RGBA8"):
         if '"%s"' % name not in env:
             raise SystemExit("menu_init no longer reads %s with the other overrides" % name)
+    if "if (owned && have_first) apply_first_snapshot();" not in env:
+        raise SystemExit("menu_init does not put the game's snapshot, the environment's values in it, on the rows")
+    env = "    const bool owned = false;\n" + env
+    rules = (source / "game" / "crates" / "longshot-game" / "src" / "engine_rules.rs").read_text(encoding="utf-8")
+    rules = rules[rules.index("pub fn env_overrides("):]
+    rules = rules[:rules.index("\n}\n")]
+    for name in ("RX_VK_FRAMEGEN_MULT", "RX_VK_PACE", "RX_VK_UPSCALE", "HOS_REALTIME_STEP", "HOS_DYNRES", "HOS_OUTPUT_RES",
+                 "RX_VK_ASTC_RGBA8", "RX_VK_FSR4_MODEL"):
+        if '"%s"' % name not in rules:
+            raise SystemExit("engine_rules.rs env_overrides does not read %s: the game's layer would miss it" % name)
     if re.search(r"opts\.\w+\s*=", env):
         raise SystemExit("an environment override is copied into a row as if chosen: use env_override")
     replacements = {
@@ -254,7 +267,12 @@ def fixture(source):
         "/* ROW */": row.group(0),
         "/* OUTPUTS */": output_engine(source, "dm::Size size_of(Out o)"),   # (the output module's, #1633)
         "/* INI_KEY */": definition(menu, "const char* ini_key"),
-        "/* SAVE */": unbroken(menu[helpers_from:menu.index("std::string ini_path() {")]) + save,
+        # (the renderer's own file: the game owns it from its first snapshot, #2434 d, and then the environment's values
+        # are the game's layer, never a line: longshot-game settings_now.rs, its test
+        # the_environments_values_reach_the_snapshot_and_are_never_saved)
+        "/* SAVE */": unbroken(menu[helpers_from:menu.index("std::string ini_path() {")]) +
+        "std::atomic<bool> game_owns_options{false};\nbool have_first = false;\nstatic void apply_first_snapshot() {}\n" +
+        definition(menu, "void appendf") + "\n" + save,
         "/* ENV */": env,
     }
     result = FIXTURE

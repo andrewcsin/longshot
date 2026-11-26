@@ -81,9 +81,24 @@ def main():
                r"if \(started > 1\.0f && started < 16\.0f / 9\.0f \* 0\.99f\) opts\.ultrawide = 1;",
          "menu_init does not follow the host's start for an older file's 16:9 (before restart_init), "
          "or follows it under HOS_ASPECT")
-    saved = re.search(r'fprintf\(f, "options_version=(\d+)\\n"\);', menu[menu.index("void save() {"):])
+    saved = re.search(r'(?:fprintf\(f|appendf\(o), "options_version=(\d+)\\n"\);', menu[menu.index("void save() {"):])
     if not saved or int(saved.group(1)) < 6:
         raise SystemExit("FAIL: save() writes an options_version below 6: a 16:9 chosen now would move at the next start")
+    # (#2434 d: the game owns the file and moves an older one at its start, before the renderer reads a line: longshot-game
+    # options_store.rs migrate, with the shape the host started at, none under HOS_ASPECT (host-sys started_aspect); its
+    # tests run the cases)
+    store = (ROOT / "game" / "crates" / "longshot-game" / "src" / "options_store.rs").read_text(encoding="utf-8")
+    need(store, r'if version < 6\s*&& matches!\(values\.get\("ultrawide"\), Some\(Saved::Int\(0\)\)\)\s*'
+                r'&& aspect\.is_some_and\(\|a\| a > 1\.0 && a < 16\.0 / 9\.0 \* 0\.99\)\s*\{\s*set\(values, "ultrawide", 1\);',
+         "options_store.rs migrate does not move an older file's 16:9 on a screen narrower than 16:9 alone")
+    version = re.search(r"pub const OPTIONS_VERSION: i64 = (\d+);", store)
+    if not version or int(version.group(1)) < 6:
+        raise SystemExit("FAIL: the game writes an options_version below 6: a 16:9 chosen now would move at the next start")
+    host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "lib.rs").read_text(encoding="utf-8")
+    need(host_sys, r'pub fn started_aspect\(\) -> Option<f32> \{\s*if switch\("HOS_ASPECT"\)\.is_some\(\) \{\s*return None;',
+         "host-sys started_aspect gives the started shape under HOS_ASPECT: the game would move the row")
+    settings_now = (ROOT / "game" / "crates" / "longshot-game" / "src" / "settings_now.rs").read_text(encoding="utf-8")
+    need(settings_now, r"started_aspect\(\)", "settings_now.rs does not hand migrate the shape the host started at")
     print("aspect default: all checks passed")
 
 

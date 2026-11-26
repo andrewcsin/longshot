@@ -38,14 +38,14 @@ def check_source():
     menu = menu_text(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633)
     need("vk_menu.cpp", menu, ['{TAB_GRAPHICS, "Quality preset", &opts.preset, 0, 6, 1, tx_preset,', '"Auto (this PC)"',
                                "if (first) opts.preset = kAutoPreset;",
-                               "::auto_settings::choose(hw)", "if (fp == auto_for)", 'fprintf(f, "auto_for=%016llx\\n"',
+                               "::auto_settings::choose(hw)", "if (fp == auto_for)", 'appendf(o, "auto_for=%016llx\\n"',
                                # (save() keeps the lines it does not write: each auto_ key must be one it writes, or the old
                                # line, kept after the new one, wins at the next start)
                                '|| key == "memory_budget" || key == "auto_for" ||',
                                'key == "auto_tuned" || key == "auto_output" || key == "auto_steps";',
                                # (the measured tuning in play: from the replay's windows, finished once for this PC, its steps
                                # kept across restarts)
-                               "::auto_settings::tune(tuning,", 'fprintf(f, "auto_tuned=%016llx\\n"', 'fprintf(f, "auto_steps=%d,%d\\n"',
+                               "::auto_settings::tune(tuning,", 'appendf(o, "auto_tuned=%016llx\\n"', 'appendf(o, "auto_steps=%d,%d\\n"',
                                'if (!strcmp(line, "auto_steps"))',
                                # (the hardware changed, or Auto chosen on the row: all of its rows)
                                "apply_auto();   // (the hardware changed)", "apply_auto();   // (chosen on the row"])
@@ -60,7 +60,7 @@ def check_source():
     # only applied at the next start, and a new install's first close of the menu asked to restart for it)
     if "output_res" in auto or "output_w" in (ROOT / "gpu/vk/auto_settings.h").read_text(encoding="utf-8"):
         raise SystemExit("apply_auto: Auto sets the Output resolution (a new install's first menu close asks to restart)")
-    if 'fprintf(f, "auto_output=' in menu:
+    if 'fprintf(f, "auto_output=' in menu or 'appendf(o, "auto_output=' in menu:
         raise SystemExit("save(): auto_output= is written again (Auto sets no Output resolution)")
     # (the CPU holding the frame rate ends the tuning for this run only: no auto_tuned for it)
     tune = body(menu, "void menu_auto_tune(double gpu_ms, double draws, double fps) {")
@@ -79,6 +79,14 @@ def check_source():
     values = [int(x) for x in table.group(1).split(",")]
     if any(values[p] != own[p] for p in own):
         raise SystemExit("auto_settings.h kTierResolution %s is not apply_preset's %s" % (values, own))
+    # (#2434 d: a preset chosen through the game, the bridge or a mod, runs the game's copy of these rules: longshot-game
+    # engine_rules.rs preset_lines, the Upscaler first and never the Output resolution, its tests run them; Auto's tier
+    # and choice from the renderer's capabilities)
+    rules_rs = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
+    lines = body(rules_rs, "pub fn preset_lines(")
+    need("engine_rules.rs preset_lines", lines, ['let mut out = vec![("dlss", auto.upscaler)];', "if auto.tier < 1 || auto.tier > 5 {"])
+    if "output_res" in lines:
+        raise SystemExit("engine_rules.rs preset_lines: a preset sets the Output resolution (a first menu close asks to restart)")
     main = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     need("vk_main.cpp", main, ["auto_profile();   // (the Quality preset Auto (this PC)", "menu_auto_for_gpu(p, hw);",
                                "hw.mesh_native = dev.mesh_capable;", "hw.mesh_as_compute = dev.mesh_capable && !dev.mesh_shader;"])

@@ -43,6 +43,7 @@ FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include <cctype>
 #include <initializer_list>
 #include <mutex>
+#include <cstdarg>
 #include <string>
 #include <vector>
 #include <cerrno>
@@ -167,8 +168,9 @@ static struct {
     int (*reset_binding)(int);
     int (*rebind_control)(int, int, int, int, uint64_t, uint64_t*);
     int (*binding_is_default)(int);
+    void (*game_options_load)(const char*, const char*);   // (the game's file, once it owns it: #2434 d)
 } queue_host{40, bind_test, take_key_press, nullptr, nullptr, nullptr, nullptr, binding_test,
-             reset_binding_test, rebind_test, binding_is_default_test}, *host;
+             reset_binding_test, rebind_test, binding_is_default_test, nullptr}, *host;
 
 static bool keyboard_toggle(int mode, int key, bool queued, bool has_focus = true) {
     opts.menu_shortcut = mode;
@@ -330,6 +332,8 @@ static void menu_game_options_load(const char* key, const char*) { game_keys_rea
 static bool menu_game_options_has(const char*) { return false; }
 static const char* menu_game_options_key(int) { return nullptr; }
 static std::string menu_game_options_value(const char*) { return {}; }
+static std::atomic<bool> game_owns_options{false};   // (the renderer's own file here: the game owns it from its first snapshot)
+// APPENDF
 // SAVE
 static void reset_controls() {
     // RESET_CONTROLS
@@ -457,17 +461,25 @@ def main():
         raise SystemExit("FAIL: vk_menu.h: the menu's Options are missing")
     # (menu_init's reading of the options file, its moves of old defaults included, and the version save() writes now)
     init = menu[menu.index("void menu_init() {"):]
-    load_at = init.index('    if (FILE* f = fopen(ini_path().c_str(), "r")) {')
+    # (the renderer's own file, read before the game owned it: the lines' moves are the game's now, longshot-game
+    # options_store.rs migrate, whose test an_older_files_values_move_as_the_renderer_moved_them checks Esc's, #2434 d)
+    load_at = init.index('    } else if (FILE* f = owned ? nullptr : fopen(ini_path().c_str(), "r")) {')
     load = init[load_at:init.index("    first_start = !has_options;", load_at)]
+    load = ("    const bool owned = false;\n    std::vector<std::string> file_lines;\n    bool has_file = false;\n    "
+            + load[len("    } else "):])
     key_at = menu.index("const char* ini_key(const Row& r) {")
     ini_key = menu[key_at:menu.index("\n}\n", key_at) + 3]
-    saved_version = re.search(r'fprintf\(f, "options_version=(\d+)\\n"\);', menu[menu.index("void save() {"):])
+    saved_version = re.search(r'appendf\(o, "options_version=(\d+)\\n"\);', menu[menu.index("void save() {"):])
     if not saved_version:
         raise SystemExit("FAIL: vk_menu.cpp: save() does not write options_version")
     # (the version from which a file's Menu shortcut was chosen: menu_init moves an older file's Insert or F1)
     esc_from = re.search(r"if \(version < (\d+) && opts\.menu_shortcut == 0\) opts\.menu_shortcut = 2;", load)
     if not esc_from:
         raise SystemExit("FAIL: vk_menu.cpp: menu_init does not move an older file's Insert or F1 to Insert, F1 or Esc")
+    store = (ROOT / "game/crates/longshot-game/src/options_store.rs").read_text(encoding="utf-8")
+    if 'if version < %s && matches!(values.get("menu_shortcut"), Some(Saved::Int(0))) {' % esc_from.group(1) not in store or \
+            int(re.search(r"pub const OPTIONS_VERSION: i64 = (\d+);", store).group(1)) < int(esc_from.group(1)):
+        raise SystemExit("FAIL: options_store.rs: the game does not move an older file's Insert or F1 as the renderer did")
     if int(esc_from.group(1)) > int(saved_version.group(1)):
         raise SystemExit("FAIL: vk_menu.cpp: save() writes a version below the Menu shortcut's move: a choice would move again")
     bind_names = re.search(r"const char\* const bind_names\[HOS_KEY_N\] = \{.*?\};", menu, re.S).group(0)
@@ -482,6 +494,7 @@ def main():
                 .replace("// INI_KEY", ini_key).replace("// BIND_NAMES", bind_names)
                 .replace("// TOGGLE_HELPERS", menu[menu.index("bool has_toggle(int button) {"):menu.index("// a pad input's name")])
                 .replace("// SAVE", block(menu, "void save()"))
+                .replace("// APPENDF", block(menu, "void appendf(std::string& o, const char* fmt, ...) {"))
                 .replace("    // RESET_CONTROLS", reset_controls)
                 .replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
                 .replace("SAVED_VERSION", saved_version.group(1)).replace("ESC_FROM", esc_from.group(1)))

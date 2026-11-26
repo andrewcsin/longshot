@@ -49,6 +49,7 @@ FIXTURE = r'''
 #include "monitor_choice.h"
 #include <atomic>
 #include <cctype>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -156,7 +157,8 @@ constexpr int HOS_KEY_N = 1, HOS_SW_N = 1, HOS_SW_PLUS = 10, HOS_SW_MINUS = 11, 
 constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1, HOS_KEY_TOGGLE_HUD = 1, HOS_KEY_SPRINT = 1;   /* outside the stub's one row */
 const char* bind_names[1] = {"a"};
 struct Host { int (*binding)(int, int, int); float (*aspect_ratio)(); void (*audio_output_select)(const char*);
-              void (*monitor_select)(const char*); } *host = nullptr;
+              void (*monitor_select)(const char*); void (*game_options_load)(const char*, const char*); } *host = nullptr;
+std::atomic<bool> game_owns_options{false};   // (the renderer's own file here: the game owns it from its first snapshot, #2434 d)
 bool can_bind() { return false; }
 // (the Controls page's Toggle column, as vk_menu.cpp's: the Switch's buttons but Plus and Minus; the stub's Sprint is past them)
 bool has_toggle(int b) { return b < HOS_SW_N && b != HOS_SW_PLUS && b != HOS_SW_MINUS; }
@@ -172,6 +174,7 @@ bool gpu_card_missing = false;
 ::auto_settings::Choice auto_choice{};
 ::auto_settings::Tuning auto_tuning{};
 void logf(const char*, ...) {}
+/* APPENDF */
 /* SAVE */
 void restart() {
     opts = Options{};
@@ -419,7 +422,8 @@ def fixture(source):
     menu = menu_text(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     header = (source / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     init = definition(menu, "void menu_init")
-    load_at = init.index('    if (FILE* f = fopen(ini_path().c_str(), "r")) {')
+    # (the renderer's own file, read before the game owned it, #2434 d)
+    load_at = init.index('    } else if (FILE* f = owned ? nullptr : fopen(ini_path().c_str(), "r")) {')
     walk_at = menu.index("template <class State, class At, class Step>")
     auto_at = header.index("constexpr int kAutoPreset")
     replacements = {
@@ -428,12 +432,13 @@ def fixture(source):
         "TABS": block(menu, menu.index("enum MenuTab {")) + ";",
         "ROW": block(menu, menu.index("struct Row {")) + ";",
         "OVERRIDES": unbroken(menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")]),
-        "LOAD": init[load_at:init.index("    first_start = !has_options;", load_at)],
+        "LOAD": "    const bool owned = false;\n    std::vector<std::string> file_lines;\n    bool has_file = false;\n    " +
+                init[load_at + len("    } else "):init.index("    first_start = !has_options;", load_at)],
         "SCALE": definition(menu, "int twelfths") + "\n" + definition(menu, "void game_size"),
         "TEXT": definition(menu, "const char* tx_resolution") + "\n" + definition(menu, "const char* hn_resolution"),
         "WALK": block(menu, walk_at),
     }
-    for marker, name in (("INI_KEY", "const char* ini_key"), ("SAVE", "void save"),
+    for marker, name in (("INI_KEY", "const char* ini_key"), ("SAVE", "void save"), ("APPENDF", "void appendf"),
                          ("STOPS", "bool stops_at_ends"), ("ROW_SYNC", "void row_sync"), ("PRESET", "void apply_preset"),
                          ("APPLY_AUTO", "void apply_auto"), ("AUTO_TUNE", "void menu_auto_tune"),
                          ("SET_ROW", "void set_row"), ("BRIDGE", "int menu_setting_set"),

@@ -16,6 +16,9 @@ save still happens:
   the save is moved over it there and leaves nothing in the game's folder, and a line in the log names the file's whole path
 - no_file: no settings file this run (options_path() empty: the host found no place for it) saves nothing, makes nothing in
   the folder the game runs in and logs nothing
+- owned: once the game owns the file (#2434 d) save() writes no file and hands each line it makes to the game
+  (host->game_options_load), which writes the file whole: longshot-game settings_now.rs write_whole, whose tests check
+  the link, the permissions, the read-only file and nothing left beside it
 - output_device: a named output is saved once by ID and name, never its list index; switching to the system default
   removes both saved fields and old numeric selections while preserving unrelated settings
 
@@ -36,7 +39,7 @@ RUN_ALL_SKIP = {"windows": "RLIMIT_FSIZE, symlinks and POSIX modes stand in for 
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ["full_disk", "success", "symlink", "folder_read_only", "mode", "file_read_only", "user_folder", "no_file",
-         "output_device", "sprint_auto"]
+         "output_device", "sprint_auto", "owned"]
 
 
 def block(text, marker):
@@ -50,7 +53,9 @@ def block(text, marker):
     raise SystemExit("unterminated: " + marker)
 
 
-FIXTURE = r'''#include <cerrno>
+FIXTURE = r'''#include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -119,13 +124,19 @@ struct { int steps = 0; bool went_down = false; } auto_tuning;
 const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus", "left",
     "up", "right", "down", "move_up", "move_down", "move_left", "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
     "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud", "sprint"};
-struct Host { int (*binding)(int set, int button, int slot); };
+struct Host {
+    int (*binding)(int set, int button, int slot);
+    void (*game_options_load)(const char* key, const char* value);   // (the game's file, once it owns it: #2434 d)
+};
+std::atomic<bool> game_owns_options{false};   // (the renderer's own file, but in the case "owned")
+std::vector<std::string> game_lines;   // (what the game was handed: key=value)
+void game_options_load(const char* key, const char* value) { game_lines.push_back(std::string(key) + "=" + value); }
 int sprint_auto = 0;
 int binding(int set, int button, int slot) {
     if (set == HOS_BIND_SPRINT_AUTO) return sprint_auto;
     return set == HOS_BIND_PAD ? (slot ? -1 : button % 4) : slot ? 0 : 'A' + button;
 }
-Host host_v{binding};
+Host host_v{binding, game_options_load};
 Host* host = &host_v;
 bool can_bind() { return true; }
 // (the game side's lines of the file, vk_menu.h's menu_game_options_*: none here, so every line not the menu's is kept)
@@ -133,6 +144,7 @@ bool menu_game_options_has(const char*) { return false; }
 const char* menu_game_options_key(int) { return nullptr; }
 std::string menu_game_options_value(const char*) { return {}; }
 
+@APPENDF@
 @TOGGLE_ON@
 @SAVE@
 
@@ -365,6 +377,24 @@ int main(int argc, char** argv) {
         sprint_auto = 0;
         save();
         CHECK(!has(slurp(ini_path()), "sprint_auto_bind="));
+    } else if (c == "owned") {
+        const std::string before = first_save();
+        game_owns_options = true;
+        opts.fps_cap = 2;
+        output_want = "fixture-output-id";
+        output_saved_name = "Fixture speakers";
+        save();
+        CHECK(slurp(ini_path()) == before && names(dir).size() == 1);   // (the file is the game's: not written here)
+        const auto handed = [](const char* line) {
+            return std::count(game_lines.begin(), game_lines.end(), std::string(line)) == 1;
+        };
+        CHECK(handed("game_frame_rate_cap=2") && handed("audio_output_device_id=fixture-output-id"));
+        CHECK(handed("audio_output_device_name=Fixture speakers") && handed("options_version=8"));
+        CHECK(std::none_of(game_lines.begin(), game_lines.end(), [](const std::string& l) {
+            return l.rfind("discord_app_id=", 0) == 0 || l.rfind("dynamic_resolution=", 0) == 0;   // (not its line; an unsaved row)
+        }));
+        CHECK(std::any_of(game_lines.begin(), game_lines.end(), [](const std::string& l) { return l.rfind("key_walk=", 0) == 0; }));
+        CHECK(logged.empty());
     } else if (c == "no_file") {
         CHECK(chdir(dir.c_str()) == 0);
         no_file = true;
@@ -396,6 +426,7 @@ def main():
     src = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     fixture = FIXTURE.replace("@TOGGLE_ON@", block(src, "bool toggle_on(int button) {"))
     fixture = fixture.replace("@SAVE@", block(src, "void save() {"))
+    fixture = fixture.replace("@APPENDF@", block(src, "void appendf(std::string& o, const char* fmt, ...) {"))
     failed = []
     with tempfile.TemporaryDirectory(prefix="menu-save-") as tmp:
         cpp = Path(tmp) / "menu_save.cpp"

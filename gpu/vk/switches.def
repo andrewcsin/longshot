@@ -181,7 +181,6 @@ SW(HOS_POLL_SLEEP_NS, attempt, int, "0: off, sleeps last as asked", "Caps guest 
 SW(HOS_POWER_THROTTLING, kill, bool, "Windows power throttling is turned off for the process", "Non-zero leaves Windows' power throttling (EcoQoS, timer resolution) as the OS sets it.")
 SW(HOS_PREFAULT, attempt, bool, "off: heap pages fault in as the game touches them", "=1 touches new heap pages when the heap grows, so the game's first touches are not page faults.")
 SW(HOS_PRESENT_NOWAIT, hw, bool, "follows the renderer's render thread: on with Threaded rendering/RX_VK_ASYNC, off otherwise", "The game's two present-done event polls are answered 1 at once (1) or read from the GPU (0).")
-SW(HOS_PRESENT_POLL, attempt, bool, "off", "=1 has OoT's present poll look at its NVN event between yields instead of sleeping the whole step.")
 SW(HOS_PRESENT_TRACE, diag, string, "no trace", "Writes a CSV line for every game present with host-clock times.")
 SW(HOS_PRIO, attempt, string, "off: no priority by thread name", "Sets host thread priority by thread name: <name part>=<-2..2>,...")
 SW(HOS_PROFILE, diag, int, "off", "Turns the whole profiling mode on: sampler, traces and timing logs into a folder of their own.")

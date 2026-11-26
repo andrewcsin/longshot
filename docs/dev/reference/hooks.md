@@ -754,7 +754,10 @@ what needs it is off there. Struct offsets are not locations: they stay in `oot:
    otherwise), and is an outcome site from its keys alone.
    The callback is a `fn(&mut SiteCx) -> i32`: it reads and writes the registers `args` names through `cx.guest()`
    (by the names in `oot::layout`, never a number), and returns the site's answer (0 where its form takes none). A
-   system mod's handler goes through the API (`hooks.unsafe`).
+   system mod's handler goes through the API (`hooks.unsafe`). A host feature whose state is the host's C (the
+   renderer's, the NVN layer's) keeps its callback in C, `int hos_site_<what>(Ctx *c)` declared in `host/game_host.h`,
+   and the core installs it as a `Handler::C` (`host_sys::sites`, listed in `oot::engine`): `host/render_sites.c`'s, and
+   the present's ([below](#the-present-and-the-output-preview)).
 5. After a lift, read the hooked function: `gen/edits.txt` names it and what changes it, and its unit's `.ll` holds
    it (a `return` site's wrapper `f_<entry>` and its body `f_1<entry>`). It is lifted code: it stays in your work
    folder, on your PC.
@@ -763,6 +766,26 @@ what needs it is off there. Struct offsets are not locations: they stay in `oot:
 7. The [parity gates](parity-gates.md) before the pull request: gate 2 (speed, the `measure` skill: the build against
    `main`, inside the 2% band) and gate 3 (behaviour: a scripted run through the control bridge on a fixed save, map,
    position and changed flags as on `main`).
+
+### The present and the output preview
+
+Host code never asks which guest call reached it (an HLE matching `x30`, the return address, against an address of one
+build): the call point is a site, and its callback is the host's. OoT's present and the output preview's window swap
+([#1859](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1859)) are the core's `present.*` sites, their state
+in `host/nvn_native.c`:
+
+| Site | Form, at | What its C does |
+|---|---|---|
+| `present.eventPoll`, `present.eventPollLoop` | `replace` of the present's two `blr x8` to `nvnEventGetValue` (f_805902c0) | with the render thread (Threaded rendering, `RX_VK_ASYNC`; `HOS_PRESENT_NOWAIT` when set), answers 1 at once; otherwise makes the call (`hos_site_present_event_poll`) |
+| `present.pollSleep` | `before` the poll's `bl SleepThread` | marks the thread's next sleep as the present poll's, for the FPS counter's Breakdown; `HOS_SLEEP_LOG=1` logs the first three (`host/hos_thread.c`) |
+| `present.queueWait` | `before` f_834a3060's `bl ReceiveLightMessageQueue` | on the presentation thread, while the preview watches, marks its next receive as the idle wait the swap waits for |
+| `present.preAcquire` | `before` the instruction after f_81207a50's `bl WaitEvent` (x19 the receiver) | publishes the preview window at an idle acquisition, or swaps the stock window back: the owner's window and textures, and the framework's graphics flag (+0x549), the framework's slot from the named location `present.framework` |
+| `present.windowMade` | `replace` of f_8114e4f0's `blr x8` to `nvnWindowInitialize` (x0 the window, x19 its owner) | makes the call, then records the owner of a 1280x720 window of three textures |
+
+An SDK function the lift reaches through its PLT (`SleepThread`, `ReceiveLightMessageQueue`, `WaitEvent`) is no
+function the lift calls plainly, so its call cannot be replaced: the site is `before` the call, and leaves a mark on its
+thread that the SDK function's HLE, the next thing that thread runs, takes. `tests/test_present_sites.py` checks the
+rows, the installs, the callbacks' logic, and that no host C names those return addresses.
 
 ## What a site costs
 

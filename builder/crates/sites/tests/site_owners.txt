@@ -105,6 +105,12 @@ dynres.dynamicFrame	core
 dynres.fixedScale	core
 render.fixedScaleApply	core
 render.fixedScaleFlags	core
+present.eventPoll	core
+present.eventPollLoop	core
+present.pollSleep	core
+present.queueWait	core
+present.preAcquire	core
+present.windowMade	core
 frame.stepDivide	core
 frame.stepProbe	core
 frame.globalStepDivide	core

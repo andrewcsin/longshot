@@ -109,6 +109,13 @@ fn features() -> Vec<EngineCallback> {
         rust("player.speedMoveOther", debug::on_player_speed_move_other),
         rust("player.speedSet", debug::on_player_speed_set),
         rust("player.speedSetComponent", debug::on_player_speed_set_component),
+        // ---- the present and the output preview's window swap: the host's C, which keeps their state ----
+        EngineCallback { site: "present.eventPoll", handler: Handler::C(host_sys::sites::present_event_poll()) },
+        EngineCallback { site: "present.eventPollLoop", handler: Handler::C(host_sys::sites::present_event_poll()) },
+        EngineCallback { site: "present.pollSleep", handler: Handler::C(host_sys::sites::present_poll_sleep()) },
+        EngineCallback { site: "present.queueWait", handler: Handler::C(host_sys::sites::present_queue_wait()) },
+        EngineCallback { site: "present.preAcquire", handler: Handler::C(host_sys::sites::present_pre_acquire()) },
+        EngineCallback { site: "present.windowMade", handler: Handler::C(host_sys::sites::present_window_made()) },
     ];
     // ---- the core fixes and the menus' mouse: each module's own list ----
     for list in [

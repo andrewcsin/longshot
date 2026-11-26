@@ -1270,10 +1270,9 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     return 1;
 }
 /* take: remove it; timeout_ns: < 0 forever, 0 try, > 0 timed. Returns 1 if a value was read. */
-extern int nvn_detached_observe_present_wait(Ctx *c);
+extern int nvn_detached_take_present_wait(void);   /* (present.queueWait's mark, nvn_native.c) */
 extern void nvn_detached_present_wait(const int *length, SRWLOCK *queue_lock, const unsigned *life);
 extern void nvn_detached_present_received(SRWLOCK *queue_lock, unsigned instance);
-extern void nvn_detached_pre_acquire(Ctx *c);
 static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, int observe_idle) {
     int64_t deadline = timeout_ns > 0 ? hos_now_ns() + timeout_ns : 0;
     const int was_set = __atomic_load_n(&q->qlen, __ATOMIC_RELAXED) > 0;
@@ -1337,7 +1336,7 @@ HLE(_ZN2nn2os20JamLightMessageQueueEPNS0_21LightMessageQueueTypeEm) { queue_put(
 HLE(_ZN2nn2os23TryJamLightMessageQueueEPNS0_21LightMessageQueueTypeEm) { RET(queue_put(obj(ARG(0), K_QUEUE), ARG(1), 1, 1)); }
 HLE(_ZN2nn2os24ReceiveLightMessageQueueEPmPNS0_21LightMessageQueueTypeE) {
     uint64_t v;
-    const int observe_idle = c->x[30] == 0x834a3084 && nvn_detached_observe_present_wait(c);
+    const int observe_idle = nvn_detached_take_present_wait();
     queue_get_impl(obj(ARG(1), K_QUEUE), &v, 1, -1, observe_idle);
     G64(ARG(0)) = v;
 }
@@ -1558,7 +1557,6 @@ HLE(_ZN2nn2os11SystemEventD2Ev) { drop(ARG(0)); }
 /* ---- the remaining waits on the HLE's objects ----------------------------------------------------------------- */
 HLE(_ZN2nn2os9WaitEventEPNS0_9EventTypeE) {
     event_wait(obj(ARG(0), K_EVENT), 0, 0);
-    if (c->x[30] == 0x81207a6c) nvn_detached_pre_acquire(c);
 }
 HLE(_ZN2nn2os12TryWaitEventEPNS0_9EventTypeE) { RET(event_wait(obj(ARG(0), K_EVENT), 0, 1)); }
 HLE(_ZN2nn2os14TimedWaitEventEPNS0_9EventTypeENS_8TimeSpanE) {

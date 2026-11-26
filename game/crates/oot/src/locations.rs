@@ -208,6 +208,10 @@ locations! {
     wide_keepLoadingFade = "wide.keepLoadingFade",
     /// Widescreen: the system overlay kept.
     wide_keepSystemOverlay = "wide.keepSystemOverlay",
+
+    // ---- the present and the output preview (host/nvn_native.c reads it, by its name) ----
+    /// The slot of the game's framework object (its graphics at +0xd8), whose flag the preview's window swap sets.
+    present_framework = "present.framework",
 }
 
 /// How many named locations there are.

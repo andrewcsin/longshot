@@ -1478,42 +1478,8 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
     ReleaseSRWLockExclusive(&lk);
 }
 
-/* (longshot) OoT's present waits for its frame's GPU work by polling an NVN event, sleeping ~1.6 ms between looks
-   (0x80590500: `while (nvnEventGetValue(e) != 1) SleepThread(...)`, ~3.5 sleeps a frame, 2 ms each on Windows): the
-   frame noticed the GPU's signal late, ~7 ms of the 25 ms frame asleep on its critical path. The GPU writes the event
-   into guest memory itself, so the sleep looks at it between yields (its virtual core given up) and ends once it is
-   1, at the latest when the asked time is up. Only where the poll is nvnEventGetValue. HOS_PRESENT_POLL=1 (an
-   experiment: no fps change measured, and it keeps a core busy while it looks) */
-static int present_poll(Ctx *c, int64_t ns) {
-    static int on = -1;
-    static uint64_t fn_ok, fn_bad;
-    if (on < 0) on = env_on("HOS_PRESENT_POLL");
-    if (!on || c->x[30] != 0x80590520 || ns <= 0 || ns > 20000000) return 0;
-    const uint64_t fp = G64(c->x[24]);
-    if (fp != fn_ok) {
-        if (fp == fn_bad) return 0;
-        const char *hos_hostcall_name(uint64_t addr);
-        const char *n = hos_hostcall_name(fp);
-        if (!n || strcmp(n, "nvnEventGetValue")) { fn_bad = fp; return 0; }
-        fn_ok = fp;
-        hos_log("sleep: OoT's present poll looks at its event between yields (HOS_PRESENT_POLL)");
-    }
-    int hos_nvn_event_value(uint64_t guest_event, uint32_t *v);
-    const uint64_t ev = c->x[23] + (uint64_t)G32(c->x[22] + 0x164) * 64;
-    uint32_t v = 0;
-    if (!hos_nvn_event_value(ev, &v)) return 0;
-    const int away = hos_vcore_away();
-    const int64_t end = hos_now_ns() + ns;
-    while (v != 1 && hos_now_ns() < end) {
-        SwitchToThread();
-        for (int i = 0; i < 64; i++) _mm_pause();
-        hos_nvn_event_value(ev, &v);
-    }
-    if (away) hos_vcore_back();
-    return 1;
-}
 /* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in OoT's present poll
-   (0x80590520 above: waiting for its frame's GPU work) and in the window's acquire (host/nn_vi.c: the frame pacing), whichever
+   (present.pollSleep below: waiting for its frame's GPU work) and in the window's acquire (host/nn_vi.c: the frame pacing), whichever
    thread they are on (OoT simulates on its main thread and records on its presentation thread, which waits for it), and each
    thread's other guest sleeps. A clock read before and after a sleep, only while the Breakdown shows (hos_fps_timing, set by the
    back end through MkwVkHost fps_timing): off, a load of that flag */
@@ -1641,27 +1607,37 @@ void hos_guest_wake32(uint64_t a, int all) {
     if (w) wake_word(w, all);
 }
 
-static void slept_since(uint64_t lr, int64_t t0) {
-    if (!t0) return;
-    const int64_t d = hos_now_ns() - t0;
-    if ((lr & ~1ull) == 0x80590520) InterlockedAdd64(&hos_poll_slept_ns, d);
-    else hos_slept_ns[1] += d;
-}
-HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
-    const int64_t t0 = hos_fps_timing ? hos_now_ns() : 0;
-    if (present_poll(c, (int64_t)ARG(0))) { slept_since(c->x[30], t0); return; }
-    if (c->x[30] == 0x80590520 && env_on("HOS_SLEEP_LOG")) {   /* (longshot, diagnostic: OoT's present poll) */
-        static int logged;
-        if (logged++ < 3) {
+/* (longshot) present.pollSleep (before the bl SleepThread of OoT's present poll, f_805902c0: `while
+   (nvnEventGetValue(e) != 1) SleepThread(ConvertToTimeSpan(frequency / 1000))`, ~1.6 ms a step): the sleep this thread
+   makes next is the present poll's, counted apart for the Breakdown. HOS_SLEEP_LOG=1 (a diagnostic) logs its first three:
+   the poll's function, its event and the step. */
+static _Thread_local int present_poll_next;
+int hos_site_present_poll_sleep(Ctx *A64_NOESC c) {
+    present_poll_next = 1;
+    if (env_on("HOS_SLEEP_LOG")) {
+        static volatile LONG logged;
+        if (InterlockedIncrement(&logged) <= 3) {
             const char *hos_hostcall_name(uint64_t addr);
             const uint64_t fp = G64(c->x[24]), sync = c->x[23] + (uint64_t)G32(c->x[22] + 0x164) * 64;
             const char *n = hos_hostcall_name(fp);
             hos_log("sleep: OoT's present poll: fn %#llx (%s), arg %#llx, sleep %lld ns", (unsigned long long)fp,
-                    n ? n : "guest code", (unsigned long long)sync, (long long)ARG(0));
+                    n ? n : "guest code", (unsigned long long)sync, (long long)c->x[0]);
         }
     }
+    return 0;
+}
+static void slept_since(int present_poll, int64_t t0) {
+    if (!t0) return;
+    const int64_t d = hos_now_ns() - t0;
+    if (present_poll) InterlockedAdd64(&hos_poll_slept_ns, d);
+    else hos_slept_ns[1] += d;
+}
+HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
+    const int64_t t0 = hos_fps_timing ? hos_now_ns() : 0;
+    const int present_poll = present_poll_next;   /* (present.pollSleep's mark, taken) */
+    present_poll_next = 0;
     hos_sleep_logged((int64_t)ARG(0), c->x[30]);
-    slept_since(c->x[30], t0);
+    slept_since(present_poll, t0);
 }
 
 /* ---- TLS slots --------------------------------------------------------------------------------------------- */

@@ -140,6 +140,12 @@ int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *pie
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_zstd_stream(Ctx *c);
 int hos_zstd_frames(Ctx *c);
+/* The present's and the output preview's callbacks on the game's sites (host/nvn_native.c, the poll's sleep host/hos_thread.c) */
+int hos_site_present_event_poll(Ctx *c);
+int hos_site_present_poll_sleep(Ctx *c);
+int hos_site_present_queue_wait(Ctx *c);
+int hos_site_present_pre_acquire(Ctx *c);
+int hos_site_present_window_made(Ctx *c);
 uint32_t hos_prompts_font_entry(uint32_t entry);
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);
 void hos_prompts_text_draw(uint64_t box);

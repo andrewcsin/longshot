@@ -1459,6 +1459,87 @@ signature_offset = 0xcf8
 signature = "52800108 b94e2e89 2a080128 b90e2e88 f9471288 f27d051f"
 builds.e0f3ccfa = { fn = "f_831f3200", offset = 0xd08 }
 
+# The present and the output preview's window swap (host/nvn_native.c holds their state; host/hos_thread.c the present
+# poll's sleeps). Their C handlers were HLE code that matched the guest's return address (x30) in nvnEventGetValue,
+# SleepThread, ReceiveLightMessageQueue, WaitEvent and nvnWindowInitialize; installed by oot::engine.
+# e0f3ccfa: f_805902c0 is OoT's present: it reads its frame's NVN event through nvnEventGetValue (blr x8, x8 from [x24])
+# once, and while it is not 1, loops `SleepThread(ConvertToTimeSpan(frequency / 1000)); nvnEventGetValue(...)`.
+[[site]]
+name = "present.eventPoll"
+engine = "hos_site_present_event_poll"
+doc = "The present asks for its frame's event (blr x8, nvnEventGetValue; x0 the event): the callback answers it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:event", "x8:ptr:getValue"]
+signature_offset = 0x1c8
+signature = "b94166c8 910382d7 f9400318/ffc003ff 8b081ae0 f9400308 d63f0100 7100041f"   # (ldr w8, [x22, #0x164]; add x23, x22, #0xe0; ldr x24, [x24, *]; add x0, x23, x8, lsl #6; ldr x8, [x24]; blr x8; cmp w0, #1)
+builds.e0f3ccfa = { fn = "f_805902c0", offset = 0x1dc }
+
+[[site]]
+name = "present.eventPollLoop"
+engine = "hos_site_present_event_poll"
+doc = "The present asks for its frame's event again, after a poll's sleep (blr x8, nvnEventGetValue): the callback answers it"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:event", "x8:ptr:getValue"]
+signature_offset = 0x260
+signature = "b94166c8 8b081ae0 f9400308 d63f0100 7100041f"   # (ldr w8, [x22, #0x164]; add x0, x23, x8, lsl #6; ldr x8, [x24]; blr x8; cmp w0, #1)
+builds.e0f3ccfa = { fn = "f_805902c0", offset = 0x26c }
+
+[[site]]
+name = "present.pollSleep"
+engine = "hos_site_present_poll_sleep"
+doc = "The present's poll is about to sleep a step (bl SleepThread; x0 the time span): its sleep is the present poll's"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:i64:span", "x22:ptr:present", "x23:ptr:events", "x24:ptr:getValueSlot"]
+signature_offset = 0x24c
+signature = "9b5a7d08 9347fd09 8b48fd20 94000000/fc000000 94000000/fc000000 b94166c8"   # (smulh x8, x8, x26; asr x9, x8, #7; add x0, x9, x8, lsr #63; bl *; bl *; ldr w8, [x22, #0x164])
+builds.e0f3ccfa = { fn = "f_805902c0", offset = 0x25c }
+
+# e0f3ccfa: f_834a3060 receives from a light message queue (bl ReceiveLightMessageQueue when w1 is 0); the presentation
+# thread's idle wait for its next present is one of its calls (the thread's name tells it: host/nvn_native.c).
+[[site]]
+name = "present.queueWait"
+engine = "hos_site_present_queue_wait"
+doc = "A thread is about to wait on a light message queue (bl ReceiveLightMessageQueue; x1 the queue): the presentation thread's wait is watched"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:out", "x1:ptr:queue"]
+signature_offset = 0x4
+signature = "d10083ff a9017bfd 910043fd aa0003e8 910023e0 35000001/ff00001f aa0803e1 94000000/fc000000 f94007e0"   # (sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; mov x8, x0; add x0, sp, #8; cbnz w1, *; mov x1, x8; bl *; ldr x0, [sp, #8])
+builds.e0f3ccfa = { fn = "f_834a3060", offset = 0x20 }
+
+# e0f3ccfa: f_81207a50 waits on its receiver's event (+0x1f8, bl WaitEvent) before the window's next acquisition.
+[[site]]
+name = "present.preAcquire"
+engine = "hos_site_present_pre_acquire"
+doc = "The window's receiver has waited for its event, before the next acquisition (x19 the receiver): the preview window is published or rolled back"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:receiver"]
+signature_offset = 0x4
+signature = "a9be7bfd f9000bf3 910003fd aa0003f3 9107e000 94000000/fc000000 39493e68 52800069 6a28013f"   # (stp x29, x30, [sp, #-0x20]!; str x19, [sp, #0x10]; mov x29, sp; mov x19, x0; add x0, x0, #0x1f8; bl *; ldrb w8, [x19, #0x24f]; mov w9, #3; bics wzr, w9, w8)
+builds.e0f3ccfa = { fn = "f_81207a50", offset = 0x1c }
+
+# e0f3ccfa: f_8114e4f0 makes the game's window: nvnWindowInitialize (blr x8) of its owner's window (x0 = [x19, #0x70]).
+[[site]]
+name = "present.windowMade"
+engine = "hos_site_present_window_made"
+doc = "The window owner's window is initialised (blr x8, nvnWindowInitialize; x0 the window, x19 its owner): the callback makes the call and records the owner"
+at = "replace"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:window", "x8:ptr:initialize", "x19:ptr:owner"]
+signature_offset = 0x470
+signature = "f9403a60 910063e1 f9400108/ffc003ff f9400108 d63f0100 90000008/9f00001f a9470660"   # (ldr x0, [x19, #0x70]; add x1, sp, #0x18; ldr x8, [x8, *]; ldr x8, [x8]; blr x8; adrp x8, *; ldp x0, x1, [x19, #0x70])
+builds.e0f3ccfa = { fn = "f_8114e4f0", offset = 0x480 }
+
 # The frame's real time in place of the nominal rate, for a Frame rate cap above 60 (host/nn_vi.c realtime_step writes
 # hos_frame_seconds_bits, 0 at a cap of 60).
 [[site]]
@@ -2216,6 +2297,10 @@ builds.e0f3ccfa = { data = 0x84c07b30 }
 [[location]]
 name = "wide.keepSystemOverlay"
 builds.e0f3ccfa = { data = 0x84c0f4a0 }
+# the present and the output preview (host/nvn_native.c, through hos_locations_resolved)
+[[location]]
+name = "present.framework"        # (the slot of the game's framework, whose +0xd8 is its graphics: the preview's swap)
+builds.e0f3ccfa = { data = 0x84ea2de0 }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

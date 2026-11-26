@@ -555,6 +555,21 @@ unsafe extern "C" {
     pub static hos_res_module: AtomicU64;
 }
 
+// The present's and the output preview's C site callbacks (`game_host.h`; host/nvn_native.c, which keeps their state,
+// and host/hos_thread.c for the poll's sleep), which the core installs as the engine's callbacks on their sites.
+unsafe extern "C" {
+    /// `present.eventPoll and present.eventPollLoop`, OoT's present poll answered at once with the render thread, else the call made.
+    pub fn hos_site_present_event_poll(c: *mut Ctx) -> c_int;
+    /// `present.pollSleep`, the next sleep counted as the present poll's.
+    pub fn hos_site_present_poll_sleep(c: *mut Ctx) -> c_int;
+    /// `present.queueWait`, the presentation thread's idle wait watched.
+    pub fn hos_site_present_queue_wait(c: *mut Ctx) -> c_int;
+    /// `present.preAcquire`, the preview window published or swapped back.
+    pub fn hos_site_present_pre_acquire(c: *mut Ctx) -> c_int;
+    /// `present.windowMade`, the call made, the window's owner recorded.
+    pub fn hos_site_present_window_made(c: *mut Ctx) -> c_int;
+}
+
 /// The controller as the game reads it, for the mods (`HosPad` of `host/game_host.h`): the HID's button bits (A 0, B 1,
 /// X 2, Y 3, LS 4, RS 5, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15) and the sticks,
 /// -32767 to 32767 an axis, y up.

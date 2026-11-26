@@ -451,14 +451,21 @@ played. The game counts a wait in frames, 30 to a second.
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
 
+**Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
+none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
+A `gait: "run"` for an actor without one is refused when the game starts (`plan.patrol`: "has no run"), since the
+character would stand where it is instead. An actor of your own that brings animations is not checked: its run is
+yours to bring.
+
 It returns the placement's id. What it makes:
 
 - **The placement follows the rail.** Its `Rails` names the path's rail, in place of the rail it followed before, and
   its `MoveRadius` (how far from where it is placed the game lets it go) reaches the path's farthest place. The
   placement stays where the game placed it: the character walks to the path first, as the game's own do.
 - **The schedule is the walk.** The actor's schedule becomes one action at every hour: the game's own walk along the
-  rail its placement names. Its other actions, and the schedules the story's flags turn on, are taken away for as long
-  as your mod is on; its talk and its other events stay.
+  rail its placement names, in place of its other actions for as long as your mod is on. The game keeps a schedule
+  for each state of the story the character has something to say in, and the walk goes into every one of them, so
+  the character walks your path whatever the player has done, and keeps what the story has it say in each.
 
 **The schedule is the actor's, not the placement's.** Every placement of that actor follows it. The game itself names
 an actor for each place it schedules differently, so most characters are placed once; one placed in several maps
@@ -536,8 +543,8 @@ another actor's, or an actor with no schedule stops your content, and the log sa
 
 ### Not yet for paths
 
-- **A schedule under a flag of the story.** A patrol or a schedule takes the place of the schedules the story's flags
-  turn on; one of your own under a flag is not yet.
+- **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
+  game's own talk for each state is kept); a routine of your own for one state only is not yet.
 - **More than one path a schedule**, sleeping, and the other settings of the game's actions (what a character does
   when Link comes near, what it holds).
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.

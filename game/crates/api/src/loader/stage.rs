@@ -174,11 +174,34 @@ impl GameFiles for GameRom<'_> {
             .map_err(|e| format!("the game's schedule {file} cannot be read ({e})"))?;
         let default = doc.root.as_ref().and_then(|r| r.get("DefaultSchedule"));
         Ok(GameSchedule {
-            conditional: doc.root.as_ref().is_some_and(|r| r.get("ConditionalSchedule").is_some()),
+            conditional: doc
+                .root
+                .as_ref()
+                .and_then(|r| r.get("ConditionalSchedule"))
+                .and_then(content::byml::Node::as_array)
+                .map(|list| list.iter().map(|c| c.get("ActionSchedule").is_some()).collect())
+                .unwrap_or_default(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
             file,
         })
+    }
+
+    fn runs(&self, actor: &str) -> Result<bool, String> {
+        let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
+            return Err(format!("the game has no actor {actor}"));
+        };
+        // (an actor with no Animation component has no clips at all)
+        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else { return Ok(false) };
+        let list = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(content::byml::Node::as_array);
+        Ok(list.into_iter().flatten().any(|r| {
+            let project = r.get("ModelProjectName").and_then(content::byml::Node::text).unwrap_or_default();
+            !project.is_empty()
+                && self
+                    .0
+                    .game(&format!("Model/{project}.anim.bfres.zs"))
+                    .is_some_and(|b| content::assets::anim_named(&b, &content::plan::RUN_CLIPS))
+        }))
     }
 }
 

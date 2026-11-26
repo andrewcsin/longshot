@@ -30,6 +30,9 @@ impl GameFiles for Models<'_> {
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
         Ok(GameSchedule::named(actor))
     }
+    fn runs(&self, _actor: &str) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// JSON values the same, an object's members in any order (as Python's dict compares them).

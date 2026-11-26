@@ -197,7 +197,8 @@ export type ContentPatrol = {
   /** The actor's placement in the path's map, by its id: the game's (16 hex digits, as `read.placements` gives it, of
    *  the map's static file), or this mod's own (`place()`'s result, placed with `layer: "static"` and the path's age). */
   readonly placement: string;
-  /** `"walk"` (when left out): the actor's own walk. `"run"`: its run. */
+  /** `"walk"` (when left out): the actor's own walk. `"run"`: its run, refused for an actor with no run animation
+   *  (most of the game's villagers). */
   readonly gait?: "walk" | "run";
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
@@ -205,7 +206,8 @@ export type ContentScheduleAction = {
   /** When it starts: `"6:30"`, `"18:00"`, or a whole hour (`20`). Every action of a schedule of several has one, in
    *  the order of the hours; the one action of a schedule has none (it holds at every hour). */
   readonly at?: string | number;
-  /** `"walk"` (when left out) or `"run"`: how it walks the path, or goes to the place. */
+  /** `"walk"` (when left out) or `"run"`: how it walks the path, or goes to the place. A run is refused for an actor
+   *  with no run animation (most of the game's villagers). */
   readonly gait?: "walk" | "run";
 } & (
   | { /** The path walked: `path()`'s result, of the schedule's map and age. A schedule walks one path. */
@@ -555,8 +557,8 @@ permission = "content.add"
 contexts = ["content"]
 doc = """A placed character walks a path of the mod's, at every hour: the placement names the path's rail (and \
 reaches as far as the rail goes), and the actor's schedule becomes the game's own walk along the rail its placement \
-names, in place of its other actions and of the schedules the story's flags turn on. Its talk and its other events \
-stay. The schedule is the actor's, so every placement of a game actor follows it: the game names an actor for each \
+names, in place of its other actions, in every state of the story the game schedules it for. Its talk and its other \
+events stay, each state's own. The schedule is the actor's, so every placement of a game actor follows it: the game names an actor for each \
 place it schedules differently. An actor this mod made of a game actor (`actor({ from })`) gets a schedule of its own, \
 a changed copy of the copied actor's, and a placement of the mod's own may walk (`place` with `layer: "static"` and \
 the path's age). The game's walkers find their own way onto the path and back to it when something moves them off. A \
@@ -577,7 +579,7 @@ contexts = ["content"]
 doc = """A placed character's day, by the hour: a list of actions, each a path walked (`walk`) or a place gone to (`go`, \
 with the way it stands there and what it does), from its hour (`at`) until the next action's. One action alone holds \
 at every hour. It is the actor's schedule, as `patrol` writes one walk: the game's own actions of each kind, in place \
-of the actor's other actions and of the schedules the story's flags turn on; its talk stays. A place gone to is made a \
+of the actor's other actions, in every state of the story the game schedules it for; its talk stays, each state's own. A place gone to is made a \
 placement of the game's own kind for it in the map's static file (an anchor), which the character's placement is linked \
 to; the character walks there by itself when the hour comes. A schedule walks one path and goes to at most 9 places. \
 The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \

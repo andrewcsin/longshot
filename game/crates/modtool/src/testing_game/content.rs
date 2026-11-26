@@ -46,6 +46,10 @@ impl GameFiles for FakeFiles {
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
         Ok(GameSchedule::named(actor))
     }
+
+    fn runs(&self, _actor: &str) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// The stage's result, as `game.content` gives it, with an error.

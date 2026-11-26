@@ -46,7 +46,15 @@ pub trait GameFiles {
     /// The schedule of one of the game's actors (its AISchedule component's file, found through its ActorParam's
     /// parents) as the player's copy has it; or why not (no such actor, an actor with no schedule).
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String>;
+    /// Whether one of the game's actors has a run: one of its animation files (its Animation component's
+    /// `AnimationResources`) has the clip a schedule's `MovingAS: "Run"` plays ([`RUN_CLIPS`]); or why it cannot be
+    /// told (no such actor).
+    fn runs(&self, actor: &str) -> Result<bool, String>;
 }
+
+/// The clip a run plays: every one of the game's actors whose schedule asks for `MovingAS: "Run"` has one of these in
+/// its animation files (its people `Def_Move_Run`, its animals `Move_Run`), and most of its people have neither.
+pub const RUN_CLIPS: [&str; 2] = ["Def_Move_Run", "Move_Run"];
 
 /// A game actor's schedule: its file, and what of a schedule the file has (a patch sets what is there and adds what
 /// is not).
@@ -54,8 +62,9 @@ pub trait GameFiles {
 pub struct GameSchedule {
     /// The file a patch targets: its RomFS path, or its path inside the actors' packs.
     pub file: String,
-    /// It has a `ConditionalSchedule` (the schedules the story's flags turn on).
-    pub conditional: bool,
+    /// Its `ConditionalSchedule`: the schedules the story's flags turn on, in the file's order, each by whether it
+    /// has an `ActionSchedule`. Each has its own `EventEntry` too: what the character says in that state.
+    pub conditional: Vec<bool>,
     /// It has a `DefaultSchedule`.
     pub default: bool,
     /// Its `DefaultSchedule` has an `ActionSchedule`.
@@ -63,13 +72,13 @@ pub struct GameSchedule {
 }
 
 impl GameSchedule {
-    /// The schedule file an actor has when it has one of its own name, with every part there: what a game with no
-    /// file to read (the fake game) takes an actor's for.
+    /// The schedule file an actor has when it has one of its own name, with a default schedule and none of the
+    /// story's: what a game with no file to read (the fake game) takes an actor's for.
     #[must_use]
     pub fn named(actor: &str) -> GameSchedule {
         GameSchedule {
             file: format!("Component/AIScheduleParam/{actor}.game__component__AIScheduleParam.bgyml"),
-            conditional: true,
+            conditional: Vec::new(),
             default: true,
             actions: true,
         }
@@ -672,8 +681,16 @@ impl Content {
                     }
                 }
             }
+            let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
+            // (a run: the actor's own clip of it. A mod's actor with animations of its own may bring one)
+            let own_clips = own.is_some_and(|a| a.json.get("animations").is_some());
+            if r.actions.iter().any(|a| a.run) && !own_clips && !files.runs(game_actor).map_err(fail)? {
+                return Err(fail(format!(
+                    "{game_actor} has no run (its animations have no {} clip): leave gait out for its walk",
+                    RUN_CLIPS[0]
+                )));
+            }
             if !out.iter().any(|(k, _)| routines[*k].actor == r.actor) {
-                let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
                 out.push((i, files.schedule_of(game_actor).map_err(fail)?));
             }
         }
@@ -829,9 +846,15 @@ impl Content {
 
     /// A routine as the ops of its actor's schedule file: its actions in place of the file's, each the game's own
     /// action of its kind (a walk along the rail the placement names: `Wander1`; a place gone to: `Action<n>`, to the
-    /// anchor of that number the placement is linked to), and no schedule the story's flags turn on. One action holds
-    /// at every hour (`Always`); several each start at their hour (`Free`, the game's own for a day of many). The
-    /// names are written as the game's files have them: the 32-bit hash of each, a uint.
+    /// anchor of that number the placement is linked to). One action holds at every hour (`Always`); several each
+    /// start at their hour (`Free`, the game's own for a day of many). The names are written as the game's files
+    /// have them: the 32-bit hash of each, a uint.
+    ///
+    /// The same actions go into the default schedule and into each schedule the story's flags turn on, and nothing
+    /// else of them is touched: a schedule's `EventEntry` is what the character says when talked to in that state
+    /// of the story, and the default's is often not one the player's save can play (a talk of a group that gathers
+    /// only by the game's own actions), so a routine that left only the default made a character nobody can talk
+    /// to.
     fn schedule_ops(r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
         let many = r.actions.len() > 1;
         let mut place = 0;
@@ -870,25 +893,24 @@ impl Content {
         }
         let slots = slots.join(", ");
         let mut ops: Vec<String> = Vec::new();
-        if s.conditional {
-            ops.push("{\"op\": \"set\", \"path\": \"ConditionalSchedule\", \"value\": []}".to_owned());
-        }
-        ops.push(match (s.default, s.actions) {
-            (false, _) => format!(
-                "{{\"op\": \"add\", \"path\": \"DefaultSchedule\", \"value\": {{\"ActionSchedule\": [{slots}]}}}}"
-            ),
-            (true, false) => {
-                format!("{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slots}]}}")
+        // (each schedule of the file: the default, then the story's in their order; `Some(has actions)`, or `None`
+        // for a default the file lacks)
+        let mut each: Vec<(String, Option<bool>)> =
+            vec![("DefaultSchedule".to_owned(), s.default.then_some(s.actions))];
+        each.extend(s.conditional.iter().enumerate().map(|(n, has)| (format!("ConditionalSchedule/{n}"), Some(*has))));
+        for (at, has) in each {
+            let (op, path, value) = match has {
+                None => ("add", at.clone(), format!("{{\"ActionSchedule\": [{slots}]}}")),
+                Some(false) => ("add", format!("{at}/ActionSchedule"), format!("[{slots}]")),
+                Some(true) => ("set", format!("{at}/ActionSchedule"), format!("[{slots}]")),
+            };
+            ops.push(format!("{{\"op\": \"{op}\", \"path\": \"{path}\", \"value\": {value}}}"));
+            for (i, key, value) in &typed {
+                ops.push(format!(
+                    "{{\"op\": \"add\", \"path\": \"{at}/ActionSchedule/{i}/{key}\", \"value\": {value}, \
+                     \"type\": \"uint\"}}"
+                ));
             }
-            (true, true) => {
-                format!("{{\"op\": \"set\", \"path\": \"DefaultSchedule/ActionSchedule\", \"value\": [{slots}]}}")
-            }
-        });
-        for (i, key, value) in typed {
-            ops.push(format!(
-                "{{\"op\": \"add\", \"path\": \"DefaultSchedule/ActionSchedule/{i}/{key}\", \"value\": {value}, \
-                 \"type\": \"uint\"}}"
-            ));
         }
         ops
     }
@@ -1397,6 +1419,8 @@ mod tests {
     struct Village {
         map: Vec<u8>,
         schedule: GameSchedule,
+        /// The villager has a run clip.
+        runs: bool,
     }
 
     const VILLAGE_MAP: &str = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
@@ -1425,7 +1449,10 @@ mod tests {
 
     fn village_schedule() -> Document {
         let slot = dict(vec![("ActionType", Node::UInt(4_013_411_249)), ("StartTime", Node::UInt(6))]);
-        let story = dict(vec![("ConditionFlag", Node::string("Story_IsAfter"))]);
+        let story = dict(vec![
+            ("ConditionFlag", Node::string("Story_IsAfter")),
+            ("EventEntry", Node::Array(vec![Node::string("its talk after")])),
+        ]);
         byml(dict(vec![
             ("ConditionalSchedule", Node::Array(vec![story])),
             (
@@ -1452,10 +1479,15 @@ mod tests {
                 Err(format!("the game has no actor {actor}"))
             }
         }
+        fn runs(&self, _actor: &str) -> Result<bool, String> {
+            Ok(self.runs)
+        }
     }
 
     fn village() -> Village {
-        Village { map: village_map().write().unwrap(), schedule: GameSchedule::named("Npc_Villager") }
+        // (its schedule file, [`village_schedule`]: one schedule of the story's, with a talk and no actions yet)
+        let schedule = GameSchedule { conditional: vec![false], ..GameSchedule::named("Npc_Villager") };
+        Village { map: village_map().write().unwrap(), schedule, runs: true }
     }
 
     fn patrol_content(actor: &str, placement: &str, gait: &str) -> Content {
@@ -1552,10 +1584,14 @@ mod tests {
         assert!(String::from_utf8_lossy(patch).contains(&game.schedule.file));
         applied(&mut schedule, patch);
         let root = schedule.root.unwrap();
-        assert_eq!(root.get("ConditionalSchedule").unwrap().len(), 0);
         let default = root.get("DefaultSchedule").unwrap();
         assert_eq!(default.get("EventEntry").unwrap().len(), 1);
         let actions = default.get("ActionSchedule").unwrap().as_array().unwrap();
+        // (the story's schedule: still there under its flag with its own talk, and the same walk)
+        let story = &root.get("ConditionalSchedule").unwrap().as_array().unwrap()[0];
+        assert_eq!(story.get("ConditionFlag"), Some(&Node::string("Story_IsAfter")));
+        assert_eq!(story.get("EventEntry").unwrap().as_array().unwrap()[0], Node::string("its talk after"));
+        assert_eq!(story.get("ActionSchedule"), default.get("ActionSchedule"));
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].get("ActionType"), Some(&Node::UInt(1_644_798_398)));
         assert_eq!(actions[0].get("ActionTimeDivision"), Some(&Node::UInt(3_710_534_274)));
@@ -1571,7 +1607,7 @@ mod tests {
         let mut game = village();
         game.schedule = GameSchedule {
             file: "Component/AIScheduleParam/Shared.bgyml".to_owned(),
-            conditional: false,
+            conditional: Vec::new(),
             default: true,
             actions: false,
         };
@@ -1588,6 +1624,18 @@ mod tests {
         let mut schedule = byml(dict(vec![]));
         applied(&mut schedule, output(&out, "patches/schedule-0.json"));
         assert!(schedule.root.unwrap().get("DefaultSchedule").unwrap().get("ActionSchedule").is_some());
+        // (a villager with no run clip: refused, with what to do)
+        game.runs = false;
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(
+            e.to_string().ends_with(
+                "Npc_Villager has no run (its animations have no Def_Move_Run clip): leave gait out for its walk"
+            ),
+            "{e}"
+        );
+        let walk = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "");
+        assert!(walk.outputs(&Game { files: Some(&game), ..Game::default() }).is_ok());
     }
 
     #[test]
@@ -1606,7 +1654,7 @@ mod tests {
         let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "").outputs(&Game::default()).unwrap_err();
         assert!(e.to_string().ends_with("this build reads no game files"), "{e}");
         // (a game whose map cannot be read, the fake game's: the placement is taken as given)
-        let unread = Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager") };
+        let unread = Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager"), runs: true };
         assert!(
             patrol_content("Npc_Villager", "00a1b2c3d4e5f608", "")
                 .outputs(&Game { files: Some(&unread), ..Game::default() })
@@ -1698,7 +1746,8 @@ mod tests {
         let mut schedule = village_schedule();
         applied(&mut schedule, output(&out, "patches/schedule-0.json"));
         let root = schedule.root.unwrap();
-        assert_eq!(root.get("ConditionalSchedule").unwrap().len(), 0);
+        let story = &root.get("ConditionalSchedule").unwrap().as_array().unwrap()[0];
+        assert_eq!(story.get("ActionSchedule"), root.get("DefaultSchedule").unwrap().get("ActionSchedule"));
         let actions = root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().as_array().unwrap();
         assert_eq!(actions.len(), 3);
         let field = |i: usize, key: &str| actions[i].get(key).cloned();

@@ -43,7 +43,7 @@ mod raw;
 #[cfg(test)]
 mod vectors;
 
-pub use outputs::{Game, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile};
+pub use outputs::{Game, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
 
 use crate::json::{self, Json, JsonError};
 

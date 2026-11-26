@@ -5437,11 +5437,6 @@
      "ops": [
       {
        "op": "set",
-       "path": "ConditionalSchedule",
-       "value": []
-      },
-      {
-       "op": "set",
        "path": "DefaultSchedule/ActionSchedule",
        "value": [
         {
@@ -6193,11 +6188,6 @@
      "ops": [
       {
        "op": "set",
-       "path": "ConditionalSchedule",
-       "value": []
-      },
-      {
-       "op": "set",
        "path": "DefaultSchedule/ActionSchedule",
        "value": [
         {
@@ -6298,11 +6288,6 @@
     "packs/Npc_Md1ae3e9c_Guard/AIScheduleRef.json": {
      "target": "component",
      "ops": [
-      {
-       "op": "set",
-       "path": "ConditionalSchedule",
-       "value": []
-      },
       {
        "op": "set",
        "path": "DefaultSchedule/ActionSchedule",

@@ -91,9 +91,20 @@ its ActorParam's parents (`pack::reference`). Its `DefaultSchedule/ActionSchedul
 and a `Setting`; `ConditionalSchedule` is a list of the same under a flag of the story's. The game's own
 single-action wanderers are `{ ActionTimeDivision: Always, ActionType: Wander1, Setting }`, 29 of them: the action that
 walks the Guide rail the placement names. The stage writes that action as a keys patch of the schedule file
-(`patches/schedule-<n>.json`): the list set, the two names added with `"type": "uint"`, `ConditionalSchedule` emptied
-where the file has one. `Setting` has `IsTurnToTargetFromVeryClose: false` and `WaitMovePostTalkTime: 0`, as most of
-the game's wanderers do, and `MovingAS: "Run"` for a run (no `MovingAS` is the actor's own walk). The stage reads the
+(`patches/schedule-<n>.json`): the list set, the two names added with `"type": "uint"`, in `DefaultSchedule` and in each
+entry of `ConditionalSchedule` alike (`ConditionalSchedule/<n>/ActionSchedule`). Each of those schedules has an
+`EventEntry` of its own, the events of that state of the story: `OnPlayerTalk` is what the character says when
+talked to. The stage first emptied `ConditionalSchedule`, which left the default's talk in every state, and in a
+run in the adult village two of four characters then did not answer the talk button. The likely reason, not yet
+confirmed by a run: the default's talk is not one that save's state can play (Npc_Hylia_007_Adult's default is a talk
+of its group, `..._C6_GT`, while its first story schedule has a talk of its own, `..._C0_T`). So the stage changes
+the actions of every schedule and nothing else of them. `Setting` has `IsTurnToTargetFromVeryClose: false` and `WaitMovePostTalkTime: 0`, as most of
+the game's wanderers do, and `MovingAS: "Run"` for a run (no `MovingAS` is the actor's own walk). A run needs the
+actor's clip of it: the 15 game actors whose schedules ask for `Run` each have `Def_Move_Run` (people) or `Move_Run`
+(animals) in an animation file their Animation component names (`AnimationResources[].ModelProjectName`,
+`Model/<name>.anim.bfres.zs`), and of the Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has it; one
+without it stands still, as seen in a run with Npc_Hylia_005_Adult (an `MO` body). The stage asks `GameFiles::runs` and refuses a run for an actor without the clip
+(`assets::anim_named`, `plan::RUN_CLIPS`). The stage reads the
 player's schedule file first (`GameFiles::schedule_of`) to set what is there and add what is not, and the map's file to
 refuse a placement that is not there or is another actor's.
 
@@ -156,6 +167,8 @@ Built from reading the game's files; the feature tests are its only runs in the 
   with the mod off.
 - A patrol: **seen in a run** (Windows, the adult village): the game's placed character walks to a closed path and
   around it, on a slope and round bends.
+- Talking to a walker whose story schedule was kept (the adult village's Npc_Hylia_052_Adult and Npc_Hylia_007_Adult,
+  who could not be talked to before): it stops, talks and walks on.
 - A path's stops: the walker waits the seconds given (30 frames a second is read from the game's values, not measured),
   plays the animation and turns the way given; an open path is walked to its end and back.
 - A schedule: the character changes action at each start, walks to a place by itself and stands there as given; whether

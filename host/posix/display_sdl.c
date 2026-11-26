@@ -3,8 +3,9 @@
    game on a thread of its own on Linux); the Vulkan back end makes its surface through SDL (gpu/vk/vk_api.h
    MkwVkWindow), on a thread of its own so the window keeps answering while the shaders are prepared.
 
-   The keyboard's state goes to hos_posix_keys (GetAsyncKeyState, for nn_hid.c and the Insert menu), the window's focus
-   and the screen's size to hos_posix_window (GetForegroundWindow, GetSystemMetrics).
+   The keyboard's state goes to hos_posix_keys (GetAsyncKeyState, for nn_hid.c and the Insert menu), each key pressed to
+   the renderer's single presses (hos_vk_note_key_press, as host/display.c's WM_KEYDOWN), the window's focus and the
+   screen's size to hos_posix_window (GetForegroundWindow, GetSystemMetrics).
    HOS_HEADLESS=1: no window. HOS_WINDOW_SIZE=<w>x<h>: its size (default 1280x720). F11: fullscreen (HOS_FULLSCREEN=1 to
    start so). Mouse: a click in the window captures it (relative motion, for nn_hid.c), Esc or leaving releases it.
    While the Insert menu is open the mouse is free (the cursor shown, for the menu's clicks: hos_mouse_pointer) and
@@ -38,6 +39,7 @@ void hos_window_closed_exit(void);
 int hos_text_focus(void);           /* (host/rx_backend.c: the Insert menu's text fields, MkwVkHost.take_text) */
 void hos_text_put(uint32_t c);
 void hos_text_put_utf8(const char *s, int first_line);
+void hos_vk_note_key_press(unsigned key);   /* (host/rx_backend.c: the renderer's single key presses) */
 
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
@@ -98,29 +100,66 @@ static int mod_window_at(float x, float y) {
 static uint32_t sdl_button_bit(int b) { return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : 0; }
 
 /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */
+static int scancode_vk(int sc) {   /* 0: none */
+    if (sc >= 4 && sc <= 29) return 'A' + sc - 4;
+    if (sc >= 30 && sc <= 38) return '1' + sc - 30;
+    if (sc >= 58 && sc <= 69) return VK_F1 + sc - 58;
+    if (sc >= 89 && sc <= 97) return VK_NUMPAD0 + 1 + sc - 89;
+    switch (sc) {
+    case 39: return '0';
+    case 40: case 88: return VK_RETURN;   /* (and the keypad's Enter) */
+    case 41: return VK_ESCAPE;
+    case 42: return VK_BACK;
+    case 43: return VK_TAB;
+    case 44: return VK_SPACE;
+    case 45: return VK_OEM_MINUS;
+    case 46: return VK_OEM_PLUS;
+    case 47: return VK_OEM_4;   /* ([, then ] \ ; ' ` , . / below, by the US layout's places) */
+    case 48: return VK_OEM_6;
+    case 49: return VK_OEM_5;
+    case 51: return VK_OEM_1;
+    case 52: return VK_OEM_7;
+    case 53: return VK_OEM_3;
+    case 54: return VK_OEM_COMMA;
+    case 55: return VK_OEM_PERIOD;
+    case 56: return VK_OEM_2;
+    case 57: return VK_CAPITAL;
+    case 72: return VK_PAUSE;
+    case 73: return VK_INSERT;
+    case 74: return VK_HOME;
+    case 75: return VK_PRIOR;
+    case 76: return VK_DELETE;
+    case 77: return VK_END;
+    case 78: return VK_NEXT;
+    case 79: return VK_RIGHT;
+    case 80: return VK_LEFT;
+    case 81: return VK_DOWN;
+    case 82: return VK_UP;
+    case 84: return VK_DIVIDE;
+    case 85: return VK_MULTIPLY;
+    case 86: return VK_SUBTRACT;
+    case 87: return VK_ADD;
+    case 98: return VK_NUMPAD0;
+    case 99: return VK_DECIMAL;
+    case 224: return VK_LCONTROL;
+    case 225: return VK_LSHIFT;
+    case 226: return VK_LMENU;
+    case 228: return VK_RCONTROL;
+    case 229: return VK_RSHIFT;
+    case 230: return VK_RMENU;
+    default: return 0;
+    }
+}
 static void keys_update(void) {
     int n = 0;
     const uint8_t *k = hos_sdl_keys(&n);
     uint8_t v[256];
     memset(v, 0, sizeof v);
     if (k && hos_posix_window[0]) {
-#define K(sc) ((sc) < n && k[sc])
-        for (int i = 0; i < 26; i++) v['A' + i] = K(4 + i);
-        for (int i = 0; i < 9; i++) v['1' + i] = K(30 + i);
-        v['0'] = K(39);
-        v[VK_RETURN] = K(40) || K(88), v[VK_ESCAPE] = K(41), v[VK_BACK] = K(42), v[VK_TAB] = K(43), v[VK_SPACE] = K(44);
-        v[VK_OEM_MINUS] = K(45), v[VK_OEM_PLUS] = K(46), v[VK_OEM_1] = K(51), v[VK_OEM_3] = K(53);
-        v[VK_OEM_COMMA] = K(54), v[VK_OEM_PERIOD] = K(55), v[VK_OEM_2] = K(56), v[VK_CAPITAL] = K(57);
-        v[VK_OEM_4] = K(47), v[VK_OEM_6] = K(48), v[VK_OEM_5] = K(49), v[VK_OEM_7] = K(52);   /* ([ ] \ ') */
-        for (int i = 0; i < 12; i++) v[VK_F1 + i] = K(58 + i);
-        v[VK_PAUSE] = K(72), v[VK_INSERT] = K(73), v[VK_HOME] = K(74), v[VK_PRIOR] = K(75), v[VK_DELETE] = K(76);
-        v[VK_END] = K(77), v[VK_NEXT] = K(78), v[VK_RIGHT] = K(79), v[VK_LEFT] = K(80), v[VK_DOWN] = K(81), v[VK_UP] = K(82);
-        v[VK_DIVIDE] = K(84), v[VK_MULTIPLY] = K(85), v[VK_SUBTRACT] = K(86), v[VK_ADD] = K(87);
-        for (int i = 0; i < 9; i++) v[VK_NUMPAD0 + 1 + i] = K(89 + i);
-        v[VK_NUMPAD0] = K(98), v[VK_DECIMAL] = K(99);
-        v[VK_LCONTROL] = K(224), v[VK_LSHIFT] = K(225), v[VK_LMENU] = K(226);
-        v[VK_RCONTROL] = K(228), v[VK_RSHIFT] = K(229), v[VK_RMENU] = K(230);
-#undef K
+        for (int sc = 0; sc < n; sc++) {
+            const int vk = k[sc] ? scancode_vk(sc) : 0;
+            if (vk) v[vk] = 1;
+        }
         v[VK_CONTROL] = v[VK_LCONTROL] || v[VK_RCONTROL];
         v[VK_SHIFT] = v[VK_LSHIFT] || v[VK_RSHIFT];
         v[VK_MENU] = v[VK_LMENU] || v[VK_RMENU];
@@ -128,6 +167,16 @@ static void keys_update(void) {
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
     }
     for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+}
+/* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
+   as Windows' WM_KEYDOWN notes them (host/display.c): not a held key's repeats; Shift and Ctrl as VK_SHIFT and
+   VK_CONTROL; nothing with Alt (Windows sends those as WM_SYSKEYDOWN: Alt+Enter is fullscreen, not Enter) */
+static void key_press(const HosSdlEvent *e) {
+    int vk = scancode_vk(e->scancode);
+    if (e->repeat || (e->mod & 0x300) || vk == VK_LMENU || vk == VK_RMENU) return;
+    if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
+    if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
+    if (vk) hos_vk_note_key_press((unsigned)vk);
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on
@@ -473,6 +522,7 @@ void hos_display_loop(void) {
                         mouse_capture(0);
                     }
                     if (!e.repeat && ((scancode == 68 && !(mod & 0x0FC3)) || (scancode == 40 && (mod & 0x300)))) set_fullscreen(!fullscreen);   /* F11, Alt+Enter */
+                    key_press(&e);
                     if (hos_text_focus()) text_key(&e);   /* (a text field of the Insert menu has the keyboard) */
                     break;
                 }

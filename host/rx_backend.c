@@ -380,7 +380,9 @@ static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { retu
 static void host_romfs_free(void *p) { free(p); }
 const char *hos_options_file(void);   /* options_path.c */
 
-#ifdef _WIN32
+/* (longshot) single key presses, by Windows' virtual key, for the renderer (MkwVkHost.take_key_press: the Insert menu's
+   keys): the window notes each press, not a held key's repeats (host/display.c WM_KEYDOWN,
+   host/posix/display_sdl.c's key-down events) */
 static unsigned char menu_key_press[256];
 void hos_vk_note_key_press(unsigned key) {
     if (key < sizeof menu_key_press) __atomic_store_n(&menu_key_press[key], 1, __ATOMIC_RELAXED);
@@ -390,9 +392,6 @@ int hos_vk_take_key_press(int key) {
            __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
 }
 #define host_take_key_press hos_vk_take_key_press
-#else
-#define host_take_key_press NULL
-#endif
 
 /* (longshot) the FPS counter's Breakdown: this thread's sleeps so far (host/hos_thread.c) */
 extern _Thread_local int64_t hos_slept_ns[2];

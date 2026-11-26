@@ -20,6 +20,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
+from area_settings import HOS_SETTING_C  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # (env_on, the switches' rule, before the code cut out of the source: gpu/vk/compat/longshot_env.h)
@@ -120,7 +121,7 @@ def main():
     ))
     with tempfile.TemporaryDirectory(prefix="longshot-mouse-stick-") as tmp:
         tmp = Path(tmp)
-        (tmp / "t.c").write_text(BEFORE + cut + AFTER, encoding="utf-8")
+        (tmp / "t.c").write_text(BEFORE + HOS_SETTING_C + cut + AFTER, encoding="utf-8")
         binary = tmp / "t.exe"
         build = subprocess.run([args.cc, "-std=gnu11", "-include", ENV_ON_H, "-Wall", "-O1", "-g", str(tmp / "t.c"),
                                 "-o", str(binary), "-lm"], text=True, capture_output=True)

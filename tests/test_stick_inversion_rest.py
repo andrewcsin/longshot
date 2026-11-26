@@ -6,7 +6,10 @@ devices, a phantom axis beside a real one, diagonals and every dead zone. No con
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/area_settings.py: python -I leaves this folder off the path)
+from area_settings import HOS_SETTING_C   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +32,7 @@ def main():
     args = parser.parse_args()
     pad = (args.source / "host/pad_sdl.c").read_text(encoding="utf-8")
     hid = (args.source / "host/nn_hid.c").read_text(encoding="utf-8")
-    start = pad.index("            const int inv_x = rx_option(16, 0);")
+    start = pad.index("            const int inv_x = HOS_SETTING(invert_camera_x, 16, 0);")
     end = pad.index("            for (int k = 0; k < 4; k++)\n                if ((v[k]", start)
     fixture = r'''#include <stdint.h>
 #include <stdio.h>
@@ -38,6 +41,7 @@ enum { AX_LX, AX_LY, AX_RX, AX_RY };
 static struct { unsigned rested; signed char held[4]; } pads[2];
 static int options[20];
 static int rx_option(int id, int fallback) { (void)fallback; return options[id]; }
+''' + HOS_SETTING_C + r'''
 static int16_t hos_sdl_pad_axis(void *gc, int axis) { return ((int16_t *)gc)[axis]; }
 ''' + function(hid, "void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {") + r'''
 static void poll(int i, int16_t raw[4], int32_t output[4]) {

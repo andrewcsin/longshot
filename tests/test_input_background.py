@@ -36,6 +36,7 @@ from menu_model_fixture import menu_text  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 from compiler_command import compiler_command, parse_compiler  # noqa: E402
+from area_settings import HOS_SETTING_C, setting  # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -71,6 +72,11 @@ def main():
         raise SystemExit("the host cannot see the menu's row (option 4)")
     if '"Controller in background", &opts.pad_background' not in menu:
         raise SystemExit("the Insert menu has no row for it")
+    if "HOS_SETTING(controller_in_background, 4, 0)" not in read:
+        raise SystemExit("read_input does not read Controller in background from the game's settings (#2434)")
+    decl = setting("controller_in_background")
+    if not decl or decl.get("type") != "toggle" or "host" not in decl.get("abi", []) or decl.get("default", False):
+        raise SystemExit("system/controls declares no Controller in background toggle, off, for the host")
 
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     options = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids: the cheats')
@@ -83,6 +89,7 @@ def main():
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_OPT_SPRINT_TOGGLE") + ";\n"   # (Sprint's Toggle: the fixture's rx_option says off)
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
+    constants += "int rx_option(int id, int otherwise);\n" + HOS_SETTING_C   # (the game's settings, by the rows' numbers)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
         matches = re.findall(r"^#define " + name + r"\s+[^\n]+", hid, re.M)
         assert len(matches) == 1, name

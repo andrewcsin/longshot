@@ -411,6 +411,12 @@ static void FindClose(HANDLE h) { closedir(h->d); }
 """
 
 GLUE_MAIN = r"""
+/* the game's settings snapshot (game.h game_settings, #2434): Game speed as the rows' stand-in above has it (FAKE_REALTIME) */
+const LsSettings *game_settings(void) {
+    static LsSettings now;
+    now.game_speed = rx_option(0, 1);
+    return &now;
+}
 /* the game: 20 frames before Link's first update (the title), then a read and an update a frame. The player's input is what
    the frame number makes it (SCRAMBLE=1: something else entirely, as a player who does not play along): A on frames 30-39,
    the stick up on 40-99, B and a tilt after, the flight cheat's input on 110-119. Each frame also has a motion read

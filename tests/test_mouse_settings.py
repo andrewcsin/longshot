@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,16 +45,28 @@ def main():
         raise SystemExit("rx_option_set does not reach the renderer")
     keys = hid[hid.index("static void mouse_sens_keys("):]
     keys = keys[:keys.index("\n}\n")]
-    if "rx_option(7, 100)" not in keys or "rx_option_set(7," not in keys:
+    # (#2434: the host reads the game's settings snapshot by the row's field; a change still goes by its number to the
+    # renderer's row, which hands it to the game until step f)
+    if "HOS_SETTING(mouse_sensitivity, 7, 100)" not in keys or "rx_option_set(7," not in keys:
         raise SystemExit("- and = do not change the menu's sensitivity")
     if "HOS_MOUSE_SENS" not in keys:
         raise SystemExit("HOS_MOUSE_SENS no longer wins over the menu")
-    if "rx_option(8, 0)" not in hid or "rx_option(8, 0)" not in native:
+    if "HOS_SETTING(invert_mouse_vertical, 8, 0)" not in hid or "HOS_SETTING(invert_mouse_vertical, 8, 0)" not in native:
         raise SystemExit("the menu's inversion is not read by both mouse paths")
-    if "rx_option(61, 0)" not in hid or "rx_option(61, 0)" not in native:
+    if "HOS_SETTING(invert_mouse_horizontal, 61, 0)" not in hid or "HOS_SETTING(invert_mouse_horizontal, 61, 0)" not in native:
         raise SystemExit("the menu's horizontal inversion is not read by both mouse paths")
     if not preset_exempt(menu, "mouse_sens") or not preset_exempt(menu, "mouse_invert_x"):
         raise SystemExit("a mouse setting turns the quality preset to Custom")
+    # (the game owns the three: system/controls declares them, for the host, none of them the quality preset's)
+    sens = setting("mouse_sensitivity")
+    if not sens or (sens.get("type"), sens.get("min"), sens.get("max"), sens.get("default")) != ("slider", 10, 500, 100):
+        raise SystemExit("system/controls: mouse_sensitivity is not a slider of 10 to 500, 100 by default")
+    for key in ("mouse_sensitivity", "invert_mouse_vertical", "invert_mouse_horizontal"):
+        decl = setting(key)
+        if not decl or decl.get("presetExempt") is not True or "host" not in decl.get("abi", []):
+            raise SystemExit("system/controls: %s is not the host's, outside the quality preset" % key)
+        if key != "mouse_sensitivity" and (decl.get("type") != "toggle" or decl.get("default", False)):
+            raise SystemExit("system/controls: %s is not a toggle, off by default" % key)
     print("PASS: the mouse's settings are the menu's")
 
 

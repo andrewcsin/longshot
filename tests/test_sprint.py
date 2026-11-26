@@ -326,8 +326,12 @@ class SprintWiringTests(unittest.TestCase):
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
         self.assertIn("|| button == HOS_KEY_SPRINT;", test_bound_keys.block(menu, "bool has_toggle(int button) {"),
                       "the Controls page has no Toggle for Sprint")
-        self.assertIn('if (i < HOS_SW_N || i == HOS_KEY_SPRINT) fprintf(f, "toggle_%s=%d\\n"', menu,
+        self.assertIn('if (i < HOS_SW_N || i == HOS_KEY_SPRINT) appendf(o, "toggle_%s=%d\\n"', menu,
                       "the menu does not save toggle_sprint")
+        # (#2434 d: the game owns the file: an older one (below options_version 7) gets Sprint's Toggle on as it moves,
+        # longshot-game settings_now.rs open)
+        settings_now = (ROOT / "game" / "crates" / "longshot-game" / "src" / "settings_now.rs").read_text(encoding="utf-8")
+        self.assertIn('doc.set("toggle_sprint", "1");', settings_now, "an older file does not get Sprint's Toggle on")
         self.assertIn("A toggled sprint ends when Link stops, attacks, targets with ZL", menu,
                       "the Toggle's help does not say Link's state ends a toggled sprint")
         self.assertIn("opening Insert, pausing or losing focus does not", menu,

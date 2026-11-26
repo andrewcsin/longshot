@@ -9,6 +9,7 @@ renderer's option table (gpu/vk/vk_replay.cpp) and the other ids. Rumble changes
     python -I -B tests/test_rumble_menu.py [--cxx g++]
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -181,7 +182,9 @@ def menu_fixture():
     if not described:
         raise SystemExit("gpu/vk/menu/controller.cpp: no Vibration strength row")
     load = menu.index("bool has_resolution = false;")   # (the ini's load, not save()'s read of its other lines)
-    load = block(menu, menu.rindex('if (FILE* f = fopen(ini_path().c_str(), "r"))', 0, load))
+    # (the lines' moves: the file's, or the game's once it owns the file, #2434 d; the game moves them first itself,
+    # longshot-game options_store.rs migrate, whose test an_older_files_values_move_as_the_renderer_moved_them checks it)
+    load = block(menu, menu.rindex("if (has_file) {", 0, load))
     if "opts.rumble = rumble_step(opts.rumble);" not in load:
         raise SystemExit("the ini's Vibration strength is not put on the row's steps")
     # (Rumble strength's Off, from an options file before the Vibration row: Vibration Off, before the snap to 25%)
@@ -229,10 +232,22 @@ def option_ids():
     for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):
             text = path.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"\brx_option(_set)?\(\s*9\s*,", text):
+            if re.search(r"\b(rx_option(_set)?\(|HOS_SETTING\(\s*\w+\s*,)\s*9\s*,", text):
                 users.append(path.relative_to(ROOT).as_posix())
     if users != ["host/pad_sdl.c"]:
         raise SystemExit("option 9 is read or set outside host/pad_sdl.c: %s" % users)
+    pad = read("host", "pad_sdl.c")
+    if not re.search(r"\bHOS_SETTING\(\s*rumble_strength\s*,\s*9\s*,\s*100\s*\)", pad):
+        raise SystemExit("host/pad_sdl.c does not read Vibration strength from the game's settings (rumble_strength, #2434)")
+    # (#2434: the game owns the row: system/controls declares it, 25% to 200% in steps of 25, stopping at its ends)
+    controls = json.loads(read("game", "mods", "controls", "mod.json"))
+    decl = next((s for s in controls["settings"] if s["id"] == "rumble_strength"), None)
+    if not decl or (decl.get("min"), decl.get("max"), decl.get("step"), decl.get("default")) != (25, 200, 25, 100) \
+            or decl.get("stopsAtEnds") is not True or "host" not in decl.get("abi", []):
+        raise SystemExit("system/controls: rumble_strength is not 25 to 200 by 25, 100 by default, stopping at its ends")
+    store = read("game", "crates", "longshot-game", "src", "options_store.rs")
+    if 'set(values, "vibration", 2);' not in store or "((r + 12).div_euclid(25) * 25).clamp(25, 200)" not in store:
+        raise SystemExit("options_store.rs migrate: rumble_strength=0 is not Vibration Off, or the steps of 25 not kept")
 
 
 def main():

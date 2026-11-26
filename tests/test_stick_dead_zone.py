@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 from menu_model_fixture import menu_model_prelude  , menu_text# noqa: E402
+from area_settings import setting, abi_field   # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -55,11 +56,11 @@ def main():
 
     check(not re.search(r"HOS_OPT_\w+ = 11\b", api), "a HOS_OPT_ enum also takes option 11")
     pads = block(hid, "static void xinput_poll(")   # (XInput's pads, read off the game's thread)
-    check("rx_option(11, 0)" in pads and "hos_filter_stick(thumb[0], thumb[1], zone, v)" in pads and
+    check("HOS_SETTING(stick_dead_zone, 11, 0)" in pads and "hos_filter_stick(thumb[0], thumb[1], zone, v)" in pads and
           "hos_filter_stick(thumb[2], thumb[3], zone, v + 2)" in pads,
           "XInput must filter both sticks with the menu's dead zone")
     poll = block(sdl, "static void pads_poll")
-    check("rx_option(11, 0)" in poll and
+    check("HOS_SETTING(stick_dead_zone, 11, 0)" in poll and
           "hos_filter_stick(hos_sdl_pad_axis(gc, AX_LX), hos_sdl_pad_axis(gc, AX_LY), z, v)" in poll and
           "hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2)" in poll,
           "SDL must filter both sticks with the menu's dead zone")
@@ -72,6 +73,15 @@ def main():
     check(row is not None, "the Insert menu has no Stick dead zone row (0 to 5)")
     check(row.group(0).rstrip().endswith("nullptr, false, true},"),
           "the row is not preset_exempt: changing the dead zone would set the quality preset to Custom")
+    # (#2434: the game owns the setting; system/controls declares it, the host reads the game's snapshot)
+    decl = setting("stick_dead_zone")
+    check(decl is not None and decl.get("type") == "choice" and decl.get("store") == "options",
+          "system/controls (game/mods/controls/mod.json) declares no stick_dead_zone choice kept in the options file")
+    check(decl.get("options") == ["Default (24%)", "5%", "10%", "15%", "20%", "30%"] and decl.get("default", 0) == 0,
+          "stick_dead_zone's choices are not Default (24%) ... 30%, Default first")
+    check(decl.get("presetExempt") is True, "stick_dead_zone is not presetExempt: it would set the quality preset to Custom")
+    check("host" in decl.get("abi", []) and abi_field("stick_dead_zone"),
+          "the host cannot read stick_dead_zone from the game's snapshot (abi host, game/settings_abi.h)")
     check("| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |" in settings,
           "docs/user/graphics-and-controls.md's settings table has no Stick dead zone row")
 

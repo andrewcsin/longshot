@@ -18,6 +18,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/area_settings.py: python -I leaves this folder off the path)
+from area_settings import HOS_SETTING_C   # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -156,6 +158,9 @@ class MouseNativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="longshot-mouse-native-") as tmp:
             tmp = Path(tmp)
             (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
+            # (#2434: a stand-in host/game_settings.h: the game's snapshot by field, the fixture's rows by number)
+            (tmp / "game_settings.h").write_text("#pragma once\nint rx_option(int id, int otherwise);\n" + HOS_SETTING_C,
+                                                 encoding="utf-8")
             # (beside the stand-in hos.h, so its #include "hos.h" finds that one)
             shutil.copy(ROOT / "host" / "mouse_native.c", tmp / "mouse_native.c")
             (tmp / "t.c").write_text(FIXTURE, encoding="utf-8")

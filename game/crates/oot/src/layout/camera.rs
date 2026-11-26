@@ -43,6 +43,38 @@ pub const PROJECTION_NEAR: Field<f32> = Field::new(0x98);
 /// Of a perspective projection: the vertical angle, in radians (f32): what the lens site's next instruction stores.
 pub const PROJECTION_ANGLE: Field<f32> = Field::new(0xa0);
 
+/// `camera.lens` (after the camera update loads its vertical angle into s0; x19 the camera), before the game builds its
+/// projection (including the cached half-angle tangent CPU culling uses): the gameplay view's angle, its camera, and
+/// the links that tell camera zero's gameplay view from the others ([`crate::camera::lens`]).
+pub mod lens {
+    use crate::mem::Field;
+
+    /// The camera, at the site.
+    pub const CAMERA_REG: usize = 19;
+    /// The vertical angle the game just loaded, in radians (`s0`).
+    pub const ANGLE_VREG: usize = 0;
+    /// A camera's views.
+    pub const CAMERA_VIEWS: Field<u64> = Field::new(0x18);
+    /// The views' first: the view the camera builds.
+    pub const VIEWS_FIRST: Field<u64> = Field::new(8);
+    /// The vtable of `sead::LookAtCamera`: only such a view is a gameplay view.
+    pub const LOOK_AT_CAMERA_VTABLE: u64 = 0x84c1_8a88;
+    /// The pointer to CameraMgr's pointer (`0x84ca6bc0`). (the free view makes the same check)
+    pub const CAMERA_MGR_HOLDER: u64 = 0x84ca_6bc0;
+    /// CameraMgr's count of cameras.
+    pub const CAMERA_MGR_COUNT: Field<u32> = Field::new(32);
+    /// CameraMgr's cameras: the first is camera zero, the one that supplies the gameplay view.
+    pub const CAMERA_MGR_CAMERAS: Field<u64> = Field::new(40);
+    /// A camera's view (camera zero's is the gameplay view).
+    pub const CAMERA_VIEW: Field<u64> = Field::new(120);
+    /// The smallest vertical lens a scaled angle keeps: 5 degrees, in radians.
+    pub const ANGLE_MIN: f32 = 0.087_266_46;
+    /// The largest: 140 degrees, in radians.
+    pub const ANGLE_MAX: f32 = 2.443_461;
+    /// An angle at or past this (pi) is no lens.
+    pub const ANGLE_PI: f32 = core::f32::consts::PI;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

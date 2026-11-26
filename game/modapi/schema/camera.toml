@@ -31,6 +31,19 @@ returns = { type = "CameraOverride", doc = "The override, live until it is relea
 throws = ["ClaimError"]
 
 [[function]]
+name = "setFovScale"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Scales the gameplay camera's vertical field of view by a factor of the mod's, from the next view the game \
+builds: 1 is the game's own angle, 1.5 half as wide again, 0.5 half as wide. Every mod's factor multiplies, and the \
+angle drawn is kept within 5 to 140 degrees. Only the gameplay view changes: a cutscene's or a conversation's camera \
+keeps its angle, and so do portraits, reflections and the UI. No claim: it is not an override, and an override with a \
+`fov` sets the angle in its place. Each call replaces the mod's factor; 1, or the mod stopping, takes it away. Applied \
+by the game's own lens with no script running. An ArgumentError outside 0.1 to 10."""
+params = [{ name = "scale", type = "number", doc = "The factor on the game's angle, 0.1 to 10 (1: the game's)." }]
+
+[[function]]
 name = "follow"
 since = "0.1"
 permission = "camera.write"

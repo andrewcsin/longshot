@@ -26,6 +26,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering, 
 
 use crate::layout::camera as layout;
 
+pub mod lens;
+
 /// A view built within this long ago (in ns of the host's clock) is the camera now; none is (a title screen, a load)
 /// when the last is older.
 pub const LIVE_NS: i64 = 250_000_000;

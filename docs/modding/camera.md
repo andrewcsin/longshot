@@ -8,7 +8,7 @@ member; [`photo-mode`](examples/photo-mode) is a worked example. How it works in
 | Permission | Allows |
 |---|---|
 | `state.read` | `camera.state()` |
-| `camera.write` | `camera.override()` and its handle's setters, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
 
 ## Reading the camera
 
@@ -25,6 +25,22 @@ update.on(() => {
 `fov` is the vertical field of view in degrees, after the player's field-of-view setting, or null while the game has not
 told it yet. The record is frozen and the
 same within a frame. `overridden` is true while a mod's override sets the view (then the record is that view).
+
+## A wider or closer view: camera.setFovScale
+
+```js
+import camera from "longshot/camera";
+
+camera.setFovScale(1.5);             // half as wide again as the game's own view
+camera.setFovScale(1);               // the game's again
+```
+
+`setFovScale(scale)` multiplies the gameplay camera's vertical field of view by `scale` (0.1 to 10), from the next view
+the game builds, until the mod sets 1 or stops. It takes no claim: every mod's factor multiplies, and the angle drawn is
+kept within 5 to 140 degrees. Only the gameplay view changes; a cutscene's or a conversation's camera keeps its own angle,
+and so do portraits, reflections and the UI. The game's own lens applies it, with no script running there, and
+`state().fov` reads the angle drawn. An override with a `fov` sets the angle in its place. The built-in Field of view
+setting (`game/mods/fov`) is this call and a slider.
 
 ## Setting the view: camera.override
 
@@ -180,7 +196,8 @@ works there too, flying over a world that goes on.
 },
 ```
 
-`game.camera.set(view)` is the game's camera from then on (`null`: none), `game.camera.view` the view the game would draw.
+`game.camera.set(view)` is the game's camera from then on (`null`: none), `game.camera.view` the view the game would draw
+(its `fov` after the mods' `setFovScale`, as the game's lens draws it).
 `game.claimHeldBy("camera", "other/mod")` makes another mod hold the camera. `game.paused` and `game.hudHidden` say
 whether the mod holds the game still and its HUD hidden; the fake game, like the game, can do both, and
 `game.allowPause(false)` and `game.allowHideHud(false)` make it a game build that cannot (or `new FakeGame({ pausable:

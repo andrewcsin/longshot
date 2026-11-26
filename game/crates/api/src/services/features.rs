@@ -123,7 +123,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         _ if member("actors") => &["actors.update"],
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
-        "camera.override.near" => &["camera.lens"],
+        "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
         _ => &[],
@@ -219,6 +219,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        // (the core's lens: through camera.lens, above)
+        "camera.setFovScale" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
         "camera.override.near" => state_has(st::MODE),
         // (and the view site, where the game's own view shows how its camera's yaw turns the view)

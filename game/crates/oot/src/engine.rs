@@ -144,11 +144,14 @@ fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `camera.lens`: the gameplay view's angle scaled by the Field of view mod's row (100 % without it: its handler hands
-/// the row down the chain, `sysmods::fov::with_row`), a mod's camera told it, and a mod's override with a field of
-/// view in its place.
+/// `camera.lens`: the gameplay view's angle scaled by the mods' field-of-view factors (`longshot/camera`'s
+/// `setFovScale`, and the Field of view mod's row while its handler hands it down the chain,
+/// `sysmods::fov::with_row`), a mod's camera told it, and a mod's override with a field of view in its place.
 fn on_camera_lens(cx: &mut SiteCx<'_, '_>) -> i32 {
-    crate::sysmods::fov::lens(cx.guest(), crate::sysmods::fov::row_now());
+    let row = crate::sysmods::fov::percent(crate::sysmods::fov::row_now());
+    let k = crate::camera::lens::scale();
+    let k = if row == 100 { k } else { crate::camera::lens::compose([f64::from(k), f64::from(row) / 100.0]) };
+    crate::camera::lens::lens_by(cx.guest(), k);
     0
 }
 

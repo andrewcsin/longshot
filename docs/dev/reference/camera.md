@@ -8,7 +8,8 @@ sees is [Camera](../../modding/camera.md) in the modding docs.
 |---|---|
 | The API: the view each frame, an override and its rig, the pauses and hides, the projection of a world point | `game/crates/api/src/services/camera.rs` |
 | The game's half: the shared records the hooks read and write, the rig worked out at the view site | `game/crates/oot/src/camera.rs` |
-| The fields a rig writes (the player camera's angles and state, the projection's near plane) | `game/crates/oot/src/layout/camera.rs` |
+| The gameplay lens (`camera.lens`'s engine callback: the mods' field-of-view factor, events, camera zero's view) | `game/crates/oot/src/camera/lens.rs` |
+| The fields a rig writes (the player camera's angles and state, the projection's near plane), the lens's links | `game/crates/oot/src/layout/camera.rs` |
 | The pause manager and the 2D layer | `game/crates/oot/src/pause.rs`, `game/crates/oot/src/layout/pause.rs` |
 | The mouse turning the player camera (Mouse camera: Native) | [`host/mouse_native.c`](../../../host/mouse_native.c) |
 | The sites | `camera.view`, `camera.lens`, `camera.update`, `camera.followYaw` in `game/sites/sites.toml` |
@@ -21,6 +22,11 @@ The free camera's view site (`camera.view`: camera zero's view, after the game's
 12 floats at the view's +8: world to view, row-major 3x4, rows right, up and back). The lens site (`camera.lens`, the
 projection's vertical angle outside events) calls `fov_hook`. The service reads none of the game's camera itself: the
 sites hand it what they already hold.
+
+The lens site is the core's engine callback (`oot::camera::lens::lens`). Before it tells `fov_hook`, it multiplies the
+angle of camera zero's gameplay view by the mods' field-of-view factor (`setFovScale`: each mod's, a live effect in the
+journal, composed on the main thread into one f32 the callback reads with a relaxed load), held to 5 to 140 degrees.
+Event cameras, other views and a broken link keep the game's angle, and s0 is written only when it changes.
 
 The hooks may run on the game's job workers, so two records are shared, each under a sequence count: the view as the
 hooks last saw it (the hooks write, the main thread reads) and the override (the main thread writes, the hooks read).

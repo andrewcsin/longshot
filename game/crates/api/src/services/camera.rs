@@ -79,6 +79,9 @@ struct Followed {
     gone: bool,
 }
 
+/// A field-of-view factor, the least and the most (`setFovScale`).
+pub const FOV_SCALE_RANGE: core::ops::RangeInclusive<f64> = 0.1..=10.0;
+
 /// A colliding rig's eye is kept this far (metres) in front of what its ray hit ...
 pub const COLLIDE_CLEARANCE: f64 = 0.2;
 /// ... and at least this far from its pivot.
@@ -225,6 +228,8 @@ pub(crate) struct CameraService {
     pub(crate) aspect: f64,
     /// When the right stick last turned a rig (the host's clock; 0 never).
     turned_ns: i64,
+    /// The mods' field-of-view factors (`setFovScale`), in the order they were first set, each a live effect.
+    fov_scales: Vec<(ModId, f64, LiveKey)>,
 }
 
 impl Default for CameraService {
@@ -239,6 +244,7 @@ impl Default for CameraService {
             proj_frame: -1,
             aspect: 16.0 / 9.0,
             turned_ns: 0,
+            fov_scales: Vec::new(),
         }
     }
 }
@@ -347,6 +353,11 @@ impl CameraService {
             }
             oot::camera::Last::Torn => self.seen,
         }
+    }
+
+    /// The mods' field-of-view factors handed to the game's lens, composed.
+    fn publish_fov_scale(&self) {
+        oot::camera::lens::set_scale(oot::camera::lens::compose(self.fov_scales.iter().map(|(_, k, _)| *k)));
     }
 
     fn publish(&self) {
@@ -635,6 +646,15 @@ impl Services {
         Ok(())
     }
 
+    /// A mod's field-of-view factor taken away: its live effect's key, if it had one.
+    fn fov_scale_give(&self, id: &ModId) -> Option<LiveKey> {
+        let mut c = self.camera.borrow_mut();
+        let at = c.fov_scales.iter().position(|(m, _, _)| m == id)?;
+        let (_, _, key) = c.fov_scales.remove(at);
+        c.publish_fov_scale();
+        Some(key)
+    }
+
     fn override_release(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
@@ -654,6 +674,38 @@ impl CameraApi for Services {
         let main = cx.main()?;
         let a = oot::actors::find(main, oot::actors::Handle { id: actor.id, generation: actor.generation });
         self.follow_actor(cx.mod_id, view, a.as_ref())
+    }
+
+    fn set_fov_scale(&self, cx: &mut CallCx<'_>, scale: f64) -> ApiResult<()> {
+        let main = cx.main()?;
+        if !FOV_SCALE_RANGE.contains(&scale) {
+            let (lo, hi) = (FOV_SCALE_RANGE.start(), FOV_SCALE_RANGE.end());
+            return Err(ApiError::argument(format!("the field of view's scale is from {lo} to {hi}, given {scale}")));
+        }
+        let id = cx.mod_id.clone();
+        #[allow(clippy::float_cmp, reason = "1 exactly is the game's angle: no factor")]
+        if scale == 1.0 {
+            if let Some(key) = self.fov_scale_give(&id) {
+                self.live_end(key);
+            }
+            return Ok(());
+        }
+        {
+            let mut c = self.camera.borrow_mut();
+            if let Some(e) = c.fov_scales.iter_mut().find(|(m, _, _)| *m == id) {
+                e.1 = scale;
+                c.publish_fov_scale();
+                return Ok(());
+            }
+        }
+        let owner = id.clone();
+        let key = self.live_add(main, &id, "a field-of-view scale (camera.setFovScale)".into(), move |s, _| {
+            s.fov_scale_give(&owner);
+        });
+        let mut c = self.camera.borrow_mut();
+        c.fov_scales.push((id, scale, key));
+        c.publish_fov_scale();
+        Ok(())
     }
 
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<CameraState>> {
@@ -854,6 +906,65 @@ impl GamePauseApi for Services {
 mod tests {
     use super::*;
     use crate::bindings::CameraOffset;
+    use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
+    use crate::disk::MemDisk;
+    use crate::manifest::{Reader, parse};
+    use crate::perms::Grants;
+    use crate::value::{CallbackId, Value};
+    use std::sync::Arc;
+
+    struct Host(Arc<Settlements>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    #[test]
+    fn the_mods_fov_scales_multiply_and_each_stop_takes_its_own_away() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let (a, b) = (ModId::new("a/x"), ModId::new("b/y"));
+        for id in [&a, &b] {
+            let json =
+                format!("{{\"id\":\"{id}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"camera.write\"]}}");
+            let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(&main, id, &m, &Grants::from_names(["camera.write"]), true);
+        }
+        let mut h = Host(Arc::default());
+        let scale = |s: &Services, id: &ModId, h: &mut Host, k: f64| {
+            let mut cx = CallCx::on_main(&main, id, h);
+            CameraApi::set_fov_scale(s, &mut cx, k)
+        };
+        oot::camera::lens::set_scale(1.0);
+        scale(&s, &a, &mut h, 1.5).unwrap();
+        assert_eq!(oot::camera::lens::scale(), 1.5);
+        scale(&s, &b, &mut h, 0.5).unwrap();
+        assert_eq!(oot::camera::lens::scale(), 0.75, "every mod's factor multiplies");
+        scale(&s, &a, &mut h, 2.0).unwrap();
+        assert_eq!(oot::camera::lens::scale(), 1.0, "a call replaces the mod's own factor");
+        for bad in [0.05, 10.5, f64::NAN, f64::INFINITY] {
+            let e = scale(&s, &a, &mut h, bad).expect_err("out of range");
+            assert_eq!(e.class, ErrorClass::Argument, "{bad}");
+        }
+        s.mod_stopped(&main, &b);
+        assert_eq!(oot::camera::lens::scale(), 2.0, "the stopped mod's factor is undone");
+        scale(&s, &a, &mut h, 1.0).unwrap();
+        assert_eq!(oot::camera::lens::scale(), 1.0, "1 takes the factor away");
+        assert!(s.camera.borrow().fov_scales.is_empty());
+        s.mod_stopped(&main, &a);
+        assert_eq!(oot::camera::lens::scale(), 1.0);
+    }
 
     #[test]
     fn a_view_from_behind_looks_along_minus_back() {

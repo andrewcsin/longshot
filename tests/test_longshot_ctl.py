@@ -21,6 +21,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CTL = Path(os.environ.get("LONGSHOT_CTL_SOURCE", ROOT / "scripts" / "longshot_ctl.py"))
+# (the fake games here run bare, even inside a shared job of the queue, whose LONGSHOT_JOB_MODE would put them under
+# gamescope; GamescopeAndFaults passes its own environment)
+os.environ["LONGSHOT_GAMESCOPE"] = "0"
 
 
 def load(name, path):
@@ -284,6 +287,43 @@ WINDOWS = os.name == "nt"
 
 
 @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself")
+class GamescopeAndFaults(unittest.TestCase):
+    """A windowed run in a shared job goes under gamescope's headless backend; a measured one never; a fault in the log
+    ends the start's wait"""
+
+    def test_gamescope_prefix(self):
+        b = client_module()
+        have = lambda name: "/usr/bin/" + name  # noqa: E731
+        none = lambda name: None  # noqa: E731
+        p = b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared"}, have)
+        if b.WINDOWS:
+            self.assertEqual(p, [])
+            return
+        self.assertEqual(p[:3], ["/usr/bin/gamescope", "--backend", "headless"])
+        self.assertEqual(p[-1], "--")
+        self.assertEqual(b.gamescope_prefix(True, {"LONGSHOT_JOB_MODE": "shared"}, have), [], "headless needs none")
+        for mode in ("timing", "timing-cpu", "profile"):
+            self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": mode, "LONGSHOT_GAMESCOPE": "1"}, have), [],
+                             "never for a measured run")
+        self.assertEqual(b.gamescope_prefix(False, {}, have), [], "outside a shared job only when asked")
+        self.assertTrue(b.gamescope_prefix(False, {"LONGSHOT_GAMESCOPE": "1"}, have))
+        self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "0"}, have), [])
+        self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared"}, none), [], "not installed")
+        p = b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE_SIZE": "1280x720"}, have)
+        self.assertIn("1280", p)
+
+    def test_log_fault(self):
+        b = client_module()
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log.txt")
+            Path(log).write_bytes(b"boot\nvk: up\n")
+            self.assertEqual(b.log_fault(log), (None, 12))
+            Path(log).write_bytes(b"boot\nvk: up\n[hos 3] FATAL: guest fault at 0x10\n[hos 3] FATAL: half")
+            line, at = b.log_fault(log, 12)
+            self.assertIn("FATAL: guest fault", line)
+            self.assertEqual(b.log_fault(log + ".none"), (None, 0))
+
+
 class ShotStaging(unittest.TestCase):
     """A confined game writes only its own folders and the control socket's (host/sandbox_plan.h control_dir): a shot
     the client asks for elsewhere is staged there and moved by the client, through no link the game could leave"""

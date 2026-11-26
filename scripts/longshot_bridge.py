@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -679,6 +680,29 @@ class Session:
                 time.sleep(0.05)
 
 
+# (a line that says the run is lost: a host FATAL, an unhandled exception; the start's wait ends on it at once instead of
+# at its timeout. A mod that did not start is not one here: the game plays on; game-tests and scenarios watch for theirs)
+FAULT_LINE = re.compile(rb"\bFATAL:|unhandled exception")
+
+
+def log_fault(path, start=0):
+    """The first fault line of the log at path from byte start on (FAULT_LINE), and the offset of the end of its last whole
+    line read: (line or None, offset)"""
+    if not path:
+        return None, start
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read(1 << 22)
+    except OSError:
+        return None, start
+    whole = data[:data.rfind(b"\n") + 1]
+    for line in whole.splitlines():
+        if FAULT_LINE.search(line):
+            return line.decode("utf-8", "replace").strip(), start + len(whole)
+    return None, start + len(whole)
+
+
 def ready_status(reply, level):
     if not reply.get("ok"):
         return False
@@ -700,8 +724,12 @@ def wait_ready(session, level, timeout, process):
             raise Failed("game exited %d before ready=%s" % (code, level), 2)
 
     deadline, last = time.monotonic() + timeout, "no status reply"
+    log, seen = session.info().get("log"), 0
     while True:
         check_exit()   # (also before testing the deadline: an already-exited child is not a readiness timeout)
+        fault, seen = log_fault(log, seen)
+        if fault:
+            raise Failed("the game failed before ready=%s: %s" % (level, fault), 2)
         if (session.folder / "cancel").exists():
             raise Failed("launch cancelled while waiting for readiness", 3)
         left = deadline - time.monotonic()
@@ -867,8 +895,13 @@ def supervise(folder):
     try:
         if (session.folder / "cancel").exists():
             raise Failed("launch cancelled before admission", 3)
+        env = dict(os.environ, **info["environment"])
+        # (decided here, inside the queue's job, whose mode the run's environment now says)
+        prefix = gamescope_prefix(env.get("HOS_HEADLESS", "0") not in ("", "0"), env)
+        if prefix:
+            info = session.update(display="gamescope-headless", display_command=prefix)
         with open(info["log"], "ab", buffering=0) as out:
-            process = subprocess.Popen(info["command"], cwd=info["cwd"], env=dict(os.environ, **info["environment"]),
+            process = subprocess.Popen(prefix + info["command"], cwd=info["cwd"], env=env,
                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, close_fds=True)
         birth = process_start(process.pid)
         info = session.update(pid=process.pid, process_start=birth, started_at=utc_now())
@@ -1071,6 +1104,28 @@ def make_profile(folder, name="run", options=None):
             raise Failed("options: %s is not a file" % options, 2)
         shutil.copyfile(options, settings)
     return folder
+
+
+# (the queue's modes whose runs are numbers: never under gamescope, which adds its own compositing and frame pacing)
+MEASURED_MODES = ("timing", "timing-cpu", "profile")
+
+
+def gamescope_prefix(headless, environ=None, which=shutil.which):
+    """The argv a windowed game run is started under so it shows on no desktop and several can run side by side:
+    `gamescope --backend headless` (a nested compositor with no output), for a run inside a shared job of the PC's queue
+    (LONGSHOT_JOB_MODE=shared) on Linux with gamescope installed. LONGSHOT_GAMESCOPE=0 never, =1 for any windowed run but a
+    measured one; LONGSHOT_GAMESCOPE_SIZE=WxH (1920x1080). [] for a headless run, a measured mode, or none of that"""
+    env = os.environ if environ is None else environ
+    want = env.get("LONGSHOT_GAMESCOPE", "")
+    mode = env.get("LONGSHOT_JOB_MODE", "")
+    if headless or WINDOWS or want == "0" or mode in MEASURED_MODES or (want != "1" and mode != "shared"):
+        return []
+    program = which("gamescope")
+    if not program:
+        return []
+    m = re.fullmatch(r"(\d{3,5})x(\d{3,5})", env.get("LONGSHOT_GAMESCOPE_SIZE", "1920x1080"))
+    w, h = m.groups() if m else ("1920", "1080")
+    return [program, "--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "--"]
 
 
 @session_call

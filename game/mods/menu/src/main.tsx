@@ -134,9 +134,9 @@ function read(before: Data, view: View, dt: number): Data {
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
-  if (due)
-    trRefresh();   // (the menu's language once a read, not once a text)
   if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
+    // (the menu's language once a generation: the renderer moves the generation on when the language changes)
+    trRefresh();
     const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
     if (!d.ready)
       return before;

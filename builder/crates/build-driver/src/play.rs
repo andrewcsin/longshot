@@ -236,7 +236,18 @@ pub fn game_folder(version: &Path, mods: Option<&str>) -> PathBuf {
 
 /// The default profile of the version folder at `version`.
 pub fn default_profile(version: &Path) -> PathBuf {
-    version.join(PROFILE)
+    default_profile_with(version, crate::env_os)
+}
+
+fn default_profile_with(version: &Path, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let local = version.join(PROFILE);
+    if !cfg!(target_os = "linux") || crate::layout::populated(&local) {
+        return local;
+    }
+    let absolute = |key| get(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("XDG_DATA_HOME")
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/share")))
+        .map_or(local, |base| base.join("longshot/profiles/default"))
 }
 
 /// The saves folder of profile `profile`: its `saves/`.
@@ -631,6 +642,19 @@ mod tests {
     use super::*;
     use crate::scratch;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uses_the_shared_default_profile_and_preserves_an_existing_portable_profile() {
+        let d = crate::scratch("xdg-profile");
+        let version = d.join("version");
+        let get = |key: &str| (key == "XDG_DATA_HOME").then(|| d.as_os_str().to_owned());
+        assert_eq!(default_profile_with(&version, get), d.join("longshot/profiles/default"));
+        let earlier = version.join("profile/saves/save");
+        std::fs::create_dir_all(&earlier).unwrap();
+        assert_eq!(default_profile_with(&version, get), version.join("profile"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn profile_json_round_trips_and_keeps_what_it_does_not_know() {
         let d = scratch("play-profile");
@@ -711,16 +735,20 @@ mod tests {
         let v = Path::new("/v");
         assert_eq!(game_folder(v, None), Path::new("/v/builds/default"));
         assert_eq!(game_folder(v, Some("ab12")), Path::new("/v/builds/ab12"));
-        assert_eq!(default_profile(v), Path::new("/v/profile"));
-        assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
-        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings.ini"));
-        assert_eq!(mods_stamp(&default_profile(v), v), None, "none in this builder: the Mod API's to make");
+        assert_eq!(default_profile_with(v, |_| None), Path::new("/v/profile"));
+        assert_eq!(saves(&default_profile_with(v, |_| None)), Path::new("/v/profile/saves"));
+        assert_eq!(settings(&default_profile_with(v, |_| None)), Path::new("/v/profile/settings.ini"));
+        assert_eq!(
+            mods_stamp(&default_profile_with(v, |_| None), v),
+            None,
+            "none in this builder: the Mod API's to make"
+        );
     }
 
     /// A version folder at `d` with its default profile of a stand-in .nup, its default game folder made by hand as a
     /// build leaves it, its record stamped for builder `b`.
     fn built(d: &Path, b: &str) -> (PathBuf, Profile) {
-        let prof = default_profile(d);
+        let prof = d.join(PROFILE);
         std::fs::create_dir_all(&prof).unwrap();
         std::fs::write(d.join("g.nup"), b"nup").unwrap();
         let p = Profile::new(d.join("g.nup"));
@@ -944,7 +972,7 @@ mod tests {
     #[test]
     fn play_updates_only_when_needed_and_builds_again_when_the_game_asks() {
         let d = scratch("play-loop");
-        let prof = default_profile(&d);
+        let prof = d.join(PROFILE);
         std::fs::create_dir_all(&prof).unwrap();
         std::fs::write(d.join("g.nup"), b"nup").unwrap();
         let p = Profile::new(d.join("g.nup"));

@@ -76,6 +76,32 @@ pub fn skipped(asked: bool, windows_game: bool, get: impl Fn(&str) -> Option<Str
     None
 }
 
+/// Preparation and play use the same SPIR-V store. A previous Linux store is
+/// kept in place: its indices refer to that pack, and older games may still use it.
+pub fn configure_store(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = linux_store(crate::env_os) {
+        cmd.env("LONGSHOT_SHADER_STORE", path);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+#[cfg(target_os = "linux")]
+fn linux_store(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if get("LONGSHOT_SHADER_STORE").is_some_and(|s| !s.is_empty()) {
+        return None; // inherit the explicit path or the off switch
+    }
+    let absolute = |key| get(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    if let Some(base) = absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".cache"))) {
+        let previous = base.join("longshot/shaders");
+        if previous.join("spirv.pack").is_file() || previous.join("spirv.idx").is_file() {
+            return Some(previous);
+        }
+    }
+    Some(crate::layout::cache_root(get).join("shader-store"))
+}
+
 /// The environment the game runs in when the builder starts it: without what the launcher (an AppImage's own
 /// variables) and the tools put there (their libraries first on the search path, Python's settings, the build's
 /// switches), so it loads its own SDL and the system's Vulkan, as when the player starts it. The shader store's
@@ -88,6 +114,7 @@ pub fn game_env(cmd: &mut Command) {
             cmd.env_remove(&k);
         }
     }
+    configure_store(cmd);
 }
 
 /// A line of the game's own: its `@@progress <0..1>` the stage's progress, its other lines the log.
@@ -895,6 +922,20 @@ pub fn not_prepared(r: &Reporter, why: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shader_store_reuses_existing_indices_and_respects_explicit_choices() {
+        let d = crate::scratch("xdg-shader-store");
+        let get = |key: &str| (key == "XDG_CACHE_HOME").then(|| d.as_os_str().to_owned());
+        assert_eq!(linux_store(get), Some(d.join("longshot/longshot-builder/shader-store")));
+        let earlier = d.join("longshot/shaders");
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(earlier.join("spirv.idx"), b"fixture").unwrap();
+        assert_eq!(linux_store(get), Some(earlier));
+        assert_eq!(linux_store(|k| (k == "LONGSHOT_SHADER_STORE").then(|| "0".into())), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn a_profile_s_game_folder_keeps_its_shaders_in_the_shared_folder_of_its_translator_and_drivers() {

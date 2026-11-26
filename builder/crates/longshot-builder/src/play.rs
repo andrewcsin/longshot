@@ -340,6 +340,7 @@ impl Host for Player<'_> {
 
     fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
         let mut c = std::process::Command::new(program);
+        build_driver::shaders::configure_store(&mut c);
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
@@ -694,7 +695,7 @@ mod tests {
             play(None, None, None, "--fullscreen --game x --profile y --")
         );
         let exe = Path::new("/v/Longshot.exe");
-        assert_eq!(places(exe, None), (PathBuf::from("/v"), PathBuf::from("/v/profile")));
+        assert_eq!(places(exe, None), (PathBuf::from("/v"), play::default_profile(Path::new("/v"))));
         assert!(places(exe, Some(Path::new("rel"))).1.is_absolute());
     }
 

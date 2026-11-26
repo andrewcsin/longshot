@@ -923,12 +923,9 @@ fn builder_stamp(exe: &Path, pack: &[u8]) -> String {
     }
 }
 
-/// The cache of a release's program run with no cache named (no `--cache`, no `LONGSHOT_CACHE`): `cache/` beside the
-/// program, its version folder's own, so a version folder is whole by itself (portable: the unpacked tools and
-/// sources, the work folders, the stores, the runtimes; the licences' note stays this PC's, build_driver::layout's
-/// data folder). None for a developer's build (`carries`: a pack at its end; without one the per-user cache, shared with
-/// every other developer's build), for `dev`, `--version` and the usage, and when that folder can't be made there (a
-/// program in a folder the player can't write: the per-user cache). `get`: the environment.
+/// Keep a release's existing portable cache beside the executable. Fresh Linux
+/// releases use the shared per-user cache. On other platforms a writable
+/// executable folder still gets a portable cache by default.
 fn portable_cache(
     exe: &Path,
     args: &[String],
@@ -942,6 +939,9 @@ fn portable_cache(
         return None;
     }
     let dir = exe.parent()?.join("cache");
+    if cfg!(target_os = "linux") {
+        return build_driver::layout::populated(&dir).then_some(dir);
+    }
     (dir.is_dir() || std::fs::create_dir(&dir).is_ok()).then_some(dir)
 }
 
@@ -1304,7 +1304,13 @@ mod tests {
         let exe = d.join("Longshot.x86_64");
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "play: beside it");
+        if cfg!(target_os = "linux") {
+            assert!(portable_cache(&exe, &[], true, none).is_none(), "a first release uses the shared Linux cache");
+            std::fs::create_dir(d.join("cache")).unwrap();
+            assert!(portable_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
+            std::fs::write(d.join("cache/existing"), b"keep").unwrap();
+        }
+        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
         assert!(d.join("cache").is_dir());
         assert_eq!(portable_cache(&exe, &w("build --game g --profile p"), true, none), Some(d.join("cache")));
         assert_eq!(portable_cache(&exe, &w("-- --cache x"), true, none), Some(d.join("cache")), "the game's argument");

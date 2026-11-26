@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! <cache>/                         the per-user cache (LONGSHOT_CACHE; else %LOCALAPPDATA%\Longshot\Builder on
-//!                                  Windows, $XDG_CACHE_HOME/longshot-builder or ~/.cache/longshot-builder elsewhere)
+//!                                  Windows, $XDG_CACHE_HOME/longshot/longshot-builder on a fresh Linux install)
 //!   work/<game folder's id>/       a game folder's work folder (--work names another)
 //!     longshot-builder.lock          one build at a time (build_core::lock)
 //!     exefs/                       the game's code modules as read (made again by every build)
@@ -46,10 +46,20 @@ pub fn cache_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) 
         let base = set("LOCALAPPDATA").or_else(|| set("USERPROFILE").map(|h| h.join("AppData").join("Local")));
         return base.unwrap_or_else(|| PathBuf::from(".")).join("Longshot").join("Builder");
     }
-    set("XDG_CACHE_HOME")
-        .or_else(|| set("HOME").map(|h| h.join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("longshot-builder")
+    let base = set("XDG_CACHE_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| set("HOME").filter(|p| p.is_absolute()).map(|h| h.join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let previous = base.join("longshot-builder");
+    if !cfg!(target_os = "linux") || populated(&previous) { previous } else { base.join("longshot/longshot-builder") }
+}
+
+/// A folder holding existing user state, including one we lack permission to inspect.
+pub fn populated(path: &Path) -> bool {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+    }
 }
 
 /// A game folder's place as every command takes it: absolute, and on Linux with its links resolved (as far as it
@@ -287,6 +297,19 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fresh_linux_cache_is_shared_with_the_launcher_and_old_files_stay_in_place() {
+        let dir = crate::scratch("xdg-cache");
+        let get = |key: &str| (key == "XDG_CACHE_HOME").then(|| dir.as_os_str().to_owned());
+        let old = dir.join("longshot-builder");
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(cache_root(get), dir.join("longshot/longshot-builder"));
+        std::fs::write(old.join("existing"), b"keep").unwrap();
+        assert_eq!(cache_root(get), old);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_work_folder_goes_whole_unless_a_build_holds_it() {
         let d = crate::scratch("remove-work");
@@ -351,7 +374,14 @@ mod tests {
         let env = |k: &str| (k == "HOME").then(|| "/home/p".to_string());
         let cache = cache_root(env);
         if !cfg!(windows) {
-            assert_eq!(cache, Path::new("/home/p/.cache/longshot-builder"));
+            assert_eq!(
+                cache,
+                Path::new(if cfg!(target_os = "linux") {
+                    "/home/p/.cache/longshot/longshot-builder"
+                } else {
+                    "/home/p/.cache/longshot-builder"
+                })
+            );
         }
         let a = default_work(&cache, Path::new("/games/Longshot"));
         let b = default_work(&cache, Path::new("/games/Longshot2"));
@@ -373,7 +403,14 @@ mod tests {
             // (a home folder whose name is not UTF-8: still the cache's place)
             let home = std::ffi::OsString::from_vec(b"/home/\xffp".to_vec());
             let cache = cache_root(|k| (k == "HOME").then(|| home.clone()));
-            assert_eq!(cache, Path::new(&home).join(".cache/longshot-builder"));
+            assert_eq!(
+                cache,
+                Path::new(&home).join(if cfg!(target_os = "linux") {
+                    ".cache/longshot/longshot-builder"
+                } else {
+                    ".cache/longshot-builder"
+                })
+            );
         }
     }
 }

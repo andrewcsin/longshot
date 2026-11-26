@@ -511,6 +511,18 @@ pub enum ProgramHookKind {
         /// 1, or -1 for a word holding a reciprocal.
         power: i32,
     },
+    /// The program's first colour target blended with its own last result after each of its draws
+    /// (`gfx.programs.blendHistory`).
+    History {
+        /// Its key.
+        program: u64,
+        /// The last result's share, above 0 and at most 0.95.
+        weight: f32,
+        /// The neighbourhood bounding the last result, 1 to 4; 0 none.
+        radius: u32,
+        /// The channels blended: bit 0 R to bit 3 A.
+        channels: u32,
+    },
 }
 
 /// One program hook, as the renderer takes it.

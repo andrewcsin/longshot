@@ -10,6 +10,11 @@ export default {
     assert.ok(game.menuRow("shadow_resolution"), "its row in the Insert menu");
     assert.equal(game.setting("shadow_resolution"), 0);
     assert.equal(game.setting("shadow_steady_fit"), 1);
+    // (the renderer's part, for the run alone: the biases as the renderer had them, the tree shadows' smoothing off)
+    assert.equal(game.setting("character_shadow_bias"), "250000,0");
+    assert.equal(game.setting("sun_shadow_bias"), "");
+    assert.equal(game.setting("tree_shadow_smoothing"), 0);
+    assert.equal(game.setting("tree_shadow_radius"), 0);
     game.setSetting("shadow_resolution", 2);
     await game.frames(1);
     assert.equal(game.setting("shadow_resolution"), 2);

@@ -5998,6 +5998,7 @@ dependencies = [
  "host-sys",
  "oot",
  "script",
+ "serde_json",
 ]
 
 [[package]]

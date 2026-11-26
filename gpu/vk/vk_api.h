@@ -48,7 +48,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   last: game/settings_abi.h, game/settings_caps.h; 72: the mods' program hooks,
                                   game_program_hooks and game_programs_seen, last, GamePass.program and
                                   GAME_PASS_AFTER_DRAW: game/game.h; 73: scene_rgba16f, last, the scene buffer as
-                                  the host picks it, and the program hooks' CURVE in FRAGMENT's place) */
+                                  the host picks it, the program hooks' CURVE in FRAGMENT's place, and GAME_HOOK_HISTORY
+                                  with GameProgramHook's history_* fields after the CONSTANT ones) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };

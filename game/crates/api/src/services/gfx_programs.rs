@@ -32,6 +32,10 @@ pub const HOOKS_MAX: usize = 256;
 pub const FACTOR_MAX: f64 = 1024.0;
 /// `seen`'s presents, at most.
 pub const SEEN_MAX: i64 = 600;
+/// A history blend's weight, at most (`gpu/vk/program_hooks.h`'s `kHistoryWeightMax`).
+pub const HISTORY_WEIGHT_MAX: f64 = 0.95;
+/// A history blend's radius, at most.
+pub const HISTORY_RADIUS_MAX: u32 = 4;
 /// A depth bias's numbers, at most this large either way.
 const BIAS_MAX: f64 = 1.0e7;
 
@@ -229,6 +233,41 @@ pub fn constant_of(program: u64, v: &serde_json::Value) -> ApiResult<ProgramHook
     Ok(ProgramHookKind::Constant { program, buffer, word, factor, power })
 }
 
+/// `blendHistory`'s options as a hook.
+pub fn history_of(program: u64, v: &serde_json::Value) -> ApiResult<ProgramHookKind> {
+    let o = object(v, "options", &["weight", "radius", "channels"])?;
+    let weight = number(o, "options", "weight")?
+        .filter(|w| *w > 0.0 && *w <= HISTORY_WEIGHT_MAX)
+        .ok_or_else(|| ApiError::argument(format!("options.weight is above 0 and at most {HISTORY_WEIGHT_MAX}")))?;
+    let radius = count(o, "options", "radius", HISTORY_RADIUS_MAX)?.unwrap_or(0);
+    let channels = match o.get("channels") {
+        None => 0xF,
+        Some(c) => {
+            let text = c.as_str().unwrap_or("");
+            let mut bits = 0u32;
+            for ch in text.chars() {
+                let bit = match ch {
+                    'r' => 1,
+                    'g' => 2,
+                    'b' => 4,
+                    'a' => 8,
+                    _ => 0,
+                };
+                if bit == 0 || bits & bit != 0 {
+                    bits = 0;
+                    break;
+                }
+                bits |= bit;
+            }
+            if bits == 0 {
+                return Err(ApiError::argument("options.channels is some of \"rgba\", each once"));
+            }
+            bits
+        }
+    };
+    Ok(ProgramHookKind::History { program, weight: weight as f32, radius, channels })
+}
+
 impl Services {
     fn program_hook_add(
         &self,
@@ -360,6 +399,31 @@ impl Services {
         self.program_hook_add(main, id, kind, format!("a constant of program {program:016x} scaled"))
     }
 
+    /// `gfx.programs.blendHistory`: one a program.
+    pub fn program_history(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        program: &str,
+        options: &serde_json::Value,
+    ) -> ApiResult<Handle> {
+        self.sink_ok()?;
+        let program = program_key(program)?;
+        let kind = history_of(program, options)?;
+        let taken = self
+            .programs
+            .borrow()
+            .hooks
+            .iter()
+            .any(|(_, _, k)| matches!(k.kind, ProgramHookKind::History { program: p, .. } if p == program));
+        if taken {
+            return Err(ApiError::argument(format!(
+                "program {program:016x}'s target is blended with its history already"
+            )));
+        }
+        self.program_hook_add(main, id, kind, format!("program {program:016x}'s target blended with its history"))
+    }
+
     /// `ProgramHook.setFactor`.
     pub fn program_factor_set(&self, id: &ModId, h: Handle, factor: f64) -> ApiResult<()> {
         let mut g = self.programs.borrow_mut();
@@ -419,6 +483,12 @@ impl GfxProgramsApi for Services {
         let main = cx.main()?;
         let o = options.to_value()?;
         self.program_after_draw(main, cx.mod_id, program, &o, ShaderFiles::Folder)
+    }
+
+    fn blend_history(&self, cx: &mut CallCx<'_>, program: &str, options: &Json) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let o = options.to_value()?;
+        self.program_history(main, cx.mod_id, program, &o)
     }
 
     fn override_pipeline(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
@@ -506,6 +576,28 @@ mod tests {
             json!(7),
         ] {
             assert!(constant_of(5, &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_history_hook_is_checked() {
+        let k = history_of(7, &json!({ "weight": 0.85, "channels": "gb" })).unwrap();
+        assert_eq!(k, ProgramHookKind::History { program: 7, weight: 0.85, radius: 0, channels: 0b0110 });
+        let k = history_of(7, &json!({ "weight": 0.5, "radius": 4 })).unwrap();
+        assert_eq!(k, ProgramHookKind::History { program: 7, weight: 0.5, radius: 4, channels: 0xF });
+        for bad in [
+            json!({}),
+            json!({ "weight": 0 }),
+            json!({ "weight": 0.96 }),
+            json!({ "weight": 0.5, "radius": 5 }),
+            json!({ "weight": 0.5, "radius": 1.5 }),
+            json!({ "weight": 0.5, "channels": "" }),
+            json!({ "weight": 0.5, "channels": "gg" }),
+            json!({ "weight": 0.5, "channels": "x" }),
+            json!({ "weight": 0.5, "channels": 6 }),
+            json!({ "weight": 0.5, "blend": 1 }),
+        ] {
+            assert!(history_of(7, &bad).is_err(), "{bad}");
         }
     }
 

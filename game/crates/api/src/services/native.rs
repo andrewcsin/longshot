@@ -328,6 +328,13 @@ impl ModGfx<'_, '_> {
         a.services.program_after_draw(a.main, a.id, program, options, ShaderFiles::Given(files))
     }
 
+    /// `gfx.programs.blendHistory(program, options)` (`gfx.afterdraw`).
+    pub fn blend_history(&mut self, program: &str, options: &serde_json::Value) -> ApiResult<Handle> {
+        self.api.require("gfx.afterdraw")?;
+        let a = &mut *self.api;
+        a.services.program_history(a.main, a.id, program, options)
+    }
+
     /// `gfx.programs.overridePipeline(options)` (`gfx.pipeline`).
     pub fn override_pipeline(&mut self, options: &serde_json::Value) -> ApiResult<Handle> {
         self.api.require("gfx.pipeline")?;

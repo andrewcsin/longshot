@@ -99,7 +99,7 @@
 #include "shaders/clear_vert_spv.h"
 #include "shaders/taau_upscale_comp_spv.h"
 #include "shaders/taau_upscale_rgba_comp_spv.h"
-#include "shaders/shadow_stab_comp_spv.h"
+#include "shaders/history_blend_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 namespace Shader::Optimization {   // (collect_shader_info_pass.cpp: RX_VK_GP_TABLE=2's programs left unchecked)
@@ -5985,6 +5985,7 @@ struct DynFast {
     uint8_t raw[160]{};
     int nb = 0;
     uint32_t wm0 = 0, wm_n = 0;
+    uint64_t hooks_gen = 0;   // (the pipeline hooks' generation it was made under; 0 none)
 };
 /// What this thread's command buffer has bound, which the next draw does not bind or set again: the pipeline, the vertex
 /// streams, the index buffer, the dynamic state and the graphics descriptors. One object a recording thread (bound()), so
@@ -6064,10 +6065,13 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     uint8_t db[160];
     const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
     // (longshot) the mods' pipeline hooks (gfx.programs.overridePipeline): a bias by program, which the packed state does not
-    // hold, so no fast path while any is listed
+    // hold, so no fast path while any is listed. One by the targets' shape follows the packed targets: the fast path holds
+    // while the hooks' generation is the one its state was made under
     const program_hooks::Table* hooks = program_hooks_now();
     const bool pipeline_hooks = hooks && !hooks->pipelines.empty();
-    if (!dump_on() && !pipeline_hooks && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.nb == nb &&
+    const uint64_t hooks_gen = pipeline_hooks ? hooks->generation : 0;
+    if (!dump_on() && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
+        cb.dyn_fast.hooks_gen == hooks_gen && cb.dyn_fast.nb == nb &&
         dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
         FINE_N(FC_DYN_FAST, 1);
@@ -6107,44 +6111,9 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         d.sref[f] = s.stencil_ref[f] & 0xFF, d.scmp[f] = s.stencil_value_mask[f] & 0xFF, d.swm[f] = s.stencil_mask[f] & 0xFF;
     d.bias[0] = s.poly_offset[1], d.bias[1] = s.poly_offset[2], d.bias[2] = s.poly_offset[0];
     d.bias_en = s.poly.offset_en != 0;
-    {   // (longshot) The characters' own shadow maps (square, depth only, 768 and less; 1e26755d projects them on the screen): their
-        // stored depth is moved away from the light, or they shadow themselves whole: Link and the ferns black in the shade, while
-        // the ground behind them keeps their shadow. RX_VK_SHADOW_BIAS=<units>,<slope>; 0: as the game asks
-        // (read once)
-        static float units = 250000.0f, slope = 0.0f;
-        static const bool bias_read = [] {
-            if (const char* e = getenv("RX_VK_SHADOW_BIAS")) sscanf(e, "%f,%f", &units, &slope);
-            return true;
-        }();
-        (void)bias_read;
-        if (units > 0 && at.n == 0 && at.width == at.height && at.width <= 768 && at.depth) {
-            d.bias[0] += units, d.bias[2] += slope;
-            d.bias_en = true;
-        }
-        // (amd-fix, 11-07) the sun's shadow cascades (square, depth only, past 768): RX_VK_CASCADE_BIAS=<units>,<slope> added;
-        // RX_VK_LOG_CASCADE_BIAS=1: what the game asks for them
-        // (issue 2274) Unset, 3,4 for a sun map past 4096 (host/shadow_res.h); set (0,0 too), as it says.
-        if (at.n == 0 && at.width == at.height && at.width > 768 && at.depth) {
-            static float cu = 0, cs = 0;
-            static bool cascade_set = false;
-            static const bool parsed = [] {
-                if (const char* e = getenv("RX_VK_CASCADE_BIAS")) cascade_set = true, sscanf(e, "%f,%f", &cu, &cs);
-                return true;
-            }();
-            (void)parsed;
-            const bool wide_bias = !cascade_set && at.width > 4096;
-            const float bu = wide_bias ? 3.0f : cu, bs = wide_bias ? 4.0f : cs;
-            static const bool log_on = env_on("RX_VK_LOG_CASCADE_BIAS");
-            static int logged;
-            if (log_on && logged < 40) {
-                logged++;
-                logf("vk: cascade %ux%u bias: enabled %d units %g clamp %g slope %g", at.width, at.height, (int)d.bias_en,
-                     d.bias[0], d.bias[1], d.bias[2]);
-            }
-            if (bu != 0 || bs != 0) d.bias[0] += bu, d.bias[2] += bs, d.bias_en = true;
-        }
-    }
-    if (pipeline_hooks) {   // (longshot) the mods' depth bias, by program or by the targets' shape (program_hooks.h)
+    // (longshot) the mods' depth bias, by program or by the targets' shape (program_hooks.h): the Shadows system mod's on
+    // the characters' and the sun's shadow maps (game/mods/shadows, gfx.programs.overridePipeline)
+    if (pipeline_hooks) {
         program_hooks::Bias b{d.bias[0], d.bias[1], d.bias[2], d.bias_en};
         if (hooks->bias(p.key, {(uint32_t)at.n, at.depth != nullptr, at.width, at.height}, b))
             d.bias[0] = b.constant, d.bias[1] = b.clamp, d.bias[2] = b.slope, d.bias_en = b.on;
@@ -6265,7 +6234,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     }
     cb.dyn = d;
     cb.dyn_valid = true;
-    cb.dyn_fast.on = true, cb.dyn_fast.nb = nb;
+    cb.dyn_fast.on = true, cb.dyn_fast.nb = nb, cb.dyn_fast.hooks_gen = hooks_gen;
     std::memcpy(cb.dyn_fast.fp, df, sizeof df);
     std::memcpy(cb.dyn_fast.up, du, sizeof du);
     std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
@@ -8841,28 +8810,10 @@ static bool hidden_depth_draw(const Program& p, const NvnState& s, const DrawArg
     });
 }
 
-/// OoT's tree-shadow pass (3427a1dbefd5e02c: a full-screen draw that writes G and B of an RGBA8 mask at the scene's size, MIN
-/// blended) offsets each pixel's shadow-map lookup by a normal it reconstructs from a gather of the neighbouring depths. On
-/// grass blades and leaf edges those neighbours flip between the blade and the ground behind it with the camera's sub-pixel
-/// shift, so pixels flip between lit and shadowed every frame: fast thin streaks over sunlit ground (the console's TAAU
-/// averages them away). The mask is evened out over frames right after that draw (shaders/shadow_stab.comp).
-/// RX_VK_MASK_BLEND=<weight> (0.85 was the default; 0: off), RX_VK_MASK_RADIUS=<r> (the history's bound, a (2r+1)^2
-/// neighbourhood; default 0: unbounded. A 3x3 bound kept nothing: the streaks move as blocks wider than that).
-/// OFF BY DEFAULT since 2026-11-11: with it on, the GPU hung on the mesh draw before this pass (b0b3b40244c71ec7) near Hyrule
-/// Castle, device lost after ~8 minutes on the owner's save, twice, and in 2 of the night's route runs. The same build with
-/// RX_VK_MASK_BLEND=0 ran 14 minutes there clean, as v2.1.0 (before this pass) did. Opt-in until the hang is found
-float mask_weight() {
-    static const float w = std::clamp(getenv("RX_VK_MASK_BLEND") ? (float)atof(getenv("RX_VK_MASK_BLEND")) : 0.0f, 0.0f, 0.95f);
-    return w;
-}
-int mask_radius_env() {
-    static const int r = std::clamp(getenv("RX_VK_MASK_RADIUS") ? atoi(getenv("RX_VK_MASK_RADIUS")) : 0, 0, 4);
-    return r;
-}
-/// (longshot, RX_VK_MASK_BLEND) What mask_stabilize no longer uses: the history images a new mask size replaced, and the views of
+/// What history_blend no longer uses: the history images a new target size replaced, and the views of
 /// textures that went (texture_destroy_generation). Given back 120 presents later, when no work in flight can use them, as the TAAU's
 /// replaced histories are. They were overwritten where they stood: an image, its memory and its view lost at every size change (the
-/// dynamic resolution makes one every few frames), and a view kept for each texture image the mask was blended into, after the image went,
+/// dynamic resolution makes one every few frames), and a view kept for each texture image a history was blended into, after the image went,
 /// and found again under its handle for another image
 struct MaskOld {
     VkImage image;
@@ -8886,9 +8837,26 @@ void mask_reap(uint64_t frame) {
         mask_old.erase(mask_old.begin() + (ptrdiff_t)i);
     }
 }
-void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t layer, float weight) {
+/// A program's history: its two images (the last result and the next) at its target's size
+struct HistoryImages {
+    VkImage img[2] = {};
+    VmaAllocation mem[2] = {};
+    VkImageView view[2] = {};
+    uint32_t w = 0, h = 0, cur = 0;
+    uint64_t frame = 0;
+};
+/// (longshot) A mod's history blend (gfx.programs.blendHistory, program_hooks.h's HISTORY hook): after each of a program's
+/// draws, its first colour target (RGBA8, storable) evened out over frames with its own last result, in the hook's
+/// channels (shaders/history_blend.comp). Which program and why are the mod's: the Shadows system mod's tree-shadow mask
+/// (game/mods/shadows), whose streaks over sunlit grass the console's TAAU averaged away. Its history images are the
+/// program's own, kept while its hook is
+void history_blend(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t layer, const program_hooks::History& hk) {
     if (!tex || !tex->image || tex->format != VK_FORMAT_R8G8B8A8_UNORM || !(tex->usage & VK_IMAGE_USAGE_STORAGE_BIT)) return;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return;
+    // (recorded from the draw threads: its state under one lock)
+    static std::mutex hist_mu;
+    static std::map<uint64_t, HistoryImages> hists;
+    std::lock_guard hist_lock(hist_mu);
     static VkPipeline pipe = VK_NULL_HANDLE;
     static VkPipelineLayout layout = VK_NULL_HANDLE;
     static bool tried = false;
@@ -8902,12 +8870,12 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
         li.bindingCount = 3, li.pBindings = b;
         VkDescriptorSetLayout set{};
         vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set);
-        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 28};
         VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        const auto spv = BUILTIN_SPV(SHADOW_STAB_COMP_SPV);
+        const auto spv = BUILTIN_SPV(HISTORY_BLEND_COMP_SPV);
         mi.codeSize = spv.size, mi.pCode = spv.code;
         VkShaderModule m{};
         {
@@ -8921,7 +8889,7 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
         // optimized, here: an Arc A580 on 101.9175 refused the typed upscale helper's, a network's output a blit, #1874)
         if (!m || texture_compute_pipeline(ci, pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
         vkDestroyShaderModule(dev.device, m, nullptr);
-        logf("vk: tree-shadow mask blend %s", pipe ? "ready" : "not made");
+        logf("vk: program hooks: the history blend %s", pipe ? "ready" : "not made");
     }
     if (!pipe) return;
     const uint32_t w = std::max(1u, tex->width >> level), h = std::max(1u, tex->height >> level);
@@ -8945,52 +8913,56 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
         vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
         if (vkCreateImageView(dev.device, &vc, nullptr, &mv) != VK_SUCCESS) { mv = VK_NULL_HANDLE; return; }
     }
-    static VkImage hist[2] = {};
-    static VmaAllocation hist_mem[2] = {};
-    static VkImageView hist_view[2] = {};
-    static uint32_t hist_w = 0, hist_h = 0, cur = 0;
-    static uint64_t hist_frame = 0;
+    // (one pair a program, while its hook is; a released hook's given back)
+    if (const program_hooks::Table* now = program_hooks_now(); hists.size() > 1 || !now)
+        for (auto it = hists.begin(); it != hists.end();) {
+            if (it->first == hk.program || (now && now->history(it->first))) { ++it; continue; }
+            for (int i = 0; i < 2; i++) mask_retire(it->second.img[i], it->second.mem[i], it->second.view[i], texture_frame_no());
+            it = hists.erase(it);
+        }
+    HistoryImages& hi = hists[hk.program];
     end_pass(cmd); // History image transitions must be outside dynamic rendering.
-    if (hist_w != w || hist_h != h) {
-        for (int i = 0; i < 2; i++) mask_retire(hist[i], hist_mem[i], hist_view[i], texture_frame_no());   // (the old size's, given back later)
+    if (hi.w != w || hi.h != h) {
+        for (int i = 0; i < 2; i++) mask_retire(hi.img[i], hi.mem[i], hi.view[i], texture_frame_no());   // (the old size's, given back later)
         for (int i = 0; i < 2; i++) {
             VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             ic.imageType = VK_IMAGE_TYPE_2D, ic.format = VK_FORMAT_R8G8B8A8_UNORM;
             ic.extent = {w, h, 1}, ic.mipLevels = 1, ic.arrayLayers = 1, ic.samples = VK_SAMPLE_COUNT_1_BIT;
             ic.tiling = VK_IMAGE_TILING_OPTIMAL, ic.usage = VK_IMAGE_USAGE_STORAGE_BIT;
-            if (!create_image(ic, hist[i], hist_mem[i])) { hist_w = hist_h = 0; return; }
+            if (!create_image(ic, hi.img[i], hi.mem[i])) { hi.w = hi.h = 0; return; }
             VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-            vc.image = hist[i], vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = ic.format;
+            vc.image = hi.img[i], vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = ic.format;
             vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCreateImageView(dev.device, &vc, nullptr, &hist_view[i]);
+            vkCreateImageView(dev.device, &vc, nullptr, &hi.view[i]);
             VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             ib.srcStageMask = VK_PIPELINE_STAGE_2_NONE, ib.srcAccessMask = VK_ACCESS_2_NONE;
             ib.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             ib.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
             ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            ib.image = hist[i], ib.subresourceRange = vc.subresourceRange;
+            ib.image = hi.img[i], ib.subresourceRange = vc.subresourceRange;
             VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
             di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
             vkCmdPipelineBarrier2(cmd, &di);
         }
-        hist_w = w, hist_h = h, hist_frame = 0, cur = 0;
+        hi.w = w, hi.h = h, hi.frame = 0, hi.cur = 0;
     }
     const uint64_t now_frame = texture_frame_no();
-    const int valid = hist_frame && now_frame - hist_frame <= 3 ? 1 : 0;
-    hist_frame = now_frame;
-    const uint32_t prev = cur, nxt = cur ^ 1u;
-    cur = nxt;
+    const int valid = hi.frame && now_frame - hi.frame <= 3 ? 1 : 0;
+    hi.frame = now_frame;
+    const uint32_t prev = hi.cur, nxt = hi.cur ^ 1u;
+    hi.cur = nxt;
     const VkDescriptorImageInfo infos[3] = {{VK_NULL_HANDLE, mv, VK_IMAGE_LAYOUT_GENERAL},
-                                            {VK_NULL_HANDLE, hist_view[prev], VK_IMAGE_LAYOUT_GENERAL},
-                                            {VK_NULL_HANDLE, hist_view[nxt], VK_IMAGE_LAYOUT_GENERAL}};
+                                            {VK_NULL_HANDLE, hi.view[prev], VK_IMAGE_LAYOUT_GENERAL},
+                                            {VK_NULL_HANDLE, hi.view[nxt], VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSet wr[3]{};
     for (int i = 0; i < 3; i++) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, wr[i].dstBinding = (uint32_t)i, wr[i].descriptorCount = 1;
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, wr[i].pImageInfo = &infos[i];
     }
-    struct { int32_t size[2]; int32_t valid, mode; float weight; int32_t radius; } pc{{(int32_t)w, (int32_t)h}, valid, 0, weight, mask_radius_env()};
-    full_barrier(cmd);   // (after the pass's write of the mask)
+    struct { int32_t size[2]; int32_t valid, mode; float weight; int32_t radius; uint32_t channels; } pc{
+        {(int32_t)w, (int32_t)h}, valid, 0, hk.weight, (int32_t)hk.radius, hk.channels};
+    full_barrier(cmd);   // (after the program's write of its target)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 3, wr);
     descriptors_disturbed();   // (what bind_descriptors remembers pushing is not what is bound now: the next dispatch pushes all again; unmarked, a dispatch of the same layout kept these bindings and read our images: the device lost)
@@ -9000,9 +8972,11 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
     pc.mode = 1;
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
-    full_barrier(cmd);   // (before the next pass reads or draws the mask)
+    full_barrier(cmd);   // (before the next pass reads or draws the target)
     static std::atomic<int> told{0};
-    if (told++ == 0) logf("vk: tree-shadow mask blend on #%u %ux%u, weight %.2f", tex->id, w, h, weight);
+    if (told++ < 4)
+        logf("vk: program hooks: %016llx's history blended on #%u %ux%u, weight %.2f, radius %u, channels %x",
+             (unsigned long long)hk.program, tex->id, w, h, hk.weight, hk.radius, hk.channels);
 }
 
 static bool writes_memory(const Program& p) {
@@ -9312,20 +9286,22 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (longshot) a hidden mesh's depth draw is left out here: before actor motion takes it, before its descriptors
     if (hidden_depth_draw(p, s, d, at, skinned.depth != nullptr)) SKIP_HERE();
     if (skinned.depth) temporal_note_skinned_draw(skinned);
-    // (after OoT's tree-shadow pass has drawn its mask: the mask evened out over frames, at this draw's end: mask_stabilize)
-    struct MaskGuard {
+    // (longshot) a mod's history blend after this program's draws (gfx.programs.blendHistory: history_blend), on its first
+    // colour target, at this draw's end
+    struct HistoryGuard {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         Texture* tex = nullptr;
         uint32_t level = 0, layer = 0;
-        float w = 0;
-        ~MaskGuard() { if (cmd) mask_stabilize(cmd, tex, level, layer, w); }
-    } mask_guard;
-    if (p.key == 0x3427a1dbefd5e02cull && at.n > 0 && at.color[0])
-        if (const float mw = mask_weight(); mw > 0) {
-            // Assign fields without a temporary whose destructor would dispatch early.
-            mask_guard.cmd = cmd; mask_guard.tex = at.color[0];
-            mask_guard.level = at.color_level[0]; mask_guard.layer = at.color_layer[0]; mask_guard.w = mw;
-        }
+        program_hooks::History hk{};
+        ~HistoryGuard() { if (cmd) history_blend(cmd, tex, level, layer, hk); }
+    } history_guard;
+    if (at.n > 0 && at.color[0])
+        if (const program_hooks::Table* ht = program_hooks_now(); ht && !ht->histories.empty())
+            if (const program_hooks::History* hk = ht->history(p.key)) {
+                // Assign fields without a temporary whose destructor would dispatch early.
+                history_guard.cmd = cmd; history_guard.tex = at.color[0];
+                history_guard.level = at.color_level[0]; history_guard.layer = at.color_layer[0]; history_guard.hk = *hk;
+            }
     // (longshot) the mods' effects after this program's draws (gfx.programs.afterDraw: vk_effects.cpp fx_run_after), on its
     // first colour target, at this draw's end
     struct AfterGuard {

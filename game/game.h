@@ -402,7 +402,7 @@ const GameWorldModelList *game_world_models(void);
    the game's, named by its program key (the 16 hex digits the renderer's log and dumps give a program). The renderer
    knows nothing of what a program draws: the mod that names it does. gpu/vk/program_hooks.h takes the list (game-free),
    docs/dev/reference/architecture.md#program-hooks has the rules */
-enum { GAME_HOOK_WATCH = 1, GAME_HOOK_PIPELINE = 2, GAME_HOOK_CURVE = 3, GAME_HOOK_CONSTANT = 4 };
+enum { GAME_HOOK_WATCH = 1, GAME_HOOK_PIPELINE = 2, GAME_HOOK_CURVE = 3, GAME_HOOK_CONSTANT = 4, GAME_HOOK_HISTORY = 5 };
 /* A CURVE hook's operations (curve_ops, 4 words each: the operation, then its operands as values; IMM's first operand a
    float's bits). Values 0 to 4 are the curve's inputs (the scene's red, green and blue before the exposure, the exposure,
    the peak); operation i is value 5 + i. Its last three are the colour written (red, green, blue), floats */
@@ -445,6 +445,12 @@ typedef struct {
     uint32_t buffer, word;
     float factor;
     int32_t power;
+    /* HISTORY (version 73): after each of the program's draws, its first colour target (RGBA8, one storable 2D level)
+       blended with its own last result at history_weight (0 to 0.95), in the channels of history_channels (bit 0 R .. bit
+       3 A; the others kept as drawn); history_radius 1 to 4 bounds the last result by the target's (2r+1)^2 neighbourhood
+       this frame, 0 not at all */
+    float history_weight;
+    uint32_t history_radius, history_channels;
     const char *owner;           /* the mod whose hook it is */
 } GameProgramHook;
 typedef struct GameProgramHookList {

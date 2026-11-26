@@ -19,7 +19,13 @@
 //! cascade splits move (cascade 0 ends at 15 m at 16:9, 12 m at 32:9; cascade 1 at 45 m) at a fourth site,
 //! `shadow.fitSplits`. The switches `HOS_SHADOW_RES` and `HOS_SHADOW_SPLITS` (gpu/vk/switches.def), read at start,
 //! keep the game's or force others.
+//!
+//! **The renderer's part** ([`draw`], `gfx.programs`): the tree-shadow mask evened out over frames
+//! (`tree_shadow_smoothing`, `tree_shadow_radius`; was `RX_VK_MASK_BLEND` and `RX_VK_MASK_RADIUS`), and a depth bias on
+//! the characters' shadow maps (`character_shadow_bias`, was `RX_VK_SHADOW_BIAS`) and the sun's (`sun_shadow_bias`, was
+//! `RX_VK_CASCADE_BIAS`). Settings for the run alone, set with `LONGSHOT_SET=system/shadows:<key>=<value>`.
 
+pub mod draw;
 pub mod hooks;
 pub mod layout;
 pub mod splits;
@@ -32,6 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use api::error::ApiResult;
 use api::mods::{Mod, ModCx, ModError};
 use api::settings::SettingValue;
+use api::value::Handle;
 use game_sites::SiteCx;
 use guest::GuestCtx;
 use hooks::{self as game, CascadeSize, FitMode, ShadowRes, SteadyFit};
@@ -45,6 +52,17 @@ pub const ID: &str = "system/shadows";
 pub const RESOLUTION: &str = "shadow_resolution";
 /// Steady sun shadows' key (new: the switch `HOS_SHADOW_STABLE` had no row).
 pub const STEADY: &str = "shadow_steady_fit";
+
+/// Tree shadow smoothing's key: the mask's history share in percent (0 off).
+pub const MASK_BLEND: &str = "tree_shadow_smoothing";
+/// Its history's bound's key.
+pub const MASK_RADIUS: &str = "tree_shadow_radius";
+/// The characters' shadow bias's key.
+pub const CHARACTER_BIAS: &str = "character_shadow_bias";
+/// The sun's shadow bias's key.
+pub const SUN_BIAS: &str = "sun_shadow_bias";
+/// The settings [`draw`] reads.
+pub const DRAW_KEYS: [&str; 4] = [MASK_BLEND, MASK_RADIUS, CHARACTER_BIAS, SUN_BIAS];
 
 /// `HOS_OPT_SHADOW_RES`, the row's old number. Not the row's legacy id: the old renderer answered it with the size
 /// resolved (0 the game's, 1 2200, 2 3072), not the row's choice, and no input movie holds it (host/input_movie.c's
@@ -282,13 +300,62 @@ impl Default for Shared {
 #[derive(Debug)]
 pub struct Shadows {
     shared: Arc<Shared>,
+    /// The renderer's hooks made for the settings ([`draw::requests`]).
+    hooks: Vec<Handle>,
 }
 
 impl Shadows {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { shared: Arc::new(Shared::new()) }
+        Self { shared: Arc::new(Shared::new()), hooks: Vec::new() }
+    }
+
+    fn draw_settings(cx: &mut ModCx<'_>) -> ApiResult<draw::DrawSettings> {
+        let s = cx.settings();
+        let int = |v: SettingValue| match v {
+            SettingValue::Int(i) => i,
+            _ => 0,
+        };
+        let text = |v: SettingValue| match v {
+            SettingValue::Text(t) => t,
+            _ => String::new(),
+        };
+        Ok(draw::DrawSettings {
+            mask_blend: int(s.get(MASK_BLEND)?),
+            mask_radius: int(s.get(MASK_RADIUS)?),
+            character_bias: text(s.get(CHARACTER_BIAS)?),
+            sun_bias: text(s.get(SUN_BIAS)?),
+        })
+    }
+
+    /// The renderer's hooks made again for the settings now (the ones before released).
+    fn rehook(&mut self, cx: &mut ModCx<'_>) -> ApiResult<()> {
+        let settings = Self::draw_settings(cx)?;
+        let (requests, notes) = draw::requests(&settings);
+        for line in notes {
+            cx.api.log(api::services::LogLevel::Warn, &line);
+        }
+        let mut gfx = cx.api.gfx();
+        for h in self.hooks.drain(..) {
+            gfx.release_hook(h);
+        }
+        let mut refused = Vec::new();
+        for r in requests {
+            let made = match &r {
+                draw::Request::History { program, options } => gfx.blend_history(program, options),
+                draw::Request::Pipeline(options) => gfx.override_pipeline(options),
+            };
+            match made {
+                Ok(h) => self.hooks.push(h),
+                Err(e) => refused.push(format!("shadows: {r:?} not hooked: {e}")),
+            }
+        }
+        // (no renderer that takes program hooks: the shadows draw as the game asks)
+        for line in refused {
+            cx.api.log(api::services::LogLevel::Info, &line);
+        }
+        Ok(())
     }
 
     /// The switches `HOS_SHADOW_RES` and `HOS_SHADOW_SPLITS`, read at start (the latter with the picture's shape),
@@ -336,6 +403,7 @@ impl Default for Shadows {
 impl Mod for Shadows {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require("hooks.unsafe")?;
+        self.hooks.clear();
         // (a fit carried from an earlier run of the mod would start from rows the game no longer holds)
         let (shared, lines) = Self::switches();
         self.shared = Arc::new(shared);
@@ -347,6 +415,7 @@ impl Mod for Shadows {
         self.handle(cx, SITES[1], Shared::fit_splits)?;
         self.handle(cx, SITES[2], Shared::fit_basis)?;
         self.handle(cx, SITES[3], Shared::fit_box)?;
+        self.rehook(cx)?;
         Ok(())
     }
 
@@ -360,11 +429,14 @@ impl Mod for Shadows {
         if key == RESOLUTION || key == STEADY {
             // (a setting that cannot be read keeps the values before)
             let _ = self.read_settings(cx);
+        } else if DRAW_KEYS.contains(&key) {
+            // (a setting that cannot be read keeps the hooks before)
+            let _ = self.rehook(cx);
         }
     }
 }
 
-api::native_mod!(Shadows::new(), keys: [RESOLUTION, STEADY]);
+api::native_mod!(Shadows::new(), keys: [RESOLUTION, STEADY, MASK_BLEND, MASK_RADIUS, CHARACTER_BIAS, SUN_BIAS]);
 
 #[cfg(test)]
 mod tests {

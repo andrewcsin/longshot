@@ -15,6 +15,7 @@ const WATCH: u32 = 1;
 const PIPELINE: u32 = 2;
 const CURVE: u32 = 3;
 const CONSTANT: u32 = 4;
+const HISTORY: u32 = 5;
 /// `GAME_HOOK_ANY`.
 const ANY: u32 = u32::MAX;
 
@@ -53,6 +54,9 @@ pub struct GameProgramHook {
     word: u32,
     factor: f32,
     power: i32,
+    history_weight: f32,
+    history_radius: u32,
+    history_channels: u32,
     owner: *const c_char,
 }
 
@@ -103,6 +107,9 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
         word: 0,
         factor: 1.0,
         power: 1,
+        history_weight: 0.0,
+        history_radius: 0,
+        history_channels: 0,
         owner,
     };
     match &h.kind {
@@ -137,6 +144,10 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
         ProgramHookKind::Constant { program, buffer, word, factor, power } => {
             (e.kind, e.program, e.buffer, e.word, e.factor, e.power) =
                 (CONSTANT, *program, *buffer, *word, *factor, *power);
+        }
+        ProgramHookKind::History { program, weight, radius, channels } => {
+            (e.kind, e.program, e.history_weight, e.history_radius, e.history_channels) =
+                (HISTORY, *program, *weight, *radius, *channels);
         }
     }
     e

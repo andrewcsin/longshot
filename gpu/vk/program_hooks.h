@@ -1,7 +1,7 @@
-// (longshot) The mods' program hooks (game/game.h's GameProgramHookList, MkwVkHost version 72; gfx.programs on the game
+// (longshot) The mods' program hooks (game/game.h's GameProgramHookList, MkwVkHost version 72, HISTORY 73; gfx.programs on the game
 // side), taken into the renderer's own copy and matched against the draws. Game-free and Vulkan-free: the renderer knows
 // a program only by its key, and nothing of what it draws; the mod that names a key does (a system mod's feature: the
-// grass's reach, the shadows' bias, a tone map's curve). gpu/vk/vk_program_hooks.cpp keeps the current table
+// grass's reach, the shadows' bias and mask history, a tone map's curve). gpu/vk/vk_program_hooks.cpp keeps the current table
 // (refreshed once a present when the list's generation moved) and reports the watched programs; vk_draw.cpp asks it at
 // each draw. tests/program_hooks_test.cpp runs the matching and the patch. The rules:
 // docs/dev/reference/architecture.md#program-hooks
@@ -148,6 +148,15 @@ inline const char* curve_ops_refuse(const uint32_t* ops, uint32_t n) {
         if (is_bool[GAME_CURVE_INPUTS + i]) return "its curve's colour is not three floats";
     return nullptr;
 }
+
+/// A HISTORY hook: the program's first colour target blended with its own last result after each of its draws
+struct History {
+    uint64_t program = 0;
+    float weight = 0;
+    uint32_t radius = 0, channels = 0;
+};
+/// A HISTORY hook's weight, at most (its history never wholly in place of the frame's)
+constexpr float kHistoryWeightMax = 0.95f;
 /// A constant hook's factor, at most this far from 1 either way (a finite reach the GPU's floats keep)
 constexpr float kFactorMax = 1024.0f;
 
@@ -160,9 +169,13 @@ struct Table {
     std::vector<Constant> constants;   // (sorted by program, then buffer, then word)
     std::vector<std::shared_ptr<const Curve>> curves;   // (shared: a program being translated keeps its own)
     uint64_t curves_hash = 0;   // (of every curve's: 0 none; a change drops the programs picked before it)
+    std::vector<History> histories;
+    bool pipelines_by_program = false;   // (a PIPELINE hook by program: one the draw's packed state does not hold)
     std::vector<const char*> refused;   // (a reason for each hook left out, for the log)
 
-    bool empty() const { return watched.empty() && pipelines.empty() && constants.empty() && curves.empty(); }
+    bool empty() const {
+        return watched.empty() && pipelines.empty() && constants.empty() && curves.empty() && histories.empty();
+    }
 
     bool is_watched(uint64_t key) const { return std::binary_search(watched.begin(), watched.end(), key); }
 
@@ -210,6 +223,13 @@ struct Table {
         return n;
     }
 
+    /// The history blend after program key's draws, or null
+    const History* history(uint64_t key) const {
+        for (const History& h : histories)
+            if (h.program == key) return &h;
+        return nullptr;
+    }
+
     /// The curve that may take a fragment program whose code holds words (the first in the list's order), or null
     std::shared_ptr<const Curve> curve_for(const Words& words) const {
         for (const auto& c : curves)
@@ -253,6 +273,12 @@ inline const char* refuse(const GameProgramHook& h) {
         if (!(h.factor >= 1.0f / kFactorMax && h.factor <= kFactorMax)) return "its factor is out of range";
         if (h.power != 1 && h.power != -1) return "its power is neither 1 nor -1";
         return nullptr;
+    case GAME_HOOK_HISTORY:
+        if (!h.program) return "it names no program";
+        if (!(h.history_weight > 0.0f && h.history_weight <= kHistoryWeightMax)) return "its weight is not above 0 and at most 0.95";
+        if (h.history_radius > 4) return "its radius is past 4";
+        if (!h.history_channels || h.history_channels > 0xF) return "its channels are none of R, G, B and A";
+        return nullptr;
     default:
         return "it is of a kind the renderer does not know";
     }
@@ -291,9 +317,17 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             break;
         }
         case GAME_HOOK_CONSTANT: t->constants.push_back({h.program, h.buffer, h.word, h.factor, h.power}); break;
+        case GAME_HOOK_HISTORY:
+            if (t->history(h.program)) {   // (one history a program: the first in the list's order)
+                t->refused.push_back("another hook blends the same program's history");
+                break;
+            }
+            t->histories.push_back({h.program, h.history_weight, h.history_radius, h.history_channels});
+            break;
         default: break;
         }
     }
+    t->pipelines_by_program = std::any_of(t->pipelines.begin(), t->pipelines.end(), [](const Pipeline& p) { return !p.by_shape; });
     std::sort(t->watched.begin(), t->watched.end());
     t->watched.erase(std::unique(t->watched.begin(), t->watched.end()), t->watched.end());
     // (stable: two hooks on one word both apply, in the list's order)

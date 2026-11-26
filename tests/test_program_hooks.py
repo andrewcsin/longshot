@@ -1,4 +1,4 @@
-"""The mods' program hooks (gfx.programs; MkwVkHost version 72, the CURVE hooks 73): the renderer's matching and patch
+"""The mods' program hooks (gfx.programs; MkwVkHost version 72, the CURVE and HISTORY hooks 73): the renderer's matching and patch
 logic (gpu/vk/program_hooks.h) run game-free by tests/program_hooks_test.cpp, and the ABI wired in order: game/game.h's
 list, the MkwVkHost members last (after version 66's), host/rx_backend.c's table filling them, and the draw path asking
 the table. And the renderer game-free: no program key in the hooks' code, and nothing of a game's tone map in gpu/vk (the
@@ -45,7 +45,7 @@ class ProgramHooks(unittest.TestCase):
         self.assertTrue(in_order(host_table(read(ROOT / "host" / "rx_backend.c")),
                                  ["host_clipboard_put", "game_program_hooks", "game_programs_seen", "host_scene_rgba16f"]))
         game = read(ROOT / "game" / "game.h")
-        for name in ("GAME_HOOK_WATCH = 1", "GAME_HOOK_PIPELINE = 2", "GAME_HOOK_CURVE = 3", "GAME_HOOK_CONSTANT = 4",
+        for name in ("GAME_HOOK_WATCH = 1", "GAME_HOOK_PIPELINE = 2", "GAME_HOOK_CURVE = 3", "GAME_HOOK_CONSTANT = 4", "GAME_HOOK_HISTORY = 5",
                      "GAME_PASS_AFTER_DRAW = 4", "const GameProgramHookList *game_program_hooks(void);"):
             self.assertIn(name, game)
         # (GamePass.program last: the passes' layout grows at its end)
@@ -58,13 +58,32 @@ class ProgramHooks(unittest.TestCase):
         self.assertIn("hooks->bias(p.key,", draw)
         self.assertEqual(draw.count("program_hooks_drawn("), 2, "a draw's and a dispatch's")
         self.assertIn("fx_run_after(cmd, key, tex)", draw)
+        self.assertIn("ht->history(p.key)", draw)
+        self.assertIn("history_blend(cmd, tex, level, layer, hk)", draw)
+        self.assertIn("cb.dyn_fast.hooks_gen == hooks_gen", draw, "the fast path follows the hooks' generation")
         self.assertIn("program_hooks_poll();", read(VK / "vk_replay.cpp"))
         self.assertIn("case GAME_PASS_AFTER_DRAW: return MKWVK_FX_AFTER_DRAW;", read(VK / "fx_list.h"))
 
     def test_renderer_knows_no_program(self):
         # (game-free: no program key written into the hooks' own code)
-        for f in ("program_hooks.h", "vk_program_hooks.cpp", "vk_program_hooks.h"):
+        for f in ("program_hooks.h", "vk_program_hooks.cpp", "vk_program_hooks.h", "shaders/history_blend.comp"):
             self.assertIsNone(re.search(r"0x[0-9a-fA-F]{16}", read(VK / f)), f)
+
+    def test_shadow_tweaks_are_the_shadows_mods(self):
+        # (#2434 step 2: the tree-shadow mask's key and the shadow maps' biases are game/mods/shadows', not the renderer's)
+        gone = ("3427a1dbefd5e02c", "RX_VK_MASK_BLEND", "RX_VK_MASK_RADIUS", "RX_VK_SHADOW_BIAS", "RX_VK_CASCADE_BIAS",
+                "RX_VK_LOG_CASCADE_BIAS", "mask_weight", "MaskGuard", "mask_stabilize", "shadow_stab")
+        for path in sorted(VK.rglob("*")):
+            if path.suffix not in (".cpp", ".h", ".comp", ".frag", ".vert", ".def") or not path.is_file():
+                continue
+            text = read(path)
+            for name in gone:
+                if name.startswith("RX_VK_") and path.name == "switches.def":
+                    self.assertNotRegex(text, rf"\bSW\({name}\b", f"{path.name}: {name} is still a switch")
+                    continue
+                self.assertNotIn(name, text, f"{path.relative_to(ROOT)} names {name}")
+        mod = read(ROOT / "game" / "mods" / "shadows" / "src" / "draw.rs")
+        self.assertIn('pub const TREE_MASK: &str = "3427a1dbefd5e02c";', mod)
 
 
 class RendererKnowsNoToneMap(unittest.TestCase):

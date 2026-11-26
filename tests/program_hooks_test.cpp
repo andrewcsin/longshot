@@ -45,6 +45,12 @@ GameProgramHook constant(uint64_t program, uint32_t buffer, uint32_t word, float
     return h;
 }
 
+GameProgramHook history(uint64_t program, float weight, uint32_t radius, uint32_t channels) {
+    GameProgramHook h = hook(GAME_HOOK_HISTORY, program);
+    h.history_weight = weight, h.history_radius = radius, h.history_channels = channels;
+    return h;
+}
+
 std::shared_ptr<const program_hooks::Table> table(const std::vector<GameProgramHook>& hooks, uint64_t gen = 1) {
     const GameProgramHookList l{gen, (uint32_t)hooks.size(), hooks.data()};
     return program_hooks::take(&l);
@@ -116,6 +122,13 @@ void bad_hooks_are_refused_with_a_reason() {
         bad_curve(kIdentity, 4, 1),           // one constant to find
         bad_curve(kIdentity, 4, 2, 0.3f),     // two channels' weights the same
         hook(99, 9),                          // unknown kind
+        history(0, 0.5f, 0, 0xF),             // no program
+        history(9, 0.0f, 0, 0xF),             // weight 0
+        history(9, 0.96f, 0, 0xF),            // weight past 0.95
+        history(9, NAN, 0, 0xF),              // weight not a number
+        history(9, 0.5f, 5, 0xF),             // radius past 4
+        history(9, 0.5f, 0, 0),               // no channel
+        history(9, 0.5f, 0, 0x10),            // a channel past A
     };
     for (const GameProgramHook& h : bad) assert(program_hooks::refuse(h) != nullptr);
     const auto t = table(bad);
@@ -154,6 +167,39 @@ void depth_bias_by_program_and_by_shape() {
     b = {5, 1, 5, true};
     assert(t->bias(0xdef, scene, b));
     assert(!b.on && b.constant == 0 && b.slope == 0 && b.clamp == 0);
+}
+
+void shape_bias_hooks_leave_programs_to_the_packed_state() {
+    GameProgramHook shape = hook(GAME_HOOK_PIPELINE, 0);
+    shape.by_shape = 1, shape.shape = {0, 1, 1, 769, 0}, shape.bias_constant = 3;
+    assert(!table({shape})->pipelines_by_program);   // (vk_draw.cpp's fast path holds: the shape is in its packed state)
+    assert(table({shape, hook(GAME_HOOK_PIPELINE, 0xabc)})->pipelines_by_program);
+    // (the Shadows mod's two shapes, the characters' and the sun's past 4096: no map in both)
+    GameProgramHook chars = shape, sun = shape;
+    chars.shape = {0, 1, 1, 0, 768}, chars.bias_constant = 250000;
+    sun.shape = {0, 1, 1, 4097, 0}, sun.bias_constant = 3, sun.bias_slope = 4;
+    const auto t = table({chars, sun});
+    for (uint32_t side : {256u, 512u, 768u, 769u, 2048u, 4096u, 4097u, 5120u}) {
+        Bias b{};
+        const bool hit = t->bias(1, {0, true, side, side}, b);
+        assert(hit == (side <= 768 || side > 4096));
+        if (side <= 768) assert(b.constant == 250000 && b.slope == 0);
+        if (side > 4096) assert(b.constant == 3 && b.slope == 4);   // (once: never the characters' too)
+    }
+    Bias b{};
+    assert(!t->bias(1, {1, true, 512, 512}, b));   // (a colour target: no shadow map)
+    assert(!t->bias(1, {0, true, 512, 256}, b));   // (not square)
+}
+
+void one_history_a_program_with_its_options() {
+    const auto t = table({history(0x77, 0.85f, 0, 0x6), history(0x77, 0.5f, 2, 0xF), history(0x88, 0.95f, 4, 0x1)});
+    assert(t->histories.size() == 2 && t->refused.size() == 1);
+    assert(!t->empty());
+    const program_hooks::History* h = t->history(0x77);
+    assert(h && h->weight == 0.85f && h->radius == 0 && h->channels == 0x6);   // (the first in the list's order)
+    h = t->history(0x88);
+    assert(h && h->weight == 0.95f && h->radius == 4 && h->channels == 0x1);
+    assert(!t->history(0x99));
 }
 
 void shapes_match_field_by_field() {
@@ -224,6 +270,8 @@ int main() {
     watched_programs_are_sorted_once();
     depth_bias_by_program_and_by_shape();
     shapes_match_field_by_field();
+    shape_bias_hooks_leave_programs_to_the_packed_state();
+    one_history_a_program_with_its_options();
     a_curve_takes_the_programs_that_hold_its_constants();
     seen_counts_presents_and_carries_over();
     return 0;

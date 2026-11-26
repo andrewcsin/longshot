@@ -737,25 +737,30 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
 What the mods ask of the renderer's handling of the game's own programs (`gfx.programs`, #2434: the game features that
 were the renderer's, such as the grass's reach, the shadows' bias, the menus' sides, move into system mods on these).
 The game side keeps the hooks (`api::services::gfx_programs`) and publishes them whole as `game_program_hooks`
-(`longshot-game::programs`, MkwVkHost version 72); the renderer takes them into `gpu/vk/program_hooks.h`'s table
+(`longshot-game::programs`, MkwVkHost version 72; the history blend 73); the renderer takes them into `gpu/vk/program_hooks.h`'s table
 (plain C++, no Vulkan, `tests/program_hooks_test.cpp`) once a present in `program_hooks_poll`, and the draw path asks it.
 
 1. **The renderer knows no program.** A hook names a program by its key; what the key is, is the mod's. Nothing in
    `program_hooks.h` or `vk_program_hooks.cpp` names a key (`tests/test_program_hooks.py` checks it).
 2. **No hook, nothing asked.** `program_hooks_now()` is one acquire load, null while no mod has a hook; a watched
-   program's mark is one more. The dynamic state's fast path is skipped only while a pipeline hook is listed (a bias by
-   program is not in the packed state).
+   program's mark is one more. The dynamic state's fast path is skipped only while a pipeline hook by program is listed (a
+   bias by program is not in the packed state); one by shape keeps it, the fast state made under the hooks' generation.
 3. **A table is the renderer's copy.** Taken whole when the list's generation moves (the list is valid only until it has
    changed twice), a hook the renderer refuses is logged with why and left out; a table stays alive 16 generations
    after it was current, for a draw that took it.
 4. **The kinds.** A *watch*: each draw and dispatch marks its program's last present; once a present the renderer hands
    the presents since each watched program's last draw to `game_programs_seen`. A *pipeline* hook: a depth bias, by
-   program or by the targets' shape, added to the game's (or in its place), after the renderer's own shadow biases. A
+   program or by the targets' shape, added to the game's (or in its place); the renderer adds no shadow bias of its own (the Shadows system mod's are
+   hooks by shape: the characters' maps, square and depth only up to 768; the sun's past 4096, or past 768 when set). A
    *constant* hook: one float word of a program's uniform buffer (3 to 18) scaled in the stream copy the GPU reads
    (`uniform_range`, as the Grass distance row's), only where it is positive and finite. An *after-draw* effect is a
    screen effect at `GAME_PASS_AFTER_DRAW` with its program (`GamePass.program`): at the end of each of that program's
    draws, the pass is ended and `fx_run_after` runs it on the draw's first colour target (level 0, layer 0), with the
-   effects' own images (`img[2]`) and budget. A *curve* hook (`GAME_HOOK_CURVE`, `patchCurve`) names no program: it
+   effects' own images (`img[2]`) and budget. A *history* hook: at the end of each of its program's draws, the draw's
+   first colour target, when RGBA8 and storable, blended with its own last result (`history_blend`,
+   `shaders/history_blend.comp`: the weight, a neighbourhood bound, the channels), with two history images a program
+   kept while its hook is, under one lock, the old size's and a released hook's given back 120 presents later
+   (`tests/test_mask_history_retire.py`). A *curve* hook (`GAME_HOOK_CURVE`, `patchCurve`) names no program: it
    brings a tone map fit's constants, the luminance weights that tell its channels apart and a curve of float
    operations (`GAME_CURVE_*`, checked again here: each operand made before it, of its type). A fragment stage keeps
    the words its code holds at any byte (`program_hooks::Words`, a 4096-bit set); a program whose code holds every one

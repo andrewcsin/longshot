@@ -425,3 +425,22 @@ fn a_canvas_is_told_the_pointers_moves_over_it_and_its_leaving() {
     assert_eq!(kinds(&mut u), ["leave"], "the pointer out of the picture");
 }
 
+#[test]
+fn a_windows_close_on_action_closes_it_only_while_it_has_the_focus() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "closeOn": "toggle"}],
+        ["create", 2, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().0, Some((1, 1)));
+    u.core.take_events();
+    let close_on = |a: &str| Msg::CloseOn { mod_serial: 1, action: Arc::from(a) };
+    u.core.apply(close_on("other"));
+    u.core.apply(Msg::CloseOn { mod_serial: 2, action: Arc::from("toggle") });
+    u.tick(&Input::default());
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Close), "another action, another mod's: no close");
+    assert_eq!(u.core.focused().0, Some((1, 1)));
+    u.core.apply(close_on("toggle"));
+    u.tick(&Input::default());
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close));
+    assert_eq!(u.core.focused().0, None, "the game has the input back");
+}

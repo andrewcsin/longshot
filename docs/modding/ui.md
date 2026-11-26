@@ -62,7 +62,7 @@ and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and i
 | `Scroll` | its children scrolled (`axis`: `"block"`, `"inline"`, `"both"`; `follow: "end"` for a log) |
 | `Canvas` | free drawing, `onDraw(d)` as [below](#free-drawing-canvas), its colours tokens too (`"$accent"`) |
 | `ButtonPrompt` | the player's controller's glyph for an action, or a key cap (`action`, `keyName`) |
-| `Window` | a window: `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `onClose`, `onMove`, `onResize` |
+| `Window` | a window: `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `closeOn`, `onClose`, `onMove`, `onResize` |
 | `Tabs` | `titles` and its panels as children, the `selected` one shown (`onChange`; without `selected` it keeps its own) |
 | `World` | a label over a point of the world: `at` (a point, or an actor the game follows), `offset`, `maxDistance`, `fade`, `occlude` (`"hide"`, `"fade"`, `"none"`, `"depth"`: drawn in the scene), `metres`; display only |
 | `Slot` | a place other mods fill by its `name` (`mount(el, { surface: "slot", mod, name })`), as tall as they are; their controls join its window's focus |
@@ -284,7 +284,7 @@ A window open on the screen does not take the game's input. It **has the focus**
 mod mounted it with `focus: true` (keep that for a window the player asked for that moment). While it has the focus the
 game gets none of the player's input: the arrows and the D-pad move between its controls, Enter and A press, PageUp,
 PageDown and the shoulders switch its `Tabs`, Esc and B close it (what is open inside first: a field being typed into, a
-`Keybind` waiting). `passInput` leaves the game its keys and controller (a strip over the live game). The player drags a
+`Keybind` waiting). `passInput` leaves the game its keys and controller (a strip over the live game). `closeOn` names one of the mod's own [actions](input.md) (a keybind setting's id; the host refuses any other): pressed while the window has the focus, it closes the window and does nothing else, so the key that opens a window closes it too. The player drags a
 window by its title bar and, when `resizable`, resizes it; `onMove` and `onResize` tell the mod, and its `x`, `y`,
 `width` and `height` props win again when they change. A `fullscreen` window fills the screen and is never dragged.
 The player closing a window always closes it: `isOpen` turns false and `onClose` hears it after, as a notice.

@@ -44,6 +44,8 @@ struct Action {
     /// Its key or chord held from while the input was not the game's: no press until let go.
     wait_up: bool,
     pressed_once: bool,
+    /// Its key or chord held at the last step, taken or not (a press while taken: its edge).
+    down: bool,
     setting: String,
     live: LiveKey,
 }
@@ -330,7 +332,17 @@ impl Services {
         // (Shift+F8 reloads every folder mod: an action on F8 is not held while Shift is)
         let shift = host_sys::input::key_down("Shift") == Some(true);
         let mut fired: Vec<(EventId, Handle)> = Vec::new();
+        let mut close_on: Vec<(ModId, String)> = Vec::new();
         for (h, owner, a) in self.input.get_mut().actions.iter_mut() {
+            // (taken: a press of its key or chord goes to the UI thread, which closes the mod's focused Window if
+            // that Window's closeOn names this action; the action itself waits until it is let go)
+            let down =
+                (!a.key.is_empty() && host_sys::input::key_down(&a.key) == Some(true) && !(a.key == "F8" && shift))
+                    || (a.chord != 0 && buttons & a.chord == a.chord);
+            if taken && down && !a.down {
+                close_on.push((owner.clone(), a.setting.clone()));
+            }
+            a.down = down;
             let by_key = !taken
                 && !a.key.is_empty()
                 && host_sys::input::key_down(&a.key) == Some(true)
@@ -356,6 +368,9 @@ impl Services {
                 ));
             }
             fired.push((if held { EventId::ActionPressed } else { EventId::ActionReleased }, h));
+        }
+        for (id, action) in close_on {
+            self.ui2_close_on(&id, &action);
         }
         for (ev, h) in fired {
             scripts.fire_handle(main, self, ev as u16, h, &ActionEvent { frame }.to_value());
@@ -509,6 +524,7 @@ impl InputApi for Services {
                 by_pad: false,
                 wait_up: false,
                 pressed_once: false,
+                down: false,
                 setting: setting.to_owned(),
                 live: LiveKey::default(),
             };

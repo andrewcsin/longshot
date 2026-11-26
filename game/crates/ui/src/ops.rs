@@ -345,6 +345,9 @@ pub struct NodeProps {
     pub resizable: bool,
     pub dock: Option<Dock>,
     pub pass_input: bool,
+    /// A Window's `closeOn`: one of its mod's declared actions, let through the window while it has the focus only to
+    /// close it.
+    pub close_on: Option<Arc<str>>,
     /// Their strings' bytes and 16 for each prop given (the cap).
     pub bytes: usize,
 }
@@ -802,6 +805,10 @@ impl NodeProps {
                         self.pass_input = b;
                     }
                 }
+                "closeOn" => {
+                    only(&[K::Window])?;
+                    self.close_on = if off { None } else { Some(text(v, k, 64)?) };
+                }
                 "dock" => {
                     only(&[K::Window])?;
                     self.dock = if off {
@@ -837,6 +844,7 @@ impl NodeProps {
             + s(&self.placeholder)
             + s(&self.key_name)
             + s(&self.title)
+            + s(&self.close_on)
             + self.options.iter().map(|o| o.len() + 16).sum::<usize>()
             + self.style.as_ref().map_or(0, |l| 16 + 4 * l.len())
             + 16 * 8

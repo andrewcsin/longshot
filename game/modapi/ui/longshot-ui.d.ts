@@ -271,6 +271,9 @@ declare module "longshot/ui" {
     /** The whole screen, between its title bar and the edges: neither dragged nor resized. */
     fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
+    /** One of the mod's own actions (a keybind setting's id): its key or chord, pressed while the window has the
+     *  focus, closes it (and does nothing else); Esc, B and the close box close it too. */
+    closeOn?: string;
     onClose?: () => void; onMove?: (at: { x: number; y: number }) => void;
     /** A debug page's: the player opened it (the Mods tab's line, its key); onClose hears it closed. */
     onOpen?: () => void;

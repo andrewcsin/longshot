@@ -978,7 +978,7 @@ function Inspector({ onClose }: { onClose: () => void }): UiNode {
   else
     content = <FramePage snap={snap} />;
   return (
-    <Window title={TITLE} fullscreen onClose={onClose}>
+    <Window title={TITLE} fullscreen closeOn="open" onClose={onClose}>
       <Box style={s.page}>
         <Header snap={snap} paused={paused} setPaused={setPaused} />
         {/* (only the tab shown has its content: the others cost nothing) */}
@@ -997,8 +997,8 @@ function Corner(): UiNode {
 }
 
 // The window: mounted when it opens, with the focus (the player opened it to read it: the game gets no input until it
-// closes; Esc, B or its close box closes it, the game's, and onClose hears it closed), unmounted when it closes, so nothing
-// of it runs while it is closed. Its key while the game has the input closes it too.
+// closes; Esc, B, its close box or its own key again (closeOn) closes it, and onClose hears it closed), unmounted when it
+// closes, so nothing of it runs while it is closed.
 let win: Mounted | null = null;
 function closeWindow(): void {
   win?.unmount();

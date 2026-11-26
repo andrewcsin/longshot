@@ -136,6 +136,17 @@ export default {
     assert.equal(game.ui2.windows().length, 0, "Back with no window open opens nothing of the mod's");
   },
 
+  "its key closes it while it has the input (closeOn), and opens it again after": async (game, assert) => {
+    await open(game);
+    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "opened with the input");
+    await pressKey(game);
+    assert.equal(game.ui2.windows().length, 0, "F8 closed it through the focused window");
+    assert.equal(game.ui2.tree().length, 0, "its onClose unmounted it");
+    assert.equal(game.ui2.focused().window, null);
+    await pressKey(game);
+    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "one press opens it again");
+  },
+
   "a fullscreen window: the whole screen, never dragged nor resized; its graphs as large as the game laid them out":
   async (game, assert) => {
     game.fakeMod("mooki/heart-hud", {});

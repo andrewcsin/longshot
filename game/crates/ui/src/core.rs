@@ -66,6 +66,14 @@ pub enum Msg {
     Font(Vec<u8>),
     /// The game hides its HUD (the mods' HUD roots hide with it).
     HudHidden(bool),
+    /// A mod's action pressed while the player's input is taken: it closes the mod's focused Window whose `closeOn`
+    /// names it, and does nothing else.
+    CloseOn {
+        /// The mod's UI's serial.
+        mod_serial: u32,
+        /// The action's id.
+        action: Arc<str>,
+    },
     /// A World root placed for this frame by the main thread (none: hidden).
     World {
         /// Its mod's.
@@ -429,6 +437,17 @@ impl Core {
                 self.texts.clear();
                 for d in self.mods.values_mut() {
                     d.all_dirty = true;
+                }
+            }
+            Msg::CloseOn { mod_serial, action } => {
+                if let Some(w) = self.window_focus.filter(|w| w.0 == mod_serial)
+                    && self
+                        .mods
+                        .get(&w.0)
+                        .and_then(|d| d.nodes.get(&w.1))
+                        .is_some_and(|n| n.props.close_on.as_deref() == Some(&*action))
+                {
+                    self.close_window(w);
                 }
             }
             Msg::HudHidden(h) => {

@@ -153,7 +153,34 @@ fn payload(p: &Payload) -> Value {
     }
 }
 
+/// The `closeOn` values a batch's `create` and `set` ops give.
+fn close_ons(batch: &serde_json::Value) -> impl Iterator<Item = &str> {
+    batch.as_array().into_iter().flatten().filter_map(|op| {
+        let op = op.as_array()?;
+        let props = match op.first()?.as_str()? {
+            "create" => op.get(3)?,
+            "set" => op.get(2)?,
+            _ => return None,
+        };
+        props.get("closeOn")?.as_str()
+    })
+}
+
 impl Services {
+    fn ui2_is_action(&self, cx: &mut CallCx<'_>, id: &ModId, setting: &str) -> bool {
+        let Ok(m) = self.manifest_of(cx) else { return false };
+        matches!(self.settings.borrow().keybind(&self.storage.borrow(), id.as_str(), &m, setting), Ok(Some(_)))
+    }
+
+    /// An action of `id`'s pressed while the player's input is taken: the UI thread closes `id`'s focused Window if
+    /// its `closeOn` names it.
+    pub(crate) fn ui2_close_on(&self, id: &ModId, action: &str) {
+        let serial = self.ui2.borrow().mods.get(id).map(|u| u.serial);
+        if let (Some(mod_serial), Some(sink)) = (serial, self.ui2_sink()) {
+            sink.send(Msg::CloseOn { mod_serial, action: Arc::from(action) });
+        }
+    }
+
     fn ui2_sink(&self) -> Option<Arc<dyn Ui2Sink>> {
         self.hosts().ui2
     }
@@ -218,6 +245,10 @@ impl Services {
         let Ok(mut batch) = serde_json::from_str::<serde_json::Value>(text) else {
             return refused(cx, "the batch is not JSON");
         };
+        // (a Window's closeOn names one of the mod's own keybind settings: its declared actions)
+        if let Some(bad) = close_ons(&batch).find(|a| !self.ui2_is_action(cx, &id, a)) {
+            return refused(cx, &format!("closeOn {bad:?} is not one of the mod's keybind settings (its actions)"));
+        }
         let grants = self.ui2_grants(&id);
         let (serial, changes) = {
             let mut g = self.ui2.borrow_mut();

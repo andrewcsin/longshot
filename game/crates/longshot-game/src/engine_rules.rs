@@ -346,6 +346,14 @@ mod tests {
         );
         assert!(a.contains(&("resolution", 6)) && a.contains(&("memory_budget", 1)));
         assert!(preset_lines(AUTO_PRESET, 0, all, AutoChoice::default()).is_empty(), "no choice yet");
+        assert_eq!(a[0], ("dlss", up::DLSS), "Auto's Upscaler first: the tier's Render resolution is snapped to it");
+        for p in 0..=AUTO_PRESET {
+            let auto = AutoChoice { tier: 3, upscaler: up::DLSS, resolution: 0 };
+            assert!(
+                preset_lines(p, 0, all, auto).iter().all(|l| l.0 != "output_res"),
+                "{p}: no preset sets the Output resolution (read at the start, before the card is known)"
+            );
+        }
     }
 
     #[test]

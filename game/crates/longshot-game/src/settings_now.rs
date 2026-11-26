@@ -449,6 +449,80 @@ mod tests {
         assert!(!game_settings().is_null(), "a change publishes a snapshot");
     }
 
+    /// A folder of its own for a test of the file's writes, emptied first.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("longshot-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .expect("listed")
+            .map(|e| e.expect("an entry").file_name().to_string_lossy().into())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_file_is_replaced_whole_and_nothing_is_left_beside_it() {
+        let dir = scratch("whole");
+        let file = dir.join("longshot_options.ini");
+        std::fs::write(&file, "vsync=0\n").expect("written");
+        write_whole(&file, "vsync=1\nfps_counter=2\n").expect("saved");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=1\nfps_counter=2\n");
+        assert_eq!(names(&dir), ["longshot_options.ini"], "no .part left");
+        write_whole(&dir.join("new.ini"), "a=1\n").expect("a file that was not there");
+        assert_eq!(names(&dir), ["longshot_options.ini", "new.ini"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_stays_a_link_and_keeps_its_mode_and_a_read_only_one_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("link");
+        let target = dir.join("synced.ini");
+        let link = dir.join("longshot_options.ini");
+        std::fs::write(&target, "vsync=0\n").expect("written");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("its mode");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        write_whole(&link, "vsync=2\n").expect("saved");
+        assert!(std::fs::symlink_metadata(&link).expect("there").file_type().is_symlink(), "still a link");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "vsync=2\n", "its target saved");
+        let mode = std::fs::metadata(&target).expect("there").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the file's mode kept");
+        assert_eq!(names(&dir), ["longshot_options.ini", "synced.ini"], "no .part left");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).expect("read-only");
+        assert!(write_whole(&link, "vsync=1\n").is_err(), "a read-only file is refused");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "vsync=2\n", "and kept as it was");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("writable again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_new_file_is_saved_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("folder");
+        let file = dir.join("longshot_options.ini");
+        std::fs::write(&file, "vsync=0\n").expect("written");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("a read-only folder");
+        // (as root a read-only folder still takes a file: nothing to check then)
+        let held = std::fs::write(dir.join("probe"), "").is_err();
+        if held {
+            write_whole(&file, "vsync=1\n").expect("saved in place");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=1\n");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("writable again");
+        if held {
+            assert_eq!(names(&dir), ["longshot_options.ini"], "nothing beside it");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_snapshots_generation_moves_on() {
         let d = doc("", &[]);

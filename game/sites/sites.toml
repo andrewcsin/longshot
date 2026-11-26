@@ -117,7 +117,7 @@ signature_offset = 0x20
 signature = "52800041 94000000/fc000000 bd400008"
 builds.e0f3ccfa = { fn = "f_82ea2220" }
 
-# Native mouse look (host/mouse_native.c hos_mouse_camera).
+# Native mouse look (oot::camera::mouse).
 [[site]]
 name = "camera.update"
 engine = "hos_site_mouse_camera"
@@ -125,7 +125,7 @@ doc = "The player camera's update is about to run (x0 the camera)"
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:camera"]
-# e0f3ccfa: Native mouse look (host/mouse_native.c hos_mouse_camera): the player camera's update, f_80644c80 (a virtual method,
+# e0f3ccfa: Native mouse look (oot::camera::mouse): the player camera's update, f_80644c80 (a virtual method,
 # the camera in x0), hands its camera to the host before anything else, once a frame; with the menu's Mouse camera on,
 # the mouse's motion turns the camera's yaw (+0x1a4) and pitch (+0x18c) there, before it reads its input.
 signature_offset = 0x30
@@ -2103,6 +2103,10 @@ builds.e0f3ccfa = { data = 0x84eb50a8 }
 [[location]]
 name = "pause.layerList"          # (the render layers' slot)
 builds.e0f3ccfa = { data = 0x84ea1cf0 }
+# the player camera's mouse look (oot::camera::mouse)
+[[location]]
+name = "camera.viewInputs"        # (the slot of the object the player camera's inputs are in: an input recording's)
+builds.e0f3ccfa = { data = 0x84c9ede0 }
 # the game's state and flags (oot::state, oot::flags)
 [[location]]
 name = "state.eventMgr"           # (the event manager's holder)

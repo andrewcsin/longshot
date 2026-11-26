@@ -694,21 +694,10 @@ pub mod locations {
 /// The host's own features that sit on the game's sites: the game side's callbacks read the site's registers and hand
 /// them over.
 pub mod features {
-    /// The native mouse look, given the player camera before its update.
-    pub fn mouse_camera(cam: u64) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call; the host reads the camera through its own checked guest reads.
-        unsafe {
-            crate::ffi::hos_mouse_camera(cam);
-        }
-        #[cfg(feature = "fake")]
-        let _ = cam;
-    }
-
     /// The button prompts, given a text box before the game draws it.
     pub fn prompts_text_draw(text_box: u64) {
         #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call, as in mouse_camera.
+        // SAFETY: a value call; the host reads the guest through its own checked reads.
         unsafe {
             crate::ffi::hos_prompts_text_draw(text_box);
         }
@@ -719,7 +708,7 @@ pub mod features {
     /// The button prompts, given a text box before its layout reads its status.
     pub fn prompts_text_layout(text_box: u64) {
         #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call, as in mouse_camera.
+        // SAFETY: a value call; the host reads the guest through its own checked reads.
         unsafe {
             crate::ffi::hos_prompts_text_layout(text_box);
         }
@@ -730,7 +719,7 @@ pub mod features {
     /// The button prompts, given FreeType's glyph slot before it is rendered.
     pub fn prompts_glyph(slot: u64) {
         #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call, as in mouse_camera.
+        // SAFETY: a value call; the host reads the guest through its own checked reads.
         unsafe {
             crate::ffi::hos_prompts_glyph(slot);
         }
@@ -1826,6 +1815,41 @@ pub mod movie {
         }
     }
 
+    /// One player camera update's decisions (`MovieCam`): filled by [`cam_begin`], given back to [`cam_end`].
+    pub use crate::ffi::MovieCam as Cam;
+
+    /// At each player camera update, before it decides: -1 nothing recorded or played; 0 recording (`c.n` set: fill
+    /// the rest and give it to [`cam_end`]); 1 playing (`c` the recording's: on or not, free, held and the turn).
+    /// `block` the guest address of the camera's state block (14 words from +0x178), which a replay may put back;
+    /// `inputs` that of its inputs (13 words), `None` when their object is not there.
+    pub fn cam_begin(c: &mut Cam, block: u64, inputs: Option<u64>) -> i32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            let Some(b) = crate::mem::range(block, 14 * 4) else { return -1 };
+            let i =
+                inputs.and_then(|a| crate::mem::range(a, 13 * 4)).map_or(core::ptr::null_mut(), |p| p.as_ptr().cast());
+            // SAFETY: c is ours; block and inputs point at as many words of the guest window (or inputs is null), which
+            // lives for the whole run; the host reads and may write them, on the game's thread, as the guest does.
+            unsafe { crate::ffi::hos_input_movie_cam_begin(c, b.as_ptr().cast(), i) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = (c, block, inputs);
+            -1
+        }
+    }
+
+    /// The camera update's decisions, recorded (after a [`cam_begin`] that gave 0 or 1).
+    pub fn cam_end(c: &Cam) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: c is ours, read by the host.
+        unsafe {
+            crate::ffi::hos_input_movie_cam_end(c);
+        }
+        #[cfg(feature = "fake")]
+        let _ = c;
+    }
+
     /// Whether the choice [`menu_take`] gave was met (given to the game) or not.
     pub fn menu_done(met: bool) {
         #[cfg(not(feature = "fake"))]
@@ -1858,6 +1882,112 @@ pub mod mouse {
         pub wheel: i32,
         /// The cursor is hidden (the pad is in use): the wheel only, the position is not one to point with.
         pub hidden: bool,
+    }
+
+    /// The native mouse camera's host half (host/mouse_native.c): its switches and rows, the mouse's motion, and the
+    /// handshake with the controller's reads. The game side's mouse look (oot's `camera::mouse`) turns the camera.
+    pub mod camera {
+        /// Whether the native mouse camera is on (the menu's Mouse camera, or `HOS_MOUSE_NATIVE`).
+        #[must_use]
+        pub fn on() -> bool {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_cam_on() != 0
+            }
+            #[cfg(feature = "fake")]
+            false
+        }
+
+        /// Whether the mouse's left and right (`vertical` false) or up and down motion is inverted.
+        #[must_use]
+        pub fn inverted(vertical: bool) -> bool {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_cam_invert(i32::from(vertical)) != 0
+            }
+            #[cfg(feature = "fake")]
+            {
+                let _ = vertical;
+                false
+            }
+        }
+
+        /// The menu's Mouse sensitivity (1 the default).
+        #[must_use]
+        pub fn sensitivity() -> f64 {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_sensitivity()
+            }
+            #[cfg(feature = "fake")]
+            1.0
+        }
+
+        /// The player camera is not the view now: the stick takes the mouse's next motion at once.
+        pub fn away() {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_cam_away();
+            }
+        }
+
+        /// The player camera is the view and ran now, in `state`: `true` when it had not for 150 ms.
+        #[must_use]
+        pub fn ran(state: u32) -> bool {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            #[allow(clippy::cast_possible_wrap, reason = "the C keeps the state as the guest's 32-bit word")]
+            unsafe {
+                crate::ffi::hos_mouse_cam_ran(state as i32) != 0
+            }
+            #[cfg(feature = "fake")]
+            {
+                let _ = state;
+                false
+            }
+        }
+
+        /// Whether the game gives the camera free control now (no menu, item wheel, lock-on or aim).
+        #[must_use]
+        pub fn free() -> bool {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_cam_free() != 0
+            }
+            #[cfg(feature = "fake")]
+            false
+        }
+
+        /// Whether the player's own right stick (the camera's keys, a pad) turns the camera this frame.
+        #[must_use]
+        pub fn stick_held() -> bool {
+            #[cfg(not(feature = "fake"))]
+            // SAFETY: a value call.
+            unsafe {
+                crate::ffi::hos_mouse_cam_held() != 0
+            }
+            #[cfg(feature = "fake")]
+            false
+        }
+
+        /// The mouse's motion in counts since the last take (a test script's `MX=`, `MY=` added), when it is captured;
+        /// `None` while it is not captured, or a mod's pointer capture holds it (its motion then left alone).
+        #[must_use]
+        pub fn take() -> Option<(i32, i32)> {
+            #[cfg(not(feature = "fake"))]
+            {
+                let (mut dx, mut dy) = (0, 0);
+                // SAFETY: both point at locals.
+                (unsafe { crate::ffi::hos_mouse_cam_take(&raw mut dx, &raw mut dy) } != 0).then_some((dx, dy))
+            }
+            #[cfg(feature = "fake")]
+            None
+        }
     }
 
     /// One of the game's menus is open this frame: the free mouse is its.

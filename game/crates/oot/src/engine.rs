@@ -138,7 +138,7 @@ fn features() -> Vec<EngineCallback> {
 fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     let camera = cx.guest().x(layout::MOUSE_CAMERA_REG);
     if !crate::camera::facing_hook(camera) {
-        host_sys::features::mouse_camera(camera);
+        crate::camera::mouse::update(camera);
     }
     0
 }

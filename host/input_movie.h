@@ -5,7 +5,7 @@
      is given, after the script, the control bridge, the pads, the keys, the mouse as a stick, the toggles and the menus'
      filters; and the flight and free camera cheats' inputs, which the host takes from the sticks for itself;
    - host/nn_hid.c's GetSixAxisSensorStates: the motion readings (the gyroscope) the game is given;
-   - host/mouse_native.c's hos_mouse_camera, the player camera's update: the native mouse camera, which turns the camera's
+   - game/crates/oot's camera::mouse, the player camera's update: the native mouse camera, which turns the camera's
      own angles by the mouse's motion, not by a stick;
    - game/oot_menu.c: the mouse in the game's menus, which hands a button the focus (or the Items page its item) by calling
      the game, where it points.
@@ -227,7 +227,7 @@ static inline int movie_frames_line(char *out, size_t cap, const MovieFrames *m)
 typedef struct {
     uint32_t n, f;
     uint8_t native, free, held, moved;
-    float dyaw, dpitch;   /* (subtracted from the yaw, added to the pitch, as hos_mouse_camera does) */
+    float dyaw, dpitch;   /* (subtracted from the yaw, added to the pitch, as oot::camera::mouse does) */
     uint32_t i;           /* (the camera's update within frame f) */
 } MovieCam;
 
@@ -253,7 +253,7 @@ static inline int movie_cam_rec(MovieCamRec *r, const MovieCam *c, char *out, si
 #define MOVIE_VIEW_WORDS 14
 #define MOVIE_VIEW_PITCH ((0x18c - MOVIE_VIEW_AT) / 4)
 #define MOVIE_VIEW_YAW ((0x1a4 - MOVIE_VIEW_AT) / 4)
-#define MOVIE_VIEW_INPUTS 0x84c9ede0ULL   /* (the guest word holding the object the camera's inputs are in) */
+/* (the guest word holding the object the camera's inputs are in: the named location camera.viewInputs, game/sites/sites.toml) */
 #define MOVIE_VIEW_IN_AT 0x45c
 #define MOVIE_VIEW_IN_WORDS 13
 

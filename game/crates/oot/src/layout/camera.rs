@@ -14,7 +14,7 @@
 //! (`wide.projectionRatio`'s `ldp s0, s1, [x0, #0xac]`, the tangent and the ratio). Read from the code, not yet seen in
 //! a run.
 //!
-//! The player camera (`camera.update`, f_80644c80's entry, x0) is the one host/mouse_native.c turns with the mouse:
+//! The player camera (`camera.update`, f_80644c80's entry, x0) is the one [`crate::camera::mouse`] turns with the mouse:
 //! its pitch limits at +0x178, its pitch at +0x18c and its yaw at +0x1a4 (degrees; the yaw falls as the view turns
 //! right, wrapped at 180), its state at +0x204 (3 while it follows Link by itself, 4 while the player turns it; any
 //! other, another camera draws). Found there with write watchpoints; the same fields, read the same way.
@@ -23,16 +23,20 @@ use crate::mem::Field;
 
 /// `camera.update`: the register holding the player camera.
 pub const PLAYER_CAMERA_REG: usize = 0;
-/// Of the player camera: its lowest and highest pitch (two f32, degrees). (also host/mouse_native.c)
+/// Of the player camera: its lowest and highest pitch (two f32, degrees). (also crate::camera::mouse)
 pub const PLAYER_CAMERA_LIMITS: u64 = 0x178;
-/// Of the player camera: its pitch (f32, degrees). (also host/mouse_native.c)
+/// Of the player camera: its pitch (f32, degrees). (also crate::camera::mouse)
 pub const PLAYER_CAMERA_PITCH: Field<f32> = Field::new(0x18c);
-/// Of the player camera: its yaw (f32, degrees). (also host/mouse_native.c)
+/// Of the player camera: its yaw (f32, degrees). (also crate::camera::mouse)
 pub const PLAYER_CAMERA_YAW: Field<f32> = Field::new(0x1a4);
-/// Of the player camera: its state (u32). (also host/mouse_native.c)
+/// Of the player camera: its state (u32). (also crate::camera::mouse)
 pub const PLAYER_CAMERA_STATE: Field<u32> = Field::new(0x204);
 /// The player camera's states while it is the view: following Link by itself, and turned by the player.
 pub const PLAYER_CAMERA_FREE: [u32; 2] = [3, 4];
+/// Of the player camera: its state block, as an input recording keeps it (14 words from the limits on).
+pub const PLAYER_CAMERA_BLOCK: u64 = PLAYER_CAMERA_LIMITS;
+/// Of the object at `camera.viewInputs`: the player camera's inputs, as an input recording keeps them (13 words).
+pub const VIEW_INPUTS_AT: u64 = 0x45c;
 
 /// `camera.lens`: the register holding the gameplay camera's perspective projection.
 pub const LENS_PROJECTION_REG: usize = 20;

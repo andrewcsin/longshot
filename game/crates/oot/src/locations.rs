@@ -188,6 +188,11 @@ locations! {
     /// The ray filter's vtable slot.
     rays_filterVtableSlot = "rays.filterVtableSlot",
 
+    // ---- the player camera's mouse look (crate::camera::mouse) ----
+    /// The guest word holding the object the player camera's inputs are in (what it eases to is made from): an input
+    /// recording keeps them and a replay holds them to it.
+    camera_viewInputs = "camera.viewInputs",
+
     // ---- the engine's sites' callbacks (crate::engine, and the widescreen mod's access) ----
     /// The time slot.
     time_slot = "time.slot",

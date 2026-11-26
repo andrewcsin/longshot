@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering, 
 use crate::layout::camera as layout;
 
 pub mod lens;
+pub mod mouse;
 
 /// A view built within this long ago (in ns of the host's clock) is the camera now; none is (a title screen, a load)
 /// when the last is older.
@@ -649,7 +650,7 @@ fn yaw_of(eye: [f64; 3], target: [f64; 3]) -> Option<f64> {
 }
 
 /// The player camera's yaw (degrees) while it is the view (its state free, its angles a camera's, as
-/// host/mouse_native.c's `looks_like_camera` checks them), else `None`.
+/// [`mouse`]'s `looks_like_camera` checks them), else `None`.
 fn player_camera_yaw(camera: u64) -> Option<f32> {
     let state = layout::PLAYER_CAMERA_STATE.read(camera)?;
     if !layout::PLAYER_CAMERA_FREE.contains(&state) {
@@ -716,7 +717,7 @@ pub fn fov_hook(angle: f32) -> Option<f32> {
 /// `camera.update`'s call, at the player camera's update's entry (`camera` its x0), before the host's mouse look: with
 /// an override that drives the player's facing on, the camera's yaw is set to the view's (less the difference the
 /// game's own views showed between the two), so the left stick walks Link where the view looks, and `true` (the
-/// mouse look then leaves the camera alone; host/mouse_native.c starts again from its angles when it is back).
+/// mouse look then leaves the camera alone; [`mouse`] starts again from its angles when it is back).
 /// `false` while none does, or the camera is not the view (another camera draws, or its yaw is not known yet).
 #[must_use]
 pub fn facing_hook(camera: u64) -> bool {

@@ -139,7 +139,7 @@ the switches, the controls and the file). It holds:
   the mouse as a stick, the script, the bridge, the toggles, the menus' filters), and the flight and free camera cheats'
   inputs;
 - each motion read (`GetSixAxisSensorStates`): the gyroscope's readings the game is handed;
-- each player camera update (`hos_mouse_camera`, `host/mouse_native.c`): whether the native mouse camera was on, whether
+- each player camera update (`oot::camera::mouse`, `game/crates/oot`): whether the native mouse camera was on, whether
   the camera was free, whether a stick turned it, and the mouse's turn in degrees;
 - the mouse in the game's menus (`oot::menus`, `game/crates/oot`, Windows): the focus changes and Items page choices it makes by
   calling the game (its clicks and scrolls are the controller's). A replay hands a focus only to one of the screen's
@@ -193,7 +193,7 @@ HOS_INPUT_PLAY=run.jsonl   HOS_REALTIME_STEP=0 HOS_FIXED_TIME=1767225600 ./longs
   ended 15 s after the recording's, is a divergence.
 - **Fingerprints.** After each of Link's updates the recording notes his position when it moved (`mark`), and at each
   camera update its state block (`view`: 14 words from `+0x178`) and inputs (`in`: 13 words from `+0x45c` of the object
-  at `0x84c9ede0`). A replay holds each update to them exactly, by its frame and its call within the frame (`i`), so one
+  in the named location `camera.viewInputs`). A replay holds each update to them exactly, by its frame and its call within the frame (`i`), so one
   more or one fewer camera update, motion read or Link update in a frame (the jobs' race) leaves the frames after it
   alone. It logs the first that differs, and ends with `input: playback over at frame N of N: ...`.
 - **Drift correction (`HOS_INPUT_SYNC`, on by default).** Where a replay leaves a fingerprint, Link is moved back to the

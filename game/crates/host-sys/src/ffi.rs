@@ -69,6 +69,30 @@ pub struct MkwVkSettingState {
     pub locked: [c_char; 256],
 }
 
+/// One player camera update of an input recording's (`MovieCam` of `host/input_movie.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MovieCam {
+    /// The camera's update, counted.
+    pub n: u32,
+    /// The frame it is in.
+    pub f: u32,
+    /// Whether the native mouse camera was on.
+    pub native: u8,
+    /// Whether the game left the camera free.
+    pub free: u8,
+    /// Whether the player's own stick turned it.
+    pub held: u8,
+    /// Whether the mouse turned it.
+    pub moved: u8,
+    /// The degrees taken off the yaw.
+    pub dyaw: f32,
+    /// The degrees added to the pitch.
+    pub dpitch: f32,
+    /// The camera's update within frame `f`.
+    pub i: u32,
+}
+
 /// One menu choice of an input recording's (`MovieMenu` of `host/input_movie.h`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -179,8 +203,23 @@ unsafe extern "C" {
 
     // ---- the host's features on the game's sites ----
 
-    /// host/mouse_native.c: the native mouse look, given the player camera before its update.
-    pub fn hos_mouse_camera(cam: u64);
+    /// host/mouse_native.c: 1 while the native mouse camera is on (the menu's Mouse camera, or `HOS_MOUSE_NATIVE`).
+    pub fn hos_mouse_cam_on() -> c_int;
+    /// host/mouse_native.c: 1 while the mouse's horizontal (`axis` 0) or vertical (1) motion is inverted.
+    pub fn hos_mouse_cam_invert(axis: c_int) -> c_int;
+    /// host/mouse_native.c: the player camera is not the view now; the stick takes the mouse's next motion.
+    pub fn hos_mouse_cam_away();
+    /// host/mouse_native.c: the player camera is the view and ran now in `state`; 1 when it had not for 150 ms.
+    pub fn hos_mouse_cam_ran(state: i32) -> c_int;
+    /// host/mouse_native.c: 1 while the game gives the camera free control (no menu, wheel, lock-on or aim).
+    pub fn hos_mouse_cam_free() -> c_int;
+    /// host/mouse_native.c: 1 while the player's own stick (the camera's keys, a pad) turns the camera.
+    pub fn hos_mouse_cam_held() -> c_int;
+    /// host/mouse_native.c: the mouse's motion since the last take, a test script's with it; 1 while captured, 0 and
+    /// nothing taken while a mod's pointer capture holds it.
+    pub fn hos_mouse_cam_take(dx: *mut i32, dy: *mut i32) -> c_int;
+    /// host/nn_hid.c: the menu's Mouse sensitivity (1 the default).
+    pub fn hos_mouse_sensitivity() -> c_double;
     /// host/prompts.c: the button prompts, given a text box before the game draws it.
     pub fn hos_prompts_text_draw(text_box: u64);
     /// host/prompts.c: the same, given a text box before its layout reads its status.
@@ -376,6 +415,11 @@ unsafe extern "C" {
     pub fn hos_input_movie_menu_take(screen: u64, out: *mut MovieMenu) -> c_int;
     /// Whether the choice taken was given (1) or not met (0).
     pub fn hos_input_movie_menu_done(met: c_int);
+    /// At each player camera update: -1 nothing recorded or played; 0 recording (`c.n` set); 1 playing (`c` the
+    /// recording's). `block` the camera's 14 words from +0x178, `inputs` its inputs' 13 words (null when not there).
+    pub fn hos_input_movie_cam_begin(c: *mut MovieCam, block: *mut u32, inputs: *mut u32) -> c_int;
+    /// The camera update's decisions, recorded (after a `hos_input_movie_cam_begin` that gave 0 or 1).
+    pub fn hos_input_movie_cam_end(c: *const MovieCam);
 
     // ---- the RomFS the host indexes (host/romfs.c, host/zs.c) ----
 

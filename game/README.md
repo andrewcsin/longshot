@@ -168,7 +168,7 @@ What stands in for something not in this tree yet, or binds what will move:
   world's lock, which the step holds while it waits on job batches, `oot::rays`): the main thread asks a ray from the
   pivot to the eye each frame through `oot::rays` and the view site keeps the eye within the last answer's reach, a
   frame or two late; absent while `world.ray` is (Preview). `drivePlayerFacing` writes the player camera's yaw
-  (+0x1a4, the field `host/mouse_native.c` turns) at `camera.update`, in place of the mouse look that frame; the
+  (+0x1a4, the field `oot::camera::mouse` turns) at `camera.update`, in place of the mouse look that frame; the
   view's yaw less the camera's is taken from the game's own views (a multiple of 90 degrees), not assumed. A rig's
   `near` is written into the gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`:
   `oot::layout::camera`), read from the code and not seen in a run.

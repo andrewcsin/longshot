@@ -96,9 +96,19 @@ void hos_mouse_game_menu_gone(void);
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel);
 int hos_mouse_wheel_take(void);
 int hos_disable_camera_centering(void);
-void hos_mouse_camera(uint64_t cam);   /* (host/mouse_native.c) the native mouse look, given the player camera before its update */
+/* (host/mouse_native.c) the native mouse look's host half, for game/crates/oot's camera::mouse at each camera update */
+int hos_mouse_cam_on(void);
+int hos_mouse_cam_invert(int axis);
+void hos_mouse_cam_away(void);
+int hos_mouse_cam_ran(int32_t state);
+int hos_mouse_cam_free(void);
+int hos_mouse_cam_held(void);
+int hos_mouse_cam_take(int32_t *dx, int32_t *dy);
+double hos_mouse_sensitivity(void);   /* (nn_hid.c: the menu's Mouse sensitivity) */
 
 /* ---- the input recordings (host/input_movie.c) */
+int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs);
+void hos_input_movie_cam_end(const MovieCam *c);
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);
 int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out);
 void hos_input_movie_menu_done(int met);

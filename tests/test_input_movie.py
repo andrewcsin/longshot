@@ -540,7 +540,7 @@ int main(int argc, char **argv) {
         } else if (cam == 1) {
             if (!call)
                 printf("CAM %d %d %d %d %d %g %g\n", fr, mc.native, mc.free, mc.held, mc.moved, (double)mc.dyaw, (double)mc.dpitch);
-            hos_input_movie_cam_end(&mc);   /* (as hos_mouse_camera: recorded too when the replay is) */
+            hos_input_movie_cam_end(&mc);   /* (as oot::camera::mouse: recorded too when the replay is) */
         }
         }
         /* the menu */
@@ -636,17 +636,21 @@ def wiring():
           "the motion read hands out readings the recording did not see")
     script = block(hid, "static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {")
     check("script_mouse[0]" in script and "p.mouse[s[1] == 'Y']" in hid, "the script's MX= and MY= do not move the mouse")
-    hook = block(mouse, "void hos_mouse_camera(uint64_t cam) {")
-    gate, guest = hook.find("const int recorded = hos_input_movie_active();"), hook.find("G64(MOVIE_VIEW_INPUTS)")
-    ask = hook.find("movie = hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs);")
-    check(0 <= gate < hook.find("looks_like_camera(cam)") < guest < ask and "int native = recorded ? -1 : native_on();" in hook and
-          "if (recorded) {" in hook[gate:guest],
-          "the camera reads the guest with no recording (or its native row unasked first), or its block is not given")
-    check("if (native < 0) native = movie == 1 ? mc.native : native_on();" in hook and "movie == 1 ? mc.free : free_look()" in hook and
-          "movie == 1 ? mc.held : stick_held != 0" in hook, "a replay's camera decides by the mouse and the window, not the recording")
-    check(hook.count("hos_input_movie_cam_end(&mc);") == 4, "a way out of the camera's update is not recorded")
-    check("hos_script_mouse_take(&sx, &sy)" in hook and "moved = mc.moved, dyaw = mc.dyaw, dpitch = mc.dpitch;" in hook,
-          "the turn is not the recording's or the script's")
+    # (the player camera's mouse look: game/crates/oot's camera::mouse, its host half in mouse_native.c)
+    look = (ROOT / "game" / "crates" / "oot" / "src" / "camera" / "mouse.rs").read_text(encoding="utf-8")
+    hook = look[look.index("    pub(crate) fn update(&mut self, h: &mut impl Host, cam: u64) {"):]
+    hook = hook[:hook.index("\n    }\n}\n")]
+    gate, ask = hook.find("let recorded = h.movie_active();"), hook.find("h.cam_begin(&mut mc, cam)")
+    check(0 <= gate < hook.find("looks_like_camera(cam)") < ask and
+          "let native = if recorded { None } else { Some(h.on()) };" in hook,
+          "the camera reads the guest with no recording (or its native row unasked first)")
+    check("Location::camera_viewInputs.addr()" in look and "layout::PLAYER_CAMERA_BLOCK" in look and
+          "host_sys::movie::cam_begin(c, block, inputs)" in look, "the camera's block or inputs are not given to the recording")
+    check("if movie == 1 { mc.native != 0 } else { h.on() }" in hook and "if movie == 1 { mc.free != 0 } else { h.free() }" in hook and
+          "if movie == 1 { mc.held != 0 } else { h.held() }" in hook, "a replay's camera decides by the mouse and the window, not the recording")
+    check(hook.count("end(h, movie, &mc);") == 6, "a way out of the camera's update is not recorded")
+    check("(moved, dyaw, dpitch) = (mc.moved != 0, mc.dyaw, mc.dpitch);" in hook and "h.take()" in hook and
+          "*dx += sx, *dy += sy" in mouse, "the turn is not the recording's or the script's")
     # (the game side's: the menus' mouse (oot::menus) and Link's update (oot::debug), through host-sys's movie)
     tick = menus[menus.index("if host_sys::movie::playing() {"):]
     check(tick.index("host_sys::movie::menu_take(screen)") < tick.index("host_sys::movie::menu_done(met);") <

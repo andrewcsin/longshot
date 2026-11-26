@@ -620,7 +620,7 @@ int hos_input_movie_gyro(MovieMotion *h, int max, int live) {
     return live;
 }
 
-/* ---- the native mouse camera (mouse_native.c hos_mouse_camera) ---- */
+/* ---- the native mouse camera (game/crates/oot's camera::mouse) ---- */
 
 /* At each of the camera's updates, before it decides, with its state block then (block: MOVIE_VIEW_WORDS words from
    +0x178) and its inputs (MOVIE_VIEW_IN_WORDS words, NULL when their object is not there): the view, recorded, or held to

@@ -27,7 +27,7 @@
 use crate::runtimes::{self, File, f};
 use build_compile::Settings;
 use build_core::report::Reporter;
-use build_core::{Error, IoContext, Result, fsx};
+use build_core::{IoContext, Result, fsx};
 use std::path::{Path, PathBuf};
 
 /// The library's name, the one gpu/vk/vk_fsr4.cpp loads on Linux.
@@ -74,7 +74,11 @@ const FILES: &[File] = &[
         "third_party/amd-fidelityfx-api/LICENSE.md",
     ),
     f("LICENSE", "cd6b12adcb7529641653ad714a92b275b8487b07bea42e0d35f47f8cb36b6cf3", "LICENSE"),
-    f("THIRD_PARTY_NOTICES.md", "146eca9641dd75b4d91d111a893f5d83663ff157a2e6db05b8134caddfc2cc94", "THIRD_PARTY_NOTICES.md"),
+    f(
+        "THIRD_PARTY_NOTICES.md",
+        "146eca9641dd75b4d91d111a893f5d83663ff157a2e6db05b8134caddfc2cc94",
+        "THIRD_PARTY_NOTICES.md",
+    ),
 ];
 
 /// What the player is told before anything is downloaded.
@@ -113,7 +117,13 @@ pub fn setup_args(src: &Path, dll: &Path, generated: &Path) -> Vec<std::ffi::OsS
 /// The library in one compile and link, as fsr4up-vk's CMakeLists.txt builds it (C++20, hidden symbols, no fused
 /// multiply-adds: its constants are computed as AMD's are), with the C++ runtime inside as longshot_vk.so has it, so
 /// the game folder runs where the builder's sysroot is older than the system.
-pub fn compile_args(target: &[String], src: &Path, generated: &Path, vulkan_include: &Path, so: &Path) -> Vec<std::ffi::OsString> {
+pub fn compile_args(
+    target: &[String],
+    src: &Path,
+    generated: &Path,
+    vulkan_include: &Path,
+    so: &Path,
+) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = target.iter().map(Into::into).collect();
     a.extend(
         [
@@ -140,8 +150,17 @@ pub fn compile_args(target: &[String], src: &Path, generated: &Path, vulkan_incl
     a.push(src.join("src").join("fsr4up.cpp").into());
     a.push(src.join("src").join("assets.S").into());
     a.extend(
-        ["-fuse-ld=lld", "-Wl,--no-undefined", "-Wl,-z,defs", "-static-libstdc++", "-static-libgcc", "-ldl", "-lm", "-o"]
-            .map(Into::into),
+        [
+            "-fuse-ld=lld",
+            "-Wl,--no-undefined",
+            "-Wl,-z,defs",
+            "-static-libstdc++",
+            "-static-libgcc",
+            "-ldl",
+            "-lm",
+            "-o",
+        ]
+        .map(Into::into),
     );
     a.push(so.into());
     a
@@ -160,18 +179,14 @@ fn run(what: &str, cmd: &mut std::process::Command) -> std::result::Result<(), S
     }
 }
 
+/// What the game folder gets: `(files, pins)`, as [`crate::runtimes::Fetched`] has them.
+pub type Made = (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, &'static str)>);
+
 /// The library made (or the one the last build made from the same files), and what the game folder gets with it:
 /// `(files, pins)` as [`crate::runtimes::Fetched`] has them. `None`, said in the log, when the game folder holds the
 /// player's own library, when the PC has no `python3`, or when a step failed: the build goes on without it. A
 /// download that fails is the build's failure, as any vendor file's is.
-pub fn make(
-    s: &Settings,
-    root: &Path,
-    work: &Path,
-    cache: &Path,
-    out: &Path,
-    r: &Reporter,
-) -> Result<Option<(Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, &'static str)>)>> {
+pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r: &Reporter) -> Result<Option<Made>> {
     let lib = out.join(LIBRARY);
     if lib.is_file() && !crate::folder::ours(out, &lib) {
         r.log(format!(
@@ -208,7 +223,10 @@ pub fn make(
 
     // ---- the compiler, and whether the last build's library is this one
     let skipped = |why: String| {
-        r.warn("fsr4_linux_not_built", format!("AMD FSR 4 for Linux was not built: {why} The build goes on without it."));
+        r.warn(
+            "fsr4_linux_not_built",
+            format!("AMD FSR 4 for Linux was not built: {why} The build goes on without it."),
+        );
         Ok(None)
     };
     let tc = build_compile::toolchain::Toolchain::find(s, work, &|line| r.log(line))?;
@@ -247,10 +265,14 @@ pub fn make(
 
     // ---- 4: the compile and link
     let dirs = build_compile::packages::cpm_dirs(s, root, work);
-    let Some(vulkan) =
-        build_compile::packages::header_package(&build_compile::packages::VK_HEADERS[0], s.header_dirs[0].as_deref(), &dirs)
-    else {
-        return skipped("no Vulkan headers to build it with (the renderer's own: RX_CPM or LONGSHOT_VULKAN_HEADERS).".into());
+    let Some(vulkan) = build_compile::packages::header_package(
+        &build_compile::packages::VK_HEADERS[0],
+        s.header_dirs[0].as_deref(),
+        &dirs,
+    ) else {
+        return skipped(
+            "no Vulkan headers to build it with (the renderer's own: RX_CPM or LONGSHOT_VULKAN_HEADERS).".into(),
+        );
     };
     r.log("AMD FSR 4 for Linux: compiling the library");
     let part = fsx::temporary(&so);
@@ -258,7 +280,13 @@ pub fn make(
     target.extend(tc.target.iter().cloned());
     if let Err(why) = run(
         "compiling the library",
-        build_compile::toolchain::clang(&tc.cxx).args(compile_args(&target, &src, &generated, &vulkan.join("include"), &part)),
+        build_compile::toolchain::clang(&tc.cxx).args(compile_args(
+            &target,
+            &src,
+            &generated,
+            &vulkan.join("include"),
+            &part,
+        )),
     ) {
         let _ = std::fs::remove_file(&part);
         return skipped(why);
@@ -296,13 +324,18 @@ mod tests {
     #[test]
     fn the_compile_is_fsr4up_vk_s_own_with_the_runtime_inside() {
         let target = vec!["--driver-mode=g++".to_string(), "--sysroot=/t/sysroot".to_string()];
-        let a = compile_args(&target, Path::new("/s"), Path::new("/w/gen"), Path::new("/v/include"), Path::new("/w/x.so"));
+        let a =
+            compile_args(&target, Path::new("/s"), Path::new("/w/gen"), Path::new("/v/include"), Path::new("/w/x.so"));
         let a: Vec<String> = a.iter().map(|x| x.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(a[..2], ["--driver-mode=g++", "--sysroot=/t/sysroot"], "the builder's target first");
-        for flag in ["-std=c++20", "-shared", "-fvisibility=hidden", "-ffp-contract=off", "-static-libstdc++", "-Wl,-z,defs"] {
+        for flag in
+            ["-std=c++20", "-shared", "-fvisibility=hidden", "-ffp-contract=off", "-static-libstdc++", "-Wl,-z,defs"]
+        {
             assert!(a.iter().any(|x| x == flag), "{flag}");
         }
-        for pair in [["-I", "/s/third_party/amd-fidelityfx-api"], ["-I", "/w/gen"], ["-I", "/v/include"], ["-o", "/w/x.so"]] {
+        for pair in
+            [["-I", "/s/third_party/amd-fidelityfx-api"], ["-I", "/w/gen"], ["-I", "/v/include"], ["-o", "/w/x.so"]]
+        {
             assert!(a.windows(2).any(|w| w == pair), "{pair:?}");
         }
         assert!(a.iter().any(|x| x == "-Wa,-I/w/gen"), "assets.S includes the generated assets");

@@ -203,6 +203,73 @@ mod prepare_tests {
         assert!(!in_prepare(&unit("vk_draw.cpp", Module::Renderer, Tree, "gpu/vk/vk_draw.cpp")));
     }
 
+    /// The early shader preparation's driver is linked with the game's Rust, as the game is: a link without it made
+    /// every Rust function the host calls a stand-in (data), and the driver's first call into one a SIGSEGV ("The
+    /// shaders were not prepared now (the game was stopped by signal 11)", a Linux player's first build). A tree with
+    /// Rust, a cargo that writes its library and a compiler that writes down what it is asked to link.
+    #[cfg(unix)]
+    #[test]
+    fn the_preparation_s_driver_links_the_game_s_rust() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = testdir("prepare-rust");
+        let (root, work) = (d.join("tree"), d.join("work"));
+        for dir in [root.join("longshot-rs"), root.join("builder"), work.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("longshot-rs/Cargo.toml"), "[package]\nname = \"longshot-rs\"\n").unwrap();
+        let script = |name: &str, body: &str| {
+            let f = d.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            f
+        };
+        let lib = work.join("rust-target/x86_64-unknown-linux-gnu/game").join(rust::LIBRARY);
+        let cargo =
+            script("cargo", &format!("mkdir -p '{}' && : > '{}'\n", lib.parent().unwrap().display(), lib.display()));
+        let asked = d.join("asked.txt");
+        // (-dumpmachine, the link's probe, says nothing; a link writes its command, one argument a line, and its output)
+        let cc = script(
+            "cc",
+            &format!(
+                "for a; do [ \"$a\" = -dumpmachine ] && exit 1; done\nprintf '%s\\n' \"$@\" >> '{}'\n\
+                 while [ $# -gt 0 ]; do [ \"$1\" = -o ] && : > \"$2\"; shift; done\n",
+                asked.display()
+            ),
+        );
+        let mut o = Options::new(&root, &work);
+        let cargo_path = cargo.display().to_string();
+        o.settings = Settings::from_lookup(|n| (n == "LONGSHOT_CARGO").then(|| cargo_path.clone()));
+        let tc = toolchain::Toolchain {
+            windows: false,
+            mingw: None,
+            cc,
+            cxx: "clang++".into(),
+            cxx_mode: vec![],
+            target: vec![],
+            native_target: vec![],
+            native_link: vec![],
+            cpu: vec![],
+            third_party_cpu: vec![],
+            native_cpu: None,
+            nm: None,
+        };
+        let l = Layout::of(&o);
+        std::fs::create_dir_all(&l.out).unwrap();
+        let mut host = unit("hos_main.c", Module::Game, plan::Kind::Tree, "host/hos_main.c");
+        host.object = d.join("hos_main.o");
+        std::fs::write(&host.object, "").unwrap();
+        let p = plan::Plan { units: vec![host], link_game: true, ..Default::default() };
+        let r = build_core::report::Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let driver = link_prepare(&o, &r, &tc, &l, &p, "cc", 2).unwrap();
+        assert!(driver.is_some(), "the driver is linked");
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert!(
+            asked.lines().any(|a| Path::new(a) == lib),
+            "the driver's link has the game's Rust, {}: {asked}",
+            lib.display()
+        );
+    }
+
     #[test]
     fn the_names_a_link_left_undefined_become_stand_ins() {
         let said = "ld.lld: error: undefined symbol: a64_fn_count\n>>> referenced by hos_main.c\n\

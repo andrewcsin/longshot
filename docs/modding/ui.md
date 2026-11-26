@@ -179,6 +179,17 @@ order, which is the layout's.
 | `layout(target)` | a node's laid-out box (`{ x, y, width, height }`, virtual px): what its `onLayout` hears |
 | `press(target)` | the player presses a `Pressable` (or a kit control) by its text or a query |
 | `nav(dir)` | the player's arrow or D-pad (`"up"`, `"down"`, `"left"`, `"right"`): the focus moves as in the game |
+| `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |
+| `click(target)`, `change(target, value)`, `activate(target)`, `submit(target, text)`, `reset(target)`, `type(text)`, `key(vk)` | the player clicks a node, gives a control a value at once (a Slider's number, a Tabs' tab, a List's row, a TextInput's text), presses it (wherever it is scrolled), submits a field, asks for its default (Delete), types, presses a key |
+| `focused()` | `{ window, control }`: the window with the input (its root's id, null: the game has it) and the focused control |
+| `look(target)`, `color(text)` | how a node is drawn (`{ color, background, fontSize, fontWeight, opacity }`) and a colour as the theme draws it, to compare with |
+| `windows()`, `window(title)` | the windows open, back to front, each `{ mod, root, title, open, focused, x, y, width, height }` (target px), and one by its title (open or closed by the player) |
+| `close(window)`, `move(window, dx, dy)`, `resize(window, dx, dy)`, `clickOutside()` | the player presses a window's close box, drags its title bar or its grip, clicks where no window is (the input back to the game) |
+| `worlds()` | each World root and where the game placed it this frame (`visible`, `x`, `y`, `depth`, `alpha`, `point`), through the fake camera |
+| `canvas(target?)` | a Canvas's draw list as the game keeps it, a command an object (`{ op: "circle", x, y, r, fill, ... }`), its colours as `color()` gives them |
+| `image(target?)` | an image as the game has it: `{ src, state, width, height, bytes, why }` (`"ready"`, `"failed"` with the game's reason, `"loading"`) |
+| `host(mod, surface?)`, `openDebug(mod?)`, `closeDebug()`, `debugPage()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
+| `commits`, `lastBatch` | the batches the mod's UI sent, and the last one's changes (`["text", id, text]`, `["draw", id]`, ...): an idle frame sends none |
 | `snapshot()` | the screen drawn by the reference renderer, as PNG bytes: compare against a file of the mod's |
 
 Actions are events the mod gets at its next frame: step a frame after one. [ui-demo](examples/ui-demo) has a test of each.

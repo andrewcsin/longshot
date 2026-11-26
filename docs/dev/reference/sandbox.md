@@ -77,7 +77,8 @@ never `/dev/uinput` (a keyboard of the game's own). A hidraw controller plugged 
 X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or `PIPEWIRE_REMOTE` names one, as in Steam's runtime),
 the system log, nvidia-persistenced, and the broker's filter of the session bus ([below](#the-session-bus)). Not the
 session bus itself or the system bus, not another program's (a mod's local IPC is the broker's), not ssh-agent's or
-gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
+gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the Headset row on, also the OpenXR runtime's one socket
+([below](#a-headset)).
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`) and udev's events
 (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
@@ -128,10 +129,50 @@ make one inside its own), so a player's script mods run; abstract sockets are sc
   the first an out-of-memory stop ends).
 - **Under Steam, `/dev/shm`**, for the Steam overlay: the Steam client's own shared memory is there too (and JACK's, when it
   runs), and the game could change it. Started by anything else, `/dev/shm` is closed.
+- **With the Headset row on, the OpenXR runtime's service** (Monado's, WiVRn's): the game may ask it whatever any client
+  of its socket may (the OpenXR calls, and the service's own control messages), and the service is not confined.
 - **A shader cache other programs share**: AMDVLK's `~/.cache/AMD/VkCache`, and Mesa's or NVIDIA's when you or Steam
   named one (`MESA_SHADER_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH`; Steam's is the game's own folder of its shader
   pre-caching). A game taken over could plant an entry there that another program's driver reads. Mesa's and NVIDIA's
   are otherwise the game's own (above).
+
+## A headset
+
+With the **Headset** row on (`headset=1` in the settings file, read as the renderer reads it: [headset](headset.md)), the
+game reaches the active OpenXR runtime, and only it. With the row off not a rule changes. The runtime is found as the
+OpenXR loader finds it on Linux: `XR_RUNTIME_JSON` alone when it is set; else the first of `$XDG_CONFIG_HOME` (`~/.config`),
+each folder of `$XDG_CONFIG_DIRS` (`/etc/xdg`) and `/etc` (the system loader's own; a loader built for `/usr/local` may
+look elsewhere) whose `openxr/1` has `active_runtime.<arch>.json` (newer
+loaders) or `active_runtime.json` (both, when both are there). A link is followed to its target (WiVRn's Flatpak links
+`~/.config/openxr/1/active_runtime.json` into `/var/lib/flatpak`), as the loader does before it reads `library_path`.
+
+| Given | Rights | Why |
+|---|---|---|
+| the manifest (a link's target), a file with a `library_path` (a folder is never given) | read, alone | the loader reads it |
+| the folder of its `library_path` (relative: against the manifest's folder; a link: its target's) | read and run | the loader loads the runtime's library; never the home, the root or a system folder itself (a bare name is the system's search, read already) |
+| the runtime's socket, by its library's name, when it is there | reach (Landlock ABI 9; below it, bound back into [the private folders](#the-private-folders)) | the runtime's library talks to its service through it |
+
+| Runtime (library) | Socket | Read in |
+|---|---|---|
+| Monado (`libopenxr_monado.so`) | `$XDG_RUNTIME_DIR/monado_comp_ipc` | Monado's `src/xrt/ipc/client/ipc_client_connection.c` (a pathname socket, `XRT_IPC_MSG_SOCK_FILENAME`, `monado_comp_ipc` in its `CMakeLists.txt`) |
+| WiVRn (`libopenxr_wivrn.so`) | `$XDG_RUNTIME_DIR/wivrn/comp_ipc` | WiVRn's `server/CMakeLists.txt` (it builds Monado with `wivrn/comp_ipc`) |
+| any other | none | |
+
+Not given: the rest of `$XDG_RUNTIME_DIR` (not the socket's folder), `/dev/shm` (Monado's service makes its shared memory
+there and hands it to the game as a file descriptor over the socket), the OpenXR API layers' folders (an API layer in
+the home is not seen), and anything more for SteamVR: its client's source is not open, so it gets its manifest and its
+library's folder alone, and until it is run confined it needs `HOS_SANDBOX=0`. Start the runtime's service before the
+game: a socket made later is not reached. With the sandbox on, quit and start the game after turning the row on: a restart
+from the Insert menu keeps the rules of the run before.
+
+The row is in the settings file, which the confined game writes: a run taken over can turn it on for the next run. What
+is given is still only the active runtime the player installed, and its socket only while its service runs.
+
+Each grant writes its `sandbox: allowed ...` line, ending `(Headset)` (below ABI 9 the socket shows as its
+`sandbox: bound back` line instead); what is not given writes a `sandbox: Headset: ...` line (no runtime found, a
+manifest, a library or a socket not there, a manifest that is not a file with a `library_path`, a library in a folder too
+wide to give). `host/sandbox_linux.c` `openxr_runtime` finds them, `host/sandbox_plan.h` `sbx_openxr_socket` holds the
+table above, and `tests/test_sandbox_linux.py` checks both. On Windows nothing is given yet ([below](#windows)).
 
 ## The broker
 
@@ -352,6 +393,13 @@ its own: a local endpoint's pipe, which a container cannot open, is opened there
   opens that file as the game, then saves it in the shell's Downloads folder (else your profile folder) under a name of
   Longshot's only, as `<name>.new` made fresh (a link there is removed, never followed) renamed over `<name>`, at most
   64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
+
+**A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
+installed in Program Files are readable, and the active runtime is named under `HKLM`. But a runtime in a Steam library
+is not granted, and the runtimes' services (SteamVR's, Meta's, Virtual Desktop's) are reached through their own named
+objects (pipes, shared memory, events; not read in their sources here), which an AppContainer with no capability cannot
+open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is, a headset on Windows needs
+`HOS_SANDBOX=0`.
 
 What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".

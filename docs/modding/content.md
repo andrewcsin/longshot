@@ -1,8 +1,8 @@
 # Content: adding items, actors, models, placements, texts, flags and sounds
 
 A mod can **add** to the game, not only change it: a new item, a new enemy or character, a model of its own, an actor
-placed in one of the game's maps, new texts and message files, flags of the game's own list, its own music in place of
-the game's, and any typed patch. The game reads its definition tables while it loads, before a script's first
+placed in one of the game's maps, a path through a map and a villager who walks it, new texts and message files, flags
+of the game's own list, its own music in place of the game's, and any typed patch. The game reads its definition tables while it loads, before a script's first
 frame, so what a mod adds is declared in a **content module** that runs once at the start (as Factorio's data stage
 does), and Longshot makes the game's own kinds of files of it on your PC. The reference is
 [longshot/content](reference.md#longshotcontent); how the game defines these things, and what is confirmed, is
@@ -353,6 +353,115 @@ and `NextEventName`), a randomizer's freestanding items (the actor placed) and b
 `ScrubBusiness_ShopItemActorName0..2`). A placement the file does not have, or a key it lacks, is an error of the stage at
 the start (the patch says which): the mod's content is not added.
 
+## Paths and patrols
+
+```ts
+import { path, patrol } from "longshot/content";
+
+const loop = path({
+  id: "WellLoop",
+  map: "SomeVillage",
+  age: "adult",
+  closed: true,                                   // a circuit: the last point leads back to the first
+  points: [                                       // where a walker's feet go, in the order walked
+    [12, 40.2, -8],
+    [20, 40.2, -8],
+    [24, 41.6, -2],                               // the top of a slope
+    { at: [20, 41.6, 4], corner: true },          // a point the curve does not round
+    [12, 40.3, 2],
+  ],
+});
+
+patrol({
+  path: loop,
+  actor: "Npc_SomeVillager",                      // the game's actor that is placed there
+  placement: "00a1b2c3d4e5f607",                  // its placement, as read.placements gives it
+});
+```
+
+> **Preview.** Made from reading the game's own rails and schedules, and tested without the game. What a game run has
+> confirmed, and what it has yet to, is in
+> [docs/dev/reference/content.md](../dev/reference/content.md#paths-and-patrols).
+
+Two declarations: a **path** is a line through a map, and a **patrol** has one of the game's placed characters walk it.
+From them Longshot makes the three things the game's own walkers have: the rail in the map's file, the placement's
+reference to it, and the character's schedule. Nothing moves the character from your script: the game's own schedule
+walks it, as it walks the game's villagers, so it stops to talk, steps around what is in its way and finds the path
+again by itself.
+
+### A path
+
+A path is the game's own kind of rail for walkers (a `Guide` rail), put in the map's static file
+(`Banc/<map>/<map>_<Child|Adult>_Static.bcett.byml.zs`), where the game keeps its rails.
+
+| Field | What | Left out |
+|---|---|---|
+| `id` | your name for it: a letter, then letters and digits, at most 24 | (required) |
+| `map` | the map: `SomeVillage` | (required) |
+| `points` | 2 to 64 points (a closed path 3 or more) in the order walked: `[x, y, z]`, or `{ at: [x, y, z], corner: true }` | (required) |
+| `age` | `"child"`, `"adult"` or `"both"`: which of the map's two versions | `"both"` (a rail in each) |
+| `closed` | `true`: a circuit, its last point leading back to its first | `false`: it ends at its last point |
+| `curve` | `"smooth"`: a curve through the points; `"straight"`: straight from point to point | `"smooth"` |
+
+It returns the path's id, `0x` and 16 hex digits (the child's, when it is for both ages): the same at every start.
+
+**The curve.** A smooth path is a spline: it goes through every point, and at each one it is rounded by the two points
+beside it, the nearer one counting for more, so a short stretch after a long one does not swing wide. Each point gets
+the two handles the game's own rails have, each a third as long as its own stretch, and the handles follow the slope.
+A point with `corner: true` is not rounded (the path arrives and leaves straight), and `curve: "straight"` rounds
+none. A wide bend takes three or four points around it; the further apart they are, the wider it is.
+
+**Choosing the points.** A point is where a walker's feet go:
+
+- Take each standing there with Link (`player.state().position`), on ground the map's walkers can reach.
+- Put a point at the bottom and the top of a slope, and where its grade changes: the path's height between two points
+  is the curve's, not the ground's. The walker stands on the ground either way; a path near the ground keeps it on the
+  right floor.
+- Two points that follow each other are at least 0.65 apart (a closed path's last and first too). Closer than that is
+  refused, saying which.
+
+### A patrol
+
+| Field | What | Left out |
+|---|---|---|
+| `path` | the path walked: `path()`'s result, a path of one age | (required) |
+| `actor` | the game's actor that is placed there | (required) |
+| `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
+| `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
+
+It returns the placement's id. What it makes:
+
+- **The placement follows the rail.** Its `Rails` names the path's rail, in place of the rail it followed before, and
+  its `MoveRadius` (how far from where it is placed the game lets it go) reaches the path's farthest place. The
+  placement stays where the game placed it: the character walks to the path first, as the game's own do.
+- **The schedule is the walk.** The actor's schedule becomes one action at every hour: the game's own walk along the
+  rail its placement names. Its other actions, and the schedules the story's flags turn on, are taken away for as long
+  as your mod is on; its talk and its other events stay.
+
+**The schedule is the actor's, not the placement's.** Every placement of that actor follows it. The game itself names
+an actor for each place it schedules differently, so most characters are placed once; one placed in several maps
+patrols in the map your path is in and would stand in the others.
+
+**Finding the placement.** From your entry, in an earlier session: `await read.placements("SomeVillage_Adult", { actor:
+"Npc_SomeVillager" })` gives each placement's `id`. It must be one of the map's static file (`layer: "static"`), the
+file of the rail. At the start the stage checks it against your game: a placement the file does not have, one that is
+another actor's, or an actor with no schedule stops your content, and the log says which.
+
+### What is not yet
+
+- **Your own actors and placements.** A patrol takes the game's. A copy of an actor (`actor({ from })`) has the
+  schedule file of the actor it copies, so a patrol of the copy would change both.
+- **Waiting, and an animation, at a point.** The game's rails have them (a point's wait, its animation and which way
+  to face): the next step of this API.
+- **A schedule by the hour** (walk to a place at a time, do something there, walk on): the game's schedules have
+  actions with start times and places; `patrol` writes the one that walks at every hour.
+- **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
+  adds any.
+
+## Texts
+
+```ts
+import { text } from "longshot/content";
 ## Texts
 
 ```ts
@@ -423,8 +532,8 @@ patch({ target: "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml"
 ```
 
 Any [patch file](files.md#typed-patches-changing-keys-not-whole-files) a mod's `patches/` folder can hold, as a call: keys of a parameter file
-(`ops`), rows of a table (`rows`), placements of a map (`placements`), texts of a message file (`texts`, with `file`;
-`create` for a file the archive lacks), new flags (`flags`). The content stage writes it as such a file of your mod, so
+(`ops`), rows of a table (`rows`), placements of a map (`placements`), its rails (`rails`), texts of a message file
+(`texts`, with `file`; `create` for a file the archive lacks), new flags (`flags`). The content stage writes it as such a file of your mod, so
 it applies, conflicts and is logged exactly as the file would be. It needs the permission **`content.patch`** (low: "Can
 change the game's data in checked ways"); a content module that only calls `patch` needs no `content.add`. A patch the file's rules refuse (no `target`, an op that is not one, two kinds
 of ops) is refused here with the same reason, and your mod's content is not added; an op that does not apply to the
@@ -649,6 +758,8 @@ Not in the game at all yet:
   ([calls and queries](behaviour.md#calling-your-script-from-a-tree)), with one answer for every actor: an answer for
   each actor is not yet ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
+- A patrol of a mod's own actor or placement, a wait or an animation at a path's point, and a schedule by the hour
+  ([Paths and patrols](#what-is-not-yet)).
 - Control tags the game has no tag for (`{pause}`, `{name}`), and colours other than the key-word highlight: the numbered
   form (`{tag:...}`) writes any tag the game's own texts use.
 - Saved flags of the kinds other than `bool64` (`save.flags`): a new item the game would remember by a flag of its own

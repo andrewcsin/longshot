@@ -1,8 +1,11 @@
 //! Each kind's checks: what a declaration may hold, with the C's messages (the mod's author sees them), and the name
 //! it gets. Ported from the `*_ok` functions of `host/mod_content.c`.
 
+use super::curve::{self, Knot};
 use super::raw::Src;
-use super::{Content, DeclareError, ID, Kind, NAME, count, cut, place_hash, str_field};
+use super::{
+    Content, DeclareError, ID, Kind, NAME, PATH_POINTS, PATH_SPACING, count, cut, path_hash, place_hash, str_field,
+};
 use crate::json::Json;
 
 /// What a declaration that passed its checks is named.
@@ -48,6 +51,8 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Messages => messages_ok(c, d),
         Kind::Sound => sound_ok(c, d),
         Kind::Text => text_ok(d),
+        Kind::Path => path_ok(c, d),
+        Kind::Patrol => patrol_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -736,6 +741,155 @@ fn change_ok(d: &Json) -> R<String> {
     Ok(format!("0x{id:016x}"))
 }
 
+/// A path's point: `[x, y, z]`, or `{ at: [x, y, z], corner }`.
+fn path_point(v: &Json) -> Option<Knot> {
+    let (at, corner) = match v {
+        Json::Object(_) => (v.get("at"), v.get("corner") == Some(&Json::Bool(true))),
+        _ => (Some(v), false),
+    };
+    if !number_list(at, 3) {
+        return None;
+    }
+    let a = at?.as_array()?;
+    Some(Knot { at: [a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?], corner })
+}
+
+/// A path's points (checked by [`path_ok`]; a point that is not one is left out).
+pub(super) fn path_knots(d: &Json) -> Vec<Knot> {
+    d.get("points").and_then(Json::as_array).unwrap_or_default().iter().filter_map(path_point).collect()
+}
+
+/// Whether a path is a circuit ("closed": true).
+pub(super) fn path_closed(d: &Json) -> bool {
+    d.get("closed") == Some(&Json::Bool(true))
+}
+
+/// The map files a path's rail goes into, for its age: the static ones (where the game keeps its rails), a child's
+/// first.
+pub(super) fn path_files(d: &Json) -> Vec<String> {
+    let (map, age) = (str_field(d, "map").unwrap_or_default(), str_field(d, "age"));
+    let mut v = Vec::new();
+    if age != Some("adult") {
+        v.push(place_file(map, false, Some("static")));
+    }
+    if age != Some("child") {
+        v.push(place_file(map, true, Some("static")));
+    }
+    v
+}
+
+/// A path through a map (`{ id, map, age, points, closed, curve }`): one of the game's Guide rails, made of the mod's
+/// waypoints.
+fn path_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["id", "map", "age", "points", "closed", "curve"], "a path")?;
+    if !str_field(d, "map").is_some_and(game_name_ok) {
+        bail!("a path's \"map\" is a map's name (SomeVillage)");
+    }
+    if d.get("age").is_some() && !matches!(str_field(d, "age"), Some("child" | "adult" | "both")) {
+        bail!("a path's \"age\" is \"child\", \"adult\" or \"both\"");
+    }
+    if d.get("closed").is_some_and(|c| c.as_bool().is_none()) {
+        bail!("a path's \"closed\" is true (a circuit: its last point leads back to its first) or false");
+    }
+    if d.get("curve").is_some() && !matches!(str_field(d, "curve"), Some("smooth" | "straight")) {
+        bail!("a path's \"curve\" is \"smooth\" (a curve through its points) or \"straight\"");
+    }
+    let closed = path_closed(d);
+    let Some(list) = d.get("points").and_then(Json::as_array) else {
+        bail!("a path's \"points\" is a list of points: [x, y, z], or {{ at: [x, y, z], corner }}");
+    };
+    if list.len() < if closed { 3 } else { 2 } || list.len() > PATH_POINTS {
+        bail!("a path has 2 to {PATH_POINTS} points (a closed one 3 or more)");
+    }
+    let mut knots = Vec::with_capacity(list.len());
+    for (i, p) in list.iter().enumerate() {
+        if p.as_object().is_some() {
+            only(p, &["at", "corner"], "a path's point")?;
+            if p.get("corner").is_some_and(|c| c.as_bool().is_none()) {
+                bail!("a path's point {}: \"corner\" is true (the curve does not round it) or false", i + 1);
+            }
+        }
+        let Some(k) = path_point(p) else {
+            bail!("a path's point {} is [x, y, z], or {{ at: [x, y, z], corner }}", i + 1);
+        };
+        knots.push(k);
+    }
+    let n = knots.len();
+    for i in 0..if closed { n } else { n - 1 } {
+        let j = (i + 1) % n;
+        let apart = curve::distance(knots[i].at, knots[j].at);
+        if apart < PATH_SPACING {
+            bail!(
+                "a path's points {} and {} are {:.2} apart: two points that follow each other are at least \
+                 {PATH_SPACING} apart",
+                i + 1,
+                j + 1,
+                apart
+            );
+        }
+    }
+    let files = path_files(d);
+    let id = str_field(d, "id").unwrap_or_default();
+    Ok(format!("0x{:016x}", path_hash(&c.mod_id, files.first().map_or("", String::as_str), id)))
+}
+
+/// A patrol's gait: "walk" when left out.
+pub(super) fn patrol_gait(d: &Json) -> &str {
+    str_field(d, "gait").unwrap_or("walk")
+}
+
+/// A patrol (`{ path, actor, placement, gait }`): one of the game's placements walking one of the mod's paths, its
+/// actor's schedule made the walk.
+fn patrol_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["path", "actor", "placement", "gait"], "a patrol")?;
+    let path = str_field(d, "path").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
+    let Some(path) = path else {
+        bail!("a patrol's \"path\" is a path's id that content.path gave, declared before it");
+    };
+    if !matches!(str_field(&path.json, "age"), Some("child" | "adult")) {
+        bail!(
+            "a patrol's path is of one age (\"child\" or \"adult\"): the placement that walks it is in one of the \
+             map's two files"
+        );
+    }
+    let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
+        bail!("a patrol's \"actor\" is the game's actor that is placed there (Npc_SomeVillager)");
+    };
+    if names_a_word(actor) {
+        bail!(
+            "a patrol's actor \"{}\" is a mod's own: only the game's actors patrol yet (a copy has the schedule of \
+             the actor it copies)",
+            cut(actor, 63)
+        );
+    }
+    let Some(id) = str_field(d, "placement").and_then(placement_id) else {
+        bail!(
+            "a patrol's \"placement\" is the id of the actor's placement in the path's map: 16 hex digits (as \
+             content.read.placements gives it)"
+        );
+    };
+    let name = format!("0x{id:016x}");
+    if c.decls.iter().any(|e| e.kind == Kind::Place && e.name == name) {
+        bail!("a patrol's placement {name} is this mod's own: only the game's placements patrol yet");
+    }
+    if d.get("gait").is_some() && !matches!(str_field(d, "gait"), Some("walk" | "run")) {
+        bail!("a patrol's \"gait\" is \"walk\" or \"run\"");
+    }
+    for e in c.decls.iter().filter(|e| e.kind == Kind::Patrol) {
+        if e.name == name {
+            bail!("the placement {name} patrols already: one patrol a placement");
+        }
+        // (the schedule is the actor's: every placement of it walks the same way)
+        if str_field(&e.json, "actor") == Some(actor) && patrol_gait(&e.json) != patrol_gait(d) {
+            bail!(
+                "{actor} patrols at a {} already: its schedule is one gait for all its placements",
+                patrol_gait(&e.json)
+            );
+        }
+    }
+    Ok(name)
+}
+
 /// A tree's source, `AI/<name>.<kind>.ainb`: its `<kind>.ainb` ("action.root.ainb").
 fn tree_rest(from: &str) -> Option<&str> {
     let name = from.strip_prefix("AI/")?;
@@ -1128,6 +1282,67 @@ mod tests {
         let own = format!("Obj_{}_X", c.word());
         let def = format!(r#"{{"id": "P", "map": "Field", "actor": "{own}", "position": [0, 0, 0]}}"#);
         assert!(c.declare("place", def.as_bytes()).is_ok(), "its own word");
+    }
+
+    #[test]
+    fn a_path_and_its_patrol() {
+        let mut c = Content::new("a/b", "");
+        let loop_def = br#"{"id": "Loop", "map": "Village", "age": "adult", "closed": true,
+            "points": [[0, 0, 0], {"at": [8, 0, 0], "corner": true}, [8, 1, 6], [0, 0, 6]]}"#;
+        let rail = c.declare("path", loop_def).unwrap();
+        let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
+        assert_eq!(rail, format!("0x{:016x}", path_hash("a/b", file, "Loop")));
+        assert_eq!(c.declare("path", loop_def).unwrap_err().to_string(), "the id \"Loop\" is this mod's path already");
+        let bad = |c: &mut Content, def: &str| c.declare("path", def.as_bytes()).unwrap_err().to_string();
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], [0.3, 0, 0.4]]}"#),
+            "a path's points 1 and 2 are 0.50 apart: two points that follow each other are at least 0.65 apart"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "closed": true, "points": [[0, 0, 0], [4, 0, 0]]}"#),
+            "a path has 2 to 64 points (a closed one 3 or more)"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], {"at": [4, 0], "corner": true}]}"#),
+            "a path's point 2 is [x, y, z], or { at: [x, y, z], corner }"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]], "curve": "round"}"#),
+            "a path's \"curve\" is \"smooth\" (a curve through its points) or \"straight\""
+        );
+        // a closed path's last point and its first are two that follow each other
+        assert!(
+            bad(
+                &mut c,
+                r#"{"id": "A", "map": "Village", "closed": true, "points": [[0, 0, 0], [4, 0, 0], [0.1, 0, 0]]}"#
+            )
+            .starts_with("a path's points 3 and 1 are 0.10 apart")
+        );
+
+        let patrol = |rail: &str, more: &str| {
+            format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607"{more}}}"#)
+        };
+        let id = c.declare("patrol", patrol(&rail, "").as_bytes()).unwrap();
+        assert_eq!(id, "0x00a1b2c3d4e5f607");
+        let bad = |c: &mut Content, def: String| c.declare("patrol", def.as_bytes()).unwrap_err().to_string();
+        assert_eq!(
+            bad(&mut c, patrol(&rail, "")),
+            "the placement 0x00a1b2c3d4e5f607 patrols already: one patrol a placement"
+        );
+        assert_eq!(
+            bad(&mut c, patrol("0x0000000000000001", "")),
+            "a patrol's \"path\" is a path's id that content.path gave, declared before it"
+        );
+        assert_eq!(bad(&mut c, patrol(&rail, r#", "gait": "hop""#)), "a patrol's \"gait\" is \"walk\" or \"run\"");
+        let other = patrol(&rail, r#", "gait": "run""#).replace("00a1b2c3d4e5f607", "00a1b2c3d4e5f608");
+        assert_eq!(
+            bad(&mut c, other),
+            "Npc_Villager patrols at a walk already: its schedule is one gait for all its placements"
+        );
+        let own = patrol(&rail, "").replace("Npc_Villager", &format!("Npc_{}_Mine", c.word()));
+        assert!(bad(&mut c, own).contains("is a mod's own: only the game's actors patrol yet"));
+        let both = c.declare("path", br#"{"id": "Both", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]]}"#).unwrap();
+        assert!(bad(&mut c, patrol(&both, "")).starts_with("a patrol's path is of one age"));
     }
 
     #[test]

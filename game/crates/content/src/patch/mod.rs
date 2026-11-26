@@ -26,13 +26,19 @@
 //! array, an object a dictionary. Other keys of the file or of an op are an error, except `"description"` and keys
 //! starting with `$`.
 //!
-//! Four more kinds, each a file with its own key in place of `"ops"` (one kind a file):
+//! Five more kinds, each a file with its own key in place of `"ops"` (one kind a file):
 //!
 //! - `"rows"`: rows of a data table by its key column (`"column"`, `"__RowId"` when left out): `add` (from `"value"`, the
 //!   whole row, or `"from"`, a copy of another row, then `"set"`: an object of path: value inside the row), `set`
 //!   (`"path"` inside the row of `"key"`), `remove`.
 //! - `"placements"`: actors placed in a map's file, by their 64-bit `"hash"` written `"0x..."`: `add` appends `"value"`
-//!   with its Hash and Phive/Placement/ID set to the hash; `set` changes `"path"` inside the placement; `remove`.
+//!   with its Hash and Phive/Placement/ID set to the hash; `set` changes `"path"` inside the placement; `remove`. A
+//!   `set` with `"rail"` (a rail's hash) in place of a path and value makes the placement follow that rail of the file:
+//!   its `Rails` names the rail (in place of one of the same kind it named) and its `MoveRadius` reaches it.
+//! - `"rails"`: a map's rails (the paths its actors follow), by their 64-bit `"hash"`: `add` appends `"value"` with its
+//!   Hash set and every number of the game's type (a point's `Hash` a uint64, written `"0x..."` or as a number; its
+//!   `Translate`, `Control0`, `Control1`, `Rotate` and distances floats); `set` changes `"path"` inside the rail;
+//!   `remove`.
 //! - `"texts"`: entries of a message file inside a text archive, by `"label"`: `"file"` names the member; `set` gives the
 //!   label `"text"`, `remove` takes it out; `"create": true` makes the file when the archive lacks it. Applied by
 //!   [`crate::text`], not here.
@@ -96,6 +102,8 @@ pub enum PatchKind {
     Texts,
     /// `"flags"`: new entries of the game's flag list.
     Flags,
+    /// `"rails"`: a map's rails by hash.
+    Rails,
 }
 
 impl PatchKind {
@@ -108,6 +116,7 @@ impl PatchKind {
             PatchKind::Placements => "placements",
             PatchKind::Texts => "texts",
             PatchKind::Flags => "flags",
+            PatchKind::Rails => "rails",
         }
     }
 }
@@ -191,10 +200,13 @@ pub struct PatchOp {
     pub value_type: Option<u8>,
     /// A flag op's kind.
     pub flag: Option<FlagKind>,
-    /// A row's key, the placement's hash as `"0x"` and 16 hex digits, a text's label, a flag's name; `None` for keys.
+    /// A row's key, the placement's or rail's hash as `"0x"` and 16 hex digits, a text's label, a flag's name; `None`
+    /// for keys.
     pub key: Option<String>,
-    /// A placement's hash; a flag's: its name's hash, or a bool64's key.
+    /// A placement's or rail's hash; a flag's: its name's hash, or a bool64's key.
     pub hash: u64,
+    /// A placements set's `"rail"`: the rail of the file the placement follows from now on.
+    pub rail: Option<u64>,
     /// A row add's row copied.
     pub from: Option<String>,
     /// The value with its numbers as written, what applying reads.
@@ -216,6 +228,7 @@ impl PatchOp {
             flag: None,
             key: Some(label.to_owned()),
             hash: 0,
+            rail: None,
             from: None,
             raw: None,
         }

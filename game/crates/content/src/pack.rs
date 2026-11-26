@@ -1231,6 +1231,20 @@ fn inline_refs(pack: &[u8], node: &mut Node, depth: usize) {
     }
 }
 
+/// The file an actor's component reference names (through the actor's `$parent` chain; `reference` with or without
+/// `"Ref"`): its path as the reference has it, a member of the pack or a file of the RomFS the packs share (an NPC's
+/// schedule). `None` when the actor has no such component, or takes it away.
+#[must_use]
+pub fn reference(pack: &[u8], actor: &str, reference: &str) -> Option<String> {
+    resolve_ref(pack, actor, reference).map(|(member, _)| member).filter(|m| !m.is_empty())
+}
+
+/// A member of a pack by its path, when the pack has it exactly once.
+#[must_use]
+pub fn member_bytes<'p>(pack: &'p [u8], name: &str) -> Option<&'p [u8]> {
+    raw_member(pack, name)
+}
+
 /// An actor's component as the actor sees it: the file its reference names (through the actor's `$parent` chain;
 /// `reference` with or without `"Ref"`), merged over that file's own parents, `"$parent"` left out, and the files it
 /// names put in its values, four files down. The document, and the component's member.

@@ -130,9 +130,9 @@ or the whole pack with its own change of the member) wins over the patches of mo
 The patched file is written on your PC by Longshot's own writer and kept in `modcache/files/`; the game's parser only
 ever sees a well-formed file. Nothing of the game's file is in your mod: share the patch file freely.
 
-### Rows, placements, texts and flags
+### Rows, placements, texts, flags and rails
 
-Four more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
+Five more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
 in place of `ops` (one kind a file), and a script mod's [content module](content.md) writes these for you. A content
 module can also give any patch file of this page as a call, [`patch`](content.md#typed-patches), which the content stage
 writes as such a file of the mod.
@@ -169,6 +169,41 @@ lists its placed actors, each named by its 64-bit `Hash`, written as `"0x"` and 
 does not add), its `Translate`, `Rotate` (radians) and `Scale` numbers as floats and its `SRTHash` as a uint; `set`
 changes a path inside the placement, `remove` takes it out. Choose a hash no other mod will: a content module's
 placements get one made of the mod's id.
+
+A `set` with `"rail"` in place of `path` and `value` makes the placement **follow a rail** of the same file (below):
+
+```json
+{ "op": "set", "hash": "0x1234567890abcdef", "rail": "0x9f3c2a1b4d5e6f70" }
+```
+
+Its `Rails` names that rail, in place of the rail of the same kind it named before (a walker follows one `Guide`) or
+added when it named none, and its `MoveRadius` becomes the distance from where it is placed to the rail's farthest
+place, unless it was larger already. A rail or a placement the file does not have does not apply. A content module's
+[`patrol`](content.md#paths-and-patrols) writes these.
+
+**Rails of a map** (`"rails"`): a map's static file also lists its rails, the lines its actors move along (a walker's
+path, a moving platform's), each named by its 64-bit `Hash`.
+
+```json
+{ "target": "Banc/SomeVillage/SomeVillage_Adult_Static.bcett.byml.zs",
+  "rails": [
+    { "op": "add", "hash": "0x9f3c2a1b4d5e6f70",
+      "value": { "Gyaml": "Guide", "Name": "Guide", "IsClosed": true, "Points": [
+        { "Gyaml": "Guide", "Hash": "0x9f3c2a1b4d5e6f71", "Translate": [12, 40.2, -8],
+          "Control0": [10, 40.2, -8], "Control1": [14, 40.2, -8], "PrevDistance": 9.1, "NextDistance": 8.2 },
+        { "Gyaml": "Guide", "Hash": "0x9f3c2a1b4d5e6f72", "Translate": [20, 40.2, -8],
+          "PrevDistance": 8.2, "NextDistance": 9.1 } ] } },
+    { "op": "set", "hash": "0x1122334455667788", "path": "IsClosed", "value": false } ] }
+```
+
+`add` appends the rail with its `Hash` set to the hash (a hash the file has already does not add). The rail has
+`Points`, 2 to 256, each with a `Hash` of its own (`"0x..."` or a whole number) and a `Translate`. The way from a
+point to the next is a curve that leaves toward the point's `Control1` and arrives from the next point's `Control0`; a
+point without them is a corner. `NextDistance` and `PrevDistance` are the length of the way to the next point and from
+the one before. The numbers are written as the game's types whatever the JSON says: a `Hash` a uint64, the three-number
+lists and the distances floats. `set` changes a path inside the rail, `remove` takes the rail out; a placement that
+still names it is not changed. A content module's [`path`](content.md#paths-and-patrols) writes a `Guide` rail from
+your points, handles and lengths made for you.
 
 **Texts by label** (`"texts"`): a language's text archive (`Mals/<language>.Product.<n>.sarc.zs`) holds message files;
 `"file"` names one, and its ops change labels.
@@ -215,8 +250,9 @@ has already does not add. `"saved"` on any other kind is refused: such a flag wo
 not yet seen in a game run ([content.md](content.md#saved-flags)). A content module's `patch` with one needs the permission
 `save.flags`; [`flag`](content.md#saved-flags) with `saved: true` writes one for your own placement.
 
-Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, one label, or adding
-one flag's name, to different values are named, the lower mod's used.
+Conflicts are as for keys: two mods adding one row's key, setting one path of one row, placement or rail, one label,
+or adding one flag's name, to different values are named, the lower mod's used. Two mods giving one placement different
+rails are one too.
 
 ## The merged-file cache
 

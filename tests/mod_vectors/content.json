@@ -4358,7 +4358,7 @@
      "error": "a patch: op 1: the op \"put\" is not set, add or remove"
     },
     {
-     "error": "a patch: line 1: one kind of ops a file: ops, rows, placements, texts or flags"
+     "error": "a patch: line 1: one kind of ops a file: ops, rows, placements, texts, flags or rails"
     },
     {
      "error": "a patch: line 1: \"create\" (true or false) goes with \"texts\""
@@ -4875,6 +4875,686 @@
         "id": "Opened",
         "kind": "bool",
         "saved": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "paths and patrols: a closed path with a corner, an open straight one, one for both ages, a patrol, and refusals",
+   "mod": "local/walkers",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "path",
+     "def": {
+      "id": "Loop",
+      "map": "Village",
+      "age": "adult",
+      "closed": true,
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       {
+        "at": [
+         8,
+         0,
+         0
+        ],
+        "corner": true
+       },
+       [
+        8,
+        2,
+        6
+       ],
+       [
+        0,
+        0,
+        6
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Lane",
+      "map": "Village",
+      "age": "child",
+      "curve": "straight",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        3,
+        0,
+        4
+       ],
+       [
+        3,
+        0,
+        10
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Both",
+      "map": "Field",
+      "points": [
+       [
+        1,
+        2,
+        3
+       ],
+       [
+        5,
+        2,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Villager",
+      "placement": "00A1B2C3D4E5F607",
+      "gait": "run"
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Loop",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        4,
+        0,
+        0
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Near",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        0.3,
+        0,
+        0.4
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Two",
+      "map": "Village",
+      "closed": true,
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        4,
+        0,
+        0
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Round",
+      "map": "Village",
+      "curve": "round",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        4,
+        0,
+        0
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Flat",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        4,
+        0
+       ]
+      ]
+     }
+    },
+    {
+     "kind": "path",
+     "def": {
+      "id": "Wide",
+      "map": "Village",
+      "points": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        4,
+        0,
+        0
+       ]
+      ],
+      "width": 2
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Villager",
+      "placement": "00A1B2C3D4E5F607"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0x0000000000000001",
+      "actor": "Npc_Villager",
+      "placement": "0000000000000002"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0x88388ff8c9c0104e",
+      "actor": "Npc_Villager",
+      "placement": "0000000000000002"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Md1ae3e9c_Mine",
+      "placement": "0000000000000002"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Villager",
+      "placement": "0000000000000002"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Villager",
+      "placement": "0000000000000002",
+      "gait": "hop"
+     }
+    },
+    {
+     "kind": "patrol",
+     "def": {
+      "path": "0xabab7d4cd83dd683",
+      "actor": "Npc_Villager",
+      "placement": "12"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "0xabab7d4cd83dd683"
+    },
+    {
+     "result": "0xcaf3ceb8f05024a5"
+    },
+    {
+     "result": "0x88388ff8c9c0104e"
+    },
+    {
+     "result": "0x00a1b2c3d4e5f607"
+    },
+    {
+     "error": "the id \"Loop\" is this mod's path already"
+    },
+    {
+     "error": "a path's points 1 and 2 are 0.50 apart"
+    },
+    {
+     "error": "a path has 2 to 64 points (a closed one 3 or more)"
+    },
+    {
+     "error": "a path's \"curve\" is \"smooth\""
+    },
+    {
+     "error": "a path's point 2 is [x, y, z]"
+    },
+    {
+     "error": "a path has the field \"width\""
+    },
+    {
+     "error": "patrols already: one patrol a placement"
+    },
+    {
+     "error": "a patrol's \"path\" is a path's id that content.path gave"
+    },
+    {
+     "error": "a patrol's path is of one age"
+    },
+    {
+     "error": "is a mod's own"
+    },
+    {
+     "error": "Npc_Villager patrols at a run already"
+    },
+    {
+     "error": "a patrol's \"gait\" is \"walk\" or \"run\""
+    },
+    {
+     "error": "a patrol's \"placement\" is the id"
+    }
+   ],
+   "outputs": {
+    "patches/rails-0.json": {
+     "description": "the content stage: paths",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "rails": [
+      {
+       "op": "add",
+       "hash": "0xabab7d4cd83dd683",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": true,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x1b5173c4ed394fd0",
+          "Translate": [
+           0,
+           0,
+           0
+          ],
+          "Control0": [
+           -1.2,
+           0,
+           1.6
+          ],
+          "Control1": [
+           1.6,
+           0,
+           -2.13333333
+          ],
+          "PrevDistance": 6.35574256,
+          "NextDistance": 8.3530554
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xaebbc92281d445e3",
+          "Translate": [
+           8,
+           0,
+           0
+          ],
+          "PrevDistance": 8.3530554,
+          "NextDistance": 6.49075242
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x42261e80166f3bf6",
+          "Translate": [
+           8,
+           2,
+           6
+          ],
+          "Control0": [
+           9.29352333,
+           1.77363342,
+           4.35075775
+          ],
+          "Control1": [
+           6.31345191,
+           2.29514591,
+           8.15034881
+          ],
+          "PrevDistance": 6.49075242,
+          "NextDistance": 9.2034415
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xd59073ddab0a3209",
+          "Translate": [
+           0,
+           0,
+           6
+          ],
+          "Control0": [
+           1.56892908,
+           0.39223227,
+           8.22264953
+          ],
+          "Control1": [
+           -1.14156359,
+           -0.285390896,
+           4.38278492
+          ],
+          "PrevDistance": 9.2034415,
+          "NextDistance": 6.35574256
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rails-1.json": {
+     "description": "the content stage: paths",
+     "target": "Banc/Village/Village_Child_Static.bcett.byml.zs",
+     "rails": [
+      {
+       "op": "add",
+       "hash": "0xcaf3ceb8f05024a5",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": false,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x7e5d4c5ee79fba03",
+          "Translate": [
+           0,
+           0,
+           0
+          ],
+          "NextDistance": 5
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xeaf2f7015304c3f0",
+          "Translate": [
+           3,
+           0,
+           4
+          ],
+          "PrevDistance": 5,
+          "NextDistance": 6
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xa531f71a10d5a629",
+          "Translate": [
+           3,
+           0,
+           10
+          ],
+          "PrevDistance": 6
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rails-2.json": {
+     "description": "the content stage: paths",
+     "target": "Banc/Field/Field_Child_Static.bcett.byml.zs",
+     "rails": [
+      {
+       "op": "add",
+       "hash": "0x88388ff8c9c0104e",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": false,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xeaef92ce773654b9",
+          "Translate": [
+           1,
+           2,
+           3
+          ],
+          "NextDistance": 4
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x57853d70e29b5ea6",
+          "Translate": [
+           5,
+           2,
+           3
+          ],
+          "PrevDistance": 4
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rails-3.json": {
+     "description": "the content stage: paths",
+     "target": "Banc/Field/Field_Adult_Static.bcett.byml.zs",
+     "rails": [
+      {
+       "op": "add",
+       "hash": "0xf3df519b5bdeaf68",
+       "value": {
+        "Gyaml": "Guide",
+        "Name": "Guide",
+        "IsClosed": false,
+        "Points": [
+         {
+          "Gyaml": "Guide",
+          "Hash": "0x4212b8b56eabc239",
+          "Translate": [
+           1,
+           2,
+           3
+          ],
+          "NextDistance": 4
+         },
+         {
+          "Gyaml": "Guide",
+          "Hash": "0xaea86357da10cc26",
+          "Translate": [
+           5,
+           2,
+           3
+          ],
+          "PrevDistance": 4
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "patches/walk-0.json": {
+     "description": "the content stage: patrols",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "rail": "0xabab7d4cd83dd683"
+      }
+     ]
+    },
+    "patches/schedule-0.json": {
+     "description": "the content stage: the patrol of Npc_Villager",
+     "target": "Component/AIScheduleParam/Npc_Villager.game__component__AIScheduleParam.bgyml",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ConditionalSchedule",
+       "value": []
+      },
+      {
+       "op": "set",
+       "path": "DefaultSchedule/ActionSchedule",
+       "value": [
+        {
+         "Setting": {
+          "IsTurnToTargetFromVeryClose": false,
+          "MovingAS": "Run",
+          "WaitMovePostTalkTime": 0
+         }
+        }
+       ]
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionTimeDivision",
+       "value": 3710534274,
+       "type": "uint"
+      },
+      {
+       "op": "add",
+       "path": "DefaultSchedule/ActionSchedule/0/ActionType",
+       "value": 1644798398,
+       "type": "uint"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/walkers",
+     "decls": [
+      {
+       "kind": "path",
+       "def": {
+        "id": "Loop",
+        "map": "Village",
+        "age": "adult",
+        "closed": true,
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         {
+          "at": [
+           8,
+           0,
+           0
+          ],
+          "corner": true
+         },
+         [
+          8,
+          2,
+          6
+         ],
+         [
+          0,
+          0,
+          6
+         ]
+        ]
+       }
+      },
+      {
+       "kind": "path",
+       "def": {
+        "id": "Lane",
+        "map": "Village",
+        "age": "child",
+        "curve": "straight",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          3,
+          0,
+          4
+         ],
+         [
+          3,
+          0,
+          10
+         ]
+        ]
+       }
+      },
+      {
+       "kind": "path",
+       "def": {
+        "id": "Both",
+        "map": "Field",
+        "points": [
+         [
+          1,
+          2,
+          3
+         ],
+         [
+          5,
+          2,
+          3
+         ]
+        ]
+       }
+      },
+      {
+       "kind": "patrol",
+       "def": {
+        "path": "0xabab7d4cd83dd683",
+        "actor": "Npc_Villager",
+        "placement": "00A1B2C3D4E5F607",
+        "gait": "run"
        }
       }
      ]

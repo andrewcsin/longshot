@@ -9,7 +9,7 @@ use std::path::Path;
 use api::ModId;
 use api::script::{ContentModule, ContentRunner};
 use api::services::Services;
-use content::plan::{Content, Game, GameFiles, GameModel, OutputFile};
+use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 use serde_json::{Map, Value as J, json};
 
 /// The fake RomFS's files the outputs name (the old Node fake game's DEFAULT_ROMFS).
@@ -29,7 +29,8 @@ const ROMFS: Romfs = Romfs {
     flags: "GameData/GameDataList.Product.100.byml.zs",
 };
 
-/// The fake game's files: every actor and model has a model of its own name; no file is there to read.
+/// The fake game's files: every actor and model has a model of its own name, and every actor a schedule file of its
+/// own name; no file is there to read.
 struct FakeFiles;
 
 impl GameFiles for FakeFiles {
@@ -40,6 +41,10 @@ impl GameFiles for FakeFiles {
 
     fn file(&self, _path: &str) -> Option<Vec<u8>> {
         None
+    }
+
+    fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+        Ok(GameSchedule::named(actor))
     }
 }
 

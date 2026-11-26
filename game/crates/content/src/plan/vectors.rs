@@ -6,7 +6,7 @@
 //! Every case here needs no pack builder and no game file but its models' names, which the case gives; a case with a
 //! pause-menu table (`game.pouch`, a BYML file made by the test harness) would be skipped, and the file has none.
 
-use super::{Content, Game, GameFiles, GameModel, OutputFile};
+use super::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 use crate::json::{self, Json};
 
 const VECTORS: &str = include_str!("../../../../../tests/mod_vectors/content.json");
@@ -26,6 +26,9 @@ impl GameFiles for Models<'_> {
     }
     fn file(&self, _path: &str) -> Option<Vec<u8>> {
         None
+    }
+    fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+        Ok(GameSchedule::named(actor))
     }
 }
 

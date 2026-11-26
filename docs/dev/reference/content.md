@@ -9,7 +9,8 @@ animations are [Assets](assets.md).
 |---|---|
 | The stage's declarations, the names they gave, `content.read` | `game/crates/api/src/services/content.rs`; the stage run by `api::loader` |
 | The plan: declarations checked, mod-owned names, the outputs | `game/crates/content/src/plan/` |
-| Typed patches (rows, texts, placements, flags) applied to the game's files | `game/crates/content/src/patch/` |
+| Typed patches (rows, texts, placements, rails, flags) applied to the game's files | `game/crates/content/src/patch/` |
+| A path's curve: the rail made of a mod's points | `game/crates/content/src/plan/curve.rs` |
 | The RomFS layers | `game/crates/content/src/layers.rs` |
 | The reader of `content.read` | `game/crates/content/src/read.rs`, `game/crates/longshot-game/src/reader.rs` |
 | The checks | `cargo test -p content`, `cargo test -p api`; `tests/mod_vectors/content.json` holds the game side and the fake game (`mod-tools/lib/fake-content.js`) to the same outputs |
@@ -31,8 +32,8 @@ the FNV-1a 64 of `longshot content place`, the mod's id, the map's file and the 
 placement's SRTHash is not known: the FNV-1a 32 of its scale, rotation and position stands in.
 
 **The outputs**, in the stage's folder (`modcache/content/<key>/`): typed patches (`patches/rows-<table>.json`,
-`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `flags.json`, `patch-<n>.json`, `pouch.json`), each new or
-changed actor's pack spec (`packs/`), behaviour-tree changes (`trees/`), the mod's files copied or made on the player's
+`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json`, `walk-<n>.json`, `schedule-<n>.json`,
+`flags.json`, `patch-<n>.json`, `pouch.json`), each new or changed actor's pack spec (`packs/`), behaviour-tree changes (`trees/`), the mod's files copied or made on the player's
 PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), and `plan.json` last.
 
 **The layers.** Layer 0 is the game's own RomFS; each mod that is on is a layer above it, in the list's order, and a
@@ -52,6 +53,53 @@ log says so.
 
 `has("content.flag.saved")` stays false until a game run has shown the cases below.
 
+## Paths and patrols
+
+`content.path` and `content.patrol` make what the game's own patrolling characters have, read from the game's files:
+
+**The rail.** A map's static file (`..._Static.bcett.byml.zs`) has a `Rails` array beside its `Actors`. A walker's rail
+has `Gyaml` and `Name` `Guide`, its `Hash` (a uint64), `IsClosed` and `Points`; a point has `Gyaml` `Guide`, its own
+`Hash` (a uint64), `Translate`, and where the rail curves `Control0` and `Control1`, `PrevDistance` and
+`NextDistance` (floats; an open rail's first point has no `PrevDistance`, its last no `NextDistance`). A point may have
+a `Rotate` and a `Dynamic` with a wait (`WaitFrame`, a float), an animation (`WaitASKeyName`) and
+`IsAdjustPosAndDirToPoint`: not written yet.
+
+**The curve.** The way from a point to the next is the cubic Bezier from the point by its `Control1` and the next
+point's `Control0` (a point without them standing for its own handle): over the game's 1,296 Guide spans, that curve's
+length measured in ten straight pieces is the stored `NextDistance` to a millimetre at the median. So
+`plan/curve.rs` measures a way the same. The game's handles are 0.20 to 0.38 of their stretch (the quartiles; the
+median 0.28) and follow the slope in three points of five: the stage's are a third, along the curve's direction in
+all three axes. A path's direction at a point is its two stretches' directions, each weighed by the other's length.
+
+**The reference.** A placement that follows a rail has `Rails`: a list of `{ Dst, Gyaml: "Reference", Name:
+"Reference" }`, `Dst` the rail's hash (a uint64). It also has a `MoveRadius` (a float): on the game's placements that
+only follow a rail it is the distance from the placement to the rail's farthest place, and larger where the placement's
+`Links` lead further. The patch applier's `follow` (`patch/apply.rs`, a placements `set` with `"rail"`) writes both
+from the document it is applied to: the reference in place of one to a rail of the same `Gyaml`, the radius the rail's
+reach sampled 16 times a span, never smaller than it was. It is an op of its own because a placements `set` only
+changes a key the placement has, and a number inside a list a patch adds takes its type from how the JSON wrote it (a
+hash under 2^63 would be an int64).
+
+**The schedule.** An NPC's AISchedule component is a file of its own in the RomFS
+(`Component/AIScheduleParam/<name>...bgyml`), not a member of its pack; the actor's `AIScheduleRef` names it, through
+its ActorParam's parents (`pack::reference`). Its `DefaultSchedule/ActionSchedule` is a list of actions, each with an
+`ActionTimeDivision` and an `ActionType` (uints: the MurmurHash3 x86 32 of the game's name for each, `patch::flag_hash`)
+and a `Setting`; `ConditionalSchedule` is a list of the same under a flag of the story's. The game's own
+single-action wanderers are `{ ActionTimeDivision: Always, ActionType: Wander1, Setting }`, 29 of them: the action that
+walks the Guide rail the placement names. The stage writes that action as a keys patch of the schedule file
+(`patches/schedule-<n>.json`): the list set, the two names added with `"type": "uint"`, `ConditionalSchedule` emptied
+where the file has one. `Setting` has `IsTurnToTargetFromVeryClose: false` and `WaitMovePostTalkTime: 0`, as most of
+the game's wanderers do, and `MovingAS: "Run"` for a run (no `MovingAS` is the actor's own walk). The stage reads the
+player's schedule file first (`GameFiles::schedule_of`) to set what is there and add what is not, and the map's file to
+refuse a placement that is not there or is another actor's.
+
+**The order.** One mod's patches of one file apply in their files' names' order: `rails-<n>.json` (the rail added)
+before `walk-<n>.json` (the placement that follows it), and `place-<n>.json` before both.
+
+A path's points are kept at least 0.65 apart: the village tests of the hand-written rails found a walker stalling
+between points closer than its reach of one.
+
+## Reading the merged data
 ## Reading the merged data
 
 `content.read` answers from the game's data as the RomFS serves it, every mod's layer included. A call checks its names
@@ -83,3 +131,7 @@ Built from reading the game's files; the feature tests are its only runs in the 
 - A replaced music stream plays, and loops where it is set to.
 - A saved flag is kept through a save and a load, an older save loads with it unset, and a save made with it loads
   with the mod off.
+- A patrol: the game's placed character walks to the path and around it, on a slope and round a bend, without sliding
+  or snapping; it stops while Link stands in its way and goes on when he steps aside; it stops to talk and goes on
+  after; the game reads the rail's and the schedule's numbers as written (a rail the game refuses leaves the character
+  standing where it is placed).

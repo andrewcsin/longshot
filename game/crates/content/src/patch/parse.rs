@@ -125,6 +125,7 @@ fn new_op(op: OpKind) -> PatchOp {
         flag: None,
         key: None,
         hash: 0,
+        rail: None,
         from: None,
         raw: None,
     }
@@ -280,8 +281,8 @@ pub(super) fn hash_text(s: &str) -> Option<u64> {
 
 /// A placements op.
 fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "hash", "path", "value", "type"], "op, hash, path, value, type")?;
-    let (path, val) = (o.get("path"), o.get("value"));
+    keys_only(o, &["op", "hash", "path", "value", "type", "rail"], "op, hash, path, value, type, rail")?;
+    let (path, val, rail) = (o.get("path"), o.get("value"), o.get("rail"));
     let mut op = new_op(op_name(o.get("op"), true)?);
     op.hash = o
         .get("hash")
@@ -289,6 +290,21 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
         .and_then(hash_text)
         .ok_or("an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)")?;
     let key = format!("0x{:016x}", op.hash);
+    if let Some(rail) = rail {
+        // (the placement follows a rail of the file: its Rails and MoveRadius, made by the applier)
+        if op.op != OpKind::Set || path.is_some() || val.is_some() || o.get("type").is_some() {
+            return Err("\"rail\" goes with a set op, in place of its path, value and type".to_owned());
+        }
+        let hash = rail
+            .as_str()
+            .and_then(hash_text)
+            .filter(|h| *h != 0)
+            .ok_or("\"rail\" is the hash of a rail of the file: \"0x\" and up to 16 hex digits")?;
+        op.rail = Some(hash);
+        set_value(&mut op, &Value::Str(format!("0x{hash:016x}")));
+        key_path(&mut op, &key, Some("Rails"))?;
+        return Ok(op);
+    }
     match op.op {
         OpKind::Add => {
             let (None, Some(v @ Value::Obj(_))) = (path, val) else {
@@ -313,6 +329,106 @@ fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
     }
     op_type(o.get("type"), &mut op)?;
     Ok(op)
+}
+
+/// A rails op.
+fn read_rail_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(o, &["op", "hash", "path", "value", "type"], "op, hash, path, value, type")?;
+    let (path, val) = (o.get("path"), o.get("value"));
+    let mut op = new_op(op_name(o.get("op"), true)?);
+    op.hash = o
+        .get("hash")
+        .and_then(Value::as_str)
+        .and_then(hash_text)
+        .filter(|h| *h != 0)
+        .ok_or("an op without \"hash\" (the rail's: \"0x\" and up to 16 hex digits, not 0)")?;
+    let key = format!("0x{:016x}", op.hash);
+    match op.op {
+        OpKind::Add => {
+            let (None, Some(v @ Value::Obj(_))) = (path, val) else {
+                return Err("an add op has \"value\", the rail (an object), and no path".to_owned());
+            };
+            rail_ok(v)?;
+            set_value(&mut op, v);
+            key_path(&mut op, &key, None)?;
+        }
+        OpKind::Set => {
+            let (Some(Value::Str(path)), Some(v)) = (path, val) else {
+                return Err("a set op has \"path\" inside the rail and \"value\"".to_owned());
+            };
+            set_value(&mut op, v);
+            key_path(&mut op, &key, Some(path))?;
+        }
+        OpKind::Remove => {
+            if path.is_some() || val.is_some() {
+                return Err("a remove op has only its hash".to_owned());
+            }
+            key_path(&mut op, &key, None)?;
+        }
+    }
+    op_type(o.get("type"), &mut op)?;
+    Ok(op)
+}
+
+/// Points of one rail, at most.
+pub(super) const RAIL_POINTS: usize = 256;
+/// The keys of a rail's point that are three numbers.
+pub(super) const POINT_VECTORS: [&str; 4] = ["Translate", "Control0", "Control1", "Rotate"];
+/// The keys of a rail's point that are one number.
+pub(super) const POINT_NUMBERS: [&str; 2] = ["NextDistance", "PrevDistance"];
+
+/// A point's `Hash` as a rail's add writes it: `"0x..."`, or a whole number from 1.
+pub(super) fn point_hash(v: &Value) -> Option<u64> {
+    match v {
+        Value::Str(s) => hash_text(s),
+        Value::Num(n) => n.int.filter(|(neg, _)| !*neg).map(|(_, mag)| mag),
+        _ => None,
+    }
+    .filter(|h| *h != 0)
+}
+
+/// A rail as an add gives it: its `Points`, each with its own `Hash` and a `Translate`, every vector three numbers.
+fn rail_ok(rail: &Value) -> Result<(), Why> {
+    let points = match rail.get("Points") {
+        Some(Value::Arr(p)) if (2..=RAIL_POINTS).contains(&p.len()) => p,
+        _ => return Err(format!("a rail has \"Points\", a list of 2 to {RAIL_POINTS} points")),
+    };
+    let mut hashes = Vec::with_capacity(points.len());
+    for (i, p) in points.iter().enumerate() {
+        let n = i + 1;
+        if !matches!(p, Value::Obj(_)) {
+            return Err(format!("the rail's point {n} is not an object"));
+        }
+        let hash = p.get("Hash").and_then(point_hash).ok_or_else(|| {
+            format!("the rail's point {n} has no \"Hash\" (its own: \"0x...\" or a whole number, not 0)")
+        })?;
+        if hashes.contains(&hash) {
+            return Err(format!("the rail's point {n} has the Hash of an earlier point"));
+        }
+        hashes.push(hash);
+        if p.get("Translate").is_none() {
+            return Err(format!("the rail's point {n} has no \"Translate\" ([x, y, z])"));
+        }
+        for key in POINT_VECTORS {
+            let ok = match p.get(key) {
+                None => true,
+                Some(Value::Arr(v)) => v.len() == 3 && v.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),
+                Some(_) => false,
+            };
+            if !ok {
+                return Err(format!("the rail's point {n}: \"{key}\" is [x, y, z]"));
+            }
+        }
+        for key in POINT_NUMBERS {
+            if p.get(key).is_some_and(|d| !d.as_f64().is_some_and(|d| d.is_finite() && d >= 0.0)) {
+                return Err(format!("the rail's point {n}: \"{key}\" is a distance (a number from 0)"));
+            }
+        }
+    }
+    if rail.get("IsClosed").is_some_and(|c| !matches!(c, Value::Bool(_))) {
+        return Err("a rail's \"IsClosed\" is true or false".to_owned());
+    }
+    Ok(())
 }
 
 /// A texts op.
@@ -526,19 +642,21 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
     let file = |why: String| PatchError::File { line, why };
     let Value::Obj(m) = &root else { return Err(file("the file is not one JSON object".to_owned())) };
-    const KNOWN: [&str; 9] = ["target", "ops", "rows", "placements", "texts", "flags", "column", "file", "create"];
+    const KNOWN: [&str; 10] =
+        ["target", "ops", "rows", "placements", "texts", "flags", "rails", "column", "file", "create"];
     for (k, _) in m {
         if !allowed(k, &KNOWN) {
             return Err(file(format!(
-                "the key \"{}\" is not target, ops, rows, placements, texts, flags, column, file or create",
+                "the key \"{}\" is not target, ops, rows, placements, texts, flags, rails, column, file or create",
                 cut(k, 60)
             )));
         }
     }
-    let kinds = [PatchKind::Keys, PatchKind::Rows, PatchKind::Placements, PatchKind::Texts, PatchKind::Flags];
+    let kinds =
+        [PatchKind::Keys, PatchKind::Rows, PatchKind::Placements, PatchKind::Texts, PatchKind::Flags, PatchKind::Rails];
     let present: Vec<PatchKind> = kinds.into_iter().filter(|k| root.get(k.key()).is_some()).collect();
     if present.len() > 1 {
-        return Err(file("one kind of ops a file: ops, rows, placements, texts or flags".to_owned()));
+        return Err(file("one kind of ops a file: ops, rows, placements, texts, flags or rails".to_owned()));
     }
     let kind = present.first().copied().unwrap_or(PatchKind::Keys);
     let ops = root.get(kind.key());
@@ -591,6 +709,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
             PatchKind::Placements => read_place_op(o),
             PatchKind::Texts => read_text_op(o),
             PatchKind::Flags => read_flag_op(o),
+            PatchKind::Rails => read_rail_op(o),
         }
         .map_err(|why| PatchError::Op { op: i + 1, why })?;
         out.push(op);
@@ -645,11 +764,11 @@ mod tests {
         assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
         assert_eq!(
             err("{\"target\": \"a\",\n \"x\": 1}"),
-            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, column, file or create"
+            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, rails, column, file or create"
         );
         assert_eq!(
             err(r#"{"target": "a", "ops": [], "rows": []}"#),
-            "line 1: one kind of ops a file: ops, rows, placements, texts or flags"
+            "line 1: one kind of ops a file: ops, rows, placements, texts, flags or rails"
         );
         assert_eq!(err(r#"{"target": "/a", "ops": [1]}"#).split(':').next(), Some("line 1"));
         assert_eq!(
@@ -751,6 +870,68 @@ mod tests {
         assert_eq!(
             err(r#"{"target": "t", "texts": [{"op": "remove", "label": "L"}]}"#),
             "line 1: \"file\" names the message file inside the text archive of \"texts\" (and only of texts)"
+        );
+    }
+
+    #[test]
+    fn reads_rails_ops_and_a_placements_rail() {
+        let p = parse(
+            br#"{"target": "Banc/a_Static.bcett.byml.zs", "rails": [
+              {"op": "add", "hash": "0x9000000000000001", "value": {"Gyaml": "Guide", "IsClosed": true, "Points": [
+                {"Hash": "0x1", "Translate": [0, 0, 0]}, {"Hash": 2, "Translate": [4, 0.5, 0], "NextDistance": 4}]}},
+              {"op": "set", "hash": "0x9000000000000001", "path": "IsClosed", "value": false},
+              {"op": "remove", "hash": "0x7"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.kind, PatchKind::Rails);
+        assert_eq!(p.ops[0].hash, 0x9000_0000_0000_0001);
+        assert_eq!(p.ops[0].path, "0x9000000000000001");
+        assert_eq!(p.ops[1].path, "0x9000000000000001/IsClosed");
+        assert_eq!(p.ops[2].parts, ["0x0000000000000007"]);
+        let bad = |op: &str| err(&format!(r#"{{"target": "t", "rails": [{op}]}}"#));
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x0", "value": {}}"#),
+            "op 1: an op without \"hash\" (the rail's: \"0x\" and up to 16 hex digits, not 0)"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x1", "value": {"Points": [{"Hash": 1, "Translate": [0, 0, 0]}]}}"#),
+            "op 1: a rail has \"Points\", a list of 2 to 256 points"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x1", "value": {"Points": [{"Hash": 1, "Translate": [0, 0, 0]},
+                {"Hash": 1, "Translate": [1, 0, 0]}]}}"#),
+            "op 1: the rail's point 2 has the Hash of an earlier point"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x1", "value": {"Points": [{"Hash": 1, "Translate": [0, 0, 0]},
+                {"Hash": 2, "Translate": [1, 0, 0], "Control0": [1, 2]}]}}"#),
+            "op 1: the rail's point 2: \"Control0\" is [x, y, z]"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x1", "value": {"Points": [{"Hash": 1, "Translate": [0, 0, 0]},
+                {"Translate": [1, 0, 0]}]}}"#),
+            "op 1: the rail's point 2 has no \"Hash\" (its own: \"0x...\" or a whole number, not 0)"
+        );
+        let p = parse(
+            br#"{"target": "Banc/a_Static.bcett.byml.zs", "placements": [
+              {"op": "set", "hash": "0xAB", "rail": "0x9000000000000001"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.ops[0].rail, Some(0x9000_0000_0000_0001));
+        assert_eq!(p.ops[0].path, "0x00000000000000ab/Rails");
+        assert_eq!(p.ops[0].parts, ["0x00000000000000ab", "Rails"]);
+        let bad = |op: &str| err(&format!(r#"{{"target": "t", "placements": [{op}]}}"#));
+        assert_eq!(
+            bad(r#"{"op": "add", "hash": "0x1", "rail": "0x2"}"#),
+            "op 1: \"rail\" goes with a set op, in place of its path, value and type"
+        );
+        assert_eq!(
+            bad(r#"{"op": "set", "hash": "0x1", "rail": "0x2", "path": "Rails"}"#),
+            "op 1: \"rail\" goes with a set op, in place of its path, value and type"
+        );
+        assert_eq!(
+            bad(r#"{"op": "set", "hash": "0x1", "rail": 2}"#),
+            "op 1: \"rail\" is the hash of a rail of the file: \"0x\" and up to 16 hex digits"
         );
     }
 

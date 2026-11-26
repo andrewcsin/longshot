@@ -1,6 +1,6 @@
 # The module "longshot/content": the content stage (Modding API spec 6.2, "a script registers patch operations during a
 # prepare stage"). A mod's "content" module runs once when the game starts, before the game reads its first file, and
-# declares what the mod adds: items, actors, models, placements, texts, flags. Its output is data: the host makes new packs and
+# declares what the mod adds: items, actors, models, placements, paths, patrols, texts, flags. Its output is data: the host makes new packs and
 # typed patches of it on the player's own copy of the game (api::services::content over content::plan), cached by
 # content.
 # What the game defines and how sure each part is: docs/dev/reference/content.md; for authors: docs/modding/content.md.
@@ -8,7 +8,7 @@
 [namespace]
 name = "content"
 since = "0.1"
-doc = """What a mod adds to the game: new items, actors, models, placements in maps, texts and flags, declared once by the \
+doc = """What a mod adds to the game: new items, actors, models, placements in maps, paths and patrols, texts and flags, declared once by the \
 mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
 files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
 and no game file has, the same at every start. The declarations are callable only from the content module, which has \
@@ -158,6 +158,37 @@ export type ContentChange = {
   /** Keys of its own parameters (its `Dynamic`) and their new values: keys it has, as `read.placements` shows them. */
   readonly params?: { readonly [key: string]: string | number | boolean };
 };
+/** A point of a path: where, in the map's units (`[x, y, z]`, as `player.state().position` gives it standing there), or
+ *  the place and whether it is a corner (`corner: true`: a smooth path does not round it). */
+export type ContentPathPoint =
+  | readonly [number, number, number]
+  | { readonly at: readonly [number, number, number]; readonly corner?: boolean };
+export type ContentPath = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** The map: `KakarikoVillage` (Banc/<map>/). */
+  readonly map: string;
+  /** Which of the map's two versions: "child", "adult" or "both" (when left out). A path a patrol walks is of one. */
+  readonly age?: "child" | "adult" | "both";
+  /** Its points in the order they are walked, 2 to 64 (a closed path 3 or more), each at least 0.65 from the next. */
+  readonly points: readonly ContentPathPoint[];
+  /** A circuit: its last point leads back to its first. An open path (when left out) ends at its last point. */
+  readonly closed?: boolean;
+  /** `"smooth"` (when left out): a curve through the points, each rounded by its neighbours. `"straight"`: straight
+   *  from point to point, every point a corner. */
+  readonly curve?: "smooth" | "straight";
+};
+export type ContentPatrol = {
+  /** The path walked: `path()`'s result, of one age. */
+  readonly path: string;
+  /** The game's actor placed there (`Npc_...`): its schedule becomes the walk, for every placement of it. */
+  readonly actor: string;
+  /** The actor's placement in the path's map, by its id: 16 hex digits, as `read.placements` gives it (of the map's
+   *  static file, where the game keeps its rails). */
+  readonly placement: string;
+  /** `"walk"` (when left out): the actor's own walk. `"run"`: its run. */
+  readonly gait?: "walk" | "run";
+};
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
 export type ContentActorChange = {
@@ -227,7 +258,8 @@ export type ContentPatch = { readonly target: string; readonly description?: str
   | { readonly rows: readonly ContentPatchRowOp[]; readonly column?: string }
   | { readonly placements: readonly ContentPatchPlacementOp[] }
   | { readonly texts: readonly ContentPatchTextOp[]; readonly file: string; readonly create?: boolean }
-  | { readonly flags: readonly ContentPatchFlagOp[] });
+  | { readonly flags: readonly ContentPatchFlagOp[] }
+  | { readonly rails: readonly ContentPatchRailOp[] });
 export type ContentPatchKeyOp = {
   readonly op: "set" | "add" | "remove"; readonly path: string; readonly value?: Value;
   readonly type?: "bool" | "int" | "uint" | "float" | "int64" | "uint64" | "double" | "string" | "null";
@@ -237,6 +269,14 @@ export type ContentPatchRowOp = {
   readonly from?: string; readonly set?: { readonly [path: string]: Value }; readonly type?: ContentPatchKeyOp["type"];
 };
 export type ContentPatchPlacementOp = {
+  readonly op: "set" | "add" | "remove"; readonly hash: string; readonly path?: string; readonly value?: Value;
+  readonly type?: ContentPatchKeyOp["type"];
+  /** On a `set`, in place of `path` and `value`: the hash of a rail of the file the placement follows from now on. */
+  readonly rail?: string;
+};
+/** A rail of a map's file (a path its actors follow), by its hash: `add` gives the rail (its `Points`, each with its
+ *  own `Hash`), `set` a value inside it, `remove` takes it out (docs/modding/files.md). */
+export type ContentPatchRailOp = {
   readonly op: "set" | "add" | "remove"; readonly hash: string; readonly path?: string; readonly value?: Value;
   readonly type?: ContentPatchKeyOp["type"];
 };
@@ -448,18 +488,56 @@ ts = "sound(def: ContentSound): string"
 returns = { type = "string", doc = "The stream's name, as given." }
 
 [[function]]
+name = "path"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A path through one of the game's maps, from points of the mod's: the game's own kind of rail its walkers follow (a \
+`Guide` rail of the map's static file), made on the player's PC. A `"smooth"` path (when left out) is a curve through \
+the points, each rounded by its two neighbours, with the handles and lengths the game's own rails have; a point with \
+`corner: true` is not rounded, and `curve: "straight"` rounds none. `closed: true` is a circuit. The points are where a \
+walker's feet go: take each standing there (`player.state().position`), on ground the map's walkers can reach, a slope's \
+top and bottom among them. A path does nothing until something walks it: `patrol` \
+(docs/modding/content.md#paths-and-patrols). **Preview**: made from reading the game's rails; a game run has yet to \
+confirm each part."""
+params = [
+  { name = "def", type = "value", doc = "The path: `{ id, map, points, age?, closed?, curve? }` (docs/modding/content.md#paths-and-patrols)" },
+]
+ts = "path(def: ContentPath): string"
+returns = { type = "string", doc = "The path's id, its rail's: `0x` and 16 hex digits (the child's, when it is for both ages)." }
+
+[[function]]
+name = "patrol"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """One of the game's placed actors walks a path of the mod's, at every hour: the placement names the path's rail (and \
+reaches as far as the rail goes), and the actor's schedule becomes the game's own walk along the rail its placement \
+names, in place of its other actions and of the schedules the story's flags turn on. Its talk and its other events \
+stay. The schedule is the actor's, so every placement of that actor follows it: the game names an actor for each place \
+it schedules differently. The game's walkers find their own way onto the path and back to it when something moves them \
+off. A placement the map's file does not have, one that is another actor's, or an actor with no schedule is the stage's \
+error at the start: the mod's content is not added. A mod's own actors and placements do not patrol yet \
+(docs/modding/content.md#paths-and-patrols). **Preview**."""
+params = [
+  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait? }` (docs/modding/content.md#paths-and-patrols)" },
+]
+ts = "patrol(def: ContentPatrol): string"
+returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
+
+[[function]]
 name = "patch"
 since = "0.1"
 permission = "content.patch"
 contexts = ["content"]
 doc = """A typed patch of a file the game reads, as a call: the JSON of a file of the mod's `patches/` folder \
-(docs/modding/files.md: keys of a parameter file, rows of a table, placements of a map, texts of a message file, new \
-flags), which the content stage writes as such a file, so it applies, conflicts and is logged exactly as that file \
+(docs/modding/files.md: keys of a parameter file, rows of a table, placements and rails of a map, texts of a message \
+file, new flags), which the content stage writes as such a file, so it applies, conflicts and is logged exactly as that file \
 would be. A patch the file's rules refuse is refused here, with the same reason, and the mod's content is not added; \
 an op that does not apply to the player's file (a path or key it lacks) is left out and logged at the start, as the \
 file's would be. For a patch made from the player's own data (`read` in an earlier session, kept in `storage`) or \
 from the mod's settings."""
 params = [
-  { name = "def", type = "value", doc = "The patch: `{ target, ops | rows | placements | texts | flags, column?, file?, create?, description? }` (docs/modding/content.md#typed-patches)" },
+  { name = "def", type = "value", doc = "The patch: `{ target, ops | rows | placements | texts | flags | rails, column?, file?, create?, description? }` (docs/modding/content.md#typed-patches)" },
 ]
 ts = "patch(def: ContentPatch): void"

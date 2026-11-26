@@ -193,6 +193,12 @@ static int fake_key(int scancode) {
     if (keys_n < 32) keys_typed[keys_n++] = scancode;
     return 1;
 }
+static int ptr_last[4] = {-1, -1, -1, -1}, ptr_calls;   /* (the pointer command's last action, x, y, button) */
+static int fake_pointer(int action, int x, int y, uint32_t button) {
+    if (keys_windowless) return 0;
+    ptr_last[0] = action, ptr_last[1] = x, ptr_last[2] = y, ptr_last[3] = (int)button, ptr_calls++;
+    return 1;
+}
 static char save_root[1100];   /* (a fake save folder, made by the saves case; empty: not opened yet) */
 static int fake_save_root(char *out, size_t cap) {
     if (!save_root[0]) return 0;
@@ -281,7 +287,8 @@ static HosControlGame game = {
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
     .age = fake_age, .game_state = fake_state, .game_sample_ask = fake_sample_ask,
-    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture, .key = fake_key};
+    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture, .key = fake_key,
+    .pointer = fake_pointer};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -818,7 +825,26 @@ int main(int argc, char **argv) {
     keys_windowless = 1;
     ask(c, "{\"id\":\"k6\",\"cmd\":\"key\",\"scancode\":4}\n", "\"k6\"", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"unavailable\""));
+    ask(c, "{\"id\":\"p0\",\"cmd\":\"pointer\",\"x\":5,\"y\":6}\n", "\"p0\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"unavailable\"") && ptr_calls == 0);
     keys_windowless = 0;
+    /* the pointer: moved, pressed and let go at a point of the window's pixels, given back; refused without a point or
+       with a bad action or button */
+    ask(c, "{\"id\":\"p1\",\"cmd\":\"pointer\",\"x\":1500,\"y\":300}\n", "\"p1\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"x\":1500") && ptr_last[0] == 0 && ptr_last[1] == 1500 && ptr_last[2] == 300);
+    ask(c, "{\"id\":\"p2\",\"cmd\":\"pointer\",\"action\":\"down\",\"x\":7,\"y\":8,\"button\":\"right\"}\n", "\"p2\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && ptr_last[0] == 1 && ptr_last[1] == 7 && ptr_last[3] == 2);
+    ask(c, "{\"id\":\"p3\",\"cmd\":\"pointer\",\"action\":\"up\",\"x\":7,\"y\":8}\n", "\"p3\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && ptr_last[0] == 2 && ptr_last[3] == 1);
+    ask(c, "{\"id\":\"p4\",\"cmd\":\"pointer\",\"action\":\"leave\"}\n", "\"p4\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && ptr_last[0] == 3);
+    const int calls = ptr_calls;
+    ask(c, "{\"id\":\"p5\",\"cmd\":\"pointer\",\"action\":\"down\"}\n", "\"p5\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    ask(c, "{\"id\":\"p6\",\"cmd\":\"pointer\",\"action\":\"drag\",\"x\":1,\"y\":1}\n", "\"p6\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    ask(c, "{\"id\":\"p7\",\"cmd\":\"pointer\",\"x\":1,\"y\":1,\"button\":\"side\"}\n", "\"p7\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && ptr_calls == calls);
     say(c, "[1,2]\n");
     CHECK(hear(c, line, sizeof line, 2000) && strstr(line, "\"error\":\"bad_request\""));
     ask(c, "{\"id\":{\"a\":[1,true]}}\n", "{\"a\":[1,true]}", line, sizeof line, 2000);

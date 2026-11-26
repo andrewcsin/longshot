@@ -1643,6 +1643,31 @@ static void cmd_key(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
+/* the free mouse, a test's: {"cmd":"pointer","action":"move"|"down"|"up"|"leave","x":..,"y":..,"button":"left"|"right"|"middle"} */
+static void cmd_pointer(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->pointer) return reply_error(c, id, "unavailable", "no mouse from the bridge here (Linux's window only)");
+    static const char *const actions[] = {"move", "down", "up", "leave"};
+    const char *a = str_arg(d, req, "action");
+    int action = a ? -1 : 0;
+    for (int i = 0; a && i < 4; i++)
+        if (!strcmp(a, actions[i])) action = i;
+    const char *bn = str_arg(d, req, "button");
+    const uint32_t button = !bn || !strcmp(bn, "left") ? 1u : !strcmp(bn, "right") ? 2u : !strcmp(bn, "middle") ? 4u : 0u;
+    int bad = 0;
+    const double x = num_arg(d, req, "x", -1, &bad), y = num_arg(d, req, "y", -1, &bad);
+    const int placed = x >= 0 && y >= 0 && x < 65536 && y < 65536;
+    if (action < 0 || !button || bad || (action != 3 && !placed))
+        return reply_error(c, id, "bad_request",
+                           "pointer: action move, down, up or leave; x and y (the window's pixels, 0 to 65535) but for leave; button left, right or middle");
+    if (!G.game->pointer(action, (int)whole(x), (int)whole(y), button))
+        return reply_error(c, id, "unavailable", "no window to point into (headless, or not shown yet)");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    if (action != 3) buf_printf(&b, ",\"x\":%d,\"y\":%d", (int)whole(x), (int)whole(y));
+    reply_end(c, &b);
+}
+
 /* ---- guest memory (host/control.c's HOS_CONTROL_MEM, docs/dev/reference/control-bridge.md): mem_read, mem_read_many, mem_write ---- */
 static void buf_hex(Buf *b, const uint8_t *p, uint64_t n) {
     static const char hex[] = "0123456789abcdef";
@@ -2088,6 +2113,7 @@ static void request(int ci, const char *line, size_t len) {
     } else if (!strcmp(cmd, "quit")) cmd_quit(ci, id);
     else if (!strcmp(cmd, "relaunch")) cmd_relaunch(ci, id);
     else if (!strcmp(cmd, "key")) cmd_key(ci, &d, req, id);
+    else if (!strcmp(cmd, "pointer")) cmd_pointer(ci, &d, req, id);
     else if (!strcmp(cmd, "record")) cmd_record(ci, &d, req, id);
     else if (!strcmp(cmd, "play")) cmd_play(ci, &d, req, id);
     else if (!strncmp(cmd, "mem_", 4) || !strcmp(cmd, "symbols")) cmd_mem(ci, &d, req, id, cmd);
@@ -2709,6 +2735,7 @@ static void game_relaunch(void) {   /* (as quit, then started again with the com
 static const char *game_renderer(void) { return rx_describe(); }
 #ifndef _WIN32
 int hos_display_push_key(int scancode);   /* (posix/display_sdl.c: the bridge's key command) */
+int hos_display_pointer(int action, int x, int y, uint32_t button);   /* (posix/display_sdl.c: the bridge's pointer command) */
 #endif
 /* (longshot, issue 1113) input recordings: host/input_movie.c's start, stop and status */
 #include "input_movie.h"
@@ -2739,7 +2766,7 @@ static HosControlGame game = {
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
     .play_stop = hos_input_play_stop, .recorder = game_recorder, .mods = game_control_mods, .mods_free = game_free,
 #ifndef _WIN32
-    .key = hos_display_push_key,
+    .key = hos_display_push_key, .pointer = hos_display_pointer,
 #endif
 };
 

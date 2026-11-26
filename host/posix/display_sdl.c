@@ -73,6 +73,12 @@ static int menu_open;   /* window-thread only */
 static void *window;
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
+/* (longshot, tests) the control bridge's pointer (hos_display_pointer): while on, its point and buttons stand for the real
+   mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave */
+static volatile int bridge_ptr_on;
+static volatile int32_t bridge_ptr_x, bridge_ptr_y;
+static volatile uint32_t bridge_ptr_held;
+
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
 static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
     int ww = 0, wh = 0, pw = 0, ph = 0;
@@ -86,6 +92,12 @@ static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
                       px >= INT32_MIN && px <= INT32_MAX && py >= INT32_MIN && py <= INT32_MAX;
     if (valid) sample.x = (int32_t)px, sample.y = (int32_t)py;
     sample.held = ptr_held, sample.pressed = pressed, sample.wheel = wheel;
+    if (__atomic_load_n(&bridge_ptr_on, __ATOMIC_ACQUIRE)) {   /* (the bridge's point and buttons; the window's size still) */
+        sample.x = __atomic_load_n(&bridge_ptr_x, __ATOMIC_RELAXED), sample.y = __atomic_load_n(&bridge_ptr_y, __ATOMIC_RELAXED);
+        sample.held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED), sample.pressed = 0;
+        hos_pointer_publish(&pointer, sample, pw > 0 && ph > 0 && !mouse_captured);
+        return;
+    }
     hos_pointer_publish(&pointer, sample, valid && ptr_in && !mouse_captured && hos_posix_window[0]);
 }
 static void pointer_update(uint32_t pressed, int wheel) {
@@ -241,6 +253,33 @@ int hos_display_push_key(int scancode) {
         __atomic_store_n(&bridge_until[vk], until ? until : 1, __ATOMIC_RELEASE);
     }
     return hos_sdl_push_key(scancode, 1) && hos_sdl_push_key(scancode, 0);
+}
+/* (longshot) the control bridge's pointer command (host/control.c, a test's mouse): action 0 moves it to x, y (the window's
+   pixels, the swapchain's as a rule: MkwVkPointer), 1 presses button there (HOS_MOUSE_* bits), 2 lets it go, 3 gives the
+   mouse back to the real one. Published at once, as the window's own samples are, whether or not the window has the focus
+   (as the bridge's keys count); not while the game has the mouse captured. 0 with no window (HOS_HEADLESS) or no size yet */
+int hos_display_pointer(int action, int x, int y, uint32_t button) {
+    if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || action < 0 || action > 3) return 0;
+    if (action == 3) {
+        __atomic_store_n(&bridge_ptr_on, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&bridge_ptr_held, 0, __ATOMIC_RELAXED);
+        hos_pointer_reset(&pointer);   /* (the real mouse's next sample sets it again) */
+        return 1;
+    }
+    MkwVkPointer sample = {0};
+    hos_pointer_size(&pointer, &sample.width, &sample.height);
+    if (sample.width <= 0 || sample.height <= 0) return 0;
+    uint32_t held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED);
+    button &= HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE;
+    if (action == 1) held |= button, sample.pressed = button;
+    if (action == 2) held &= ~button;
+    __atomic_store_n(&bridge_ptr_held, held, __ATOMIC_RELAXED);
+    __atomic_store_n(&bridge_ptr_x, x, __ATOMIC_RELAXED);
+    __atomic_store_n(&bridge_ptr_y, y, __ATOMIC_RELAXED);
+    __atomic_store_n(&bridge_ptr_on, 1, __ATOMIC_RELEASE);
+    sample.x = x, sample.y = y, sample.held = held;
+    hos_pointer_publish(&pointer, sample, !mouse_captured);
+    return 1;
 }
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
 static uint32_t window_monitor_tokens[HOS_MONITOR_MAX];

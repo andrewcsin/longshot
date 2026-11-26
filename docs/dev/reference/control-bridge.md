@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/oot/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/oot/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key, pointer) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -160,6 +160,7 @@ listed.
 | `quit` | none | `quitting` |
 | `relaunch` | none | `relaunching` |
 | `key` | `scancode`, or `scancodes` (a list of up to 16, in order): SDL's scancodes (USB HID usages: 4 is A, 40 Enter, 41 Esc, 73 Insert, 79 to 82 the arrows) | `keys`; `unavailable` on Windows and without a window. See [key](#key) |
+| `pointer` | `action` (`move`, the default; `down`; `up`; `leave`), `x` and `y` (the window's pixels, as the swapchain's; not for `leave`), `button` (`left`, the default; `right`; `middle`) | `x`, `y`; `unavailable` on Windows and without a window. See [pointer](#pointer) |
 | `record` | `action` (`start` default, or `stop`); `path` (default: the player's `recordings/` folder), `route` (`false`: a [route](input.md#routes) holds no guest words) | `path`; with `stop`, `written` (`false`: it had not started yet, or the file could not be written) |
 | `play` | `action` (`start` default, or `stop`); `path` (default: the last recording made), `sync` (1: updates between corrections, 0 none), `sync_max` (1 m) | none; errors `busy`, `not_found`, `wrong_map` (it starts on a map no teleport goes to). Link is taken to the recording's age and map first, so a start can take a load: wait on `status`'s `recorder` |
 | `mods`, `mod_*` | see [mods](#mods) | see [mods](#mods) |
@@ -390,6 +391,25 @@ controls. While it is held the game's window counts as in front for `hos_input_t
 `hos_key_down` reads it even when the window has no focus (an unfocused or headless test run). Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
 window has the focus: a test runs the game on a display of its own (for example inside `gamescope --backend headless`),
 never on the desktop.
+
+### pointer
+
+For tests: the free mouse (the one the Insert menu and the mods' UI read, `MkwVkHost.pointer`) put where the test says,
+in the window's pixels (the window image's, the swapchain's; at a desktop scale of 125 % a 1920 x 1080 picture still
+takes 0 to 1919), as the window's own samples are (`host/posix/display_sdl.c` `hos_display_pointer`). `down` presses
+`button` at the point and `up` lets it go; a click is a `down`, a `wait` of a frame or two, then an `up`, as the UI
+acts on the press and the let-go each in its own present. While the bridge has the pointer, the real mouse's point and
+buttons are ignored (the window's size still counts); `leave` gives it back. Not while the game has the mouse captured
+(the menu closed in play). Linux only, with a window (not `HOS_HEADLESS`), focused or not; as for `key`, run the game on
+a display of its own.
+
+```json
+{"cmd":"pointer","x":1500,"y":300}
+{"cmd":"pointer","action":"down","x":1500,"y":300}
+{"cmd":"wait","event":"present","frames":2}
+{"cmd":"pointer","action":"up","x":1500,"y":300}
+{"cmd":"pointer","action":"leave"}
+```
 
 ### Guest memory
 

@@ -140,6 +140,10 @@ typedef struct HosControlGame {
        usage): on the window's event queue, so it goes where a real key goes (host/posix/display_sdl.c
        hos_display_push_key). 0 with no window (headless). NULL: none here (Windows) */
     int (*key)(int scancode);
+    /* (longshot, tests) the free mouse from the bridge, as the window's own (host/posix/display_sdl.c hos_display_pointer):
+       action 0 move to x, y (the window's pixels), 1 press button there (1 left, 2 right, 4 middle), 2 let it go, 3 the
+       real mouse's again. 0 with no window (headless). NULL: none here (Windows) */
+    int (*pointer)(int action, int x, int y, uint32_t button);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

@@ -27,6 +27,9 @@ impl GameFiles for Models<'_> {
     fn file(&self, _path: &str) -> Option<Vec<u8>> {
         None
     }
+    fn reads_files(&self) -> bool {
+        false
+    }
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
         Ok(GameSchedule::named(actor))
     }

@@ -538,8 +538,10 @@ A patrol's or a schedule's `actor` may be one your `actor()` made of a game acto
 
 **Finding the placement.** From your entry, in an earlier session: `await read.placements("SomeVillage_Adult", { actor:
 "Npc_SomeVillager" })` gives each placement's `id`. It must be one of the map's static file (`layer: "static"`), the
-file of the rail. At the start the stage checks it against your game: a placement the file does not have, one that is
-another actor's, or an actor with no schedule stops your content, and the log says which.
+file of the rail. At the start the stage checks it against your game: a map the game does not have, a placement the
+file does not have, one that is another actor's, or an actor with no schedule stops your content, and the log says
+which. Your own actor at one of the game's placements needs your `change()` of that placement to it (or a `place()` of
+its own): without one the placement is still the game's actor, and the stage says so.
 
 ### Not yet for paths
 

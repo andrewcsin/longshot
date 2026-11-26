@@ -43,6 +43,12 @@ pub trait GameFiles {
     fn model_of(&self, name: &str) -> Result<GameModel, String>;
     /// A game file, decompressed, by its RomFS path; `None` when the game has none.
     fn file(&self, path: &str) -> Option<Vec<u8>>;
+    /// Whether [`GameFiles::file`] reads a game's files. A stand-in without the game (the test vectors', `mod test`'s
+    /// fake game) has none: a routine's placement is then taken as given, where the player's game checks it against
+    /// the map's file and stops the content when the map is not there.
+    fn reads_files(&self) -> bool {
+        true
+    }
     /// The schedule of one of the game's actors (its AISchedule component's file, found through its ActorParam's
     /// parents) as the player's copy has it; or why not (no such actor, an actor with no schedule).
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String>;
@@ -653,32 +659,53 @@ impl Content {
         routines: &[Routine<'_>],
     ) -> Result<Vec<(usize, GameSchedule)>, OutputError> {
         let mut out: Vec<(usize, GameSchedule)> = Vec::new();
-        let mut maps: Vec<(&str, Option<Document>)> = Vec::new();
+        let mut maps: Vec<(&str, Result<Document, String>)> = Vec::new();
         for (i, r) in routines.iter().enumerate() {
             let fail =
                 |why: String| OutputError::Patrol { kind: r.decl.kind.name(), placement: r.decl.name.clone(), why };
             let Some(files) = g.files else { return Err(fail("this build reads no game files".to_owned())) };
             let own = own_actor(self, r.actor);
-            if own_place(self, &r.decl.name).is_none() {
-                if !maps.iter().any(|(f, _)| *f == r.file) {
-                    maps.push((&r.file, files.file(&r.file).and_then(|b| Document::read(&b).ok())));
-                }
-                let map = maps.iter().find(|(f, _)| *f == r.file).and_then(|(_, d)| d.as_ref());
-                let actors = map.and_then(|d| d.root.as_ref()).and_then(|r| r.get("Actors")).and_then(Node::as_array);
-                if let Some(actors) = actors {
-                    let placed = actors.iter().find(|a| match a.get("Hash") {
-                        Some(&Node::UInt64(h)) => h == r.placement,
-                        Some(&Node::Int64(h)) => h as u64 == r.placement,
-                        _ => false,
-                    });
-                    let Some(placed) = placed else {
-                        return Err(fail(format!("{} has no placement of that id", r.file)));
+            if own_place(self, &r.decl.name).is_none() && files.reads_files() {
+                let at = maps.iter().position(|(f, _)| *f == r.file).unwrap_or_else(|| {
+                    let read = match files.file(&r.file) {
+                        None => Err(format!("the game has no map file {}", r.file)),
+                        Some(b) => Document::read(&b).map_err(|e| format!("{} cannot be read: {e}", r.file)),
                     };
-                    // (a mod's own actor there is the mod's change of the placement, made after this file was read)
-                    let is = placed.get("Gyaml").and_then(Node::text).unwrap_or_default();
-                    if own.is_none() && is != r.actor {
-                        return Err(fail(format!("the placement is {is}, not {}", r.actor)));
-                    }
+                    maps.push((&r.file, read));
+                    maps.len() - 1
+                });
+                let map = maps[at].1.as_ref().map_err(|why| fail(why.clone()))?;
+                let Some(actors) = map.root.as_ref().and_then(|r| r.get("Actors")).and_then(Node::as_array) else {
+                    return Err(fail(format!("{} has no placements (no Actors list)", r.file)));
+                };
+                let placed = actors.iter().find(|a| match a.get("Hash") {
+                    Some(&Node::UInt64(h)) => h == r.placement,
+                    Some(&Node::Int64(h)) => h as u64 == r.placement,
+                    _ => false,
+                });
+                let Some(placed) = placed else {
+                    return Err(fail(format!("{} has no placement of that id", r.file)));
+                };
+                // (a mod's own actor is there only by the mod's change of that placement, which applies after this
+                // file was read: without the change the rail would go to the game's actor and the routine to the
+                // mod's)
+                let is = placed.get("Gyaml").and_then(Node::text).unwrap_or_default();
+                let changed = own.is_some()
+                    && self.decls.iter().any(|e| {
+                        e.kind == Kind::Change
+                            && str_field(&e.json, "file") == Some(r.file.as_str())
+                            && str_field(&e.json, "actor") == Some(r.actor)
+                            && str_field(&e.json, "placement")
+                                .and_then(|p| u64::from_str_radix(p.trim_start_matches("0x"), 16).ok())
+                                == Some(r.placement)
+                    });
+                if is != r.actor && !changed {
+                    let how = if own.is_some() {
+                        format!(": place {} with place(), or change this placement's actor to it", r.actor)
+                    } else {
+                        String::new()
+                    };
+                    return Err(fail(format!("the placement is {is}, not {}{how}", r.actor)));
                 }
             }
             let game_actor = own.and_then(|a| str_field(&a.json, "from")).unwrap_or(r.actor);
@@ -1653,13 +1680,87 @@ mod tests {
         assert!(e.to_string().ends_with("the placement is Npc_Villager, not Npc_Other"), "{e}");
         let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "").outputs(&Game::default()).unwrap_err();
         assert!(e.to_string().ends_with("this build reads no game files"), "{e}");
-        // (a game whose map cannot be read, the fake game's: the placement is taken as given)
+        // (a map the game cannot read, or does not have: nothing is made, where a schedule alone would leave the
+        // character with a walk and no rail)
         let unread = Village { map: Vec::new(), schedule: GameSchedule::named("Npc_Villager"), runs: true };
+        let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
+            .outputs(&Game { files: Some(&unread), ..Game::default() })
+            .unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("Village_Adult_Static.bcett.byml.zs cannot be read: "), "{e}");
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare("path", br#"{"id": "Far", "map": "Field", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#)
+            .unwrap();
+        let def = format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607"}}"#);
+        c.declare("patrol", def.as_bytes()).unwrap();
+        let e = c.outputs(&g).unwrap_err();
+        assert!(e.to_string().ends_with("the game has no map file Banc/Field/Field_Adult_Static.bcett.byml.zs"), "{e}");
+        let empty = Village { map: byml(dict(vec![])).write().unwrap(), ..village() };
+        let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
+            .outputs(&Game { files: Some(&empty), ..Game::default() })
+            .unwrap_err();
+        assert!(e.to_string().ends_with("has no placements (no Actors list)"), "{e}");
+        // (a stand-in with no game files, the fake game's: the placement is taken as given)
+        struct NoFiles(Village);
+        impl GameFiles for NoFiles {
+            fn model_of(&self, name: &str) -> Result<GameModel, String> {
+                self.0.model_of(name)
+            }
+            fn file(&self, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn reads_files(&self) -> bool {
+                false
+            }
+            fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+                self.0.schedule_of(actor)
+            }
+            fn runs(&self, actor: &str) -> Result<bool, String> {
+                self.0.runs(actor)
+            }
+        }
+        let stand_in = NoFiles(village());
         assert!(
             patrol_content("Npc_Villager", "00a1b2c3d4e5f608", "")
-                .outputs(&Game { files: Some(&unread), ..Game::default() })
+                .outputs(&Game { files: Some(&stand_in), ..Game::default() })
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_mods_own_actor_at_a_game_placement_needs_its_change_of_it() {
+        // (the game's placement is the villager's: the mod's actor is there only once the mod changes the placement
+        // to it. Without the change the rail would go to the villager and the routine to the mod's actor's pack)
+        let walker = |change: bool| {
+            let mut c = Content::new("a/b", "");
+            let rail = c
+                .declare(
+                    "path",
+                    br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#,
+                )
+                .unwrap();
+            let actor = c.declare("actor", br#"{"id": "Guard", "from": "Npc_Villager"}"#).unwrap();
+            if change {
+                let def =
+                    format!(r#"{{"file": "{VILLAGE_MAP}", "placement": "00a1b2c3d4e5f607", "actor": "{actor}"}}"#);
+                c.declare("change", def.as_bytes()).unwrap();
+            }
+            let def = format!(r#"{{"path": "{rail}", "actor": "{actor}", "placement": "00a1b2c3d4e5f607"}}"#);
+            c.declare("patrol", def.as_bytes()).unwrap();
+            (c, actor)
+        };
+        let game = village();
+        let g = Game { files: Some(&game), ..Game::default() };
+        let (c, actor) = walker(false);
+        let e = c.outputs(&g).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        let how = format!("not {actor}: place {actor} with place(), or change this placement's actor to it");
+        assert!(e.to_string().ends_with(&format!("the placement is Npc_Villager, {how}")), "{e}");
+        let (c, actor) = walker(true);
+        let out = c.outputs(&g).unwrap();
+        assert!(out.iter().any(|o| o.path == format!("packs/{actor}/AIScheduleRef.json")));
+        assert!(!out.iter().any(|o| o.path.starts_with("patches/schedule")), "the game's actor's schedule is left");
     }
 
     #[test]

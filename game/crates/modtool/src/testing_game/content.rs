@@ -43,6 +43,10 @@ impl GameFiles for FakeFiles {
         None
     }
 
+    fn reads_files(&self) -> bool {
+        false
+    }
+
     fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
         Ok(GameSchedule::named(actor))
     }

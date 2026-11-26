@@ -82,6 +82,10 @@ std::string help_label, help_text;
 std::atomic<uint32_t> host_nav{0};   // (actions handed over for the hosted page: ui_host_nav, the menu's script)
 // (the debug page open in play, the menu closed: its mod's id, "" none; ui_debug_toggle, its key or the Mods tab's line)
 std::mutex debug_mu;
+/// (the control bridge's status: what is up, as of the last tick; read on its thread, ui_control_state)
+std::mutex state_mu;
+std::string state_hosted, state_focus;
+bool state_window = false;
 std::string debug_mod;
 
 // ---- the textures: a page's or an image's, by its id ----
@@ -655,6 +659,18 @@ void ui_tick() {
     // (the focused control's name and help, for the menu's help box: copied, the texts live until the next present)
     help_label.assign(out.label ? (const char*)out.label : "", out.label ? out.nlabel : 0);
     help_text.assign(out.help ? (const char*)out.help : "", out.help ? out.nhelp : 0);
+    {   // (what is up now, for the control bridge's status: the hosted page's mod, the focused control, a window's focus)
+        const bool shown = asked_host && ui_hosted();
+        std::lock_guard lk(state_mu);
+        state_hosted = !shown ? std::string() : !debug_now.empty() ? debug_now : host_ask.mod;
+        state_focus = help_label;
+        state_window = (out.flags & MKW_UI_OUT_FOCUS) != 0;
+    }
+}
+
+void ui_control_state(std::string* hosted, std::string* focus, bool* window) {
+    std::lock_guard lk(state_mu);
+    *hosted = state_hosted, *focus = state_focus, *window = state_window;
 }
 
 bool ui_shown() {

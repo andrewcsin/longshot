@@ -50,6 +50,10 @@ bool ui_draw_hosted_bar(ImDrawList* dl);
 bool ui_captures_input();
 /// A UI window has the focus: the mouse stays let go. The thread that presents
 bool ui_window_focused();
+/// For the control bridge's status, as of the last tick: the mod whose page is hosted and shown (system/menu's in the
+/// Insert menu, a debug page's mod in play; "" none), the focused control's label, and whether a UI window (or the hosted
+/// page) has the focus. Any thread
+void ui_control_state(std::string* hosted, std::string* focus, bool* window);
 /// A UI text field is typed into: the menu leaves MkwVkHost.take_text to it
 bool ui_owns_text();
 

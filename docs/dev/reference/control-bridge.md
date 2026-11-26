@@ -181,7 +181,8 @@ wrote it. A client of its own that asks the game for a path elsewhere gets a sho
    "replayed":5320,"window":{"width":1280,"height":720},
    "game_picture":{"texture_width":2560,"texture_height":1440,"width":1920,"height":1080},"uptime":95.2,"clients":1,
    "input":{"queued":0,"exclusive":false},"map":"KokiriForest_Child",
-   "game":{"event":false,"loading":false,"age":"child",...},"version":"...","renderer":"Vulkan: ..."}
+   "game":{"event":false,"loading":false,"age":"child",...},
+   "overlays":{"menu_open":true,"hosted":"system/menu","focus":"Volume","ui_focus":true},"version":"...","renderer":"Vulkan: ..."}
 ```
 
 | Field | Meaning |
@@ -192,6 +193,7 @@ wrote it. A client of its own that asks the game for a path elsewhere gets a sho
 | `stalled` | No frame for a second |
 | `map` | The last map known (`Sequence_CurrentBanc`), read every 250 ms in Link's update; kept through loads; `null` until Link is first seen |
 | `game` | The game's snapshot from Link's update (below), or `null` |
+| `overlays` | What is up over the game, as of the renderer's last present (`null` without the Vulkan renderer): `menu_open` (the Insert menu), `hosted` (the mod whose page the mods' UI hosts and shows: `system/menu` in the Insert menu, a mod's id while its debug page is open in play; `null` none, as while the menu still says it is starting), `focus` (the focused control's label, the menu's help box title: it changes as a tab or a page is switched to; `null` none) and `ui_focus` (a UI window, such as the mod inspector, or the hosted page has the focus and the game gets no input). The menu's tab is the menu mod's own, so it shows here only through `focus`. Shots never show these: use this to tell what a key did |
 | `recorder` | The [input recording](input.md#input-recordings) now: `mode` (`off`, `recording`, `playing`), `started`, `waiting` (a replay waiting for a load), `frame` and `end`, `link_apart` of `link_checked` updates, `syncs` and the `largest` correction in metres, `diverged`, `anchors` met of `anchors_wanted`, and `path` (with `off`, the last recording made) |
 
 `game_picture` records the last native game's present texture dimensions and its crop dimensions. With no crop, both

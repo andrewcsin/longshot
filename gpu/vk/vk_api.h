@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 68   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 69   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -41,7 +41,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   in the Mods tab's seven members' place, no game_cheat_action; 64: the UI's draw list, ui_present,
                                   ui_theme and ui_font; 65: engine_text; 66: UI's input method and clipboard,
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
-                                  rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post) */
+                                  rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post; 69: control_state, what
+                                  is up for the control bridge's status, last) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -690,6 +691,11 @@ typedef struct MkwVkRenderer {
     /* (version 67) n rows' states in one call and one hold of the menu's lock (a page's rows a frame): found[i] 1 read, 0 no
        such row (out[i] zeroed); returns the rows read */
     int (*renderer_setting_states)(const char *const *keys, int n, MkwVkSettingState *out, int *found);
+    /* (version 69) what is up, for the control bridge's status (host/control.c, docs/dev/reference/control-bridge.md): a
+       JSON object into out (cap bytes; "{}" when it does not fit), its length: menu_open, hosted (the mod whose page UI
+       hosts and shows: system/menu's in the Insert menu, a debug page's mod in play; null none), focus (the focused
+       control's label; null none) and ui_focus (a UI window or the hosted page has the focus). Any thread */
+    int (*control_state)(char *out, size_t cap);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

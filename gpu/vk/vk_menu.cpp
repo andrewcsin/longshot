@@ -1903,6 +1903,34 @@ void menu_host_ask(uint32_t w, uint32_t h) {
     host_rects(c, body, bar);
     ui_host(body, bar, kHostedMod, 1);
 }
+/// (longshot) What is up, for the control bridge's status (MkwVkRenderer.control_state, version 69): a JSON object into out
+/// (cap bytes, cut short: "{}"), its length. Any thread: the menu's open flag and UI's snapshot of its last tick
+int menu_control_state(char* out, size_t cap) {
+    if (!out || !cap) return 0;
+    std::string hosted, focus;
+    bool window = false;
+    ui_control_state(&hosted, &focus, &window);
+    const auto str = [](std::string& j, const std::string& t) {
+        if (t.empty()) { j += "null"; return; }
+        j += '"';
+        for (const unsigned char ch : t) {
+            if (ch == '"' || ch == '\\') j += '\\', j += (char)ch;
+            else if (ch < 0x20) { char e[8]; snprintf(e, sizeof e, "\\u%04x", ch); j += e; }
+            else j += (char)ch;
+        }
+        j += '"';
+    };
+    std::string j = "{\"menu_open\":";
+    j += open_now.load(std::memory_order_relaxed) ? "true" : "false";
+    j += ",\"hosted\":", str(j, hosted);
+    j += ",\"focus\":", str(j, focus);
+    j += ",\"ui_focus\":";
+    j += window ? "true" : "false";
+    j += '}';
+    if (j.size() >= cap) j = cap > 2 ? "{}" : "";
+    memcpy(out, j.c_str(), j.size() + 1);
+    return (int)j.size();
+}
 namespace {   // (the anonymous namespace again)
 void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s, bar_top = ui::prompt_bar_top(c);

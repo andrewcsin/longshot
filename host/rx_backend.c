@@ -824,6 +824,12 @@ static void control_picture_note(const nvn_tex *t, const int crop[4]) {
     __atomic_store_n(&control_picture, value, __ATOMIC_RELAXED);
 }
 
+/* (version 69) what is up in the renderer, a JSON object for the control bridge's status; 0 none */
+int rx_control_state(char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    return vk && vk->control_state ? vk->control_state(out, cap) : 0;
+}
+
 int rx_control_picture(HosControlPicture *out) {
     const uint64_t value = __atomic_load_n(&control_picture, __ATOMIC_RELAXED);
     if (!value) return 0;

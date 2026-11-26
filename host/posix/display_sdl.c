@@ -40,6 +40,7 @@ int hos_text_focus(void);           /* (host/rx_backend.c: the Insert menu's tex
 void hos_text_put(uint32_t c);
 void hos_text_put_utf8(const char *s, int first_line);
 void hos_vk_note_key_press(unsigned key);   /* (host/rx_backend.c: the renderer's single key presses) */
+void hos_vk_note_bridge_key_press(unsigned key);   /* (the same, a press the control bridge sent: hos_display_push_key) */
 
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
@@ -162,13 +163,15 @@ static void keys_update(void) {
 }
 /* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
    as Windows' WM_KEYDOWN notes them (host/display.c): not a held key's repeats; Shift and Ctrl as VK_SHIFT and
-   VK_CONTROL; nothing with Alt (Windows sends those as WM_SYSKEYDOWN: Alt+Enter is fullscreen, not Enter) */
+   VK_CONTROL; nothing with Alt (Windows sends those as WM_SYSKEYDOWN: Alt+Enter is fullscreen, not Enter). A key the
+   control bridge pushed (e->bridge, hos_display_push_key) is noted as the bridge's: the menu takes it unfocused too */
 static void key_press(const HosSdlEvent *e) {
     int vk = scancode_vk(e->scancode);
     if (e->repeat || (e->mod & 0x300) || vk == VK_LMENU || vk == VK_RMENU) return;
     if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
     if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
-    if (vk) hos_vk_note_key_press((unsigned)vk);
+    if (vk && e->bridge) hos_vk_note_bridge_key_press((unsigned)vk);
+    else if (vk) hos_vk_note_key_press((unsigned)vk);
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on

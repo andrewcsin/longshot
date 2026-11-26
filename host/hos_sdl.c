@@ -452,6 +452,11 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
             e->type = HOS_SDL_EV_KEY_DOWN;
             memcpy(i, raw + 24, 8), e->scancode = i[0], e->key = i[1];
             memcpy(&e->mod, raw + 32, 2), e->repeat = raw[37];
+            {
+                uint32_t which;   /* (the keyboard's id at 20: hos_sdl_push_key's mark, the control bridge's key) */
+                memcpy(&which, raw + 20, 4);
+                e->bridge = which == HOS_SDL_BRIDGE_WHICH;
+            }
             break;
         case 0x303: {   /* (SDL_TextInputEvent: the text's pointer at 24) */
             const char *t;
@@ -501,6 +506,7 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
         e->type = HOS_SDL_EV_KEY_DOWN;
         memcpy(i, raw + 16, 8), e->scancode = i[0], e->key = i[1];
         memcpy(&e->mod, raw + 24, 2), e->repeat = raw[13];
+        e->bridge = raw[15] == HOS_SDL_BRIDGE_PAD2;   /* (padding3: hos_sdl_push_key's mark) */
         break;
     case 0x303:   /* (SDL_TextInputEvent: the text itself at 12, 32 bytes) */
         e->type = HOS_SDL_EV_TEXT;
@@ -548,7 +554,9 @@ int hos_sdl_poll_event(HosSdlEvent *e) {
     return got;
 }
 /* (longshot) a key pressed or let go, put on SDL's event queue as the keyboard's own (the control bridge's key command,
-   from its thread: SDL_PushEvent is safe from any). The event's keycode and modifiers are 0, its window the focused one */
+   from its thread: SDL_PushEvent is safe from any). The event's keycode and modifiers are 0, its window the focused one;
+   it is marked as the bridge's (HOS_SDL_BRIDGE_WHICH, HOS_SDL_BRIDGE_PAD2), so read_event sets bridge and the Insert
+   menu takes it while the window is not focused (a windowed test run) */
 int hos_sdl_push_key(int scancode, int down) {
     if (!f.PushEvent) return 0;
     _Alignas(8) uint8_t raw[128];
@@ -556,10 +564,12 @@ int hos_sdl_push_key(int scancode, int down) {
     const uint32_t type = down ? 0x300 : 0x301;   /* (KEY_DOWN, KEY_UP: both's numbers) */
     memcpy(raw, &type, 4);
     if (version == 3) {   /* (SDL_KeyboardEvent: scancode at 24, down at 36) */
-        memcpy(raw + 24, &scancode, 4), raw[36] = (uint8_t)(down != 0);
+        const uint32_t which = HOS_SDL_BRIDGE_WHICH;
+        memcpy(raw + 20, &which, 4), memcpy(raw + 24, &scancode, 4), raw[36] = (uint8_t)(down != 0);
         return CALL(_Bool (*)(void *), PushEvent)(raw);
     }
     memcpy(raw + 16, &scancode, 4), raw[12] = (uint8_t)(down != 0);   /* (SDL2: keysym.scancode at 16, state at 12) */
+    raw[15] = HOS_SDL_BRIDGE_PAD2;
     return CALL(int (*)(void *), PushEvent)(raw) == 1;
 }
 

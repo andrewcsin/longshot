@@ -14,6 +14,17 @@
 extern "C" {
 #endif
 
+/* (longshot) what MkwVkHost.take_key_press gives: a press of the window's own keyboard, or one the control bridge sent
+   (host/control.c's key command). A bridge press is the game's whatever has the desktop's focus: a windowed test run
+   is seldom focused; a real press counts only while the game's window has the focus. */
+enum { MKW_VK_KEY_PRESS_OWN = 1, MKW_VK_KEY_PRESS_BRIDGE = 2 };
+static inline int mkw_vk_key_press_counts(int taken, int focused) {
+    return taken == MKW_VK_KEY_PRESS_BRIDGE || (taken != 0 && focused);
+}
+
+#ifdef __cplusplus
+#endif
+
 #define MKWVK_API_VERSION 68   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
@@ -351,6 +362,8 @@ typedef struct MkwVkHost {
     /// Display aspect of the presented picture, after crop: the camera aspect applied at startup.
     /// Zero means no override; the renderer then fits the cropped texture's pixel aspect.
     float (*aspect_ratio)(void);
+    /* One press of `key` (a Windows virtual key) taken from the window's queue: 0 none, MKW_VK_KEY_PRESS_OWN a press in
+       the window, MKW_VK_KEY_PRESS_BRIDGE one the control bridge's key command sent (a test's keyboard). */
     int (*take_key_press)(int key);
     /* (longshot) the free mouse (MkwVkPointer), read and its presses and wheel cleared: 1 when the cursor is over the
        window and the window has the focus. The Insert menu releases the mouse while it is open: WM_APP + 8 to the

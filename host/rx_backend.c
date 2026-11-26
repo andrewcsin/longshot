@@ -382,14 +382,19 @@ const char *hos_options_file(void);   /* options_path.c */
 
 /* (longshot) single key presses, by Windows' virtual key, for the renderer (MkwVkHost.take_key_press: the Insert menu's
    keys): the window notes each press, not a held key's repeats (host/display.c WM_KEYDOWN,
-   host/posix/display_sdl.c's key-down events) */
+   host/posix/display_sdl.c's key-down events). A press the control bridge sent is kept as such
+   (MKW_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
 static unsigned char menu_key_press[256];
 void hos_vk_note_key_press(unsigned key) {
-    if (key < sizeof menu_key_press) __atomic_store_n(&menu_key_press[key], 1, __ATOMIC_RELAXED);
+    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
+}
+void hos_vk_note_bridge_key_press(unsigned key) {
+    if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_BRIDGE, __ATOMIC_RELAXED);
 }
 int hos_vk_take_key_press(int key) {
-    return (unsigned)key < sizeof menu_key_press &&
-           __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
+    if ((unsigned)key >= sizeof menu_key_press) return 0;
+    const int got = __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
+    return got & MKW_VK_KEY_PRESS_BRIDGE ? MKW_VK_KEY_PRESS_BRIDGE : got;   /* (both: the bridge's, so it counts) */
 }
 #define host_take_key_press hos_vk_take_key_press
 

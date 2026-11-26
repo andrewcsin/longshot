@@ -121,10 +121,11 @@ static HWND GetForegroundWindow() { return 1; }
 static DWORD GetCurrentProcessId() { return 1; }
 static void GetWindowThreadProcessId(HWND, DWORD* pid) { *pid = focused ? 1 : 2; }
 static int GetAsyncKeyState(int key) { return key == down_key ? 0x8000 : 0; }
-static bool take_key_press(int key) {
-    if (key != queued_key) return false;
+static bool queued_bridge;   // (the queued press is the control bridge's: MKW_VK_KEY_PRESS_BRIDGE)
+static int take_key_press(int key) {
+    if (key != queued_key) return 0;
     queued_key = 0;
-    return true;
+    return queued_bridge ? MKW_VK_KEY_PRESS_BRIDGE : MKW_VK_KEY_PRESS_OWN;
 }
 static int host_sprint_toggle;
 static int binding_a = 'E', binding_b = 'V';
@@ -157,7 +158,7 @@ static int rebind_test(int set, int button, int slot, int code, uint64_t approve
 static struct {
     int version;
     void (*bind)(int, int, int, int);
-    bool (*take_key_press)(int);
+    int (*take_key_press)(int);
     float (*aspect_ratio)();
     int64_t (*now_ns)();
     void (*audio_output_select)(const char*);
@@ -193,6 +194,13 @@ static void test_keyboard() {
             CHECK(!keyboard_toggle(mode, VK_F1, queued, false));
         }
     }
+    // (a press the control bridge sent counts with the window unfocused, as a windowed test run is; a real one does not)
+    queued_bridge = true;
+    CHECK(keyboard_toggle(0, VK_INSERT, true, false));
+    CHECK(keyboard_toggle(0, VK_F1, true, false));
+    CHECK(!keyboard_toggle(1, VK_INSERT, true, false));   // (Menu shortcut F1 only: Insert stays off, the bridge's too)
+    queued_bridge = false;
+    CHECK(!keyboard_toggle(0, VK_INSERT, true, false));
     CHECK(!keyboard_toggle(1, VK_INSERT, false));
     CHECK(!keyboard_toggle(0, VK_INSERT, false));   // A held key still needs a new press after re-enabling it.
     CHECK(!keyboard_toggle(0, 0, false));
@@ -433,6 +441,9 @@ def main():
              for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_OPT_HOLD_TOGGLE", "HOS_OPT_SPRINT_TOGGLE", "HOS_BIND_PAD",
                            "HOS_MOUSE_LEFT")]
     enums.append(re.search(r"typedef struct MkwVkPointer \{.*?\} MkwVkPointer;", api, re.S).group(0))
+    # (what take_key_press gives, and whether a press counts: the control bridge's whatever has the focus)
+    enums.append(re.search(r"enum \{ MKW_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0))
+    enums.append(re.search(r"static inline int mkw_vk_key_press_counts\(.*?\n\}", api, re.S).group(0))
     tick = menu[menu.index("void menu_tick() {"):]
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")

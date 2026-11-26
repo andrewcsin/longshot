@@ -55,6 +55,7 @@ enum {
 typedef struct {
     int type;
     int scancode, repeat;   /* (key down) */
+    int bridge;             /* (key down: pushed by hos_sdl_push_key, the control bridge's key command; not the keyboard) */
     int key;                /* (key down: SDL's keycode, by the keyboard's layout: a letter's lower case) */
     uint16_t mod;           /* (key down: 0x300 an Alt key, 0xC0 a Ctrl key, 3 a Shift key) */
     float dx, dy;           /* (mouse motion, relative) */
@@ -66,7 +67,12 @@ typedef struct {
 } HosSdlEvent;
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */
 int hos_sdl_poll_event(HosSdlEvent *e);
-int hos_sdl_push_key(int scancode, int down);   /* (longshot: the control bridge's key command) 1 when queued */
+int hos_sdl_push_key(int scancode, int down);   /* (longshot: the control bridge's key command) 1 when queued; its
+                                                  key down reads back with bridge set */
+/* (longshot) the mark hos_sdl_push_key puts on its key events: SDL3's keyboard id ("which", at 20), SDL2's last
+   padding byte (at 15); no keyboard SDL knows has it */
+#define HOS_SDL_BRIDGE_WHICH 0x4C53484Bu   /* ("LSHK") */
+#define HOS_SDL_BRIDGE_PAD2 0xB7u
 
 /* Playback tokens are process-local, never saved or reused for another endpoint. UINT32_MAX means Default.
    Saved identities are backend-qualified names; ambiguous duplicate names are not offered. Discovery opens no stream. */

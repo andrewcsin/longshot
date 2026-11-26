@@ -61,7 +61,7 @@ import subprocess
 import sys
 import time
 
-from . import common, jobqueue, vcs
+from . import common, jobqueue, shadercache, vcs
 
 ROOT = common.ROOT
 # (the modules' names follow the target, not this PC: RX_TARGET=windows on Linux builds the Windows game)
@@ -646,12 +646,16 @@ def cmd_base(a):
     # (caches, markers, files the renderer adds later) is ever taken for a build's output)
     longshot_builder(program, tree, b, work, game)
     b["outputs"] = build_outputs(game)
+    if not a.seed:   # (the PC's shared shader cache for this translator and GPU, read-only: shadercache.py)
+        b["seeded_shaders"] = len(seed_shared(game))
     if os.environ.get("LONGSHOT_NO_PREPARE", "0") != "0":   # (as longshot-builder reads it: set and not 0)
         b["not_prepared"] = "LONGSHOT_NO_PREPARE is set"
         say("the shaders were not prepared now (LONGSHOT_NO_PREPARE is set): the game prepares them at its first start", flush=True)
     else:   # (a failure keeps the compiled base, its reason in base.json)
         b["not_prepared"] = prepare(game, program, required=False)
     b["build_s"] = round(time.time() - t)
+    if not b["not_prepared"]:
+        publish_shared(game)
     for m in MODULES:   # (the maps beside the modules, for profilers)
         if m[1] and os.path.isfile(os.path.join(work, "build", m[1])):
             shutil.copy2(os.path.join(work, "build", m[1]), os.path.join(game, m[1]))
@@ -903,6 +907,7 @@ def cmd_rt(a):
         dropped = drop_caches(rt)
         say("%s: the shader translator changed: its caches dropped (%d files), the base's taken" % (rt, dropped))
     seed_play_state(b["game"], rt)
+    seed_shared(rt)   # (what the base had none of: the shared shader cache's)
     if needs_prepare:
         prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
     with open(os.path.join(rt, "dev_packs.json"), "w", encoding="utf-8") as f:
@@ -910,6 +915,39 @@ def cmd_rt(a):
                    "layout": RT_LAYOUT, "files": sorted(want)}, f, indent=1)
     say("%s: the base %s%s (%s)" % (rt, b["commit"][:8], "".join(", %s from %s" % (m, over[m][0]) for m in (GAME, RENDERER) if m in over),
                                       "made, %d files" % written if made is None else "refreshed in place, %d files replaced" % written))
+
+
+def shared_shaders(game):
+    """The PC's shared shader cache folder for game folder game's translator on this PC's drivers and GPUs
+    (shadercache.py), or None: off, a Windows game built here (it prepares on the PC it plays on), no translator stamp"""
+    if CROSS:
+        return None
+    return shadercache.folder(shadercache.root(), translator_stamp(game), shadercache.driver_key())
+
+
+def seed_shared(game):
+    """game's cache/ given the shared shader cache's files it has none of (copy-on-write clones): their names"""
+    src = shared_shaders(game)
+    done = shadercache.seed(os.path.join(game, CACHE_DIR), src, is_cache, clone) if src else []
+    if done:
+        say("%s: %d shader cache files from the PC's shared cache %s" % (game, len(done), src), flush=True)
+    return done
+
+
+def publish_shared(game):
+    """game's caches written into the PC's shared shader cache (read-only there): a later base or runtime of the same
+    translator and GPU starts from them. A failure is said, never the build's"""
+    dst = shared_shaders(game)
+    if not dst:
+        return []
+    try:
+        done = shadercache.publish(os.path.join(game, CACHE_DIR), dst, is_cache)
+    except OSError as e:
+        say("the shared shader cache %s was not written: %s" % (dst, e), flush=True)
+        return []
+    if done:
+        say("the PC's shared shader cache %s: %d files written" % (dst, len(done)), flush=True)
+    return done
 
 
 def is_cache(name):
@@ -961,6 +999,7 @@ def cmd_warm(a):
         shutil.copystat(src, tmp)
         os.replace(tmp, dst)
         copied.append(name)
+    publish_shared(b["game"])
     b["warmed"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": a.run, "files": copied}
     write_base(d, b)
     shutil.rmtree(rt)

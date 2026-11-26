@@ -40,7 +40,7 @@
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)
 #include "vk_menu.h"        // (opts.menu_theme, menu_is_open)
-#include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
+#include "vk_menu_hit.h"    // (to_image, to_column: the pointer in the window image's pixels, the menu column's)
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
 #include "vk_world_depth.h"  // (World roots tested against the scene's depth)
 #include "vk_world_layer.h"  // (World roots drawn in the scene: occlude "depth")
@@ -543,7 +543,13 @@ void ui_tick() {
         MkwVkPointer ptr{};
         if (host->pointer && host->pointer(&ptr)) {
             int mx = 0, my = 0;
-            menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
+            // (the menu's page is laid out in the menu's column and drawn moved over with it, draw_menu: the cursor goes
+            // back by the same offset, or a click on a window wider than 16:9 lands right of the cursor; the rest of UI is
+            // drawn where it is laid out)
+            if (hosting && menu_is_open())
+                menu_hit::to_column(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
+            else
+                menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
             in.flags |= MKW_UI_IN_POINTER_IN;
             in.pointer[0] = (float)mx, in.pointer[1] = (float)my;
             in.buttons = ptr.held & 7u;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)

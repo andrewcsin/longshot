@@ -1915,7 +1915,7 @@ void host_rects(const ui::Ctx& c, float body[4], float bar[4]) {
 } // namespace   // (vk_ui.cpp asks for it)
 void menu_host_ask(uint32_t w, uint32_t h) {
     ui::Ctx c{};
-    c.w = (float)w, c.h = (float)h;
+    c.w = menu_hit::column_of((float)w, (float)h).w, c.h = (float)h;   // (the menu's column, as draw_menu lays it out)
     c.s = ui::unit(c.h, opts.menu_size, &c.safe);   // (as ui_ctx)
     float body[4], bar[4];
     host_rects(c, body, bar);
@@ -2086,8 +2086,8 @@ void draw_menu(ui::Ctx& c) {
     }
     c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);   // (the game behind, dimmed)
     ui::Ctx k = c;
-    k.w = std::min(c.w, std::floor(c.h * 16.0f / 9.0f + 0.5f));
-    menu_ox = std::floor((c.w - k.w) * 0.5f);
+    const menu_hit::Column col = menu_hit::column_of(c.w, c.h);   // (the mouse's too: menu_tick's and ui_tick's to_column)
+    k.w = col.w, menu_ox = col.ox;
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
     hits.clear(0, 0, k.w, k.h);
     draw_options(k);   // (the restart question too: the hosted tree draws it, "@ask")
@@ -4258,7 +4258,7 @@ void menu_tick() {
         int ix = 0, iy = 0;
         menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height,
                            &ix, &iy);
-        if (mouse) mx = ix - (int)menu_ox, my = iy;   // (the menu's column's pixels: draw_menu)
+        if (mouse) mx = ix - (int)menu_ox, my = iy;   // (the menu's column's pixels as last drawn: draw_menu's column_of)
         static int last_x = -1, last_y = -1;
         moved = mouse && mouse_read && (mx != last_x || my != last_y);   // (not the first read: a cursor resting over the
         last_x = mx, last_y = my, mouse_read = true;                     // menu as it opens leaves the selection alone)

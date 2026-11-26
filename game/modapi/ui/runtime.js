@@ -315,11 +315,11 @@
     if (def === null || typeof def !== "object" || isArray(def) || !plain(def))
       throw new TypeErrorC(where + " is a style: an object of properties (and of states' blocks)");
     const c = canon(def, where, 0);
-    styleBlock(c, where, false);
     const text = stringifyJSON(c);
     const had = styleIds.get(text);
-    if (had !== undefined)
+    if (had !== undefined)   // (checked when it was first interned: the same text is the same definition)
       return had;
+    styleBlock(c, where, false);
     if (text.length > MAX_STYLE_BYTES)
       throw new RangeErrorC(where + ": a style's definition is at most " + MAX_STYLE_BYTES + " bytes: split it into two "
         + "styles a node names together (style={[a, b]})");
@@ -875,6 +875,18 @@
    *  it stays; any other is inserted before it (0: last). Removed ones were removed already. */
   function place(f) {
     const want = collect(f.kids, []);
+    // (the same children in the same order as the host has them: nothing to insert, the common case of a render
+    //  again; a node the host let go of meanwhile is no longer its child, so the walk below runs)
+    const hk = f.hostKids;
+    if (hk.length === want.length) {
+      let same = true;
+      for (let i = 0; i < want.length && same; i++) {
+        const n = nodes.get(want[i]);
+        same = want[i] === hk[i] && n !== undefined && n.alive;
+      }
+      if (same)
+        return;
+    }
     const had = [];
     for (const id of f.hostKids) {
       const n = nodes.get(id);

@@ -472,7 +472,7 @@
     };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
     const uiDebug = (mod) => {
-      const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.mod === mod));
+      const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
       if (!r)
         return null;
       const h = call("ui.hosted");

@@ -1993,8 +1993,8 @@ impl Core {
                     None => continue,
                 };
                 let closed = self.widgets.closed.get(&(*s, *r)).copied().unwrap_or(false);
-                out.push(serde_json::json!({ "mod": s, "root": r, "surface": surface, "closed": closed,
-                    "node": node(d, *r, 1) }));
+                out.push(serde_json::json!({ "mod": s, "modId": &*d.id, "root": r, "surface": surface,
+                    "closed": closed, "node": node(d, *r, 1) }));
             }
         }
         out.into()

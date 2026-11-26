@@ -48,7 +48,7 @@ fn fixture(name: &str) -> (Scratch, FakeBuilder) {
     let a = format!("{:08x}", api::loader::fnv32(b"PATCHaEOF"));
     s.write(
         "version/builds/default/exefs_patches.txt",
-        format!("# mod\tfile\tfnv\tkind\tnote\nold\ta.ips\t{a}\tcode\t\n"),
+        format!("# mod\tfile\tfnv\tkind\tnote\nlocal/old\ta.ips\t{a}\tcode\t\n"),
     );
     let mut b = FakeBuilder::new(name);
     b.profile_dir = Some(s.path().join("profile"));

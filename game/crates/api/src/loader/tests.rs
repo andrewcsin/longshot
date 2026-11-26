@@ -606,6 +606,7 @@ fn a_switch_names_a_mod_by_its_id() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
     disk.put("/p/mods/a/plain/mod.json", script_mod("a/plain", ""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/plain\",\"on\":true},{\"id\":\"local/fps\",\"on\":true}]}");
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     assert!(l.switch_on("a/plain"), "a manifest mod that is on");
@@ -1533,7 +1534,7 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     disk.put(
         "/g/exefs_patches.txt",
         format!(
-            "# test\ndata\tD0.ips\t{:08x}\tdata\tswitch 0\nswcode\tS0.ips\t{:08x}\tcode\tswitch 1\n",
+            "# test\nlocal/data\tD0.ips\t{:08x}\tdata\tswitch 0\nlocal/swcode\tS0.ips\t{:08x}\tcode\tswitch 1\n",
             fnv32(b"DATA"),
             fnv32(b"SWCODE")
         ),

@@ -158,33 +158,17 @@ const tests: Tests = {
     assert.deepEqual(f.kinds.slice(n, n + 2), ["up", "a"], "the move, then the list's A (held as before)");
   },
 
-  "a chosen slot: a check that opens before the moves gets B, back to the list, and the moves are made there": async (_game, assert) => {
-    // (the list took the title's A as its own, on the newest save: B on its check goes back to the list)
+  "a chosen slot: a check that opens before the moves ends the presses": async (_game, assert) => {
+    // (the list took the title's A as its own, on the newest save: its check is left for the player)
     const m = new Machine();
     const f = new Fake({ on: true, sites: true, begin: { kind: "slot", slot: 2, moves: 2 } });
     run(m, f, 0, 1_400, [[1_000, 0]]);
     const pressed = f.taps[0];
     run(m, f, 1_400, 1_520, [[pressed + 100, 1], [pressed + 120, 2]]);
-    run(m, f, 1_520, 2_400);
-    assert.deepEqual(f.pressed, ["A", "b"], "B on the check, no A: " + f.lines.join("\n"));
-    assert.ok(f.has("check opened", "B on the check, back to the list"));
-    run(m, f, 2_400, 6_000, [[2_400, 1]]);
-    assert.deepEqual(f.pressed.slice(2, 5), ["down", "down", "A"], "the moves on the list, then its A");
-    assert.ok(!m.finished() || f.has("chosen slot"), f.lines.join("\n"));
-  },
-
-  "a chosen slot: a check that opens before the moves a second time ends the presses": async (_game, assert) => {
-    const m = new Machine();
-    const f = new Fake({ on: true, sites: true, begin: { kind: "slot", slot: 2, moves: 2 } });
-    run(m, f, 0, 1_400, [[1_000, 0]]);
-    const pressed = f.taps[0];
-    run(m, f, 1_400, 1_520, [[pressed + 100, 1], [pressed + 120, 2]]);
-    run(m, f, 1_520, 2_400);
-    run(m, f, 2_400, 2_500, [[2_400, 1], [2_450, 2]]);
-    run(m, f, 2_500, 6_000);
+    run(m, f, 1_520, 6_000);
     assert.ok(m.finished(), f.lines.join("\n"));
-    assert.deepEqual(f.pressed, ["A", "b"], "no move and no A on the second check");
-    assert.ok(f.has("check opened", "chosen slot again: no more presses"));
+    assert.deepEqual(f.pressed, ["A"], "no move and no A on the check");
+    assert.ok(f.has("check opened", "before the file list's cursor reached the chosen slot"));
   },
 
   "an earlier slot moves up": async (_game, assert) => {

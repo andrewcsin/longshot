@@ -21,9 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CTL = Path(os.environ.get("LONGSHOT_CTL_SOURCE", ROOT / "scripts" / "longshot_ctl.py"))
-# (the fake games here run bare, even inside a shared job of the queue, whose LONGSHOT_JOB_MODE would put them under
-# gamescope; GamescopeAndFaults passes its own environment)
-os.environ["LONGSHOT_GAMESCOPE"] = "0"
 
 
 def load(name, path):
@@ -288,29 +285,76 @@ WINDOWS = os.name == "nt"
 
 @unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself")
 class GamescopeAndFaults(unittest.TestCase):
-    """A windowed run in a shared job goes under gamescope's headless backend; a measured one never; a fault in the log
-    ends the start's wait"""
+    """A windowed run of the real game in a shared job goes under gamescope's headless backend; a fake game or a measured
+    run never; no gamescope, or one that shows nothing, runs windowed; a fault in the log ends the start's wait"""
 
-    def test_gamescope_prefix(self):
+    def real_game(self, d):
+        """A stand-in for a built game folder's executable: named longshot, an ELF header (never run)"""
+        exe = Path(d) / "bin" / "longshot"
+        exe.parent.mkdir()
+        exe.write_bytes(b"\x7fELF" + bytes(60))
+        return [str(exe), "--romfs", "romfs"]
+
+    def test_a_real_game_is_wrapped_in_a_shared_job(self):
+        b = client_module()
+        if b.WINDOWS:
+            self.skipTest("no gamescope on Windows")
+        have = lambda name: "/usr/bin/" + name  # noqa: E731
+        shared = {"LONGSHOT_JOB_MODE": "shared"}
+        with tempfile.TemporaryDirectory() as d:
+            game = self.real_game(d)
+            p, note = b.gamescope_plan(False, game, shared, have)
+            self.assertEqual(p[:3], ["/usr/bin/gamescope", "--backend", "headless"])
+            self.assertEqual((p[-1], note), ("--", None))
+            self.assertEqual(b.gamescope_plan(True, game, shared, have), ([], None), "headless needs none")
+            for mode in ("timing", "timing-cpu", "profile"):
+                self.assertEqual(b.gamescope_plan(False, game, {"LONGSHOT_JOB_MODE": mode, "LONGSHOT_GAMESCOPE": "1"},
+                                                  have), ([], None), "never for a measured run")
+            self.assertEqual(b.gamescope_plan(False, game, {}, have), ([], None), "outside a shared job only when asked")
+            self.assertTrue(b.gamescope_plan(False, game, {"LONGSHOT_GAMESCOPE": "1"}, have)[0])
+            self.assertEqual(b.gamescope_plan(False, game, dict(shared, LONGSHOT_GAMESCOPE="0"), have), ([], None))
+            p, _ = b.gamescope_plan(False, game, dict(shared, LONGSHOT_GAMESCOPE_SIZE="1280x720"), have)
+            self.assertIn("1280", p)
+
+    def test_a_fake_game_is_never_wrapped(self):
         b = client_module()
         have = lambda name: "/usr/bin/" + name  # noqa: E731
-        none = lambda name: None  # noqa: E731
-        p = b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared"}, have)
+        asked = {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "1"}
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "longshot"   # (named as the game, but a script)
+            script.write_text("#!/bin/sh\n")
+            for command in ([sys.executable, "-I", "fake.py"], [str(script)], [str(Path(d) / "none" / "longshot")], []):
+                self.assertEqual(b.gamescope_plan(False, command, asked, have), ([], None), command)
+
+    def test_no_gamescope_runs_windowed_with_one_note(self):
+        b = client_module()
         if b.WINDOWS:
-            self.assertEqual(p, [])
-            return
-        self.assertEqual(p[:3], ["/usr/bin/gamescope", "--backend", "headless"])
-        self.assertEqual(p[-1], "--")
-        self.assertEqual(b.gamescope_prefix(True, {"LONGSHOT_JOB_MODE": "shared"}, have), [], "headless needs none")
-        for mode in ("timing", "timing-cpu", "profile"):
-            self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": mode, "LONGSHOT_GAMESCOPE": "1"}, have), [],
-                             "never for a measured run")
-        self.assertEqual(b.gamescope_prefix(False, {}, have), [], "outside a shared job only when asked")
-        self.assertTrue(b.gamescope_prefix(False, {"LONGSHOT_GAMESCOPE": "1"}, have))
-        self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "0"}, have), [])
-        self.assertEqual(b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared"}, none), [], "not installed")
-        p = b.gamescope_prefix(False, {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE_SIZE": "1280x720"}, have)
-        self.assertIn("1280", p)
+            self.skipTest("no gamescope on Windows")
+        with tempfile.TemporaryDirectory() as d:
+            p, note = b.gamescope_plan(False, self.real_game(d), {"LONGSHOT_JOB_MODE": "shared"}, lambda name: None)
+        self.assertEqual(p, [])
+        self.assertIn("not installed", note)
+
+    def test_gamescope_that_shows_nothing_falls_back(self):
+        from unittest import mock
+        b = client_module()
+        session = mock.Mock(folder=Path("/nonexistent"))
+        session.info.return_value = {"socket": "unused", "log": None}
+        process = mock.Mock()
+        process.poll.return_value = 1   # (gamescope exited before any present)
+        with self.assertRaisesRegex(b.DisplayFailed, "gamescope exited 1"):
+            b.wait_ready(session, "play", 5, process, present_timeout=5)
+        process.poll.return_value = None   # (alive, no present: its own wait ends first)
+        with mock.patch.object(b.time, "monotonic", side_effect=[0, 2]), mock.patch.object(b, "Bridge") as bridge:
+            with self.assertRaisesRegex(b.DisplayFailed, "no present"):
+                b.wait_ready(session, "play", 5, process, present_timeout=1)
+        bridge.assert_not_called()
+        process.poll.return_value = 1   # (bare, the same exit is the game's)
+        with self.assertRaisesRegex(b.Failed, "game exited 1") as caught:
+            b.wait_ready(session, "play", 5, process)
+        self.assertNotIsInstance(caught.exception, b.DisplayFailed)
+        self.assertEqual(b.gamescope_present_timeout({}, 30), 30)
+        self.assertEqual(b.gamescope_present_timeout({"LONGSHOT_GAMESCOPE_TIMEOUT": "10"}, 30), 10)
 
     def test_log_fault(self):
         b = client_module()
@@ -446,6 +490,13 @@ class Sessions(unittest.TestCase):
 
     def requests(self, command):
         return [r for r in map(json.loads, (self.root / "requests.jsonl").read_text().splitlines()) if r["cmd"] == command]
+
+    def test_a_fake_game_in_a_shared_job_runs_bare(self):
+        session = self.start(env={"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "1"}, ready="bridge")
+        info = session.info()
+        self.assertNotEqual(info["display"], "gamescope-headless")
+        self.assertIsNone(info["display_command"])
+        self.assertEqual(info["command"][0], sys.executable)
 
     def test_a_test_run_starts_with_discord_off_unless_asked(self):
         # (no tool's run sets a live status on the PC's Discord: the Discord status system mod left out)

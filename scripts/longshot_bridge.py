@@ -717,16 +717,29 @@ def ready_status(reply, level):
         and game.get("loading") is False
 
 
-def wait_ready(session, level, timeout, process):
+class DisplayFailed(Failed):
+    """gamescope exited, or showed no present within its wait, before the game's first frame: the run starts again bare"""
+
+
+def wait_ready(session, level, timeout, process, present_timeout=None, log_start=0):
+    """The first status reply that meets level. With present_timeout (a run under gamescope), an exit before the first
+    present, or no present within present_timeout seconds, raises DisplayFailed instead"""
+    presented = False
+
     def check_exit():
         code = process.poll()
         if code is not None:
+            if present_timeout is not None and not presented:
+                raise DisplayFailed("gamescope exited %d before the game's first present" % code, 2)
             raise Failed("game exited %d before ready=%s" % (code, level), 2)
 
-    deadline, last = time.monotonic() + timeout, "no status reply"
-    log, seen = session.info().get("log"), 0
+    start = time.monotonic()
+    deadline, last = start + timeout, "no status reply"
+    log, seen = session.info().get("log"), log_start
     while True:
-        check_exit()   # (also before testing the deadline: an already-exited child is not a readiness timeout)
+        check_exit()
+        if present_timeout is not None and not presented and time.monotonic() - start >= present_timeout:
+            raise DisplayFailed("no present under gamescope within %g s" % present_timeout, 3)   # (also before testing the deadline: an already-exited child is not a readiness timeout)
         fault, seen = log_fault(log, seen)
         if fault:
             raise Failed("the game failed before ready=%s: %s" % (level, fault), 2)
@@ -747,6 +760,8 @@ def wait_ready(session, level, timeout, process):
             if b:
                 b.close()
         check_exit()   # (a connection failure or reply can arrive after the child exited)
+        if reply is not None and reply.get("ok") and reply.get("frame", 0) >= 1:
+            presented = True
         if reply is not None and ready_status(reply, level):
             return reply
         time.sleep(min(0.05, max(0, deadline - time.monotonic())))
@@ -897,15 +912,34 @@ def supervise(folder):
             raise Failed("launch cancelled before admission", 3)
         env = dict(os.environ, **info["environment"])
         # (decided here, inside the queue's job, whose mode the run's environment now says)
-        prefix = gamescope_prefix(env.get("HOS_HEADLESS", "0") not in ("", "0"), env)
-        if prefix:
-            info = session.update(display="gamescope-headless", display_command=prefix)
-        with open(info["log"], "ab", buffering=0) as out:
-            process = subprocess.Popen(prefix + info["command"], cwd=info["cwd"], env=env,
-                                       stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, close_fds=True)
+        headless = env.get("HOS_HEADLESS", "0") not in ("", "0")
+        prefix, note = gamescope_plan(headless, info["command"], env)
+
+        def launch(prefix, note):
+            with open(info["log"], "ab", buffering=0) as out:
+                if note:
+                    out.write(("longshot_bridge: %s\n" % note).encode())
+                at = out.tell()
+                child = subprocess.Popen(prefix + info["command"], cwd=info["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                         stdout=out, stderr=subprocess.STDOUT, close_fds=True)
+            return child, at
+
+        session.update(display="gamescope-headless" if prefix else "headless" if headless else "windowed",
+                       display_command=prefix or None)
+        process, at = launch(prefix, note)
         birth = process_start(process.pid)
         info = session.update(pid=process.pid, process_start=birth, started_at=utc_now())
-        reply = wait_ready(session, info["ready"], info["ready_timeout"], process)
+        try:
+            reply = wait_ready(session, info["ready"], info["ready_timeout"], process,
+                               gamescope_present_timeout(env, info["ready_timeout"]) if prefix else None, at)
+        except DisplayFailed as e:
+            terminate_child(process)
+            process.wait()
+            session.update(display="windowed", display_command=None, display_fallback=str(e))
+            process, at = launch([], "gamescope failed (%s): running windowed" % e)
+            birth = process_start(process.pid)
+            info = session.update(pid=process.pid, process_start=birth, started_at=utc_now())
+            reply = wait_ready(session, info["ready"], info["ready_timeout"], process, None, at)
         session.update(state="running", ready_reply=reply)
         while True:
             while process.poll() is None:
@@ -1110,22 +1144,49 @@ def make_profile(folder, name="run", options=None):
 MEASURED_MODES = ("timing", "timing-cpu", "profile")
 
 
-def gamescope_prefix(headless, environ=None, which=shutil.which):
-    """The argv a windowed game run is started under so it shows on no desktop and several can run side by side:
-    `gamescope --backend headless` (a nested compositor with no output), for a run inside a shared job of the PC's queue
-    (LONGSHOT_JOB_MODE=shared) on Linux with gamescope installed. LONGSHOT_GAMESCOPE=0 never, =1 for any windowed run but a
-    measured one; LONGSHOT_GAMESCOPE_SIZE=WxH (1920x1080). [] for a headless run, a measured mode, or none of that"""
+def real_game(command):
+    """True when command starts a built game: its program is named longshot (longshot.exe) and is a native executable
+    (ELF), not a script or an interpreter. A test's fake game never is, whatever its environment"""
+    if not command:
+        return False
+    program = command[0]
+    if os.path.basename(program) != ("longshot.exe" if WINDOWS else "longshot") or not os.path.isfile(program):
+        return False
+    try:
+        with open(program, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def gamescope_plan(headless, command, environ=None, which=shutil.which):
+    """The argv a windowed run of the real game (real_game) is started under so it shows on no desktop and several can
+    run side by side: `gamescope --backend headless` (a nested compositor with no output), inside a shared job of the
+    PC's queue (LONGSHOT_JOB_MODE=shared) on Linux. LONGSHOT_GAMESCOPE=0 never, =1 for any windowed run of the game but a
+    measured one; LONGSHOT_GAMESCOPE_SIZE=WxH (1920x1080). Returns (prefix, note): prefix [] for a headless run, a
+    measured mode, a fake game or none of that; note the one log line saying why a wanted gamescope is not used, or None"""
     env = os.environ if environ is None else environ
     want = env.get("LONGSHOT_GAMESCOPE", "")
     mode = env.get("LONGSHOT_JOB_MODE", "")
-    if headless or WINDOWS or want == "0" or mode in MEASURED_MODES or (want != "1" and mode != "shared"):
-        return []
+    if headless or WINDOWS or want == "0" or mode in MEASURED_MODES or (want != "1" and mode != "shared") \
+            or not real_game(command):
+        return [], None
     program = which("gamescope")
     if not program:
-        return []
+        return [], "gamescope is not installed: running windowed"
     m = re.fullmatch(r"(\d{3,5})x(\d{3,5})", env.get("LONGSHOT_GAMESCOPE_SIZE", "1920x1080"))
     w, h = m.groups() if m else ("1920", "1080")
-    return [program, "--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "--"]
+    return [program, "--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "--"], None
+
+
+def gamescope_present_timeout(environ, ready_timeout):
+    """How long a run under gamescope waits for the game's first present before it starts again bare:
+    LONGSHOT_GAMESCOPE_TIMEOUT seconds (60), at most the run's readiness timeout"""
+    try:
+        t = float(environ.get("LONGSHOT_GAMESCOPE_TIMEOUT", "60"))
+    except ValueError:
+        t = 60.0
+    return min(t, float(ready_timeout))
 
 
 @session_call

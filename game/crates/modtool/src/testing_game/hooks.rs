@@ -1136,7 +1136,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 |(state, w, h, bytes)| json!({ "state": state, "width": w, "height": h, "bytes": bytes }),
             ))
         }
-        _ if op.starts_with("ui.") => g.ui.call(op.get(4..).unwrap_or(""), a),
+        _ if op.starts_with("ui.") => g.ui.call(op.strip_prefix("ui.").unwrap_or(""), a),
         _ => Err(format!("game.{op}: not in the fake game yet (Longshot.exe mod test)")),
     }
 }

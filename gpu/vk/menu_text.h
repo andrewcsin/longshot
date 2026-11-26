@@ -1,3 +1,6 @@
+// TODO(l6s, the settings rework): this English + MKWVK_TEXT_SEP + JSON string is a bridge only. Settings texts are to cross
+// as typed fields (key, vars); the bridge, the bug report and the pipeline report format from the key in English; mtext::plain
+// and this separator format are then deleted.
 // (longshot, version 70) A menu text made from a format: its key and its values, never the finished words alone. The menu
 // system mod translates a declaration's texts (game/mods/menu, longshot/i18n's t(key, vars)): a text made from "%d of %d" is
 // looked up as "%d of %d" and filled with 3 and 9 in the menu's language. docs/dev/reference/settings-declarations.md, A text.

@@ -105,6 +105,8 @@ pub fn upscaler() -> Option<Upscaler> {
 /// (version 70) What ends a text's English when it was made from a format (`MKWVK_TEXT_SEP`, `gpu/vk/menu_text.h`): then
 /// `{"key": ..., "vars": [...]}` in JSON, the format and its values, which the menu mod translates (`longshot/i18n`'s
 /// `t(key, vars)`). A text without it is its own key. Every text a declaration, a state or [`text`] gives may be one.
+// TODO(l6s, the settings rework): a bridge only; settings texts are to cross as typed fields (key, vars), and TEXT_SEP and
+// text_parts are then deleted.
 pub const TEXT_SEP: char = '\u{1f}';
 
 /// A text's English and, when it was made from a format, its `{"key", "vars"}` JSON ([`TEXT_SEP`]).

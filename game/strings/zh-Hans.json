@@ -46,7 +46,7 @@
  "Cancel": "取消",
  "Paste": "粘贴",
  "Longshot's menu could not start": "Longshot 的菜单无法启动",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "菜单的系统模组 (system/menu) 未能启动，因此显示备用菜单。日志中有原因。",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "菜单的系统模组 (%s) 未能启动，因此显示备用菜单。日志中有原因。",
  "Resume": "继续",
  "Output resolution": "输出分辨率",
  "Turn mods off": "关闭模组",
@@ -58,6 +58,6 @@
  "The menu is starting.": "菜单正在启动。",
  "Close": "关闭",
  "Longshot's menu stopped": "Longshot 的菜单已停止",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "菜单的系统模组 (system/menu) 在 %s 次故障后停止，因此显示的是备用菜单。最后一次：%s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "菜单的系统模组 (%s) 在 %s 次故障后停止，因此显示的是备用菜单。最后一次：%s",
  "Restart the menu": "重新启动菜单"
 }

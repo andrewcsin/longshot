@@ -39,7 +39,7 @@ pub struct QuickJsHost {
     live: Option<LiveRun>,
     /// The mods stopped by the loader since the last reap: the reap tells it of them, as of the mods that stopped
     /// themselves.
-    stopped_now: Vec<(ModId, String)>,
+    stopped_now: Vec<(ModId, api::script::Stop)>,
 }
 
 /// A run of one mod's tests: a live one (the control bridge's `mod_test`), or one of the game's test mode
@@ -463,6 +463,11 @@ impl QuickJsHost {
         }
     }
 
+    /// Why `m` stopped, as the reap tells it.
+    fn stop_of(m: &ModState) -> api::script::Stop {
+        api::script::Stop { why: m.stop_why.borrow().clone(), faults: m.stop_faults.borrow().clone() }
+    }
+
     fn destroy(m: &Rc<ModState>) {
         m.cx.update_stack_top();
         // (its promises never settled, let go: a reader still sending one's answer in parts stops)
@@ -589,17 +594,17 @@ impl ScriptHost for QuickJsHost {
             *m.stop_why.borrow_mut() = why.to_string();
         }
         // (told at the next reap, as the trait says: the loader undoes what it made there)
-        self.stopped_now.push((m.id.clone(), m.stop_why.borrow().clone()));
+        self.stopped_now.push((m.id.clone(), Self::stop_of(&m)));
         Self::destroy(&m);
     }
 
-    fn reap(&mut self, _main: &MainThread) -> Vec<(ModId, String)> {
+    fn reap(&mut self, _main: &MainThread) -> Vec<(ModId, api::script::Stop)> {
         self.tests_frame();
         let mut gone = std::mem::take(&mut self.stopped_now);
         let mut keep = Vec::with_capacity(self.running.len());
         for m in self.running.drain(..) {
             if m.stopped.get() && m.depth.get() == 0 {
-                gone.push((m.id.clone(), m.stop_why.borrow().clone()));
+                gone.push((m.id.clone(), Self::stop_of(&m)));
                 Self::destroy(&m);
             } else {
                 keep.push(m);

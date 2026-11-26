@@ -495,6 +495,8 @@ pub struct Row {
     pub state: State,
     /// What its state says.
     pub why: String,
+    /// Its faults stopped it (state `Stopped`): their count and the last one's place and reason.
+    pub fault_stop: Option<crate::script::FaultStop>,
     /// The version `profile.json` pins.
     pub version: Option<String>,
     /// `profile.json` had a `"granted"` list for it (a prompt for more is an update's).
@@ -562,6 +564,7 @@ impl Row {
             required: false,
             state: State::Off,
             why: String::new(),
+            fault_stop: None,
             version: None,
             had_granted: false,
             held: None,
@@ -769,13 +772,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// How long a built-in mod stopped by its faults waits before it starts again by itself (once a session).
 pub const SYSTEM_RESTART_NS: i64 = 5_000_000_000;
-
-/// Whether a stop's reason is the script runtime's stop after its faults ("stopped after 3 faults in a minute; ...").
-fn stopped_by_faults(why: &str) -> bool {
-    why.strip_prefix("stopped after ")
-        .and_then(|r| r.split_once(' '))
-        .is_some_and(|(n, rest)| n.parse::<u32>().is_ok() && rest.starts_with("faults"))
-}
 
 fn log(text: &str) {
     host_sys::log::info(text);
@@ -2711,8 +2707,8 @@ impl Loader {
                 scripts.fire(main, services, n, &ev.payload, ev.to.as_ref());
             }
         }
-        for (id, why) in scripts.reap(main) {
-            self.gone(main, services, &id, &why);
+        for (id, stop) in scripts.reap(main) {
+            self.gone(main, services, &id, &stop);
             self.tab_dirty = true;
         }
         if self.tab_dirty || self.tab.wants_refresh() {
@@ -2844,7 +2840,8 @@ impl Loader {
     }
 
     /// A mod that stopped (its faults, a switch, its stop): what it made undone, its row's state as why.
-    fn gone(&mut self, main: &MainThread, services: &mut Services, id: &ModId, why: &str) {
+    fn gone(&mut self, main: &MainThread, services: &mut Services, id: &ModId, stop: &crate::script::Stop) {
+        let why = stop.why.as_str();
         if let Some(i) = self.row(id.as_str())
             && self.rows[i].reloading
             && !self.rows[i].running
@@ -2867,7 +2864,8 @@ impl Loader {
             }
             return;
         }
-        if r.system && !r.auto_restarted && stopped_by_faults(why) {
+        r.fault_stop.clone_from(&stop.faults);
+        if r.system && !r.auto_restarted && stop.faults.is_some() {
             // (a built-in mod is never lost for the session to one bad moment: started again once, after a pause)
             r.auto_restarted = true;
             r.auto_restart_at = Some(host_sys::time::now_ns().saturating_add(SYSTEM_RESTART_NS));
@@ -3011,7 +3009,7 @@ impl Loader {
                 log(&format!("script runtime: {id} {why}"));
                 if matches!(self.rows[i].kind, RowKind::NativeSystem(_)) {
                     self.stop_native(main, services, i);
-                    self.gone(main, services, &id, &why);
+                    self.gone(main, services, &id, &crate::script::Stop::plain(why.clone()));
                 } else {
                     scripts.stop(main, &id, &why);
                 }

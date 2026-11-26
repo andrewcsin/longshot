@@ -252,6 +252,8 @@ pub(crate) struct ModState {
     pub frame_faulted: Cell<bool>,
     pub stopped: Cell<bool>,
     pub stop_why: RefCell<String>,
+    /// Its faults stopped it: their count and the last one's place and reason (the reap's `Stop::faults`).
+    pub stop_faults: RefCell<Option<api::script::FaultStop>>,
     pub last_error: RefCell<String>,
     pub last_fault: RefCell<String>,
     // ---- the frame's accounting
@@ -332,6 +334,7 @@ impl ModState {
             frame_faulted: Cell::new(false),
             stopped: Cell::new(false),
             stop_why: RefCell::new(String::new()),
+            stop_faults: RefCell::new(None),
             last_error: RefCell::new(String::new()),
             last_fault: RefCell::new(String::new()),
             frame_ns: Cell::new(0),
@@ -871,6 +874,13 @@ impl ModState {
         }
         let _ = kind;
         if stop {
+            if !self.stopped.get() {
+                *self.stop_faults.borrow_mut() = Some(api::script::FaultStop {
+                    count: u32::try_from(crate::limits::FAULTS).unwrap_or(u32::MAX),
+                    at: cut(at, 99),
+                    what: cut(what, 255),
+                });
+            }
             self.stop(&format!(
                 "stopped after {} faults in a minute; the last, in {at}: {what}",
                 crate::limits::FAULTS
@@ -1507,6 +1517,9 @@ mod tests {
         assert_eq!(m.faults_total.get(), 3);
         assert!(m.stopped.get());
         assert!(m.stop_why.borrow().starts_with("stopped after 3 faults in a minute"));
+        let f = m.stop_faults.borrow().clone().expect("its faults as fields, for the reap");
+        assert_eq!(f.count, 3);
+        assert!(!f.at.is_empty() && !f.what.is_empty(), "{f:?}");
         m.destroy();
     }
 }

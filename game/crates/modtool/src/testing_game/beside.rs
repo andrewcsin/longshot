@@ -187,7 +187,7 @@ impl ScriptHost for Beside<'_> {
     fn stop(&mut self, main: &MainThread, id: &ModId, why: &str) {
         self.inner.stop(main, id, why);
     }
-    fn reap(&mut self, main: &MainThread) -> Vec<(ModId, String)> {
+    fn reap(&mut self, main: &MainThread) -> Vec<(ModId, api::script::Stop)> {
         self.inner.reap(main)
     }
     fn fire_handle(&mut self, main: &MainThread, services: &mut Services, event: u16, handle: Handle, payload: &Value) {

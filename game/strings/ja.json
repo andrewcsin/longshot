@@ -46,7 +46,7 @@
  "Cancel": "キャンセル",
  "Paste": "貼り付け",
  "Longshot's menu could not start": "Longshot のメニューを起動できませんでした",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "メニューのシステム MOD (system/menu) が起動しなかったため、予備のメニューを表示しています。理由はログにあります。",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "メニューのシステム MOD (%s) が起動しなかったため、予備のメニューを表示しています。理由はログにあります。",
  "Resume": "再開",
  "Output resolution": "出力解像度",
  "Turn mods off": "MOD をオフにする",
@@ -58,6 +58,6 @@
  "The menu is starting.": "メニューを起動しています。",
  "Close": "閉じる",
  "Longshot's menu stopped": "Longshot のメニューが停止しました",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "メニューのシステム MOD (system/menu) が %s 回のエラーで停止したため、これは代替メニューです。最後のエラー: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "メニューのシステム MOD (%s) が %s 回のエラーで停止したため、これは代替メニューです。最後のエラー: %s",
  "Restart the menu": "メニューを再起動"
 }

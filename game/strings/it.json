@@ -46,7 +46,7 @@
  "Cancel": "Annulla",
  "Paste": "Incolla",
  "Longshot's menu could not start": "Il menu di Longshot non è partito",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "La mod di sistema del menu (system/menu) non è partita, quindi questo è il menu di riserva. Il registro dice perché.",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "La mod di sistema del menu (%s) non è partita, quindi questo è il menu di riserva. Il registro dice perché.",
  "Resume": "Riprendi",
  "Output resolution": "Risoluzione di uscita",
  "Turn mods off": "Disattiva le mod",
@@ -58,6 +58,6 @@
  "The menu is starting.": "Il menu si sta avviando.",
  "Close": "Chiudi",
  "Longshot's menu stopped": "Il menu di Longshot si è fermato",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "La mod di sistema del menu (system/menu) si è fermata dopo %s errori, quindi questo è il menu di riserva. L'ultimo: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "La mod di sistema del menu (%s) si è fermata dopo %s errori, quindi questo è il menu di riserva. L'ultimo: %s",
  "Restart the menu": "Riavvia il menu"
 }

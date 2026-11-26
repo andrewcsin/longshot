@@ -821,7 +821,8 @@ impl Session {
     /// one's.
     fn reap(&mut self) {
         let own = self.game.borrow().id.clone();
-        for (gone, why) in self.scripts.reap(&self.main) {
+        for (gone, stop) in self.scripts.reap(&self.main) {
+            let why = stop.why;
             self.services.mod_stopped(&self.main, &gone);
             let mut g = self.game.borrow_mut();
             if gone.as_str() == own {

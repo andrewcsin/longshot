@@ -46,7 +46,7 @@
  "Cancel": "Отмена",
  "Paste": "Вставить",
  "Longshot's menu could not start": "Меню Longshot не запустилось",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "Системный мод меню (system/menu) не запустился, поэтому показано резервное меню. Причина — в журнале.",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "Системный мод меню (%s) не запустился, поэтому показано резервное меню. Причина — в журнале.",
  "Resume": "Продолжить",
  "Output resolution": "Разрешение вывода",
  "Turn mods off": "Отключить моды",
@@ -58,6 +58,6 @@
  "The menu is starting.": "Меню запускается.",
  "Close": "Закрыть",
  "Longshot's menu stopped": "Меню Longshot остановлено",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "Системный мод меню (system/menu) остановлен после %s сбоев, поэтому показано запасное меню. Последний: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "Системный мод меню (%s) остановлен после %s сбоев, поэтому показано запасное меню. Последний: %s",
  "Restart the menu": "Перезапустить меню"
 }

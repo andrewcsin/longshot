@@ -12,7 +12,7 @@ struct Scripts {
     started: Vec<String>,
     stopped: Vec<String>,
     fired: Vec<(u16, Option<String>)>,
-    reap: Vec<(ModId, String)>,
+    reap: Vec<(ModId, crate::script::Stop)>,
     fail: Option<String>,
     /// What the loader asked, in order: `fire <path> <to>`, `take <id>`, `stop <id>`, `start <id>`.
     calls: Vec<String>,
@@ -43,7 +43,7 @@ impl ScriptHost for Scripts {
             self.calls.push(format!("fire {path} {to}"));
             if path == "dev.reloading" && self.faults_on_reloading.as_deref() == Some(to) {
                 self.faulted.push(to.to_owned());
-                self.reap.push((ModId::new(to), "its listener threw 3 times".to_owned()));
+                self.reap.push((ModId::new(to), crate::script::Stop::plain("its listener threw 3 times")));
             }
         }
     }
@@ -52,9 +52,9 @@ impl ScriptHost for Scripts {
     fn stop(&mut self, _: &MainThread, id: &ModId, why: &str) {
         self.stopped.push(id.to_string());
         self.calls.push(format!("stop {id}"));
-        self.reap.push((id.clone(), why.to_owned()));
+        self.reap.push((id.clone(), crate::script::Stop::plain(why)));
     }
-    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, String)> {
+    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
         std::mem::take(&mut self.reap)
     }
     fn take_kept(&mut self, id: &ModId) -> Vec<(String, Result<crate::value::Json, String>)> {
@@ -1790,6 +1790,14 @@ fn a_folder_named_off_is_left_out_and_said() {
     assert!(l.skipped()[0].1.contains("starts with -"));
 }
 
+/// A stop by 3 faults, the last at `at`, as the runtime's reap gives it.
+fn faults_stop(at: &str, what: &str) -> crate::script::Stop {
+    crate::script::Stop {
+        why: format!("stopped after 3 faults in a minute; the last, in {at}: {what}"),
+        faults: Some(crate::script::FaultStop { count: 3, at: at.into(), what: what.into() }),
+    }
+}
+
 /// A built-in script mod (system/menu, `always`) installed in the game folder as the build's table trusts it.
 fn system_menu(disk: &Arc<MemDisk>) -> LoaderConfig {
     disk.put("/g/system_mods/menu/mod.json", script_mod("system/menu", ""));
@@ -1804,7 +1812,6 @@ fn system_menu(disk: &Arc<MemDisk>) -> LoaderConfig {
             on: true,
             always: true,
             required: false,
-            legacy_switch: None,
         }]
         .into(),
         ipc: Vec::new().into(),
@@ -1826,10 +1833,7 @@ fn a_built_in_mod_stopped_by_its_faults_starts_again_once_after_a_pause_then_sta
     assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
     let fault_out = |s: &mut Scripts| {
         s.faulted.push("system/menu".into());
-        s.reap.push((
-            ModId::new("system/menu"),
-            "stopped after 3 faults in a minute; the last, in longshot/ui flush: it ran 5.7 ms of CPU".into(),
-        ));
+        s.reap.push((ModId::new("system/menu"), faults_stop("longshot/ui flush", "it ran 5.7 ms of CPU")));
     };
     // (its faults stop it: stopped, and started again by itself once the pause is over, not before)
     fault_out(&mut s);
@@ -1859,6 +1863,7 @@ fn a_built_in_mod_stopped_by_its_faults_starts_again_once_after_a_pause_then_sta
     }
     assert_eq!(l.rows()[i].state, State::Stopped);
     assert!(l.rows()[i].why.starts_with("stopped after 3 faults"), "{}", l.rows()[i].why);
+    assert_eq!(l.rows()[i].fault_stop.as_ref().map(|f| (f.count, f.at.as_str())), Some((3, "longshot/ui flush")));
     assert_eq!(s.started.len(), 2, "started again once only");
 }
 
@@ -1868,7 +1873,7 @@ fn a_players_mod_stopped_by_its_faults_stays_stopped() {
     let disk = Arc::new(MemDisk::new());
     let (main, mut services, mut l, mut s) = running_hud(&disk);
     s.faulted.push("a/hud".into());
-    s.reap.push((ModId::new("a/hud"), "stopped after 3 faults in a minute; the last, in the frame: x".into()));
+    s.reap.push((ModId::new("a/hud"), faults_stop("the frame", "x")));
     l.frame(&main, &mut services, &mut s);
     host_sys::fake::advance(10 * SYSTEM_RESTART_NS);
     for _ in 0..3 {

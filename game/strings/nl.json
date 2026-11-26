@@ -46,7 +46,7 @@
  "Cancel": "Annuleren",
  "Paste": "Plakken",
  "Longshot's menu could not start": "Het menu van Longshot kon niet starten",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "De systeemmod van het menu (system/menu) is niet gestart, dus dit is het noodmenu. Het logboek zegt waarom.",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "De systeemmod van het menu (%s) is niet gestart, dus dit is het noodmenu. Het logboek zegt waarom.",
  "Resume": "Hervatten",
  "Output resolution": "Uitvoerresolutie",
  "Turn mods off": "Mods uitzetten",
@@ -58,6 +58,6 @@
  "The menu is starting.": "Het menu start.",
  "Close": "Sluiten",
  "Longshot's menu stopped": "Het menu van Longshot is gestopt",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "De systeemmod van het menu (system/menu) is na %s fouten gestopt, dus dit is het reservemenu. De laatste: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "De systeemmod van het menu (%s) is na %s fouten gestopt, dus dit is het reservemenu. De laatste: %s",
  "Restart the menu": "Menu opnieuw starten"
 }

@@ -96,7 +96,7 @@ pub trait ScriptHost {
     /// Stops a mod; its runtime is destroyed outside its own callbacks.
     fn stop(&mut self, main: &MainThread, id: &ModId, why: &str);
     /// The mods that stopped themselves (faults) since the last call, with why.
-    fn reap(&mut self, main: &MainThread) -> Vec<(ModId, String)>;
+    fn reap(&mut self, main: &MainThread) -> Vec<(ModId, Stop)>;
 
     // ---- what the services' frame needs of the engine ----
     //
@@ -299,4 +299,33 @@ pub enum ExportOutcome {
     Pending,
     /// The callee is not running.
     NotRunning,
+}
+
+/// Why a mod's runtime stopped, as the reap tells it: its reason as the log and the Mods tab say it, and, when its
+/// faults stopped it, those faults as fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
+    /// The reason, in words.
+    pub why: String,
+    /// Its faults stopped it (`None`: another stop, a switch, its own, a hang).
+    pub faults: Option<FaultStop>,
+}
+
+/// A stop after the faults in a minute the runtime allows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaultStop {
+    /// Its faults in that minute.
+    pub count: u32,
+    /// Where the last one was (`longshot/ui flush`, `the frame`).
+    pub at: String,
+    /// What the last one was.
+    pub what: String,
+}
+
+impl Stop {
+    /// A stop for a reason in words, not by faults.
+    #[must_use]
+    pub fn plain(why: impl Into<String>) -> Self {
+        Self { why: why.into(), faults: None }
+    }
 }

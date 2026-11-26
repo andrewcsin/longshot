@@ -74,7 +74,7 @@ impl ScriptHost for Engine {
     fn settle(&mut self, _: &MainThread, _: &mut Services) {}
     fn frame_end(&mut self, _: &MainThread) {}
     fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
-    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, String)> {
+    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
         Vec::new()
     }
     fn deliver(&mut self, _: &MainThread, _: &mut Services, id: &ModId, kind: &str, args: &[Value]) {

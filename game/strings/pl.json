@@ -46,7 +46,7 @@
  "Cancel": "Anuluj",
  "Paste": "Wklej",
  "Longshot's menu could not start": "Nie udało się uruchomić menu Longshot",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "Systemowy mod menu (system/menu) nie uruchomił się, więc to jest menu zapasowe. Dziennik podaje przyczynę.",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "Systemowy mod menu (%s) nie uruchomił się, więc to jest menu zapasowe. Dziennik podaje przyczynę.",
  "Resume": "Wznów",
  "Output resolution": "Rozdzielczość wyjścia",
  "Turn mods off": "Wyłącz mody",
@@ -58,6 +58,6 @@
  "The menu is starting.": "Menu się uruchamia.",
  "Close": "Zamknij",
  "Longshot's menu stopped": "Menu Longshot zostało zatrzymane",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "Mod systemowy menu (system/menu) zatrzymał się po %s błędach, więc to jest menu zastępcze. Ostatni: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "Mod systemowy menu (%s) zatrzymał się po %s błędach, więc to jest menu zastępcze. Ostatni: %s",
  "Restart the menu": "Uruchom menu ponownie"
 }

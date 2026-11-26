@@ -46,7 +46,7 @@
  "Cancel": "Abbrechen",
  "Paste": "Einfügen",
  "Longshot's menu could not start": "Das Menü von Longshot konnte nicht starten",
- "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.": "Der System-Mod des Menüs (system/menu) ist nicht gestartet, daher dieses Ersatzmenü. Das Protokoll nennt den Grund.",
+ "The menu's system mod (%s) did not start, so this is the fallback. The log says why.": "Der System-Mod des Menüs (%s) ist nicht gestartet, daher dieses Ersatzmenü. Das Protokoll nennt den Grund.",
  "Resume": "Fortsetzen",
  "Output resolution": "Ausgabeauflösung",
  "Turn mods off": "Mods ausschalten",
@@ -58,6 +58,6 @@
  "The menu is starting.": "Das Menü startet.",
  "Close": "Schließen",
  "Longshot's menu stopped": "Longshots Menü wurde angehalten",
- "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "Der Systemmod des Menüs (system/menu) wurde nach %s Fehlern angehalten, daher ist dies der Ersatz. Der letzte: %s",
+ "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "Der Systemmod des Menüs (%s) wurde nach %s Fehlern angehalten, daher ist dies der Ersatz. Der letzte: %s",
  "Restart the menu": "Menü neu starten"
 }

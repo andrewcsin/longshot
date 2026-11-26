@@ -130,6 +130,31 @@ export default {
     assert.equal(all(game, /^Mod 7/).length, 1, "a mod's name once on its line");
   },
 
+  "an idle tab draws nothing; a mod's row changed draws its line alone": async (game: Game, assert: Assert) => {
+    await start(game, { mods: MODS });
+    await game.frames(2);
+    const commits = game.ui2.commits;
+    await game.frames(10);
+    assert.equal(game.ui2.commits, commits, "idle: no UI batch");
+    game.modsTab.put({ mods: MODS });   // (the same tab again)
+    await game.frames(3);
+    assert.equal(game.ui2.commits, commits, "the same tab read again: nothing drawn");
+    game.modsTab.put({ mods: MODS.map((m) => m.id === "local/heart-log" ? { ...m, detail: "Another script." } : m) });
+    await game.frames(3);
+    assert.equal(game.ui2.commits, commits + 1, "one UI batch");
+    assert.match(key(game, "local/heart-log:on").props.help, /^Another script\./, "its line drawn with its new help");
+    // (every op of the batch is on Heart Log's line or under it: the other lines are memo's, their rows shared)
+    const line = all(game, { focusKey: "local/heart-log:on" })[0];
+    const row = game.ui2.nodes("slot").find((n: any) => n.id === line.parent);
+    const under = new Set<number>();
+    const walk = (n: any) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
+    walk(row);
+    const ops = game.ui2.lastBatch ?? [];
+    assert.ok(ops.length > 0, "the batch changes something");
+    for (const op of ops)
+      assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on Heart Log's line alone`);
+  },
+
   "Open debug page: a running mod's with ui.settings, refused while it mounted none": async (game: Game, assert: Assert) => {
     const settings = [{ name: "ui.settings" }];
     await start(game, { mods: [...MODS.slice(0, 1),

@@ -4,7 +4,7 @@
 // and the loader's (a row's detail, note, state, warning and changes). The tab's own words are in the menu's language
 // (longshot/i18n: strings/<lang>.json, keyed by the English, `{name}` a part filled in); the loader's are as it says them.
 
-import { t } from "longshot/i18n";
+import { t } from "./tr.js";
 import type { ModsHostMod, ModsHostTab } from "longshot/mods-host";
 
 /** A page of the tab. */
@@ -184,4 +184,27 @@ export function nameOf(tab: ModsHostTab, id: string): string {
 /** The row id of a manifest id (what an edit names). */
 export function rowIdOf(tab: ModsHostTab, id: string): string {
   return tab.mods.find((m) => m.page?.id === id)?.id ?? id;
+}
+
+/** `now` with every part equal to `was`'s (by value) taken from `was`: `was` itself when nothing changed. A JSON value. */
+export function share<T>(was: unknown, now: T): T {
+  if (was === now || typeof was !== "object" || typeof now !== "object" || was === null || now === null)
+    return now;
+  if (Array.isArray(now) !== Array.isArray(was))
+    return now;
+  if (Array.isArray(now)) {
+    const w = was as unknown[];
+    const out = now.map((v, i) => share(w[i], v));
+    return (out.length === w.length && out.every((v, i) => v === w[i]) ? was : out) as T;
+  }
+  const w = was as Record<string, unknown>;
+  const n = now as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(n);
+  let same = keys.length === Object.keys(w).length;
+  for (const k of keys) {
+    out[k] = share(w[k], n[k]);
+    same &&= k in w && out[k] === w[k];
+  }
+  return (same ? was : out) as T;
 }

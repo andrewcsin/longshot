@@ -2,7 +2,11 @@
 // cheats folders bring and the permission prompt (longshot/mods-host), drawn with longshot/ui in the menu's Mods tab (it
 // fills the slot "mods" of system/menu, which the menu hosts as its body). A mod's own page (its "settings" root) is
 // drawn on its page here through a ModPage. The list's first drawing is spread over frames, a part a frame (the lines
-// above, each slice of the mods, the cheats, the lines across mods), so that no frame's script passes about 2 ms.
+// above, each slice of the mods, the cheats, the lines across mods), so that no frame's script passes about 2 ms. It is
+// done long before the menu shows the tab: the tab is mounted at the start. After it, a change heard is read once at the
+// next frame; the tab read is shared with the one before (share: what did not change keeps its objects), so a read that
+// changed nothing draws nothing, and a mod's line (ModLine, memo's) is drawn again only when its own row changed. Its
+// words are looked up once a language (tr.ts).
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
 // Pages: the list (Reload the map, Restart now, each mod a line: its name opens its page, a Toggle its switch; a mod
@@ -14,15 +18,15 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Choice, Keybind, ModPage, Slider, Text, TextInput, mount, styles, useEvent, useFrame, useState } from "longshot/ui";
+import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useEvent, useFrame, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
-import { t } from "longshot/i18n";
+import { langNow, t } from "./tr.js";
 import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
-  safeLine, statusText, up } from "./view.js";
+  safeLine, share, statusText, up } from "./view.js";
 import type { Page } from "./view.js";
 
 /** The slot of the menu's tree the tab is drawn in (its Mods tab's body), and its owner. */
@@ -80,14 +84,20 @@ interface Cx {
   readonly st: State;
   readonly set: (next: State) => void;
   readonly writable: boolean;
+  /** The menu's language (tr.ts langNow). */
+  readonly lang: string;
 }
 
 /** An input's props shared by all: its focus key (focused first when it is the line Back came up to), its help. */
 const focusOf = (cx: Cx, key: string, help?: string) =>
   ({ focusKey: key, autoFocus: cx.st.focus === key || undefined, help: help || undefined });
 
-function open(cx: Cx, page: Page) {
-  cx.set({ ...cx.st, page, focus: null });
+/** The tab's state and its setter as last drawn: what a memo'd line's handlers read when pressed (not its props, so that
+ *  a line is drawn again only when its own row changed). */
+const cur: { st: State; set: (next: State) => void } = { st: START, set: () => undefined };
+
+function open(_cx: Cx | null, page: Page) {
+  cur.set({ ...cur.st, page, focus: null });
 }
 
 /** A line of the list's own: its name, a value button (or its value, nothing to press), its help. */
@@ -111,16 +121,17 @@ function OpenLine({ cx, focus, name, value, page }: { cx: Cx; focus: string; nam
   );
 }
 
-function switchMod(cx: Cx, r: ModsHostMod, on: boolean) {
+function switchMod(r: ModsHostMod, on: boolean) {
   if (on && !r.enabled) {
     settle(`switch ${r.id}`, host.setMods([{ id: r.id, on: true }]));
   } else if (!on && r.enabled && !r.required) {
     // (Off for a mod that running mods need: asked once, its help names them; Off again within 5 s turns it off)
-    const asked = cx.st.offAsked?.id === r.id && Date.now() - cx.st.offAsked.at < OFF_ASKED_MS;
+    const st = cur.st;
+    const asked = st.offAsked?.id === r.id && Date.now() - st.offAsked.at < OFF_ASKED_MS;
     if (r.dependents.length > 0 && r.live && !asked) {
-      cx.set({ ...cx.st, offAsked: { id: r.id, at: Date.now() } });
+      cur.set({ ...st, offAsked: { id: r.id, at: Date.now() } });
     } else {
-      cx.set({ ...cx.st, offAsked: null });
+      cur.set({ ...st, offAsked: null });
       settle(`switch ${r.id}`, host.setMods([{ id: r.id, on: false }]));
     }
   }
@@ -154,38 +165,54 @@ function partsOf(tab: ModsHostTab): number {
   return 1 + Math.ceil(tab.mods.length / MODS_A_PART) + 3;
 }
 
+interface ModLineProps {
+  readonly r: ModsHostMod;
+  /** Its help on the list (modHelp). */
+  readonly help: string;
+  /** Picked up to move. */
+  readonly grabbed: boolean;
+  /** Right under a system mod (or first): Move up is off. Last: Move down is off. */
+  readonly aboveSystem: boolean;
+  readonly last: boolean;
+  readonly writable: boolean;
+  /** The focus key focused first, when it is one of this line's (else null: another line's is no change of this one). */
+  readonly focus: string | null;
+  /** The menu's language: its words drawn again in another. */
+  readonly lang: string;
+}
+
 /** One mod's line: its name opens its page, its switch; picked up, its moves. */
-function ModLine({ cx, r, i, offAsked }: { cx: Cx; r: ModsHostMod; i: number; offAsked: string | null }) {
-  const { tab, st: s } = cx;
-  const help = modHelp(tab, r, offAsked, false);
-  if (s.grab === r.id) {
+function ModLineOf({ r, help, grabbed, aboveSystem, last, writable, focus }: ModLineProps) {
+  const fk = (key: string, h?: string) => ({ focusKey: key, autoFocus: focus === key || undefined, help: h || undefined });
+  if (grabbed) {
     // (picked up: Up and Down buttons move it, Put down ends (Back too); never above a system mod)
-    const aboveSystem = i === 0 || tab.mods[i - 1]?.system === true;
     return (
       <Row align="center">
         <Text style={look.grow}>{modName(r)}</Text>
-        <Button {...focusOf(cx, `${r.id}:up`)} disabled={aboveSystem}
+        <Button {...fk(`${r.id}:up`)} disabled={aboveSystem}
           onPress={() => edit("move", { id: r.id, up: true })}><Text>{t("Move up")}</Text></Button>
-        <Button {...focusOf(cx, `${r.id}:down`)} disabled={i + 1 === tab.mods.length}
+        <Button {...fk(`${r.id}:down`)} disabled={last}
           onPress={() => edit("move", { id: r.id, up: false })}><Text>{t("Move down")}</Text></Button>
         <Button focusKey="@back" autoFocus help={t("Its place applies at the next start.")}
-          onPress={() => cx.set({ ...s, grab: null, focus: r.id })}><Text>{t("Put down")}</Text></Button>
+          onPress={() => cur.set({ ...cur.st, grab: null, focus: r.id })}><Text>{t("Put down")}</Text></Button>
       </Row>
     );
   }
   return (
     <Row align="center">
-      <Button {...focusOf(cx, r.id, help)} label={modName(r)} onPress={() => open(cx, { kind: "mod", id: r.id })}
+      <Button {...fk(r.id, help)} label={modName(r)} onPress={() => open(null, { kind: "mod", id: r.id })}
         style={look.grow}>
         <Text>{`${modName(r)} >`}</Text>
         {danger(r) ? <Text style={look.danger}>!</Text> : null}
       </Button>
       {/* (its name once: the line's button says it, the switch draws none) */}
-      <Toggle {...focusOf(cx, `${r.id}:on`, help)} value={r.enabled}
-        disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(cx, r, on)} />
+      <Toggle {...fk(`${r.id}:on`, help)} value={r.enabled}
+        disabled={(r.required && r.enabled) || !writable} onChange={(on) => switchMod(r, on)} />
     </Row>
   );
 }
+/** A mod's line, drawn again only when its props changed (its row is shared between reads: share). */
+const ModLine = memo(ModLineOf);
 
 /** The list; its first `budget` parts drawn (the first drawing spread over frames: partsOf). */
 function List({ cx, budget }: { cx: Cx; budget?: number }) {
@@ -210,7 +237,10 @@ function List({ cx, budget }: { cx: Cx; budget?: number }) {
       {has(1) ? (
         <Section title={t("Mods")}>
           {tab.mods.map((r, i) => has(1 + Math.floor(i / MODS_A_PART))
-            ? <ModLine key={r.id} cx={cx} r={r} i={i} offAsked={offAsked} /> : null)}
+            ? <ModLine key={r.id} r={r} help={modHelp(tab, r, offAsked, false)} grabbed={s.grab === r.id}
+                aboveSystem={i === 0 || tab.mods[i - 1]?.system === true} last={i + 1 === tab.mods.length}
+                writable={cx.writable} lang={cx.lang}
+                focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} /> : null)}
         </Section>
       ) : null}
       {has(after) ? loose.map((f) => (
@@ -319,7 +349,7 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
       <Head cx={cx} title={modName(r)}>
         {modName(r) !== r.id ? <Text style={[look.muted, look.small]}>{r.id}</Text> : null}
         <Toggle label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
-          disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(cx, r, on)} />
+          disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(r, on)} />
         {r.asks && r.warning ? <Text style={look.danger}>{r.warning}</Text> : null}
         {r.asks && r.warning && !r.acceptElsewhere ? (
           <Button {...focusOf(cx, "@accept", r.warning)} disabled={!cx.writable}
@@ -576,11 +606,18 @@ function ModsTab() {
       setBudget(budget + 1);
     if (stale) {
       setStale(false);
-      setTab(host.tab());
-      setState(host.state());
+      // (shared with the tab before: a read that changed nothing is the same object, and draws nothing)
+      const next = share(tab, host.tab());
+      if (next !== tab)
+        setTab(next);
+      const now = share(state, host.state());
+      if (now !== state)
+        setState(now);
     }
   });
-  const cx: Cx = { tab, st, set, writable: state.channel };
+  cur.st = st;
+  cur.set = set;
+  const cx: Cx = { tab, st, set, writable: state.channel, lang: langNow() };
   if (tab.prompt)
     return <Prompt tab={tab} />;
   const p = st.page;

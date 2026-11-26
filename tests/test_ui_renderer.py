@@ -3,7 +3,8 @@ docs/dev/reference/ui-draw-list.md), game-free:
 
   - the C twins of the draw list and the input (gpu/vk/ui_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
-  - the wiring, in the source: nothing with a host that has no UI; MkwVkHost's three members of
+  - the wiring, in the source: nothing with a host that has no UI; the Insert menu's page asked for at UI's first tick
+    with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); MkwVkHost's three members of
     version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the overlays' ImGui frame under the menu, its
     tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
@@ -100,6 +101,25 @@ def check_wiring(c):
         c.true("game/game.h declares %s" % decl, decl in game)
 
 
+def check_menu_page_asked_at_once(c):
+    """The Insert menu's page is asked for at UI's first tick with the menu open, not only by a draw of the menu: headless,
+    the menu is drawn only into a shot (RX_VK_SHOT_MENU), so a page asked for by the draw alone was laid out after the
+    first shot, which said "The menu is starting." however long after Insert it was taken"""
+    ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
+    menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+    tick = block(ui, "void ui_tick() {")
+    asks, reads = tick.find("menu_host_ask("), tick.find("const bool asked_host")
+    c.true("vk_ui.cpp: ui_tick asks for the menu's page itself (menu_host_ask) while the menu is open, before it reads the ask",
+           0 <= asks < reads, tick[:600])
+    has = "void menu_host_ask(" in menu and "void host_rects(" in menu
+    c.true("vk_menu.cpp: menu_host_ask and host_rects, the hosted page's rects worked out without a draw", has)
+    if has:
+        c.true("vk_menu.cpp: menu_host_ask asks for system/menu's page at host_rects' rects",
+               "host_rects(" in block(menu, "void menu_host_ask(") and "ui_host(" in block(menu, "void menu_host_ask("))
+        c.true("vk_menu.cpp: the draw asks at the same rects (host_rects), so the page asked for early is not laid out again",
+               "host_rects(" in block(menu, "void menu_host_draw(") and "host_rects(" in block(menu, "void draw_options("))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
@@ -111,6 +131,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ui-renderer-") as tmp:
         check_header_compiles(cxx, Path(tmp), c)
     check_wiring(c)
+    check_menu_page_asked_at_once(c)
     if c.failures:
         print("FAIL: " + "\n".join(c.failures))
         sys.exit(1)

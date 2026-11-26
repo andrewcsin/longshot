@@ -68,7 +68,7 @@ int theme_told = -1;
 bool fonts_told = false;
 int64_t rep_since[4], rep_next[4];   // (the D-pad held: repeated after 0.35 s, 12 a second, as the menu's)
 bool told_version = false, told_room = false;
-uint32_t shot_size[2] = {1920, 1080};   // (headless: the size the shots are drawn at, menu_record_image's last)
+uint32_t shot_size[2] = {1280, 720};   // (headless: the size the shots are drawn at: the replay's RX_VK_SHOT_W/H, told once they are read)
 float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
 // (the page the Insert menu hosts, as its last draw asked: ui_host; and what the page asked back since the menu read it)
 struct HostAsk {

@@ -4342,6 +4342,9 @@ bool shot_dimensions_ready() {
         return false;
     }
     state = 1;
+    // (headless, the UI is laid out at the shots' size: told now, so the frames before the first shot (a HUD shot
+    // taken before the menu ever drew) are laid out at it too, not at a guess and drawn scaled)
+    ui_shot_size(kShotW, kShotH);
     return true;
 }
 

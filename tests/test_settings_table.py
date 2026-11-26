@@ -121,7 +121,7 @@ class SettingsTableTests(unittest.TestCase):
                 self.assertTrue(cells[2])
                 self.assertTrue(cells[3] or cells[1] in ("Motion", "Controller speaker", "Controls", "Bug report", "Tap tag", "Remove tag",
                                           "Scan tag on controller", "Compare ReShade Preset",
-                                          "Rescan ReShade presets"))  # actions have no default
+                                          "Rescan ReShade presets", "Microphone level"))  # actions and the meter have no default
 
 
 if __name__ == "__main__":

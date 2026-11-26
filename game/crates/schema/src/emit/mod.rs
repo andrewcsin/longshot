@@ -6,7 +6,7 @@
 //!   mod tools (no copy is checked in);
 //! - [`outputs`]: every file of the repository made from the schema, which `schema-gen` writes or checks: the
 //!   reference ([`reference`]), the permission table ([`permissions`]) and the author's guide with its generated
-//!   blocks filled ([`guide`]).
+//!   blocks filled ([`guide`]), and the settings snapshot's layout ([`settings_abi`]).
 //!
 //! (The fake game's `schema.json`, its services and its copies of the shipped JavaScript went with mod-tools: `mod
 //! test` runs a mod on the game's own engine, which reads the schema's Rust bindings and the JavaScript itself.)
@@ -20,6 +20,7 @@
 mod dts;
 mod markdown;
 mod rust;
+pub mod settings_abi;
 mod system;
 
 use std::path::Path;
@@ -55,6 +56,10 @@ pub fn outputs(s: &Schema) -> Result<Vec<Output>, SchemaError> {
     }
     let current = read_text(&guide_path)?;
     out.push(Output { rel: paths::GUIDE.into(), text: guide(s, &current)? });
+    // (the settings snapshot's layout, from the area mods' mod.json: settings_abi)
+    let fields = settings_abi::fields(&s.root)?;
+    out.push(Output { rel: paths::OUT_SETTINGS_ABI_H.into(), text: settings_abi::header(&fields) });
+    out.push(Output { rel: paths::OUT_SETTINGS_ABI_RS.into(), text: settings_abi::rust(&fields) });
     Ok(out)
 }
 

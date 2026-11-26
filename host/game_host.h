@@ -55,6 +55,11 @@ int rx_setting_count(void);
 const MkwVkSettingDecl *rx_setting_decl(int i);
 int rx_setting_state(const char *key, MkwVkSettingState *out);
 int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, int *found);   /* (version 67) */
+/* (version 71, #2434) the game's settings to the renderer as a typed snapshot (game/settings_abi.h): 1 taken, 0 none or
+   refused; and what only the renderer knows (game/settings_caps.h): 1 filled, 0 none yet */
+int rx_settings_apply(const LsSettings *now, const LsSettings *at_start);
+int rx_capabilities(LsCapabilities *out);
+int rx_renderer_status(LsRendererStatus *out);
 void rx_setting_text(const char *key, int value, char *out, size_t cap);
 int rx_setting_set(const char *key, int value);
 int rx_setting_press(const char *key);

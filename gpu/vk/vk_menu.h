@@ -203,6 +203,13 @@ int menu_decl_set(const char* key, int value);
 int menu_decl_press(const char* key);
 int menu_decl_put_text(const char* key, const char* utf8);
 int menu_transition_autosave();
+/// (version 71, #2434) The game's settings as it holds them: each row set as the snapshot says (one that takes a restart from
+/// at_start's), without a save. 1 taken; 0 a snapshot of another layout. Any thread
+int menu_settings_apply(const LsSettings* now, const LsSettings* at_start);
+/// (version 71) What this PC can run (game/settings_caps.h): 1 filled, 0 the card not chosen yet. Any thread
+int menu_capabilities(LsCapabilities* out);
+/// (version 71) What the renderer does now: 1 filled. Any thread
+int menu_renderer_status(LsRendererStatus* out);
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known

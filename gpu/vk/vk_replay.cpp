@@ -8335,6 +8335,9 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.renderer_setting_put_text = menu_decl_put_text;
     t.renderer_setting_states = menu_decl_states;
     t.control_state = menu_control_state;
+    t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
+    t.capabilities = menu_capabilities;
+    t.renderer_status = menu_renderer_status;
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;

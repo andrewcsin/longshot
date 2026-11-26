@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 70   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 71   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -43,7 +43,9 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
                                   rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post; 69: control_state, what
                                   is up for the control bridge's status, last; 70: the settings declarations' texts as
-                                  keys and values, MKWVK_TEXT_SEP) */
+                                  keys and values, MKWVK_TEXT_SEP; 71: the game's settings as a typed snapshot,
+                                  settings_apply, and what the renderer alone knows, capabilities and renderer_status,
+                                  last: game/settings_abi.h, game/settings_caps.h) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -64,6 +66,8 @@ typedef struct MkwVkMonitor {
 } MkwVkMonitor;
 /* The option ids of the game's own features (Field of view, Damage taken, the cheats, the HUD's layout...) are the game's:
    game/options.h. The ones here are the renderer's and the host's. Every id is answered by the one option callback. */
+#include "../../game/settings_abi.h"   /* (version 71: LsSettings, generated from the area mods' mod.json) */
+#include "../../game/settings_caps.h"  /* (version 71: LsCapabilities, LsRendererStatus) */
 #include "../../game/game.h"   /* (and game/options.h, which it includes: the option ids; GameSettingRow, GamePassList) */
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -710,6 +714,16 @@ typedef struct MkwVkRenderer {
        hosts and shows: system/menu's in the Insert menu, a debug page's mod in play; null none), focus (the focused
        control's label; null none) and ui_focus (a UI window or the hosted page has the focus). Any thread */
     int (*control_state)(char *out, size_t cap);
+    /* (version 71) the game's settings, which it owns (#2434): `now` the values as the game holds them, `at_start` as they
+       were when this run started (a setting that applies at the next start is read from it, never from `now`). Each a
+       snapshot of game/settings_abi.h's layout (a size or layout of another is refused: 0); valid during the call alone.
+       1 taken. Any thread: the renderer applies it as the menu's own change would, without saving (the game saves) */
+    int (*settings_apply)(const LsSettings *now, const LsSettings *at_start);
+    /* (version 71) what this PC can run, for the declarations' "needs" and lists (game/settings_caps.h): 1 filled, 0 not
+       yet known (the card not chosen). Any thread */
+    int (*capabilities)(LsCapabilities *out);
+    /* (version 71) what the renderer does now: 1 filled. Any thread */
+    int (*renderer_status)(LsRendererStatus *out);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

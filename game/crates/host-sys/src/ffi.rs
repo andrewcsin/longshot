@@ -373,6 +373,18 @@ unsafe extern "C" {
     /// A text row's text, at the menu's next tick: 1 taken.
     pub fn rx_setting_put_text(key: *const c_char, utf8: *const c_char) -> c_int;
 
+    // ---- the game's settings as a typed snapshot (host/rx_backend.c, version 71: settings_link.rs) ----
+
+    /// The snapshot handed to the renderer (`now`, and `at_start` for the settings that apply at the next start): 1 taken.
+    pub fn rx_settings_apply(
+        now: *const crate::settings_abi::LsSettings,
+        at_start: *const crate::settings_abi::LsSettings,
+    ) -> c_int;
+    /// What this PC can run, as the renderer knows it: 1 filled, 0 not yet.
+    pub fn rx_capabilities(out: *mut crate::settings_link::LsCapabilities) -> c_int;
+    /// What the renderer does now: 1 filled.
+    pub fn rx_renderer_status(out: *mut crate::settings_link::LsRendererStatus) -> c_int;
+
     // ---- input (host/nn_hid.c, host/game_host.c) ----
 
     /// Presses for the game, as the input movie's text writes them (`"0:A/200"`).

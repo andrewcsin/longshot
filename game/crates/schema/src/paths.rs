@@ -37,3 +37,8 @@ pub fn modapi_file(root: &Path, rel: &str) -> PathBuf {
 pub fn modapi_rel(rel: &str) -> String {
     format!("{MODAPI_PARENT}/{rel}")
 }
+
+/// The settings snapshot's C header, made from the area mods' `mod.json` (`emit::settings_abi`).
+pub const OUT_SETTINGS_ABI_H: &str = "game/settings_abi.h";
+/// Its Rust mirror, in `host-sys`.
+pub const OUT_SETTINGS_ABI_RS: &str = "game/crates/host-sys/src/settings_abi.rs";

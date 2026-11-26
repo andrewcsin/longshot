@@ -23,6 +23,8 @@ pub mod ctx;
 pub mod fake;
 pub mod ffi;
 pub mod renderer_settings;
+pub mod settings_abi;
+pub mod settings_link;
 
 pub use ctx::Ctx;
 

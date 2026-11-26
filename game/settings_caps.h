@@ -1,0 +1,82 @@
+/* What the renderer alone knows, for the game's settings (#2434): its capabilities (what this PC can run, which the area
+   mods' declarations name in "needs" and "choiceNeeds", and the lists "choicesFrom" names) and its status (what it does
+   now). The game owns every setting and their values (game/settings_abi.h, LsSettings); the renderer reports these
+   through MkwVkRenderer.capabilities and .renderer_status (gpu/vk/vk_api.h, version 71), and the game reads them through
+   host_sys::settings_link. Hand-written: host-sys's settings_link.rs mirrors it, and its tests hold the two together
+   and LS_CAP_*'s order to api::settings::decl::CAPABILITIES. */
+#pragma once
+#include <stdint.h>
+
+#define LS_CAPS_LAYOUT 1u   /* moves on with any change below: a mirror of another is refused */
+
+/* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
+enum {
+    LS_CAP_DLSS = 1u << 0,
+    LS_CAP_DLAA = 1u << 1,
+    LS_CAP_FSR3 = 1u << 2,
+    LS_CAP_FSR4 = 1u << 3,
+    LS_CAP_FSR4_AA = 1u << 4,
+    LS_CAP_XESS = 1u << 5,
+    LS_CAP_XESS_AA = 1u << 6,
+    LS_CAP_DLSS_FG = 1u << 7,
+    LS_CAP_BUILTIN_FG = 1u << 8,
+    LS_CAP_FSR3_FG = 1u << 9,
+    LS_CAP_FRAMEGEN = 1u << 10,
+    LS_CAP_HDR = 1u << 11,
+    LS_CAP_REFLEX = 1u << 12,
+    LS_CAP_ANTI_LAG = 1u << 13,
+    LS_CAP_INTEL = 1u << 14,
+    LS_CAP_PRESENT_QUEUE = 1u << 15,
+    LS_CAP_GYRO = 1u << 16,
+    LS_CAP_NFC = 1u << 17,
+    LS_CAP_MICROPHONE = 1u << 18,
+    LS_CAP_LAPTOP = 1u << 19,
+};
+
+#define LS_CAPS_SIZES 64     /* output sizes, at most */
+#define LS_CAPS_NAMES 8      /* monitors, GPUs, at most */
+#define LS_CAPS_NAME_BYTES 128
+
+typedef struct LsSize {
+    uint16_t w, h;
+    uint8_t monitors;   /* 1: the monitor's own size */
+    uint8_t reserved[3];
+} LsSize;
+
+typedef struct LsCapabilities {
+    uint32_t size;            /* sizeof(LsCapabilities) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint64_t generation;      /* moves on when any of it changes (the card chosen, a monitor plugged, HDR turned on in Windows) */
+    uint32_t has;             /* LS_CAP_* */
+    uint32_t vendor;          /* the GPU's PCI vendor id, 0 before the card is chosen */
+    uint32_t vram_mb;
+    uint32_t refresh_mhz;     /* the display's refresh, for Frame generation's Auto */
+    uint8_t framegen_most;    /* the most made frames a frame (Frame generation's 8x at most) */
+    uint8_t auto_tier;        /* the Quality preset Auto (this PC)'s tier for the card: 1 Minimum ... 5 Ultra, 0 not known */
+    uint8_t reserved[2];
+    uint16_t n_sizes;         /* the Output resolution's sizes after the game's own, smallest first */
+    uint16_t n_monitors;
+    uint16_t n_gpus;
+    uint16_t reserved2;
+    LsSize sizes[LS_CAPS_SIZES];
+    char monitors[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* names as the system gives them: data, never a sentence */
+    char gpus[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
+} LsCapabilities;
+
+/* (LsRendererStatus.upscaler: the vendor's upscaler that runs now) */
+enum { LS_RUNNING_NONE = 0, LS_RUNNING_DLSS = 1, LS_RUNNING_FSR = 2, LS_RUNNING_XESS = 3 };
+
+typedef struct LsRendererStatus {
+    uint32_t size;            /* sizeof(LsRendererStatus) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint8_t upscaler;         /* LS_RUNNING_* (the About page's trademark line goes by it) */
+    uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (menu_memory_tier) */
+    uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (menu_auto_tune) */
+    uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
+    uint8_t hdr_native;       /* the game's scene tone mapped for HDR now (scene_tonemap_on) */
+    uint8_t vibration;        /* what plays the controller used last (menu_vibration_status_option) */
+    uint8_t menu_open;
+    uint8_t reserved;
+    int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
+    int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
+} LsRendererStatus;

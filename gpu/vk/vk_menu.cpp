@@ -4478,4 +4478,123 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     ui::record_to(cmd, image, view, w, h);
 }
 
+
+bool intel_compiler_row();   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
+// ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
+// (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
+// owns every setting; until the renderer's rows go (#2434 step f) the rows are still the menu's, and a snapshot sets them as
+// the game holds them: no save (the game writes the file), no Quality preset made Custom (the game's preset already set
+// its rows), no restart question (the game keeps its own).
+namespace {
+/// A row's value set from the game's snapshot: the effects of a change, as set_row makes them, without its save, its
+/// preset or its restart note
+void apply_from_game(Row& r, int v) {
+    const int prev_res = opts.resolution, prev_dlss = opts.dlss;
+    *r.value = std::min(std::max(v, r.lo), r.hi);
+    if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);
+    if (r.value == &opts.transition_autosave) sync_transition_autosave();
+    if (r.value == &opts.grass_distance) grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
+    if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset ||
+        opts.dlss != prev_dlss || opts.resolution != prev_res)
+        samplers_changed();
+    if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.dlss_model ||
+        opts.dlss != prev_dlss || opts.resolution != prev_res)
+        temporal_reset_failure();
+    prompts_at_once(r);
+}
+/// A snapshot of this layout: the one game/settings_abi.h was made with
+bool snapshot_ok(const LsSettings* s) {
+    return s && s->size == sizeof(LsSettings) && s->layout == LS_SETTINGS_LAYOUT;
+}
+/// A name copied into a fixed field, NUL-ended, cut at a character's end
+void put_name(char* out, size_t cap, const std::string& name) {
+    size_t n = std::min(name.size(), cap - 1);
+    while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) n--;
+    memcpy(out, name.data(), n);
+    out[n] = 0;
+}
+} // namespace
+
+int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
+    if (!snapshot_ok(now) || !snapshot_ok(at_start)) return 0;
+    struct Field {
+        const char* key;
+        int now, start;
+    };
+    const Field fields[] = {
+#define LS_FIELD(name, key) {key, now->name, at_start->name},
+        LS_SETTINGS_INTS(LS_FIELD)
+#undef LS_FIELD
+    };
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    // (each field's row by its key: a row that takes a restart from the start's snapshot, every other from now's. The sizes
+    // and the devices' choices go by their own lists and ids: the game's settings service applies them from step d on)
+    for (const Field& f : fields)
+        for (Row& r : rows) {
+            if (!r.value || r.heading || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key)) continue;
+            const int v = r.restart ? f.start : f.now;
+            if (*r.value != v && !row_fixed(r.value)) apply_from_game(r, v);
+        }
+    menu_refresh = true;
+    return 1;
+}
+
+int menu_capabilities(LsCapabilities* out) {
+    if (!out) return 0;
+    *out = LsCapabilities{};
+    out->size = sizeof(LsCapabilities);
+    out->layout = LS_CAPS_LAYOUT;
+    if (!dev.props.vendorID) return 0;   // (the card not chosen yet)
+    bridge_probe_first();
+    const unsigned up = upscalers_available();
+    const auto has = [&](int upscaler, uint32_t bit) { return (up & ur::bit(upscaler)) ? bit : 0u; };
+    uint32_t bits = has(ur::DLSS, LS_CAP_DLSS) | has(ur::DLAA, LS_CAP_DLAA) | has(ur::FSR3, LS_CAP_FSR3) |
+                    has(ur::FSR4, LS_CAP_FSR4) | has(ur::FSR4_AA, LS_CAP_FSR4_AA) | has(ur::XESS, LS_CAP_XESS) |
+                    has(ur::XESS_AA, LS_CAP_XESS_AA);
+    if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;
+    bits |= LS_CAP_BUILTIN_FG | LS_CAP_FSR3_FG | LS_CAP_FRAMEGEN | LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
+    if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
+    if (reflex_available()) bits |= LS_CAP_REFLEX;
+    if (antilag_available()) bits |= LS_CAP_ANTI_LAG;
+    if (intel_compiler_row()) bits |= LS_CAP_INTEL;
+    out->has = bits;
+    out->vendor = dev.props.vendorID;
+    out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)
+    out->auto_tier = (uint8_t)std::clamp(auto_choice.tier, 0, 5);
+    std::lock_guard lk(menu_mu);
+    const std::vector<Out>& sizes = outputs();
+    for (size_t i = 1; i < sizes.size() && out->n_sizes < LS_CAPS_SIZES; i++) {   // (after the game's own, outputs()[0])
+        LsSize& z = out->sizes[out->n_sizes++];
+        z.w = (uint16_t)std::min<uint32_t>(sizes[i].w, UINT16_MAX);
+        z.h = (uint16_t)std::min<uint32_t>(sizes[i].h, UINT16_MAX);
+    }
+    for (size_t i = 0; i < fullscreen_monitors.size() && out->n_monitors < LS_CAPS_NAMES; i++)
+        put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
+    for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++)
+        put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
+    out->generation = (uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus ^ (uint64_t)bits << 40;
+    return 1;
+}
+
+int menu_renderer_status(LsRendererStatus* out) {
+    if (!out) return 0;
+    *out = LsRendererStatus{};
+    out->size = sizeof(LsRendererStatus);
+    out->layout = LS_CAPS_LAYOUT;
+    const int family = menu_upscaler_family();
+    out->upscaler = family == HOS_UPSCALER_DLSS ? LS_RUNNING_DLSS
+                    : family == HOS_UPSCALER_FSR ? LS_RUNNING_FSR
+                    : family == HOS_UPSCALER_XESS ? LS_RUNNING_XESS : LS_RUNNING_NONE;
+    out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 5);
+    out->render_thread = (uint8_t)((menu_render_thread() ? 1 : 0) | (menu_recorder_thread() ? 2 : 0));
+    out->hdr_native = scene_tonemap_on() ? 1 : 0;
+    out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
+    out->menu_open = menu_is_open() ? 1 : 0;
+    out->mic_state = mic_test_state;
+    out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
+    out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
+    return 1;
+}
+
 } // namespace mkwvk

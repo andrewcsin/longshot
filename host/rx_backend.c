@@ -824,6 +824,18 @@ static void control_picture_note(const nvn_tex *t, const int crop[4]) {
     __atomic_store_n(&control_picture, value, __ATOMIC_RELAXED);
 }
 
+/* (version 71, #2434) the game's settings as a typed snapshot; what only the renderer knows. A renderer before 71 has none
+   of the three (vk->version, and the members read as null past its table) */
+int rx_settings_apply(const LsSettings *now, const LsSettings *at_start) {
+    return vk && vk->version >= 71 && vk->settings_apply ? vk->settings_apply(now, at_start) : 0;
+}
+int rx_capabilities(LsCapabilities *out) {
+    return vk && vk->version >= 71 && vk->capabilities ? vk->capabilities(out) : 0;
+}
+int rx_renderer_status(LsRendererStatus *out) {
+    return vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0;
+}
+
 /* (version 69) what is up in the renderer, a JSON object for the control bridge's status; 0 none */
 int rx_control_state(char *out, size_t cap) {
     if (cap) out[0] = 0;

@@ -60,14 +60,15 @@ fn the_cargo_lists_are_the_mods_folders() {
 }
 
 /// The game makes no native mod but through the registry: its sources name a mod's crate only for that mod's own
-/// bridge to the host (the controllers' reads, the widescreen picture, the sun shadows' size for the render targets' pool, the cheats' commands and Mods tab rows, the old
-/// option numbers), never its constructor; a new bridge is added here.
+/// bridge to the host (the controllers' reads, the widescreen picture, the sun shadows' size for the render targets' pool, the cheats' commands and Mods tab rows, the button
+/// prompts' files and memory pool from the host, the old option numbers), never its constructor; a new bridge is added here.
 #[test]
 fn the_game_reaches_the_mods_crates_through_the_registry() {
-    const BRIDGES: [(&str, &[&str]); 4] = [
+    const BRIDGES: [(&str, &[&str]); 5] = [
         ("cheats.rs", &["cheats"]),
         ("input.rs", &["cheats", "damage"]),
         ("mods_host.rs", &["cheats"]),
+        ("prompts.rs", &["prompts"]),
         ("sysmods.rs", &["shadows", "sprint_walk", "widescreen"]),
     ];
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

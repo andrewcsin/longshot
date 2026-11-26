@@ -472,7 +472,9 @@ mod tests {
         let mut text = String::new();
         let mut held = 0;
         for d in &decls {
-            if d.store != Store::Options || !frozen.iter().any(|k| *k == d.key) {
+            // (a view's and the language's lines are not values read_values keeps: their own code writes them)
+            let kept = !matches!(d.native.codec, api::settings::Codec::View | api::settings::Codec::Language);
+            if d.store != Store::Options || !kept || !frozen.iter().any(|k| *k == d.key) {
                 continue;
             }
             let saved = &options_store::read_values(&OptionsDoc::default(), std::slice::from_ref(d))[d.key.as_ref()];
@@ -531,15 +533,16 @@ mod tests {
             "RX_VK_UPSCALE" => Some("9".to_owned()),
             _ => None,
         });
-        let file = "game_speed=1\noutput_res=3840x2160\n";
-        let d = doc(file, &env);
+        // (a current file: one from before OPTIONS_VERSION is migrated, its version and new defaults written)
+        let file = format!("game_speed=1\noutput_res=3840x2160\noptions_version={OPTIONS_VERSION}\n");
+        let d = doc(&file, &env);
         let s = d.snapshot();
         assert_eq!((s.game_speed, s.output_res_w, s.output_res_h, s.upscaling), (0, 1920, 1080, 2));
         assert_eq!(d.line("game_speed").as_deref(), Some("0"), "the service reads the run's value");
         // (the renderer hands back the value it was given: nothing changes, nothing is written)
         d.from_renderer("game_speed", "0");
         d.from_renderer("output_res", "1920x1080");
-        assert_eq!(d.text(), file);
+        assert_eq!(d.text(), file.as_str());
         assert!(!d.dirty.load(Ordering::Acquire));
         // (another value, the player's: the switch's layer comes off it, and the player's is saved)
         d.from_renderer("game_speed", "1");

@@ -103,10 +103,11 @@ impl ShaderCompiler for Cached {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         // (through a name of its own, so a module half written is never read)
         let part = dir.join(format!("{}.{}.part", key(source, file_name), std::process::id()));
-        if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&part, &bytes).is_ok() {
-            if std::fs::rename(&part, &file).is_err() {
-                let _ = std::fs::remove_file(&part);
-            }
+        if std::fs::create_dir_all(dir).is_ok()
+            && std::fs::write(&part, &bytes).is_ok()
+            && std::fs::rename(&part, &file).is_err()
+        {
+            let _ = std::fs::remove_file(&part);
         }
         Ok(words)
     }

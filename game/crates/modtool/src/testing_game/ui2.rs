@@ -89,6 +89,8 @@ impl FakeUi2 {
             }
             let ev = g.core.take_events();
             g.events.extend(ev);
+            // (a focused window takes the player's input from the game, as in the game; passInput leaves it)
+            host_sys::fake::set_ui2_focus(g.core.output().flags & game_ui::input::out::FOCUS != 0);
         });
     }
 

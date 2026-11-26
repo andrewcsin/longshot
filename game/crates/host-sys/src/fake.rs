@@ -79,6 +79,7 @@ struct Host {
     pad: PadHost,
     keys: HashMap<String, bool>,
     input_taken: bool,
+    ui2_focus: bool,
     romfs: BTreeMap<String, Vec<u8>>,
     files: HashMap<PathBuf, Vec<u8>>,
     version: String,
@@ -769,8 +770,13 @@ pub fn set_input_taken(taken: bool) {
     with(|h| h.input_taken = taken);
 }
 
+/// Sets whether a UI2 window has the focus (and the player's input with it), as the renderer's UI2 tells the host.
+pub fn set_ui2_focus(focus: bool) {
+    with(|h| h.ui2_focus = focus);
+}
+
 pub(crate) fn input_taken() -> bool {
-    with(|h| h.input_taken)
+    with(|h| h.input_taken || h.ui2_focus)
 }
 
 /// A file of the game's RomFS.

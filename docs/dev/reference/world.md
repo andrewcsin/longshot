@@ -21,9 +21,12 @@ docs: [World drawing](../../modding/world.md) and [Writes](../../modding/writes.
 
 The cast is not made on the main thread. The game's query executor (`rays.execute`) takes the physics world's
 reader/writer lock shared, and the physics step holds it exclusively for its whole step while it waits on job batches,
-which may run on the main thread: a cast from there could wait on a step that waits on it. So the step casts: the sites
-`physics.stepped` and `physics.steppedOther` are after each of the physics manager's two steps, with the world stepped
-and the lock still the stepping thread's (its read side lets its own writer in).
+which may run on the main thread: a cast from there could wait on a step that waits on it. So the step casts: the site
+`physics.stepped` is at the end of the step play runs (the manager's end of a step, as it releases the world's lock),
+and `physics.steppedOther` after the manager's other, whole step, with the world stepped and the lock still the stepping
+thread's (its read side lets its own writer in). (`physics.stepped` was first placed after a whole step, as
+`physics.steppedOther` is; a listener there heard nothing in a minute of play, and that step's code is cold in the
+shipped profile, as the other's is.)
 
 The hand-over is a fixed array of 256 slots (`oot::rays::RAYS`), with no lock. The main thread writes a slot's ask and
 marks it asked (a release store); the step takes each asked slot with a compare-and-swap, casts, writes the answer and
@@ -44,6 +47,8 @@ setup, the query's vtable and both sites are found (`oot::rays::features`); else
 - A ray through a wall stops at the wall, and one through an actor (not scenery) does not stop at it: the preset is the
   scenery's.
 - The cost: with no ray asked, nothing measurable.
+- `physics.stepped` is reached in play (an observe-only listener hears it every frame), and a cast there does not
+  wait: the thread that ends the step holds the lock it releases.
 
 ## Destinations and travel
 

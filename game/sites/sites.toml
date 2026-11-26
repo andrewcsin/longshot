@@ -1539,14 +1539,18 @@ builds.e0f3ccfa = { fn = "f_80795090", offset = 0x4d0 }
 
 [[site]]
 name = "physics.stepped"
-doc = "The physics manager's step has stepped the world (x0 the world's lock, about to be released)"
+doc = "The physics manager's step has ended: the world stepped (x0 the world's lock, about to be released)"
 at = "after"
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:lock"]
-signature_offset = 0x8c
-signature = "aa1303e0 aa1503e1 aa1403e2 94000000/fc000000 910222c0 94000000/fc000000"   # (mov x0, x19; mov x1, x21; mov x2, x20; bl *; add x0, x22, #0x88; bl *)
-builds.e0f3ccfa = { fn = "f_838cffb0", offset = 0x9c }
+# e0f3ccfa: f_838cf8e0 is the manager's end of a step, the one play runs (its unit is hot in the shipped profile, where
+# the two whole steps, f_838cffb0 and physics.steppedOther's f_838d0080, are cold: a listener on f_838cffb0 heard nothing
+# in a minute of play). It ends the step's work, then releases the world's lock (the world at [x19 + 0xc8 + 8 * w20],
+# its lock at +0x88) when it has a world; the site is the lock's add, before its release.
+signature_offset = 0x124
+signature = "91032268 8b140d09 9a883128 f9400108 b4000008/ff00001f 91022100 94000000/fc000000"   # (add x8, x19, #0xc8; add x9, x8, x20, lsl #3; csel x8, x9, x8, lo; ldr x8, [x8]; cbz x8, *; add x0, x8, #0x88; bl *)
+builds.e0f3ccfa = { fn = "f_838cf8e0", offset = 0x138 }
 
 [[site]]
 name = "physics.steppedOther"

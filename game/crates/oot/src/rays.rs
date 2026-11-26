@@ -5,10 +5,10 @@
 //! Why not on the main thread: the game's query (its executor, `rays.execute`) takes the physics world's reader/writer
 //! lock shared, and the physics step holds it exclusively for its whole step while it waits on job batches, which may
 //! run on the main thread. A cast from the main thread could wait on a step that waits on the main thread. So the
-//! cast is made by the step itself: the sites `physics.stepped` and `physics.steppedOther` are after each of the
-//! manager's two steps, with the world stepped and the lock still the stepping thread's own (the lock's read side
-//! lets its own writer in, so the executor's shared take does not wait). The world is the one the step just left, and
-//! nothing else writes it then.
+//! cast is made by the step itself: the sites `physics.stepped` (the end of the step play runs, as it releases the
+//! world's lock) and `physics.steppedOther` (after the manager's other, whole step) are where the step ends, with the
+//! world stepped and the lock still the stepping thread's own (the lock's read side lets its own writer in, so the
+//! executor's shared take does not wait). The world is the one the step just left, and nothing else writes it then.
 //!
 //! The hand-over is a fixed array of slots, no lock: the main thread writes a slot's ask and makes it asked (a release
 //! store); the step takes each asked slot (a compare-and-swap to casting), casts, writes the answer and makes it done;

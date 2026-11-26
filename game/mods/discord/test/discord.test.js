@@ -102,7 +102,8 @@ export default {
       };
       // (the engine took an https:// link for the large picture; the mod takes an art asset's key only, so where the
       //  engine sent a link the mod sends its own picture)
-      const want = structuredClone(s.activity);
+      // (a copy: the test's realm is QuickJS's, which has no structuredClone, in the game as in the fake game)
+      const want = s.activity == null ? s.activity : JSON.parse(JSON.stringify(s.activity));
       if (want?.assets && /^https?:/i.test(want.assets.large_image)) want.assets.large_image = "longshot";
       assert.deepEqual(discordActivity(activity(now)), want, JSON.stringify(s).slice(0, 400));
     }

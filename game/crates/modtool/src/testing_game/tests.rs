@@ -303,17 +303,21 @@ fn every_example_passes_its_tests() {
 #[test]
 fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+    // (every mod's failures together: one mod's do not hide the next one's)
+    let mut failed = Vec::new();
     for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector"] {
         let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
-        let failed: Vec<String> = r
-            .tests
-            .iter()
-            .filter(|t| t.status.failed())
-            .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | ")))
-            .collect();
-        assert!(failed.is_empty(), "{}", failed.join("\n"));
-        assert!(r.counts().0 >= 5, "{name}: its tests ran: {:?}", r.counts());
+        failed.extend(
+            r.tests
+                .iter()
+                .filter(|t| t.status.failed())
+                .map(|t| format!("{name}: {}: {}", t.name, t.message.lines().take(12).collect::<Vec<_>>().join(" | "))),
+        );
+        if r.counts().0 < 5 {
+            failed.push(format!("{name}: its tests ran: {:?}", r.counts()));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// The test of a made-up mod (`dir`'s mod.json and src/main.js beside its other files) run alone: it must pass.
@@ -512,5 +516,77 @@ fn the_library_and_its_dependent_pass_their_tests() {
             .collect();
         assert!(failed.is_empty(), "{}", failed.join("\n"));
         assert!(r.counts().0 >= 3, "{name}: its tests ran: {:?}", r.counts());
+    }
+}
+
+/// game.ipc's fake programs: a listener reached, both ways, and its close heard; nobody listening is "failed"; an
+/// unset variable and the other system's endpoint are "unavailable"; every attempt listed.
+#[test]
+fn a_fake_ipc_program_is_reached_and_the_rest_close_as_the_engine_closes_them() {
+    let s = Scratch::new("ipc");
+    s.write(
+        "mod.json",
+        r#"{ "id": "system/ipct", "name": "Ipc", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["ipc"],
+  "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}", "unix:/tmp/discord-ipc-{0-9}", "pipe:discord-ipc-{0-9}"],
+  "system": { "enabled": "always", "required": false } }"#,
+    );
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import ipc from "longshot/ipc";
+import log from "longshot/log";
+let c = null;
+update.on(() => {
+  if (c) return;
+  c = ipc.connect("unix:$XDG_RUNTIME_DIR/discord-ipc-0");
+  c.data.on((b) => { log.info("data " + Array.from(b).join(",")); c.send(Uint8Array.of(9, 8)); });
+  c.closed.on((e) => log.info("closed " + e.error));
+  c.send(Uint8Array.of(1, 2, 3));
+  for (const e of ["unix:$XDG_RUNTIME_DIR/discord-ipc-1", "unix:/tmp/discord-ipc-0", "pipe:discord-ipc-0"])
+    ipc.connect(e).closed.on((x) => log.info(e + " " + x.error));
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the program": async (game, assert) => {
+    const got = [];
+    const l = game.ipc.listen("unix:$XDG_RUNTIME_DIR/discord-ipc-0", (conn) => {
+      conn.on("data", (b) => got.push(Array.from(b)));
+      conn.send([7]);
+    });
+    await game.frames(6);
+    const conn = game.ipc.connections("unix:$XDG_RUNTIME_DIR/discord-ipc-0")[0];
+    assert.deepEqual(got, [[1, 2, 3], [9, 8]]);
+    assert.deepEqual(Array.from(conn.bytes()), [1, 2, 3, 9, 8]);
+    assert.ok(game.logs.some((x) => x.text === "data 7"), JSON.stringify(game.logs));
+    assert.ok(game.logs.some((x) => x.text === "unix:$XDG_RUNTIME_DIR/discord-ipc-1 failed"));
+    assert.ok(game.logs.some((x) => x.text === "unix:/tmp/discord-ipc-0 failed"));
+    assert.ok(game.logs.some((x) => x.text === "pipe:discord-ipc-0 unavailable"));
+    assert.deepEqual(game.ipc.attempts.map((a) => [a.mod, a.endpoint]), [
+      ["system/ipct", "unix:$XDG_RUNTIME_DIR/discord-ipc-0"], ["system/ipct", "unix:$XDG_RUNTIME_DIR/discord-ipc-1"],
+      ["system/ipct", "unix:/tmp/discord-ipc-0"], ["system/ipct", "pipe:discord-ipc-0"]]);
+    conn.close();
+    l.close();
+    await game.frames(3);
+    assert.ok(conn.closed);
+    assert.ok(game.logs.some((x) => x.text === "closed null"), JSON.stringify(game.logs));
+  },
+  "unset and windows": async (game, assert) => {
+    game.ipc.unset("$XDG_RUNTIME_DIR");
+    game.ipc.platform = "windows";
+    await game.frames(6);
+    const said = (t) => game.logs.some((x) => x.text === t);
+    assert.ok(said("closed unavailable"), JSON.stringify(game.logs));
+    assert.ok(said("unix:/tmp/discord-ipc-0 unavailable"));
+    assert.ok(said("pipe:discord-ipc-0 failed"));
+    assert.throws(() => game.ipc.unset("$PATH"));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for name in ["the program", "unset and windows"] {
+        assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
 }

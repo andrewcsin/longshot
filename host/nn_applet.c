@@ -218,7 +218,7 @@ uint32_t hos_output_size(int height) {
    than 3840 x 2160 (a size of the player's own, up to 5120 x 2880's pixels: hos_output_parse) keeps its pool to 900 MB:
    5120 x 2880 scales to 1220 MB, and 1220 and 1000 MB both failed the game's own reservation at boot; at 900 MB it boots and
    plays with the 3D at the full size. */
-/* (issue 2274) The sun's shadow size past 3072 the pool has room for (host/oot_shadow.c, host/shadow_res.h): Highest's
+/* (issue 2274) The sun's shadow size past 3072 the pool has room for (game/mods/shadows, host/shadow_res.h): Highest's
    for the picture's shape (4096 at 16:9, 5120 at 32:9), or HOS_SHADOW_RES's; 0 none. Set with the pool's size. */
 volatile uint32_t hos_shadow_res_granted;
 uint64_t hos_rt_pool_size(uint64_t game) {

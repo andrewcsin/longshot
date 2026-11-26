@@ -264,6 +264,12 @@ unsafe extern "C" {
     /// host/hos_main.c: the screens kept whole, as the renderer's Ultrawide menus row (or `HOS_WIDE_KEEP`) set it at
     /// this present (a C `volatile uint32_t`).
     pub static hos_wide_keep_mask: core::sync::atomic::AtomicU32;
+    /// host/hos_main.c: the widescreen picture's size, `h << 32 | w`, set at the start; 0 for none (16:9) (a C
+    /// `volatile uint64_t`).
+    pub static hos_wide_out: core::sync::atomic::AtomicU64;
+    /// host/nn_applet.c: the sun's shadow size past 3072 the render targets' pool was given room for at boot
+    /// (host/shadow_res.h), 0 for none (a C `volatile uint32_t`).
+    pub static hos_shadow_res_granted: core::sync::atomic::AtomicU32;
     /// Main's guest address (the lift's gen/image.c), 0 when the build has no main.
     pub static hos_main_base: u64;
     /// Main's size in bytes.

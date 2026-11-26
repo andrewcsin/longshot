@@ -19,6 +19,18 @@ pub const SIZE_HIGH: u32 = 2200;
 /// The game's highest level's size.
 pub const SIZE_HIGHEST: u32 = 3072;
 
+/// The sun's view, at `shadow.fitSplits` (the cascade fit's start, main+0x712f68).
+pub const FIT_SPLITS_REG: usize = 19;
+/// The view's cascades asked for (the fit clamps it to at least 1, main+0x712f6c).
+pub const VIEW_CASCADES: Field<u32> = Field::new(0x250);
+/// The cascades the view has (3 in Hyrule Field).
+pub const VIEW_CASCADES_HELD: Field<u32> = Field::new(0x388);
+/// The view's split array: the near plane, the splits, the far plane, one a cascade apart (the area's lighting's,
+/// copied every frame).
+pub const VIEW_SPLITS: Field<u64> = Field::new(0x330);
+/// The view's overlap of each cascade with the next (a metre each in Hyrule Field).
+pub const VIEW_OVERLAPS: Field<u64> = Field::new(0x378);
+
 /// The cascade, at `shadow.fitBasis`.
 pub const FIT_BASIS_REG: usize = 19;
 /// The cascade, at `shadow.fitBox`.

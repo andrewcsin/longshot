@@ -580,6 +580,35 @@ pub mod info {
         }
     }
 
+    /// The widescreen picture's size as `(w, h)`, `(0, 0)` for none (16:9): the host's `hos_wide_out`, set at the start.
+    #[must_use]
+    pub fn wide_out() -> (u32, u32) {
+        #[cfg(not(feature = "fake"))]
+        let v = {
+            // SAFETY: a host global read atomically.
+            unsafe { crate::ffi::hos_wide_out.load(core::sync::atomic::Ordering::Relaxed) }
+        };
+        #[cfg(feature = "fake")]
+        let v = 0u64;
+        #[allow(clippy::cast_possible_truncation, reason = "the two words of h << 32 | w")]
+        ((v & 0xffff_ffff) as u32, (v >> 32) as u32)
+    }
+
+    /// The sun's shadow size past 3072 the render targets' pool has room for (host/nn_applet.c, host/shadow_res.h),
+    /// 0 for none.
+    #[must_use]
+    pub fn shadow_res_granted() -> u32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a host global read atomically.
+            unsafe { crate::ffi::hos_shadow_res_granted.load(core::sync::atomic::Ordering::Relaxed) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            0
+        }
+    }
+
     /// `"<release> (source <fingerprint>)"`.
     #[must_use]
     pub fn version() -> String {

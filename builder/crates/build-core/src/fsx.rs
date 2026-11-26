@@ -394,6 +394,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_link_is_the_same_file_and_a_copy_is_not() {
+        let d = scratch("same");
+        let (a, b, c) = (d.join("a"), d.join("b"), d.join("c"));
+        fs::write(&a, b"x").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        fs::copy(&a, &c).unwrap();
+        fs::create_dir_all(d.join("x")).unwrap();
+        assert!(same_file(&a, &b) && same_file(&b, &a), "a hard link of it");
+        assert!(same_file(&a, &a) && same_file(&a, &d.join("x/../a")), "the same path, however spelled");
+        assert!(!same_file(&a, &c), "a copy");
+        assert!(!same_file(&a, &d.join("missing")) && !same_file(&d.join("missing"), &d.join("missing")));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_hard_linked_file_has_two_names() {
         let d = std::env::temp_dir().join(format!("fsx-links-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);

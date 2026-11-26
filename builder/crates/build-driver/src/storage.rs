@@ -734,4 +734,26 @@ mod tests {
         drop(lock);
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    #[test]
+    fn a_use_marks_a_folder_and_a_file_now_each_time() {
+        let d = crate::scratch("storage-mark-used");
+        let (dir, file) = (d.join("tools-x"), d.join("runtime.dll"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        mark_used(&dir);
+        let mark = dir.join(crate::sources::USED);
+        assert!(mark.is_file(), "the first use makes the mark");
+        // (each used a month ago, then used again: its time is now, the mark's (empty, as it was) too)
+        let month = SystemTime::now() - Duration::from_secs(30 * 86_400);
+        for p in [&mark, &file] {
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(month).unwrap();
+        }
+        mark_used(&dir);
+        mark_used(&file);
+        for (p, t) in [(&mark, used_of(&dir, &[crate::sources::USED])), (&file, time_of(&file).unwrap())] {
+            assert!(t.elapsed().unwrap_or_default() < Duration::from_secs(3600), "{} still a month old", p.display());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

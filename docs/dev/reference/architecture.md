@@ -567,70 +567,43 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 
 ## Mod UI in the renderer
 
-Script mods describe their UI as trees the game side keeps (`game/crates/api` `services::ui`); the renderer lays them out
-and draws them (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`). The channel, its caps and its elements are
-[game/DESIGN.md](../../../game/DESIGN.md) ("The mods' UI in Rust"). These rules keep the two threads apart and the game
-untouched when no mod has a UI.
+Script mods describe their UI with `longshot/ui` (UI2); the game side keeps each mod's tree, checked whole at each batch
+(`game/crates/api` `services::ui2`, `game/crates/ui`'s shadow). Its UI thread lays out and paints the trees into a draw
+list each present (`game/crates/ui`, `game/crates/longshot-game` `ui2.rs`), and the renderer (`gpu/vk/vk_ui2.cpp`) only
+uploads the atlas pages and images that changed and draws the list, through ImGui's draw list in the overlays' frame, over
+the game and under the Insert menu. The list is a contract a second renderer can implement:
+[UI2's draw list](ui2-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md)
+("The mods' UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
 
-1. **The renderer reads one immutable snapshot, never a tree being edited.** The game side builds a snapshot of every
-   mounted tree, composed across mods, at the frame's end on the game's main thread (`Services::ui_frame_end`), into one
-   block it never changes, and publishes it with an atomic exchange (`game/crates/longshot-game/src/ui.rs`, laid out as
-   `gpu/vk/modui_snapshot.h` says). The renderer takes it once a present on the thread that presents
-   (`MkwVkHost.ui_snapshot`, version 52: `game/game.h` `game_ui_snapshot`; `modui_tick`) and reads it until its next
-   call; the call that returns a newer one hands the older back on a lock-free stack, and the game side frees it at its
-   next publish. No lock is shared between the two (the events coming back take a short lock of their own,
-   `game_ui_post`), and no pointer into a snapshot is kept past the next call. The Mods tab is a mod's UI too (the
-   mods-tab system mod, over `longshot/mods-host`); the renderer reads only what play needs of the mods (version 63:
-   `mod_keys`, `mods_state`).
-2. **Nothing without a mod UI.** With no mod that has mounted anything there is no snapshot: `ui_snapshot` is one relaxed
-   load that returns NULL, `modui_tick` returns after it, `modui_shown` is a pointer check, and the menu's record makes no
-   ImGui frame for it (`menu_record`). Nothing of the UI service is made before a mod's first commit (gate 5,
-   [parity-gates.md](parity-gates.md)).
-3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top; only the player (a
-   click) or the mod's own `focus: true` gives a window the focus.** Its keys are taken from the window's queue before
-   the menu reads them (`modui_tick` runs first in `menu_tick`; `MkwVkHost.take_key_press`), so Esc closes the window
-   instead of opening the menu. One place closes a window with the input (`modui::window_step`): Back (Esc, B, a right
-   click) or a key its mod binds (`menu_mod_keys`), after what is open inside it (a field typed into, a Keybind
-   waiting), and the mod hears `close` as a notice it cannot refuse. An open window without the focus takes nothing: the
-   game keeps its input, and the window's thread hands the renderer only the clicks on the windows' places
-   (`MKWVK_UI_RECT_MSG`). F1, Insert and the controller's menu button still open the menu, which then has every input,
-   and draws over the mods' HUD and windows.
-4. **The renderer never changes a mod's value.** A press, a step of a Choice or a Slider, a Toggle flipped is an event
-   (`MkwVkHost.ui_post`) for the mod's next frame; the value shown is the mod's until it sends another. A text field's
-   text while it is typed into is one exception (shown at once, sent as change events), a window's place and size while
-   the player drags or resizes it another (the renderer's until the mod gives other props; `move` and `resize` tell the
-   mod when the drag ends), and a window the player closes is hidden by the renderer at once and by the game side when
-   its event arrives, whatever the mod does (its `close` is a notice). A Canvas hears the pointer only in the window with
-   the input, its moves capped at 30 a second (`kPointerEvery`).
+1. **The renderer reads one frame that never changes.** Once a present, on the thread that presents, `ui2_tick` hands
+   the input over and takes the frame back (`MkwVkHost.ui2_present`, version 64: `game/game.h` `game_ui2_present`); the
+   frame is the host's until the next call, and no pointer into it is kept past that call. The Mods tab is a mod's UI
+   too (the mods-tab system mod, over `longshot/mods-host`); the renderer reads only what play needs of the mods
+   (version 63: `mod_keys`, `mods_state`).
+2. **Nothing without a mod UI.** With no mod that has mounted anything the frame is empty: nothing is uploaded or drawn,
+   and nothing of the UI service is made before a mod's first commit (gate 5, [parity-gates.md](parity-gates.md)).
+3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** While the last
+   frame says a window has the focus (`MKW_UI2_OUT_FOCUS`, unless it passes the input on: `ui2_captures_input`), its
+   keys are taken from the window's queue before the menu reads them (`ui2_tick` runs first in `menu_tick`;
+   `MkwVkHost.take_key_press`), so Esc closes the window instead of opening the menu. F1, Insert and the controller's
+   menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
+4. **The renderer never changes a mod's value.** It hands the player's input over; the game side's widgets decide, and
+   the mod hears their events at its next frame.
 5. **The World roots' depth test never waits, and costs nothing without a World root.** The thread that presents publishes
-   the World roots it draws (`modui_tick`, `world_depth_publish`). At the frame's gameplay upscale, where the scene's
-   depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the dispatch; `vk_temporal.cpp`
-   `temporal_world_depth`, with the camera `temporal_note_scene_draw` took, engine or not), the recording copies five
-   depth texels around each root's point into a small mapped buffer (`vk_world_depth.cpp`). A later present reads that
-   copy only once `vk_timeline_completed()` has passed the recording's value. If every copy is still in flight, the
-   frame goes untested: no fence or timeline wait is added anywhere. Each tap's depth goes back to a distance through the
-   scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the result reaches the game side as
-   `MKWVK_UI_EVENT_OCCLUDED` (`api::services::ui`) for its `mods: world:` line. With no World root that asks, each place
-   that would test is one relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this. A root of
-   `occlude="depth"` drawn in the scene is not tested here: the world layer tests each of its pixels
-   ([the world layer](#the-world-layer), rule 7).
-6. **A mod's pictures and drawing are data the snapshot holds, never work of the render thread's.** A mod's PNG is read
-   and decoded by the game side on a thread of its own and capped (`services::ui::images`, the `lsmod-images` thread); a
-   Canvas's draw list is checked and made one block by the game side (`services::ui::canvas`). Both are held by each
-   snapshot that lists them, so the renderer reads them as it reads the rest of its snapshot. It copies an image into a
-   texture once, by the image's id, through Dear ImGui's own texture path (`gpu/vk/vk_imgui.cpp` `user_texture`),
-   gives it back when no snapshot names the image, and draws a canvas's commands into the draw list of the frame, cut to
-   its box (`gpu/vk/vk_modui.cpp` `draw_canvas`). With no mod image there is no decoding thread.
-
-**UI2** (`longshot/ui`; [game/DESIGN.md](../../../game/DESIGN.md), "The mods' UI in Rust")
-moves all of this to the game side: its UI thread lays out and paints the mods' `longshot/ui` trees into a draw list each
-present, and the renderer (`gpu/vk/vk_ui2.cpp`) only uploads the atlas pages and images that changed and draws the list,
-through ImGui's draw list in the overlays' frame (no pipeline of its own until the renderer's swap), over the game and under
-the old mods' UI. The list is a contract a second
-renderer can implement: [UI2's draw list](ui2-draw-list.md). The rules above hold for it too: the frame the renderer
-draws never changes (rule 1), nothing runs while the switch is off or nothing shows (rule 2), a focused UI2 window holds
-the game's input back as an old one does (rule 3: `modui_captures_input` counts it), and the renderer changes no value
-(rule 4: it hands the input over, the game side's widgets decide).
+   the World roots it draws that ask for it (`vk_ui2.cpp` `occlusion_tick`, `world_depth_publish`). At the frame's
+   gameplay upscale, where the scene's depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the
+   dispatch; `vk_temporal.cpp` `temporal_world_depth`, with the camera `temporal_note_scene_draw` took, engine or not),
+   the recording copies five depth texels around each root's point into a small mapped buffer (`vk_world_depth.cpp`). A
+   later present reads that copy only once `vk_timeline_completed()` has passed the recording's value. If every copy is
+   still in flight, the frame goes untested: no fence or timeline wait is added anywhere. Each tap's depth goes back to a
+   distance through the scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the share hidden fades or
+   hides the root as it is drawn. With no World root that asks, each place that would test is one relaxed load
+   (`world_depth_wanted`). `tests/test_world_depth.py` checks this. A root of `occlude="depth"` drawn in the scene is not
+   tested here: the world layer tests each of its pixels ([the world layer](#the-world-layer), rule 7).
+6. **A mod's pictures are data the game side decodes, never work of the render thread's.** A mod's PNG is read and
+   decoded by the game side on a thread of its own and capped (`services::images`, the `lsmod-images` thread); the
+   renderer copies an image into a texture once, by its id, through Dear ImGui's own texture path (`gpu/vk/vk_imgui.cpp`
+   `user_texture`), and gives it back when the frame drops it. With no mod image there is no decoding thread.
 
 ## Texture packs replace at upload
 

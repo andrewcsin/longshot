@@ -58,8 +58,6 @@ def check_sources():
           "vk_draw.cpp world_depth_at does more than one relaxed load with no World root")
     check("temporal_world_depth(cmd, known, in, out, level);" in at, "world_depth_at does not hand the dispatch on")
     disp = draw[draw.index("Texture* const picture = upscale_picture(s, p, &picture_level"):]   # (the screen effects' input too: gfx.md)
-    check("modui_world_off" not in draw and not (ROOT / "gpu/vk/modui_world_off.cpp").exists(),
-          "gpu/vk/modui_world_off.cpp, the stand-in that tested nothing, is still in the tree")
     check(disp.index("world_depth_at(cmd, s, p);") < disp.index("if (fsr3_stand_in(cmd, s, p))"),
           "vk_draw.cpp: the World roots' copy is not made before an upscaler takes the gameplay upscale")
     check("temporal_world_depth(cmd, false, src, dst, 0);" in draw,
@@ -74,6 +72,12 @@ def check_sources():
           "world_depth_record(" in twd,
           "temporal_world_depth: not one load with no root, or the output not noted, or a destroyed depth copied")
     check("s.cam.valid = false" not in twd, "temporal_world_depth takes the frame's camera from the upscalers after it")
+
+    ui2 = read("gpu/vk/vk_ui2.cpp")
+    tick = block(ui2, "void occlusion_tick(const MkwUi2Frame* f, bool scene_ok) {")
+    check("if (!anchors.empty() || !occlusion.empty()) world_depth_publish(anchors);" in tick and
+          "if (!occlusion.empty() && world_depth_collect(got))" in tick,
+          "vk_ui2.cpp occlusion_tick does not publish UI2's World roots, or collects with none asking")
 
     arch = read("docs/dev/reference/architecture.md")
     check("5. **The World roots' depth test never waits" in arch, "architecture.md has no rule 5 for the World roots' test")

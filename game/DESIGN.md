@@ -66,7 +66,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `profile-mods` | `game/crates/profile-mods` | The Mod API's part of a launcher profile (docs/dev/reference/profiles.md's Mods), over the builder's `launcher-profile` (`profile.json` v1 kept whole, the folder's layout): `"mods"` read and written in place, the profile's trust file and `mods/`, the mods' switches `LONGSHOT_PROFILE` stands for, and its mods' stamp (over `mods-stamp`). For the game (`api`'s list, `longshot-game`'s start) and the builder (`play::mods_stamp`). | no |
 | `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods (its `build.rs` makes their registry from `game/mods/*`). | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (UI2: `game_ui2_present`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods (its `build.rs` makes their registry from `game/mods/*`). | yes: exports |
 | `game-ui` | `game/crates/ui` | UI2, the mods' UI (`longshot/ui`; "The mods' UI in Rust" below): the channel's ops checked, its trees, styles resolved into taffy's and parley's, taffy layout, parley text, the glyph atlas (skrifa's outlines rasterised by zeno), the behaviour widgets and the focus model, the draw list (the renderer's contract) and the UI thread; its reference renderer for the tests. | no |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
@@ -715,51 +715,17 @@ int game_system_ipc(int i, const char **pattern);
 
 ### 3. The UI channel, the inspector and the switches
 
-**The UI.** `api::services::ui` (`ui/mod.rs`, with `tree.rs` (a mod's arena), `ops.rs` (a batch checked and applied),
-`props.rs` (the elements and their props, `ui.c`'s table), `canvas.rs` (draw lists), `images.rs`, `snapshot.rs`). Its
-state `UiService` in `Services::ui`: a `ModUi` a mod (nodes by the mod's ids, props and texts, mounts, slots, its
-images, its `onEvents` and `requestFlush` callbacks, its first flush done or not), the events waiting, and the last
-snapshot's serials. Its natives (group `Ui`): `commit(ops)` (an array or its JSON text, at most 1 MiB; `true` applied,
-`false` refused: the batch is checked op by op with an undo, applied whole or not at all, and a refusal is a fault
-through `cx.host.fault("longshot/ui commit", "op 3 (insert): ...")`), `onEvents(fn)` and `requestFlush(fn)` (kept
-callbacks, one each, let go with the mod). Its points in `Services::frame`: `ui_frame_begin` before the `frame` event
-(each mod's events of the last frame to its `onEvents`, `[[nodeId, eventName, payload], ...]`, through `call_kept`),
-`ui_update_end` after the together step (each mod's `requestFlush` callback once, in load order; one asked during it is
-the next frame's; a mod's first flush may run 50 ms, not counted in its frame), and `ui_frame_end` at the frame's end
-(a new snapshot when anything changed). The caps are `ui.h`'s (`MODUI_*`: 2000 nodes, 4 windows, 8 HUD roots, 64 World
-roots, 16 slot fills, 64 slots, depth 64, 4 KiB a text, 8 KiB a node's props, 256 events waiting, the canvas caps).
-A mod's mounts are a journal `Live`: its stop unmounts them, and `ui_gone(id)` gives its arena back.
-
-The snapshot crosses to the renderer as `ui.c` built it: one immutable block in the layout of
-`gpu/vk/modui_snapshot.h` (`MKWVK_UI_SNAPSHOT_VERSION` 10), which joins this tree with the renderer's mod UI
-(`gpu/vk/vk_modui.cpp`, `modui_layout.cpp`) from the mod API branch, unchanged. `api` builds a typed
-`ui::Snapshot` (`Arc`) and hands it to a new host trait, `UiSink: Send + Sync { fn publish(&self, s: Arc<Snapshot>);
-fn take_events(&self) -> Vec<UiEvent>; }` in `Hosts`. `longshot-game::ui` implements it: it writes the block
-(`#[repr(C)]` mirrors of `MkwVkUiSnapshot`, `MkwVkUiNode`, `MkwVkUiSurface`, `MkwVkUiMod`, `MkwVkUiImage` and the
-draw lists, one allocation with every string in it, and a layout test against the header's sizes and offsets) and
-publishes it with an atomic exchange. `game.h`:
-
-```c
-struct MkwVkUiSnapshot;   /* (gpu/vk/modui_snapshot.h) */
-struct MkwVkUiEvent;
-/* The mods' UI to draw: the newest snapshot, the one returned before until a newer one is published (the older one
-   then goes back to the game side, freed at its next build on the main thread). NULL while no mod has mounted
-   anything; one relaxed load while nothing changed. The renderer's thread that presents, one caller */
-const struct MkwVkUiSnapshot *game_ui_snapshot(void);
-/* An event of the renderer's for the mod that owns a node, copied (its text too) for the next frame: at most 256
-   waiting, the rest dropped and counted. Any thread */
-void game_ui_post(const struct MkwVkUiEvent *event);
-```
-
-A returned block goes on a lock-free stack (pushed by the renderer's thread, taken whole by the main thread with one
-swap), so `game_ui_snapshot` never blocks. Events are kept under a `Mutex` the renderer holds for one copy.
+**The UI.** The first port's UI service (`api::services::ui`, its snapshot block `gpu/vk/modui_snapshot.h` and
+`game_ui_snapshot`/`game_ui_post`, drawn by the renderer's `vk_modui.cpp`) is gone: UI2 replaced it ("The mods' UI in
+Rust", below). Its natives (group `Ui`: `commit`, `onEvents`, `requestFlush`, `measure`, `project`, `hideGameHud`) are
+UI2's (`api::services::ui2`).
 
 **Images.** An Image's `src` or a canvas's image names a PNG of the mod's folder. One decoding thread
 (`lsmod-images`, made at the first image, `hos_thread_background()` at its start) reads and decodes with
-`content::assets::png::decode_rgba`; the main thread takes results at `ui_frame_end`, so a snapshot's view of an image
-never changes. A file past 4 MiB, a side past 2048, an image past 4 MiB decoded, a missing file or not a PNG fails
+`content::assets::png::decode_rgba` (`api::services::images`); the main thread takes results at the frame's end, so a
+frame's view of an image never changes. A file past 4 MiB, a side past 2048, an image past 4 MiB decoded, a missing file or not a PNG fails
 (its place shown, logged once), not refused; 64 files a mod, 16 MiB decoded a mod (the image that would pass it fails).
-The snapshot holds its images' pixels (`Arc<[u8]>`) until it is freed. `game_host.h` gains:
+The frame that lists an image holds its pixels (`Arc<[u8]>`) until it is let go. `game_host.h` gains:
 
 ```c
 /* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
@@ -784,27 +750,9 @@ Its state:
   (§4). An id the loader has no row of is `ArgumentError`; a reload of what is not a folder script mod is refused with
   why.
 
-*Built:* `api::services::ui` (`mod.rs`, `tree.rs`, `ops.rs`, `props.rs`, `canvas.rs`, `images.rs`, `snapshot.rs`,
-`tests.rs`), `api::services::inspect`, `longshot-game::{ui,inspect}`, the natives in `script::NATIVES`, and the renderer's
-`vk_modui.cpp`, `modui_layout.*`, `modui_icons.*`, `modui_snapshot.h` from the branch (`MkwVkHost` version 52's `ui_snapshot`
-and `ui_post`, after the Mods tab's and the cheats' members). Where it differs from the design above:
+*Built:* `api::services::inspect`, `longshot-game::inspect`, the natives in `script::NATIVES`. Where it differs from the
+design above:
 
-- *Changed from the C:* a batch is read by `api::json` with `mod.json`'s rules (64 deep, a key twice refused, strict
-  numbers) and `MEMBERS` values an array, as `mod_json_parse_members` read it; a refusal's words are the C's.
-- *Changed from the C:* the images' references are counted again after each batch (the images the tree's nodes and
-  draw lists name), not held one by one; a refused batch lets go of the images it made the same way. The image's state a
-  snapshot shows still changes only at `ui_frame_end`. The decoding thread reads through `Disk::read_inside` (no link
-  below the mod's folder) and decodes with `content::assets::png::decode_rgba`.
-- *Changed from the C:* a block's strings are in one pool (each NUL-terminated); its arrays are allocations of their own,
-  and the typed snapshot it was made from (an `Arc`) keeps the canvases' points and texts and the images' pixels.
-- *Changed from the C:* a mod's grants are read at each build, so a grant taken back hides its mounts at the next
-  snapshot with no `modui_permissions_changed` call.
-- A UI native's array or object argument crosses as its JSON text (`JSON.stringify`, the engine's: up to the batch's
-  1 MiB, past `VALUE_BYTES`); any native's function argument is a callback slot the call lets go unless the service keeps
-  it (`CallHost::keep`). `CallHost` grows `fault(at, what)` (a refused batch); `ScriptHost` grows `call_kept_long`
-  (the first flush's 50 ms, its time not the frame's).
-- A native mod draws through `ModApi::ui_commit(ops)` (the same batch, its grants; a refusal is its `ArgumentError`) and
-  reads the game's state through `ModApi::game_state()`. The Area names system mod's banner is built on them.
 - The log's rings (`LogRings`) replace the log service's own 200 kept lines: one set, shared with the workers' services and
   the engine's `InspectLog`, read by `logs()` and the control bridge. *Fixed on the way:* an eval's reply counted the
   mod's lines by the ring's length, so with a full ring it showed none of the lines the eval wrote; they are counted by
@@ -814,8 +762,7 @@ and `ui_post`, after the Mods tab's and the cheats' members). Where it differs f
 - The World roots' depth test and the world layer's labels are the renderer's (`gpu/vk/vk_world_depth.cpp`,
   `vk_world_layer.cpp`): a World root is tested against the scene's depth at its point (hidden or dimmed behind it), or,
   with `occlude="depth"`, drawn in the scene pixel by pixel. A World root needs `gfx.world` (the spec's 11.6), not
-  `ui.hud`: it is drawing in the scene, the world layer's. The window's thread takes `MKWVK_UI_RECT_MSG` (`host/display.c`, `host/posix/display_sdl.c`: a click on a
-  mod's window with no menu open is the renderer's), and the Mods tab's page answers `menu_mod_keys` (a mod's keybind
+  `ui.hud`: it is drawing in the scene, the world layer's. The Mods tab's page answers `menu_mod_keys` (a mod's keybind
   settings and its debug key) and `menu_mods_debug_closed` (back to the mod's page).
 
 ### 4. Hot reload and settling in parts
@@ -1307,8 +1254,7 @@ The mods' UI was laid out and drawn by the renderer in C++ over Dear ImGui (`gpu
 `modui_layout.cpp`, `vk_ui.h`, `vk_imgui.cpp`) from a snapshot the game side built (`api::services::ui`). UI2 replaces
 it: the game side owns the whole pipeline, and the renderer only uploads textures and draws one list of primitives.
 The mod API has not shipped, so its surface is new, with no shims: `longshot/ui` is UI2's (`longshot/ui/kit` its kit),
-and no mod reaches the old channel any more; its code goes once the menu mods are ported (below, Later). UI2 always
-runs (no switch).
+and the old channel is gone (below, Later). UI2 always runs (no switch).
 
 ```
  mod's runtime (QuickJS)          main thread (acquire phase)        UI thread (ticked per present)       renderer
@@ -1429,11 +1375,11 @@ it.
 
 **Events** (`[nodeId, name, payload]` at the mod's next frame, as today): `press`, `change`, `submit`, `focus`,
 `blur`, `reset`, `close`, `move`, `resize`, `pointer`, `layout` (`{width, height}`: the node's laid-out size, when it
-changes), `range` (`{first, last}`). The UI thread posts them through the same queue as the old UI's
-(`game_ui_post`'s), their mod's serial with the top bit set, so the next channel's mods get them.
+changes), `range` (`{first, last}`). The UI thread keeps them for the main thread (`Ui2Sink::take_events`), each with
+its mod's serial.
 
 **Caps** (`game_ui::caps`): 2,000 nodes, 4,096 styles and 4 KiB a style's definition a mod; 8,192 ops and 1 MiB a
-batch; the old channel's text, depth, window, HUD and canvas caps.
+batch; 4 KiB a text, depth 64, and the window, HUD and canvas caps.
 
 ### Threads, caching and what an idle tree costs
 
@@ -1447,8 +1393,8 @@ draw list is kept until then, and a present with no change finishes no frame (th
 `same`, uploading nothing). Glyphs are rasterised by zeno from skrifa's outlines into 1024 x 1024 pages (R8 masks; a colour glyph is drawn as its
 outline, the RGBA pages kept for a font that has them), four
 sub-pixel bins across and sizes in quarter pixels (as bevy_text's), and a full atlas lets go of its least recently drawn
-page under a new id; only a page's dirty rect is sent. Events go back through the old channel's queue (`game_ui_post`'s
-sink), their mod's serial with the top bit set.
+page under a new id; only a page's dirty rect is sent. Events go back through the UI thread's own queue
+(`Ui2Sink::take_events`), each with its mod's serial.
 
 **The renderer**, for now (`gpu/vk/vk_ui2.cpp`): the frame drawn through Dear ImGui's draw list inside the overlays'
 frame, with no pipeline of its own (convex polygons with ImGui's fringe: rounded rects with a radius a corner, borders a
@@ -1466,12 +1412,12 @@ a frame (what the GPU draws); the atlas's pages and bytes for 2,000 distinct CJK
 step over a 20 x 10 grid; CJK and Arabic lines drawn by the reference renderer; UI2's cost in a binary. The game's own
 (menu CPU and UI GPU a frame in play, the Deck, the RX 580) need runs in the game.
 
-### Later: UI2 replaces the old UI
+### UI2 replaced the old UI
 
-Not in the spike; in this order, each a step of the same track:
+Done, in this order, each a step of the same track:
 
 1. **The offscreen and user-texture paths first** (done): World labels drawn in the scene (the world layer's atlas, a
-   cell each), thumbnails and item icons as UI2's images by id, and the headless shots drawing UI2 (`menu_record_image`).
+   cell each), item icons as UI2's images by id, and the headless shots drawing UI2 (`menu_record_image`).
 2. **The surfaces the old UI has and UI2 lacks** (done): `World` roots, slots and `ModPage`, the hosted page (the
    Insert menu's body and a mod's settings page inside the Mods tab; the debug page hosts the same way), the HUD
    layout page's places.
@@ -1480,10 +1426,11 @@ Not in the spike; in this order, each a step of the same track:
    script passes the 2 ms budget in one (on the old path `system/menu` takes 4.3 ms and `system/mods-tab` 3.1 ms, its
    first-render JavaScript and cold page faults): the page mounted closed and built up a section a frame, a `List`'s
    rows only as `range` asks for them, the UI thread laying out what has come.
-4. **The old path deleted**: `gpu/vk/modui_layout.cpp`, `vk_ui.h`'s drawing, most of `vk_modui.cpp` (its input
-   gathering stays, shared with UI2), `vk_imgui.cpp` and Dear ImGui once the Insert menu itself is drawn by UI2;
-   `api::services::ui`'s old ops and snapshot. (`longshot/ui` is UI2's already.)
-5. **The renderer's own drawer** of the contract at the renderer's swap (the SDF pass; per-side borders, see below).
+4. **The old path deleted** (done): the renderer's old mods' UI, the snapshot block and its `MkwVkHost` members
+   (version 68), the old service (`api::services::ui`), `longshot-game`'s block writer, the fake game's old `game.ui`,
+   and `longshot/capture` (its thumbnails may come back as a feature of their own). Still to go: `vk_imgui.cpp` and
+   Dear ImGui once the Insert menu itself is drawn by UI2.
+5. **Next: the renderer's own drawer** of the contract at the renderer's swap (the SDF pass; per-side borders, see below).
 
 ### Open questions of the spike
 
@@ -1741,7 +1688,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio`, `api::services::audio_mix` (`decode`: the WAV reader; `ring`: a streamed voice's ring; `groups`) (ported from untested C) |
 | `host/audio_dsp.h` (the mod API branch's: the biquad, the low pass and the reverb the mods' bus shares with `nn_audio.c`) | `api::services::audio_mix::dsp` (the mods' side; `nn_audio.c` keeps its own) |
 | `third_party/stb_vorbis` (the mods' Ogg Vorbis) | `longshot-game::hosts::Ogg` over `lewton` |
-| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` |
+| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui2`, `api::services::images` (the old `api::services::ui` and `longshot-game::ui` are gone: UI2) |
 | `host/modapi/together.c/h`, `net.c` | `api::services::{together,net}`; the engine's side `script::{export,natives,modules}` |
 | `host/modapi/inspect.c` | `api::services::inspect`, `longshot-game::inspect` |
 | `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h`, `ipc_endpoint.h` | the host's, unchanged but `game_system_ipc` (`longshot-game::net`); the game side's link `host/net_link.c` (`hos_net_*`), bound by `host_sys::net` |

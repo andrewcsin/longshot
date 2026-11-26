@@ -34,6 +34,12 @@ Longshot.exe mod test game/mods/skip-title
 Longshot.exe mod check game/mods/skip-title
 ```
 
+## Known gaps
+
+- **Choosing a start slot (`HOS_START_SLOT`, the launcher's slot) is not reliable yet.** The file list's open is not
+  heard before the list takes a button, so the moves to the chosen slot can come too late and the newest save starts
+  instead. Starting the newest save is unaffected.
+
 ## Why it is built in
 
 It replaces a native Rust mod, keeping its settings' keys and rows; the launcher's start slot goes through it.

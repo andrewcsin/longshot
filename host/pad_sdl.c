@@ -34,6 +34,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 void hos_host_thread_register_self(const char *name);   /* hos_prof.c */
 
@@ -242,7 +243,7 @@ static void motion_poll(int64_t now, int count) {
     int rx_option(int id, int otherwise);
     static int debug = -1;   /* (HOS_MOTION_DEBUG, read once) */
     if (debug < 0) debug = env_on("HOS_MOTION_DEBUG");
-    const int want = rx_option(HOS_OPT_GYRO, 1) != 0;
+    const int want = HOS_SETTING(motion_controls, HOS_OPT_GYRO, 1) != 0;
     int pick = -1, any = 0;
     for (int i = 0; i < MAX_PADS; i++) {
         if (!pads[i].gc || !pads[i].motion) continue;
@@ -328,12 +329,12 @@ static void motion_poll(int64_t now, int count) {
     motion_ns = now;
     {   /* (the Motion deadzone row: the console's tight, standard and loose zero-drift thresholds, turns a second) */
         static const float zone[3] = {HOS_MOTION_THRESHOLD_TIGHT, HOS_MOTION_THRESHOLD, HOS_MOTION_THRESHOLD_LOOSE};
-        const int z = rx_option(HOS_OPT_GYRO_DEADZONE, 1);
+        const int z = HOS_SETTING(motion_deadzone, HOS_OPT_GYRO_DEADZONE, 1);
         motion.threshold = zone[z < 0 ? 0 : z > 2 ? 2 : z];
     }
-    if (!hos_motion_update(&motion, a, g, (float)(dt_ns / 1e9), rx_option(HOS_OPT_GYRO_SENS_X, 100) / 100.0f,
-                           rx_option(HOS_OPT_GYRO_SENS_Y, 100) / 100.0f, rx_option(HOS_OPT_GYRO_INV_X, 0),
-                           rx_option(HOS_OPT_GYRO_INV_Y, 0)) && !fresh)
+    if (!hos_motion_update(&motion, a, g, (float)(dt_ns / 1e9), HOS_SETTING(motion_sensitivity_x, HOS_OPT_GYRO_SENS_X, 100) / 100.0f,
+                           HOS_SETTING(motion_sensitivity_y, HOS_OPT_GYRO_SENS_Y, 100) / 100.0f, HOS_SETTING(invert_motion_x, HOS_OPT_GYRO_INV_X, 0),
+                           HOS_SETTING(invert_motion_y, HOS_OPT_GYRO_INV_Y, 0)) && !fresh)
         return;
     if (!motion_warned && motion.learned_t <= 0 && now - motion_start_ns > 30000000000LL) {
         motion_warned = 1;   /* (a pad noisier than the stillness test allows: its drift is never taken off) */
@@ -371,7 +372,7 @@ static void motion_poll(int64_t now, int count) {
    the pad used last, which motion_poll reads motion from */
 static void motion_only_used(int i, int64_t now) {
     int rx_option(int id, int otherwise);
-    const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+    const int z = HOS_SETTING(stick_dead_zone, 11, 0);   /* (the menu's Stick dead zone) */
     uint64_t sig = 0;
     for (int k = BTN_A; k <= BTN_RIGHT; k++)
         if (hos_sdl_pad_button(pads[i].gc, k)) sig |= 1ULL << k;
@@ -677,8 +678,8 @@ static void pads_poll(void) {
         int rx_option(int id, int otherwise);
         /* (longshot) the Controls page's Vibration (Auto, Basic, Off) and Vibration strength (percent of the game's, every
            backend's: host/vibration.h). An options file's Rumble strength of 0 is Off */
-        int strength = rx_option(9, 100);
-        int mode = rx_option(HOS_OPT_VIBRATION, VIB_MODE_AUTO);
+        int strength = HOS_SETTING(rumble_strength, 9, 100);
+        int mode = HOS_SETTING(vibration, HOS_OPT_VIBRATION, VIB_MODE_AUTO);
         if (mode < VIB_MODE_AUTO || mode > VIB_MODE_OFF) mode = VIB_MODE_AUTO;
         if (strength <= 0) mode = VIB_MODE_OFF, strength = 100;
         uint16_t motors[2];
@@ -686,7 +687,7 @@ static void pads_poll(void) {
         const int testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);
         /* (RenHDrum's backends: the test, a side gone quiet, the strength, and the Controls page's DualSense HD Haptics) */
         rh_tick(now, testing, strength, strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,
-                rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);
+                HOS_SETTING(dualsense_hd_haptics, HOS_OPT_DS_HD_HAPTICS, 1) != 0);
         /* (a mod's rumble, while it lasts and no test plays: both motors at its level, over the game's) */
         const uint64_t mod_word = __atomic_load_n(&rumble_mod, __ATOMIC_RELAXED);
         const int modding = !testing && mod_word && now / 1000000LL < (int64_t)(mod_word >> 16);
@@ -756,9 +757,9 @@ static void pads_poll(void) {
                 pull[t] = trigger_pull(i, t, hos_sdl_pad_axis(gc, AX_LT + t), now);
                 if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
             }
-            const int inv_x = rx_option(16, 0);
-            const int inv_y = rx_option(17, 0);
-            const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+            const int inv_x = HOS_SETTING(invert_camera_x, 16, 0);
+            const int inv_y = HOS_SETTING(invert_camera_y, 17, 0);
+            const int z = HOS_SETTING(stick_dead_zone, 11, 0);   /* (the menu's Stick dead zone) */
             int32_t v[4];
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_LX), hos_sdl_pad_axis(gc, AX_LY), z, v);
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2);

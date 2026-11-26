@@ -39,6 +39,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);                                   /* display.c */
 int hos_script_mouse_take(int32_t *dx, int32_t *dy);                            /* nn_hid.c: the script's MX=, MY= */
@@ -61,19 +62,19 @@ static int native_on(void) {
     static const char *env;
     static int looked;
     if (!looked) looked = 1, env = getenv("HOS_MOUSE_NATIVE");
-    return env ? !env_value_off(env) : rx_option(6, 0) == 1;   /* (2: Off) */
+    return env ? !env_value_off(env) : HOS_SETTING(mouse_camera, 6, 0) == 1;   /* (2: Off) */
 }
 
 static int invert_y(void) {
     static int env = -1;
     if (env < 0) env = env_on("HOS_MOUSE_INVERT_Y");
-    return env || rx_option(8, 0);   /* (the menu's Invert mouse vertical) */
+    return env || HOS_SETTING(invert_mouse_vertical, 8, 0);   /* (the menu's Invert mouse vertical) */
 }
 
 static int invert_x(void) {
     static int env = -1;
     if (env < 0) env = env_on("HOS_MOUSE_INVERT_X");
-    return env || rx_option(61, 0);   /* (the menu's Invert mouse horizontal, HOS_OPT_MOUSE_INVERT_X) */
+    return env || HOS_SETTING(invert_mouse_horizontal, 61, 0);   /* (the menu's Invert mouse horizontal, HOS_OPT_MOUSE_INVERT_X) */
 }
 
 /* Whether the game gives the camera to the player now: its update ran within the last 150 ms, its state is one the
@@ -88,7 +89,7 @@ static int free_look(void) {
 /* The Controls row "Disable camera centering" (option 45), independent of the mouse mode. The game's state-3 yaw-follow
    branch asks before it runs (the hook site camera.followYaw); 0 keeps the stock behavior, including without a renderer. (The lifted
    game calls it: the link fails without it) */
-int hos_disable_camera_centering(void) { return rx_option(45, 0); }
+int hos_disable_camera_centering(void) { return HOS_SETTING(disable_camera_centering, 45, 0); }
 
 /* nn_hid.c, with each read of the controller: 1 while the game leaves the camera to the player, 0 while it takes the
    right stick for its own use (ZR, the bow's aim; L, the item wheel; R) */

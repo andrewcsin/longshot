@@ -49,6 +49,7 @@ _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motio
 #endif
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 #include "pad_mods.h"   /* (the mods' controller: hos_pad_hook, hos_pointer_held) */
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 /* (a script's or the control bridge's SPRINT, host/control.c: Sprint's key held, for test runs; npad_states takes it out
@@ -91,8 +92,8 @@ static void mouse_sens_keys(void) {
     static int prev_minus, prev_plus, from_env = -1;
     if (from_env < 0) {
         from_env = getenv("HOS_MOUSE_SENS") && atof(getenv("HOS_MOUSE_SENS")) > 0;
-        if (!from_env && sens_from_file && rx_option(7, -1) >= 0) {   /* (the menu is there to take it) */
-            if (hos_mouse_sens > 0 && fabs(hos_mouse_sens - 1.0) > 0.01 && rx_option(7, 100) == 100)
+        if (!from_env && sens_from_file && HOS_SETTING(mouse_sensitivity, 7, -1) >= 0) {   /* (the menu is there to take it) */
+            if (hos_mouse_sens > 0 && fabs(hos_mouse_sens - 1.0) > 0.01 && HOS_SETTING(mouse_sensitivity, 7, 100) == 100)
                 rx_option_set(7, (int)lround(hos_mouse_sens * 100));
             char from[512], to[520];
             snprintf(from, sizeof from, "%s/mouse_sens.txt", hos_user_dir ? hos_user_dir : "user");
@@ -101,7 +102,7 @@ static void mouse_sens_keys(void) {
             if (rename(from, to)) hos_log("hid: %s could not be renamed after its move into the menu", from);
         }
     }
-    if (!from_env) hos_mouse_sens = rx_option(7, 100) / 100.0;
+    if (!from_env) hos_mouse_sens = HOS_SETTING(mouse_sensitivity, 7, 100) / 100.0;
     const int minus = key(VK_OEM_MINUS) || key(VK_SUBTRACT), plus = key(VK_OEM_PLUS) || key(VK_ADD);
     if ((minus && !prev_minus) || (plus && !prev_plus)) {
         hos_mouse_sens *= minus && !prev_minus ? 0.8 : 1.25;
@@ -245,7 +246,7 @@ double hos_mouse_sensitivity(void) {
     double s = hos_mouse_sens;
     if (s > 0) return s;
     const char *e = getenv("HOS_MOUSE_SENS");
-    s = e && atof(e) > 0 ? atof(e) : rx_option(7, 100) / 100.0;
+    s = e && atof(e) > 0 ? atof(e) : HOS_SETTING(mouse_sensitivity, 7, 100) / 100.0;
     return s < 0.1 ? 0.1 : s > 5 ? 5 : s;
 }
 
@@ -257,12 +258,12 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     mouse_sens_keys();
     static int env_invert = -1;   /* (HOS_MOUSE_INVERT_Y, or the menu's Invert mouse vertical, option 8) */
     if (env_invert < 0) env_invert = invert;
-    invert = env_invert || rx_option(8, 0);
+    invert = env_invert || HOS_SETTING(invert_mouse_vertical, 8, 0);
     /* (HOS_MOUSE_INVERT_X, or the menu's Invert mouse horizontal, option 61, HOS_OPT_MOUSE_INVERT_X: left and right, as
        the camera's own angles take it in mouse_native.c) */
     static int env_invert_x = -1;
     if (env_invert_x < 0) env_invert_x = env_on("HOS_MOUSE_INVERT_X");
-    const int invert_x = env_invert_x || rx_option(61, 0);
+    const int invert_x = env_invert_x || HOS_SETTING(invert_mouse_horizontal, 61, 0);
     const int64_t now = hos_now_ns();
     if (now >= next_tick) {
         int32_t dx, dy;
@@ -1072,11 +1073,11 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         const int16_t thumb[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
         int32_t v[4];
         int rx_option(int id, int otherwise);
-        const int zone = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+        const int zone = HOS_SETTING(stick_dead_zone, 11, 0);   /* (the menu's Stick dead zone) */
         hos_filter_stick(thumb[0], thumb[1], zone, v);
         hos_filter_stick(thumb[2], thumb[3], zone, v + 2);
-        if (rx_option(16, 0)) v[2] = -v[2];
-        if (rx_option(17, 0)) v[3] = -v[3];
+        if (HOS_SETTING(invert_camera_x, 16, 0)) v[2] = -v[2];
+        if (HOS_SETTING(invert_camera_y, 17, 0)) v[3] = -v[3];
         stick_max(s, v);
     }
     *out_raw |= raw;
@@ -1445,7 +1446,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
+        if (pads_in_background(env, HOS_SETTING(controller_in_background, 4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
         hud_shortcut(0, 0);
         game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
         goto done;
@@ -1491,7 +1492,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     static const char *native_env;
     static int native_looked;
     if (!native_looked) native_looked = 1, native_env = getenv("HOS_MOUSE_NATIVE");
-    const int mode = native_env ? !env_value_off(native_env) : rx_option(6, 0);   /* (2: Off, the mouse never captured) */
+    const int mode = native_env ? !env_value_off(native_env) : HOS_SETTING(mouse_camera, 6, 0);   /* (2: Off, the mouse never captured) */
     /* (longshot) The Deck's built-in controls expose a mouse as well as a pad, and Steam's Desktop layout drives it
        with their right stick too, so while those controls give gameplay input the mouse's motion must steer nothing:
        Native's camera hook is not asked for, and the stick path's motion is dropped below. The mouse is still taken
@@ -1598,7 +1599,7 @@ static void npad_states(Ctx *c) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (game_in_front() || pads_in_background(env, rx_option(4, 0))) {
+        if (game_in_front() || pads_in_background(env, HOS_SETTING(controller_in_background, 4, 0))) {
             uint64_t menu_buttons = 0;
             int32_t menu_stick[4] = {0, 0, 0, 0};
             pads_read(&menu_buttons, menu_stick, NULL);
@@ -1613,7 +1614,7 @@ static void npad_states(Ctx *c) {
         const int menu_open = rx_option(1, 0);
         const uint64_t enabled = (uint32_t)rx_option(HOS_OPT_HOLD_TOGGLE, 0) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
-        const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0));
+        const int pads_behind = pads_in_background(getenv("HOS_INPUT_BACKGROUND"), HOS_SETTING(controller_in_background, 4, 0));
         const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_behind);
         /* Pause/map must release shield/aim before the game's menu reads input. */
@@ -1752,7 +1753,7 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     int hos_input_movie_active(void);
     int hos_input_movie_playing(void);
     int hos_input_movie_gyro(MovieMotion *h, int max, int live);
-    const int counts = motion_counts(game_in_front(), background_env, rx_option(4, 0)) && !hos_input_movie_playing();
+    const int counts = motion_counts(game_in_front(), background_env, HOS_SETTING(controller_in_background, 4, 0)) && !hos_input_movie_playing();
     int live = count && counts ? hos_sdl_motion_history(h, count) : 0;
     if (hos_input_movie_active()) {   /* (HOS_INPUT_RECORD / HOS_INPUT_PLAY: the readings handed out, recorded, or the recording's) */
         MovieMotion mm[HOS_MOTION_HISTORY];
@@ -1803,7 +1804,7 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
 int hos_pad_motion(float accel[3], float gyro[3]) {
     int hos_sdl_motion_history(HosMotionSample *out, int max);   /* pad_sdl.c */
     HosMotionSample h;
-    if (!motion_counts(game_in_front(), getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)) || hos_sdl_motion_history(&h, 1) != 1)
+    if (!motion_counts(game_in_front(), getenv("HOS_INPUT_BACKGROUND"), HOS_SETTING(controller_in_background, 4, 0)) || hos_sdl_motion_history(&h, 1) != 1)
         return 0;
     memcpy(accel, h.st.accel, sizeof h.st.accel);
     memcpy(gyro, h.st.gyro, sizeof h.st.gyro);

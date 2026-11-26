@@ -27,6 +27,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 void hos_relaunch_ask(void);        /* (host/hos_relaunch.c) */
 void hos_window_closed_exit(void);
@@ -273,7 +274,7 @@ static void gm_mouse_moved(HWND w) {
 
 static void mouse_capture(HWND w, int on) {
     int rx_option(int id, int otherwise);
-    if (on && rx_option(6, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
+    if (on && HOS_SETTING(mouse_camera, 6, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
     if (on == (int)mouse_captured) return;
     mouse_captured = on;
     InterlockedExchange(&mouse_dx, 0);

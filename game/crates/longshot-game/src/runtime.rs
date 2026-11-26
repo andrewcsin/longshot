@@ -300,7 +300,10 @@ fn services_config() -> ServicesConfig {
         save_profile: chosen().and_then(|r| r.profile.folder),
         mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
-        options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
+        options: match crate::settings_now::opened() {
+            Some(doc) => doc as Arc<dyn api::settings::OptionsFile>,
+            None => crate::options::options() as Arc<dyn api::settings::OptionsFile>,
+        },
         setting_switch: Box::new(|id, setting| {
             crate::mod_tests::setting_switch(id, setting).or_else(|| crate::run_set::get(id, setting))
         }),

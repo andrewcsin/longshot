@@ -29,6 +29,7 @@ void hos_input_clear_toggles(void);
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../../gpu/vk/compat/longshot_env.h"
 #endif
+#include "../game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 int rx_start(void *hwnd);
 void rx_resize(int width, int height);
@@ -312,7 +313,7 @@ static MkwVkWindow vk_window = {MKWVK_WINDOW_VERSION, create_surface, drawable_s
 static int esc_had_capture;
 static void mouse_capture(int on) {
     int rx_option(int id, int otherwise);
-    if (on && rx_option(6, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
+    if (on && HOS_SETTING(mouse_camera, 6, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
     if (on == (int)mouse_captured) return;
     mouse_captured = on;
     InterlockedExchange(&mouse_dx, 0);

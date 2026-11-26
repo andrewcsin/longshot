@@ -41,6 +41,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 void hos_audio_source_load_async(void);                   /* (audio_source.c) read the player's archives on a worker */
 int hos_audio_source_ready(void);
@@ -1578,10 +1579,10 @@ static float audio_volume_curve(int percent) {
    volume. */
 static float audio_player_gain(void) {
     int rx_option(int id, int otherwise);
-    int volume = rx_option(HOS_OPT_VOLUME, 100);
+    int volume = HOS_SETTING(volume, HOS_OPT_VOLUME, 100);
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
-    if (volume && rx_option(HOS_OPT_MUTE_BACKGROUND, 0) && !audio_window_in_front()) volume = 0;
+    if (volume && HOS_SETTING(mute_in_background, HOS_OPT_MUTE_BACKGROUND, 0) && !audio_window_in_front()) volume = 0;
     return audio_volume_curve(volume);
 }
 
@@ -1627,7 +1628,7 @@ static DWORD WINAPI renderer_main(void *p) {
             hos_pad_speaker_write(speaker_frame, FRAME);
         }
         int rx_option(int id, int otherwise);
-        audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);
+        audio_mono(pcm, FRAME, out_channels, HOS_SETTING(audio_output, HOS_OPT_AUDIO_OUTPUT, 0) == 3);
         if (hos_pad_speaker_headphones_all()) {   /* (headphones in the pad's jack take all the sound, as on the console: the TV is silent) */
             hos_pad_speaker_write_stereo(pcm, FRAME, out_channels);
             memset(pcm, 0, sizeof(int16_t) * FRAME * (size_t)out_channels);

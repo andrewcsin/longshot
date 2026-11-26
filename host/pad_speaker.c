@@ -44,6 +44,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
@@ -117,21 +118,22 @@ static void settings(void) {
     int any = 0;
     LONG packed = 0;
     for (int i = 1; i < AUDIO_SOURCE_CLASSES; i++) {
-        const int menu = rx_option(HOS_OPT_PAD_SPEAKER_OF(i - 1), class_default[i]);
+        const LsSettings *now = game_settings();
+        const int menu = now ? hos_pad_speaker_class_of(now, i - 1) : rx_option(HOS_OPT_PAD_SPEAKER_OF(i - 1), class_default[i]);
         const int value = env_int(class_env[i], menu < 0 ? 0 : menu > 2 ? 2 : menu, 0, 2);
         packed |= (LONG)value << (2 * (i - 1));
         any |= value != HOS_PAD_SPEAKER_OFF;
     }
-    const int v = rx_option(HOS_OPT_PAD_SPEAKER_VOLUME, 100);
+    const int v = HOS_SETTING(pad_speaker_volume, HOS_OPT_PAD_SPEAKER_VOLUME, 100);
     InterlockedExchange(&volume, env_int("HOS_PAD_SPEAKER_VOLUME", v < 0 ? 0 : v > 200 ? 200 : v, 0, 200));
-    int sync = rx_option(HOS_OPT_PAD_SPEAKER_SYNC, 0);
+    int sync = HOS_SETTING(pad_speaker_sync, HOS_OPT_PAD_SPEAKER_SYNC, 0);
     sync = sync < -100 ? -100 : sync > 150 ? 150 : sync;   /* (below 0: the TV waits, above: the pad) */
     const int ms = env_int("HOS_PAD_SPEAKER_BUFFER_MS", low_latency() ? 20 : 40, 5, 100) + (sync > 0 ? sync : 0);
     InterlockedExchange(&target, HOS_PAD_SPEAKER_RATE / 1000 * ms);
     InterlockedExchange(&tv_delay, sync < 0 ? HOS_PAD_SPEAKER_RATE / 1000 * -sync : 0);
-    const int hm = rx_option(HOS_OPT_PAD_SPEAKER_HEADPHONES, HOS_PAD_HEADPHONES_ALL);
+    const int hm = HOS_SETTING(pad_speaker_headphones, HOS_OPT_PAD_SPEAKER_HEADPHONES, HOS_PAD_HEADPHONES_ALL);
     InterlockedExchange(&hp_mode, env_int("HOS_PAD_SPEAKER_HEADPHONE_MODE", hm < 0 ? 0 : hm > 2 ? 2 : hm, 0, 2));
-    const int hv = rx_option(HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 80);
+    const int hv = HOS_SETTING(pad_speaker_headphone_volume, HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 80);
     InterlockedExchange(&hp_volume, hv < 0 ? 0 : hv > 100 ? 100 : hv);
     InterlockedExchange(&any_class, any);
     InterlockedExchange(&modes, packed);

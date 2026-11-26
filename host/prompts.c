@@ -43,6 +43,7 @@
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
 #include "prompts_base.h"   /* (the textures' and the layouts' game bytes: the .base files, the patch as it streams) */
 #include "../game/game.h"   /* (the game's hooks this file calls) */
+#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
 
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
@@ -1266,7 +1267,7 @@ volatile int hos_prompts_row = -1;   /* nn_hid.c's live input ("!prompts <row>")
 
 /* the face the Button prompts row chooses now: Auto, the first controller's (none: the Switch's, as at the start) */
 static int live_face(void) {
-    const int choice = hos_prompts_row >= 0 ? hos_prompts_row : rx_option(HOS_OPT_PROMPTS, -1);
+    const int choice = hos_prompts_row >= 0 ? hos_prompts_row : HOS_SETTING(button_prompts, HOS_OPT_PROMPTS, -1);
     if (choice >= 1 && choice <= HOS_PROMPT_N) return choice - 1;
     if (choice < 0) return live_face_now;   /* (no menu: the start's) */
     char name[128] = "";

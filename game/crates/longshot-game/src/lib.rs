@@ -54,6 +54,7 @@ pub mod romfs;
 pub mod run_set;
 pub mod runtime;
 pub mod safe_start;
+pub mod settings_now;
 pub mod switches;
 pub mod sysmods;
 pub mod tables;
@@ -110,7 +111,10 @@ pub extern "C" fn game_init() -> c_int {
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     let hosts = hosts::hosts();
     // (the renderer, which hands the options file's lines over, starts after this: its lines are read here first)
-    if let Some(path) = host_sys::paths::options_file() {
+    // (#2434 step d: the game owns the file once the area mods' settings are live; the renderer reads its snapshot)
+    if api::settings::AREA_SETTINGS_LIVE {
+        settings_now::open();
+    } else if let Some(path) = host_sys::paths::options_file() {
         options::preload(&path);
     }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
@@ -154,6 +158,7 @@ pub extern "C" fn game_init() -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn game_shutdown() {
     runtime::shutdown();
+    settings_now::flush();
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

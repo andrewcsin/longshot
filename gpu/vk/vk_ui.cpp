@@ -626,6 +626,11 @@ void ui_tick() {
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
         }
         if (hosting) in.nav |= host_nav.exchange(0);
+        // (two opposite moves in one present, such as E and Q from the control bridge's one request: they cancel, as
+        // pressed one after the other they would; the nav bits keep no order, and one alone would win)
+        for (const uint32_t pair : {MKW_UI_NAV_TAB_PREV | MKW_UI_NAV_TAB_NEXT, MKW_UI_NAV_UP | MKW_UI_NAV_DOWN,
+                                    MKW_UI_NAV_LEFT | MKW_UI_NAV_RIGHT})
+            if ((in.nav & pair) == pair) in.nav &= ~pair;
         if (pad_last) in.flags |= MKW_UI_IN_PAD;
     }
     in.glyphs = glyphs();

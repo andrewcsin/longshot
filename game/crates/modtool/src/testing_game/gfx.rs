@@ -124,6 +124,24 @@ impl PostSink for FakePost {
     }
 }
 
+/// The fake game's renderer side of `gfx.programs`: the hooks last published kept, no program ever drawn (a test API
+/// over them comes with the first mod that needs one).
+#[derive(Default)]
+pub struct FakePrograms {
+    hooks: Mutex<Vec<api::services::host::ProgramHook>>,
+    seen: Mutex<std::collections::HashMap<u64, u64>>,
+}
+
+impl api::services::host::ProgramSink for FakePrograms {
+    fn publish(&self, hooks: &[api::services::host::ProgramHook]) {
+        *self.hooks.lock().unwrap_or_else(PoisonError::into_inner) = hooks.to_vec();
+    }
+
+    fn seen(&self, program: u64) -> Option<u64> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).get(&program).copied()
+    }
+}
+
 impl FakePost {
     /// The ReShade before/after line the renderer was last given (`null`: none).
     pub fn reshade_split_now(&self) -> Option<f32> {

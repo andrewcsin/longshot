@@ -51,6 +51,7 @@
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "grass_distance.h"
+#include "vk_program_hooks.h"   // (longshot: the mods' program hooks, gfx.programs)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
@@ -4499,6 +4500,26 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 return {cur->stream, at, n};
             }
         }
+        // (longshot) the mods' constant hooks (gfx.programs.scaleConstant; program_hooks.h): the copy the GPU reads, as the Grass
+        // distance row's
+        if (const program_hooks::Table* hooks = ub_prog_key ? program_hooks_now() : nullptr;
+            hooks && hooks->has_constants(ub_prog_key) && stream_reserve(n, align)) {
+            uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
+            if (at == UINT64_MAX) {
+                at = stream_alloc(n, align);
+                if (at == UINT64_MAX) return bi;
+                memory_read_as_submitted(u.addr, cur->mapped + at, n);
+            }
+            hooks->patch(ub_prog_key, index, cur->mapped + at, n, [&](uint32_t word, float was, float v) {
+                static std::mutex told_mu;   // (once for each program, buffer and word)
+                static std::set<std::tuple<uint64_t, uint32_t, uint32_t>> told;
+                std::lock_guard<std::mutex> lk(told_mu);
+                if (told.insert({ub_prog_key, index, word}).second)
+                    logf("vk: program hooks: program %016llx c%u word %u %g -> %g", (unsigned long long)ub_prog_key, index,
+                         word, (double)was, (double)v);
+            });
+            return {cur->stream, at, n};
+        }
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
         if (stream_reserve(n, align))
@@ -6083,7 +6104,11 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     uint32_t du[kDynU];
     uint8_t db[160];
     const int nb = dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db);
-    if (!dump_on() && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.nb == nb &&
+    // (longshot) the mods' pipeline hooks (gfx.programs.overridePipeline): a bias by program, which the packed state does not
+    // hold, so no fast path while any is listed
+    const program_hooks::Table* hooks = program_hooks_now();
+    const bool pipeline_hooks = hooks && !hooks->pipelines.empty();
+    if (!dump_on() && !pipeline_hooks && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.nb == nb &&
         dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
         FINE_N(FC_DYN_FAST, 1);
@@ -6159,6 +6184,11 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             }
             if (bu != 0 || bs != 0) d.bias[0] += bu, d.bias[2] += bs, d.bias_en = true;
         }
+    }
+    if (pipeline_hooks) {   // (longshot) the mods' depth bias, by program or by the targets' shape (program_hooks.h)
+        program_hooks::Bias b{d.bias[0], d.bias[1], d.bias[2], d.bias_en};
+        if (hooks->bias(p.key, {(uint32_t)at.n, at.depth != nullptr, at.width, at.height}, b))
+            d.bias[0] = b.constant, d.bias[1] = b.clamp, d.bias[2] = b.slope, d.bias_en = b.on;
     }
     d.cull = sw().no_cull ? VK_CULL_MODE_NONE
            : s.poly.cull == NVN_FACE_FRONT ? VK_CULL_MODE_FRONT_BIT
@@ -9115,6 +9145,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (ultrawide's menu sides: the world's lighting composite was asked for, even if a skip or a pipeline not yet made leaves this
     // draw out below: the world is drawn, it is no menu. vk_framegen.cpp wide_sides)
     if (cp->key == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
+    program_hooks_drawn(cp->key);   // (longshot: a watched program's last draw, gfx.programs.seen; nothing with none watched)
     if (cp->key == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
@@ -9336,6 +9367,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             mask_guard.cmd = cmd; mask_guard.tex = at.color[0];
             mask_guard.level = at.color_level[0]; mask_guard.layer = at.color_layer[0]; mask_guard.w = mw;
         }
+    // (longshot) the mods' effects after this program's draws (gfx.programs.afterDraw: vk_effects.cpp fx_run_after), on its
+    // first colour target, at this draw's end
+    struct AfterGuard {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        uint64_t key = 0;
+        Texture* tex = nullptr;
+        ~AfterGuard() { if (cmd) fx_run_after(cmd, key, tex); }
+    } after_guard;
+    if (at.n > 0 && at.color[0] && at.color_level[0] == 0 && at.color_layer[0] == 0 && fx_after_any(p.key))
+        after_guard.cmd = cmd, after_guard.key = p.key, after_guard.tex = at.color[0];
     if (!record_progs().empty() && std::find(record_progs().begin(), record_progs().end(), p.key) != record_progs().end())
         record_draw(s, p, d, at);
     // (RX_VK_DUMP_EACH=<key>,...: in a dump, the pass ends after each draw of those programs, so every one of them is
@@ -9409,7 +9450,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
-        ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
+        ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         ub_prog_key = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
@@ -12783,7 +12824,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     end_pass(cmd);
     grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
     sim_turf_bound().clear();
-    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
+    program_hooks_drawn(p.key);   // (longshot: a watched program's last dispatch, gfx.programs.seen)
+    ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
     build_descriptors(s, p);
     ub_prog_key = 0;
     grid_patch_want = false;

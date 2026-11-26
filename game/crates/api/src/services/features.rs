@@ -96,6 +96,9 @@ fn drawn_for(name: &str, drawn: Drawn) -> bool {
         "gfx.effect" | "gfx.outputEffect" => drawn.effects,
         "gfx.model" | "gfx.world.model" => drawn.world && drawn.models,
         _ if name == "gfx.world" || name.starts_with("gfx.world.") => drawn.world,
+        // (the renderer takes a fragment hook but does not apply it yet: the program caches would hold the replacement)
+        "gfx.programs.replaceFragment" => false,
+        _ if name == "gfx.programs" || name.starts_with("gfx.programs.") => drawn.programs,
         _ => true,
     }
 }

@@ -97,6 +97,7 @@ impl Services {
         self.world_step(main);
         self.audio_place(main);
         self.gfx_step(main);
+        self.programs_step();
         self.ui_frame_end(main);
         scripts.frame_end(main);
     }
@@ -204,6 +205,9 @@ impl ApiServices for Services {
     fn gfx_world(&self) -> &dyn bindings::GfxWorldApi {
         self
     }
+    fn gfx_programs(&self) -> &dyn bindings::GfxProgramsApi {
+        self
+    }
     fn memory(&self) -> &dyn bindings::MemoryApi {
         self
     }
@@ -244,6 +248,9 @@ impl ApiServices for Services {
         self
     }
     fn effect(&self) -> &dyn bindings::EffectApi {
+        self
+    }
+    fn program_hook(&self) -> &dyn bindings::ProgramHookApi {
         self
     }
     fn world_shape(&self) -> &dyn bindings::WorldShapeApi {

@@ -261,7 +261,10 @@ int game_options_has(const char *key);
    (game/DESIGN.md, "The post-process interface"; MkwVkHost version 60: GamePass has no params) */
 /* (1 and 2 were the CRT filter's and colour vision's, output effects of game/mods/crt and game/mods/colour-vision now) */
 typedef enum { GAME_PASS_SHADER = 3, GAME_PASS_OUTPUT_FX = 4 } GamePassKind;
-typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2, GAME_PASS_PRESENT = 3 } GamePassPoint;
+/* GAME_PASS_AFTER_DRAW (MkwVkHost version 72): a shader pass run on the colour target of each draw of GamePass.program, right
+   after that draw (gfx.programs.afterDraw) */
+typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2, GAME_PASS_PRESENT = 3,
+               GAME_PASS_AFTER_DRAW = 4 } GamePassPoint;
 /* An output effect's pass (GAME_PASS_OUTPUT_FX, at GAME_PASS_PRESENT: gfx.outputEffect, MkwVkHost version 58): the image it
    draws, what it samples at each binding, and the params the renderer writes into its block each frame */
 enum { GAME_OUT_SIZE_OUTPUT = 0, GAME_OUT_SIZE_SCALE = 1, GAME_OUT_SIZE_LINES = 2 };
@@ -316,6 +319,8 @@ typedef struct {
     uint32_t when;               /* GAME_OUT_ALWAYS, _WORLD, _NO_WORLD (version 59) */
     float split;                 /* the before/after line, 0 to 1 of the width, the effect right of it; below 0 none (61) */
     const GameOutStep *out;      /* GAME_PASS_OUTPUT_FX: the pass's images; else NULL */
+    uint64_t program;            /* GAME_PASS_AFTER_DRAW: the program (the renderer's program key) after whose draws it runs;
+                                    else 0 (version 72) */
 } GamePass;
 typedef struct {
     uint64_t generation;
@@ -392,6 +397,51 @@ typedef struct {
 /* The models to draw this frame. Any thread; the list (and the meshes it names) stays valid until the generation
    changes twice */
 const GameWorldModelList *game_world_models(void);
+
+/* ---- program hooks (gfx.programs; MkwVkHost version 72): what the mods ask of the renderer's handling of a program of
+   the game's, named by its program key (the 16 hex digits the renderer's log and dumps give a program). The renderer
+   knows nothing of what a program draws: the mod that names it does. gpu/vk/program_hooks.h takes the list (game-free),
+   docs/dev/reference/architecture.md#program-hooks has the rules */
+enum { GAME_HOOK_WATCH = 1, GAME_HOOK_PIPELINE = 2, GAME_HOOK_FRAGMENT = 3, GAME_HOOK_CONSTANT = 4 };
+#define GAME_HOOK_ANY 0xFFFFFFFFu
+/* A draw's targets, for a PIPELINE hook by shape: each field GAME_HOOK_ANY or what it must be */
+typedef struct {
+    uint32_t colors;             /* colour targets bound */
+    uint32_t depth;              /* 1 a depth target bound, 0 none */
+    uint32_t square;             /* 1 width == height, 0 not */
+    uint32_t min_side, max_side; /* the width at least, at most (0: no bound) */
+} GameTargetShape;
+typedef struct {
+    uint64_t id;                 /* stable while the hook lives */
+    uint32_t kind;               /* GAME_HOOK_* */
+    uint32_t by_shape;           /* PIPELINE: matched by shape (program unused), else by program */
+    uint64_t program;            /* the program key (every kind but a PIPELINE hook by shape) */
+    GameTargetShape shape;       /* PIPELINE by shape */
+    /* PIPELINE: the depth bias (units, slope, clamp: Vulkan's constant, slope and clamp factors), added to the game's
+       (bias_replace 0) or in its place (1) */
+    float bias_constant, bias_slope, bias_clamp;
+    uint32_t bias_replace;
+    /* FRAGMENT: SPIR-V of a fragment shader run in place of the program's (its interface the translation's) */
+    const uint32_t *spirv;
+    uint32_t spirv_words;
+    /* CONSTANT: the program's uniform buffer `buffer` (3 and up: the shaders' c3...) word `word` (a 32-bit float) times
+       factor^power where it is positive (power 1, or -1 for a word holding a reciprocal) when it is uploaded: the copy the
+       GPU reads, never the game's memory */
+    uint32_t buffer, word;
+    float factor;
+    int32_t power;
+    const char *owner;           /* the mod whose hook it is */
+} GameProgramHook;
+typedef struct GameProgramHookList {
+    uint64_t generation;
+    uint32_t count;
+    const GameProgramHook *hooks;
+} GameProgramHookList;
+/* The hooks to apply from the next draw. Any thread; the list stays valid until the generation changes twice */
+const GameProgramHookList *game_program_hooks(void);
+/* Once a present, the WATCH hooks' programs: ago[i] the presents since programs[i] was last drawn or dispatched (0: in
+   this one; -1 never). The thread that presents */
+void game_programs_seen(const uint64_t *programs, const int64_t *ago, uint32_t n);
 
 /* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */

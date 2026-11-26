@@ -203,6 +203,32 @@ change the picture: it reads the picture and its own params, writes the picture,
 it cannot copy your screen anywhere. What it adds is exposure to the GPU driver's shader compiler, checked first against
 the template (as a browser checks WebGL's shaders), and GPU time, which the renderer measures and caps.
 
+## Program hooks
+
+`gfx.programs` (permission per call, below) reaches the game's own graphics programs, each named by its **program key**: the 16 hex digits the
+renderer's log and dumps give a program (`"1a7482c0ec9991ea"`). The renderer knows a program by that key alone, and
+nothing of what it draws; knowing which key is the grass, a shadow map or a tone map is the mod's. Each kind of hook is
+its own permission, lives until it is released (`ProgramHook.release()`) or the mod stops, and applies from the next
+frame. A mod has at most 64 hooks.
+
+| Call | Permission | What it does |
+|---|---|---|
+| `watch(program)`, `seen(program, presents)` | `gfx.seen` (low) | whether a watched program was drawn or dispatched in the last `presents` presents (1 to 600) |
+| `afterDraw(program, { shader, params? })` | `gfx.afterdraw` (medium), and `gfx.shader` | an effect (as `gfx.effect`'s, the same template) run on the program's first colour target after each of its draws; an `Effect`, at `afterDraw` |
+| `overridePipeline({ program \| target, depthBias, replace? })` | `gfx.pipeline` (low) | a depth bias on a program's draws, or on every draw into targets of a shape (`{ colors, depth, square, minSide, maxSide }`), added to the game's or in its place |
+| `replaceFragment(program, shader)` | `gfx.replace` (high) | the program's fragment shader replaced by the mod's (not held to the template: it takes the program's own inputs). Absent (`has()` false) until the renderer applies it |
+| `scaleConstant(program, { buffer, word, factor, reciprocal? })` | `gfx.constants` (low) | one float word of the program's uniform buffer `c<buffer>` (3 to 18) multiplied by `factor` (divided with `reciprocal`) where it is positive, in the copy the GPU reads; `ProgramHook.setFactor` changes it |
+
+```ts
+import gfx from "longshot/gfx";
+// (the program and the word are the mod's to know: here, a compute program's radius, 4 times as far)
+const radius = gfx.programs.scaleConstant("383a566958350efe", { buffer: 3, word: 75, factor: 4 });
+radius.setFactor(2);
+```
+
+An `afterDraw` effect is drawn only on a target that is one plain 2D image in B10G11R11 or RGBA16F the renderer can
+store into; on another, `info()` says why it is not drawn. A system mod (Rust) has the same calls on `ModApi::gfx()`.
+
 ## Testing in the fake game
 
 `gfx.effect()` in the fake game checks what the host checks at the call (the options, the path, the `.glsl` compiled
@@ -225,6 +251,11 @@ to the renderer by `longshot-game::post` (`game_post_passes`, `game_post_report`
 `gpu/vk/fx_spirv.h` and draws them in `gpu/vk/vk_effects.cpp`; the renderer's rules are
 [architecture: screen effects](../dev/reference/architecture.md#screen-effects). Checked by
 `api::services::gfx`'s tests and `tests/test_gfx_effects.py`. `RX_VK_FX=0` draws no mod's effect, for an A/B.
+
+The program hooks: `api::services::gfx_programs` (their checks), published by `longshot-game::programs`
+(`game_program_hooks`, `game_programs_seen`), taken by `gpu/vk/program_hooks.h` (game-free; `tests/program_hooks_test.cpp`
+through `tests/test_program_hooks.py`) and applied by `gpu/vk/vk_program_hooks.cpp` and `vk_draw.cpp`; the renderer's
+rules are [architecture: program hooks](../dev/reference/architecture.md#program-hooks).
 
 ### What a game run must confirm
 

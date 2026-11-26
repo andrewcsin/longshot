@@ -42,6 +42,7 @@ pub struct GamePass {
     when: u32,
     split: f32,
     out: *const GameOutStep,
+    program: u64,
 }
 
 /// `GameOutInput` of `game.h`.
@@ -152,6 +153,7 @@ fn point_code(p: PostPoint) -> u32 {
         PostPoint::AfterUpscale => 1,
         PostPoint::Output => 2,
         PostPoint::Present => 3,
+        PostPoint::AfterDraw => 4,
     }
 }
 
@@ -191,6 +193,7 @@ fn make(generation: u64, passes: &[PostPass]) -> Arc<Published> {
             },
             split: p.split.unwrap_or(-1.0),
             out: core::ptr::null(),
+            program: p.program,
         };
         if p.kind == PostKind::Output {
             let n = len(p.steps.len());
@@ -365,7 +368,17 @@ mod tests {
             when: OutputWhen::Always,
             split: None,
             nits32: false,
+            program: 0,
         }
+    }
+
+    #[test]
+    fn an_effect_after_a_programs_draws_carries_its_program() {
+        let p = PostPass { point: PostPoint::AfterDraw, program: 0x1234, ..pass(9, PostKind::Shader, 0) };
+        let l = make(1, &[p]);
+        // SAFETY: one entry, as made.
+        let e = unsafe { &*l.list.passes };
+        assert_eq!((e.point, e.program), (4, 0x1234));
     }
 
     #[test]

@@ -48,6 +48,7 @@ pub mod options;
 pub mod options_store;
 pub mod perf;
 pub mod post;
+pub mod programs;
 pub mod prompts;
 pub mod reader;
 pub mod rebuild;

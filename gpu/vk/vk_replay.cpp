@@ -32,6 +32,7 @@
 #include "vk_temporal.h"
 #include "vk_effects.h"   // (longshot: fx_poll, once a present)
 #include "vk_world_layer.h"   // (longshot: world_layer_poll, once a present)
+#include "vk_program_hooks.h"   // (longshot: program_hooks_poll, once a present)
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
@@ -5416,6 +5417,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
     if (reshade::needs_tick.load(std::memory_order_relaxed)) reshade::tick();
     fx_poll();   // (longshot: script mods' screen effects, the game side's list and their GPU times; nothing with none)
+    program_hooks_poll();   // (longshot: the mods' program hooks, the game side's newest list, and the watched programs told)
     world_layer_poll();   // (longshot: script mods' world layer, the game side's newest list; one generation compared with none)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();

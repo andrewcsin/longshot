@@ -86,6 +86,8 @@ struct Effect {
     split: Option<f32>,
     /// Its nits in full floats (`nitsFormat`).
     nits32: bool,
+    /// An effect after a program's draws (`gfx.programs.afterDraw`): the program's key; else 0.
+    program: u64,
 }
 
 /// One pass of an effect: its shader, its params, and (an output effect's) its image and inputs.
@@ -400,6 +402,7 @@ fn point_of(p: EffectPoint) -> PostPoint {
         EffectPoint::AfterUpscale => PostPoint::AfterUpscale,
         EffectPoint::BeforeHud => PostPoint::Output,
         EffectPoint::Output => PostPoint::Present,
+        EffectPoint::AfterDraw => PostPoint::AfterDraw,
     }
 }
 
@@ -683,6 +686,7 @@ impl Services {
                         when: e.when,
                         split: e.split,
                         nits32: e.nits32,
+                        program: e.program,
                     },
                 ));
             }
@@ -791,19 +795,56 @@ impl GfxApi for Services {
             Some(a) => a
                 .as_str()
                 .and_then(EffectPoint::by_name)
-                .filter(|p| *p != EffectPoint::Output)
+                .filter(|p| !matches!(p, EffectPoint::Output | EffectPoint::AfterDraw))
                 .ok_or_else(|| ApiError::argument("options.at is one of beforeUpscale, afterUpscale, beforeHud (an output effect is gfx.outputEffect's)"))?,
         };
         let id = cx.mod_id.clone();
+        let h = self.screen_effect_make(main, &id, rel, obj.get("params"), point, ShaderFiles::Folder)?;
+        Ok(h)
+    }
+
+    fn output_effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let o = options.to_value()?;
+        let id = cx.mod_id.clone();
+        self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
+    }
+
+    fn renderer(&self, _cx: &mut CallCx<'_>) -> ApiResult<RendererState> {
+        Ok(self.renderer_state())
+    }
+
+    fn set_re_shade_split(&self, cx: &mut CallCx<'_>, split: &Json) -> ApiResult<()> {
+        let split = match split.to_value()? {
+            serde_json::Value::Null => None,
+            v => Some(v.as_f64().ok_or_else(|| ApiError::argument("split is a share of the width, 0 to 1, or null"))?),
+        };
+        self.reshade_split_set(cx.mod_id, split)
+    }
+}
+
+impl Services {
+    /// A screen effect of one pass over the picture (`gfx.effect`) or after a program's draws
+    /// (`gfx.programs.afterDraw`, `point` [`EffectPoint::AfterDraw`]): its shader loaded and checked, its params set.
+    pub(crate) fn screen_effect_make(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        rel: &str,
+        params: Option<&serde_json::Value>,
+        point: EffectPoint,
+        files: ShaderFiles<'_>,
+    ) -> ApiResult<Handle> {
+        let id = id.clone();
         self.effect_room(&id)?;
-        let (spirv, info, source) = self.shader_load(&id, rel, ShaderFiles::Folder)?;
+        let (spirv, info, source) = self.shader_load(&id, rel, files)?;
         if info.inputs & !1 != 0 {
             return Err(ApiError::argument(format!(
                 "{rel:.200}: a screen effect samples the picture alone, `layout(set = 0, binding = 0) uniform sampler2D scene` (more inputs are an output effect's pass's: gfx.outputEffect)"
             )));
         }
         let mut block = vec![0; info.block_bytes];
-        if let Some(p) = obj.get("params") {
+        if let Some(p) = params {
             apply_params(&info, p, &mut block)?;
         }
         let nparams = info.params.len();
@@ -828,23 +869,13 @@ impl GfxApi for Services {
         Ok(h)
     }
 
-    fn output_effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
-        let main = cx.main()?;
-        let o = options.to_value()?;
-        let id = cx.mod_id.clone();
-        self.output_effect_make(main, &id, &o, ShaderFiles::Folder)
-    }
-
-    fn renderer(&self, _cx: &mut CallCx<'_>) -> ApiResult<RendererState> {
-        Ok(self.renderer_state())
-    }
-
-    fn set_re_shade_split(&self, cx: &mut CallCx<'_>, split: &Json) -> ApiResult<()> {
-        let split = match split.to_value()? {
-            serde_json::Value::Null => None,
-            v => Some(v.as_f64().ok_or_else(|| ApiError::argument("split is a share of the width, 0 to 1, or null"))?),
-        };
-        self.reshade_split_set(cx.mod_id, split)
+    /// An effect's program, for one after a program's draws (set once, as it is made).
+    pub(crate) fn effect_program_set(&self, id: &ModId, h: Handle, program: u64) {
+        let mut g = self.gfx.borrow_mut();
+        if let Some(e) = g.effects.get_mut(id, h) {
+            e.program = program;
+            g.dirty = true;
+        }
     }
 }
 
@@ -882,6 +913,32 @@ impl Services {
         rel: &str,
         files: ShaderFiles<'_>,
     ) -> ApiResult<(Arc<[u32]>, ShaderInfo, String)> {
+        let Some(post) = self.hosts().post else {
+            return Err(ApiError::not_available("gfx effects (no renderer takes effects)"));
+        };
+        let (words, source) = self.shader_compiled(id, rel, files)?;
+        let info = post.check(&words).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
+        // (compiled from the .glsl as it is now: the compiler keeps the source in the module)
+        let lf = |s: &str| s.replace("\r\n", "\n");
+        let Some(kept) = &info.source else {
+            return Err(ApiError::argument(format!("{rel:.200}: its SPIR-V keeps no source (docs/modding/gfx.md)")));
+        };
+        if lf(kept) != lf(&source) {
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: its compiled effect was made from another version of it: build the game again"
+            )));
+        }
+        Ok((words, info, source))
+    }
+
+    /// A shader of the mod's compiled as [`Self::shader_load`] compiles it, not held to the effects' template (a
+    /// fragment shader that replaces a program's: `gfx.programs.replaceFragment`).
+    pub(crate) fn shader_words(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<Arc<[u32]>> {
+        self.shader_compiled(id, rel, files).map(|(w, _)| w)
+    }
+
+    /// A shader's SPIR-V (compiled now, or a system mod's prebuilt `.glsl.spv`) and its source.
+    fn shader_compiled(&self, id: &ModId, rel: &str, files: ShaderFiles<'_>) -> ApiResult<(Arc<[u32]>, String)> {
         if !path_ok(rel) {
             return Err(ApiError::argument(format!(
                 "{rel:.200}: not a path inside the mod's folder ('/'-separated, no '..')"
@@ -904,9 +961,6 @@ impl Services {
         };
         let glsl = read(rel, GLSL_MAX).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
         let source = String::from_utf8_lossy(&glsl).into_owned();
-        let Some(post) = self.hosts().post else {
-            return Err(ApiError::not_available("gfx effects (no renderer takes effects)"));
-        };
         // (a system mod's effects come compiled in the build, its trust hash over them; any other mod's are compiled
         // here, from its .glsl as it is now)
         let spv_rel = format!("{rel}.spv");
@@ -933,18 +987,7 @@ impl Services {
                 words.into()
             }
         };
-        let info = post.check(&words).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
-        // (compiled from the .glsl as it is now: the compiler keeps the source in the module)
-        let lf = |s: &str| s.replace("\r\n", "\n");
-        let Some(kept) = &info.source else {
-            return Err(ApiError::argument(format!("{rel:.200}: its SPIR-V keeps no source (docs/modding/gfx.md)")));
-        };
-        if lf(kept) != lf(&source) {
-            return Err(ApiError::argument(format!(
-                "{rel:.200}: its compiled effect was made from another version of it: build the game again"
-            )));
-        }
-        Ok((words, info, source))
+        Ok((words, source))
     }
 
     /// An effect listed (drawn from the next frame on) and kept in the journal: its handle.
@@ -962,8 +1005,20 @@ impl Services {
             g.made += 1;
             let made = g.made;
             let live = LiveKey::default();
-            let e =
-                Effect { point, enabled: true, made, revision: 0, live, steps, order, hdr, when, split: None, nits32 };
+            let e = Effect {
+                point,
+                enabled: true,
+                made,
+                revision: 0,
+                live,
+                steps,
+                order,
+                hdr,
+                when,
+                split: None,
+                nits32,
+                program: 0,
+            };
             let h = g.effects.insert(id, e).ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h

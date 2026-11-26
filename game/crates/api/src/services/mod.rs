@@ -49,6 +49,7 @@ mod frame;
 pub mod game;
 pub mod gfx;
 pub mod gfx_output;
+pub mod gfx_programs;
 pub mod hooks;
 pub mod host;
 pub mod i18n;
@@ -151,6 +152,7 @@ pub struct Services {
     hooks: RefCell<hooks::HooksService>,
     hosts: RefCell<host::Hosts>,
     gfx: RefCell<gfx::GfxService>,
+    programs: RefCell<gfx_programs::ProgramsService>,
     models: RefCell<models::ModelsService>,
     files: RefCell<files::FilesService>,
     /// The numbers the mods give (`player.provideStat`) and the placements' flags read (`game.flags.placement`).
@@ -228,6 +230,7 @@ impl Services {
             hooks: RefCell::default(),
             hosts: RefCell::default(),
             gfx: RefCell::default(),
+            programs: RefCell::default(),
             models: RefCell::default(),
             files: RefCell::default(),
             provided: RefCell::default(),

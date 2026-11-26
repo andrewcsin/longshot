@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 71   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 72   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -45,7 +45,9 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   is up for the control bridge's status, last; 70: the settings declarations' texts as
                                   keys and values, MKWVK_TEXT_SEP; 71: the game's settings as a typed snapshot,
                                   settings_apply, and what the renderer alone knows, capabilities and renderer_status,
-                                  last: game/settings_abi.h, game/settings_caps.h) */
+                                  last: game/settings_abi.h, game/settings_caps.h; 72: the mods' program hooks,
+                                  game_program_hooks and game_programs_seen, last, GamePass.program and
+                                  GAME_PASS_AFTER_DRAW: game/game.h) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -605,6 +607,12 @@ typedef struct MkwVkHost {
     int (*text_compose)(char *out, int max, int *caret);
     void (*text_area)(const float rect[4], uint32_t width, uint32_t height);
     void (*clipboard_put)(const char *utf8, size_t len);
+    /* (version 72, longshot) the mods' program hooks (game/game.h's GameProgramHookList: gfx.programs; gpu/vk/program_hooks.h
+       takes them, docs/dev/reference/architecture.md#program-hooks): the list, valid until its generation has changed
+       twice (any thread), and once a present the watched programs' presents since each was drawn (the thread that
+       presents) */
+    const GameProgramHookList *(*game_program_hooks)(void);
+    void (*game_programs_seen)(const uint64_t *programs, const int64_t *ago, uint32_t n);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

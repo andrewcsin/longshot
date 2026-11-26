@@ -268,6 +268,8 @@ impl Session {
             ui: Some(Arc::clone(&ui) as Arc<dyn api::services::ui::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
+            // (the renderer's side of gfx.programs: the hooks kept, nothing drawn)
+            programs: Some(Arc::new(super::gfx::FakePrograms::default()) as Arc<dyn api::services::host::ProgramSink>),
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
             decode: Some(Arc::new(api::services::ogg::Ogg)),
             streams: Some(Arc::new(api::services::ogg::Ogg)),
@@ -277,7 +279,13 @@ impl Session {
             // (a mod's screen effects compiled from its .glsl, as the game compiles them)
             shaders: Some(Arc::new(effect_compiler::Plain) as Arc<dyn api::services::host::ShaderCompiler>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
-            drawn: api::services::host::Drawn { prompts: true, effects: true, world: true, models: true },
+            drawn: api::services::host::Drawn {
+                prompts: true,
+                effects: true,
+                world: true,
+                models: true,
+                programs: true,
+            },
             ..Default::default()
         });
         let worker_disk = Arc::clone(&disk);

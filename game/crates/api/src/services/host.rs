@@ -106,6 +106,8 @@ pub struct PostPass {
     /// An output effect's nits in full floats while the game presents HDR (`nitsFormat: "rgba32f"`): the picture it is
     /// given and its last pass's image (half floats on a small or integrated GPU).
     pub nits32: bool,
+    /// [`PostPoint::AfterDraw`]: the program (its key) after whose draws it runs; else 0.
+    pub program: u64,
 }
 
 /// When an output effect is drawn, by the frame's world (`gfx.outputEffect`'s `when`).
@@ -298,6 +300,8 @@ pub enum PostPoint {
     AfterUpscale,
     /// On the finished picture, the HUD included.
     Output,
+    /// On a program's colour target after each of its draws ([`PostPass::program`]: `gfx.programs.afterDraw`).
+    AfterDraw,
     /// At present: after the HUD, frame generation and Longshot's overlays' place, on the picture as the display takes
     /// it (an output effect's).
     Present,
@@ -435,6 +439,95 @@ pub enum WorldDrawShape {
         /// The world from its own space: 3 rows of 4, its rotation and scale, then its position.
         transform: [f32; 12],
     },
+}
+
+/// A draw's targets, as a pipeline hook by shape matches them: each `None` any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TargetShape {
+    /// The colour targets bound.
+    pub colors: Option<u32>,
+    /// A depth target bound.
+    pub depth: Option<bool>,
+    /// Square.
+    pub square: Option<bool>,
+    /// The width, at least (0: no bound).
+    pub min_side: u32,
+    /// The width, at most (0: no bound).
+    pub max_side: u32,
+}
+
+/// The draws a pipeline hook changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineMatch {
+    /// The program's, by its key.
+    Program(u64),
+    /// Every draw into targets of this shape.
+    Shape(TargetShape),
+}
+
+/// What a program hook asks of the renderer (`game.h`'s `GameProgramHook`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProgramHookKind {
+    /// Note each present whether the program was drawn (`gfx.programs.watch`).
+    Watch {
+        /// Its key.
+        program: u64,
+    },
+    /// A depth bias on the draws it matches (`gfx.programs.overridePipeline`): Vulkan's constant, slope and clamp
+    /// factors, added to the game's or (`replace`) in their place.
+    Pipeline {
+        /// The draws.
+        draws: PipelineMatch,
+        /// The constant factor.
+        constant: f32,
+        /// The slope factor.
+        slope: f32,
+        /// The clamp.
+        clamp: f32,
+        /// In place of the game's.
+        replace: bool,
+    },
+    /// The program's fragment shader replaced (`gfx.programs.replaceFragment`).
+    Fragment {
+        /// Its key.
+        program: u64,
+        /// The replacement's SPIR-V.
+        spirv: Arc<[u32]>,
+    },
+    /// One float word of a uniform buffer of the program scaled where positive, by `factor` (`power` 1) or its
+    /// reciprocal (-1), as it is uploaded (`gfx.programs.scaleConstant`).
+    Constant {
+        /// Its key.
+        program: u64,
+        /// The buffer, 3 to 18 (the shaders' `c3`...).
+        buffer: u32,
+        /// The word in it.
+        word: u32,
+        /// The factor.
+        factor: f32,
+        /// 1, or -1 for a word holding a reciprocal.
+        power: i32,
+    },
+}
+
+/// One program hook, as the renderer takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramHook {
+    /// Stable while it lives.
+    pub id: u64,
+    /// The mod whose hook it is.
+    pub owner: String,
+    /// What it asks.
+    pub kind: ProgramHookKind,
+}
+
+/// Where the program hooks go: `longshot-game::programs` publishes them to the renderer (`game_program_hooks`) and
+/// keeps what it reports of the watched programs (`game_programs_seen`).
+pub trait ProgramSink: Send + Sync {
+    /// The hooks to apply from the next draw on, in place of the last list.
+    fn publish(&self, hooks: &[ProgramHook]);
+    /// The presents since a watched program was last drawn (0: in the last; `None`: never, or not reported yet).
+    fn seen(&self, program: u64) -> Option<u64>;
 }
 
 /// Where the world layer goes: the renderer draws it in the scene.
@@ -625,6 +718,9 @@ pub struct Drawn {
     pub world: bool,
     /// The renderer draws the world layer's models (`game_world_models`): `gfx.model` and `gfx.world.model`.
     pub models: bool,
+    /// The renderer applies the program hooks (`game_program_hooks`, `game_programs_seen`): `gfx.programs`, its
+    /// `replaceFragment` aside (absent until the renderer applies a fragment hook).
+    pub programs: bool,
 }
 
 /// One cheat a folder brings, as the Mods tab lists it (the cheats system mod's list).
@@ -674,6 +770,8 @@ pub struct Hosts {
     pub post: Option<Arc<dyn PostSink>>,
     /// The world layer's sink.
     pub world: Option<Arc<dyn WorldSink>>,
+    /// The program hooks' sink.
+    pub programs: Option<Arc<dyn ProgramSink>>,
     /// The audio mix's output.
     pub audio: Option<Arc<dyn AudioOut>>,
     /// The Ogg Vorbis decoder, for sounds decoded whole.

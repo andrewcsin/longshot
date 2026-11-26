@@ -9,8 +9,8 @@
 //! - the other mods' `cheats/` files, listed;
 //! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log.
 //!
-//! And, for any built-in mod, `longshot/gfx`'s output effects over the shaders it carries ([`ModApi::gfx`]): the
-//! script API's own code, a script mod's checks.
+//! And, for any built-in mod, `longshot/gfx`'s output effects over the shaders it carries and its `gfx.programs` hooks
+//! ([`ModApi::gfx`]): the script API's own code, a script mod's checks.
 
 use std::path::{Path, PathBuf};
 
@@ -301,6 +301,63 @@ impl ModGfx<'_, '_> {
     #[must_use]
     pub fn renderer(&self) -> RendererState {
         self.api.services.renderer_state()
+    }
+    /// `gfx.programs.watch(program)` (`gfx.seen`).
+    pub fn watch(&mut self, program: &str) -> ApiResult<Handle> {
+        self.api.require("gfx.seen")?;
+        let a = &mut *self.api;
+        a.services.program_watch(a.main, a.id, program)
+    }
+
+    /// `gfx.programs.seen(program, presents)` (`gfx.seen`).
+    pub fn seen(&self, program: &str, presents: i64) -> ApiResult<bool> {
+        self.api.require("gfx.seen")?;
+        self.api.services.program_seen(self.api.id, program, presents)
+    }
+
+    /// `gfx.programs.afterDraw(program, options)` over the shaders in `files` (`gfx.afterdraw` and `gfx.shader`).
+    pub fn after_draw(
+        &mut self,
+        program: &str,
+        options: &serde_json::Value,
+        files: &[(&str, &[u8])],
+    ) -> ApiResult<Handle> {
+        self.api.require("gfx.afterdraw")?;
+        self.api.require("gfx.shader")?;
+        let a = &mut *self.api;
+        a.services.program_after_draw(a.main, a.id, program, options, ShaderFiles::Given(files))
+    }
+
+    /// `gfx.programs.overridePipeline(options)` (`gfx.pipeline`).
+    pub fn override_pipeline(&mut self, options: &serde_json::Value) -> ApiResult<Handle> {
+        self.api.require("gfx.pipeline")?;
+        let a = &mut *self.api;
+        a.services.program_pipeline(a.main, a.id, options)
+    }
+
+    /// `gfx.programs.replaceFragment(program, shader)` over the shaders in `files` (`gfx.replace`).
+    pub fn replace_fragment(&mut self, program: &str, shader: &str, files: &[(&str, &[u8])]) -> ApiResult<Handle> {
+        self.api.require("gfx.replace")?;
+        let a = &mut *self.api;
+        a.services.program_fragment(a.main, a.id, program, shader, ShaderFiles::Given(files))
+    }
+
+    /// `gfx.programs.scaleConstant(program, options)` (`gfx.constants`).
+    pub fn scale_constant(&mut self, program: &str, options: &serde_json::Value) -> ApiResult<Handle> {
+        self.api.require("gfx.constants")?;
+        let a = &mut *self.api;
+        a.services.program_constant(a.main, a.id, program, options)
+    }
+
+    /// `ProgramHook.setFactor(factor)` (`gfx.constants`).
+    pub fn set_factor(&mut self, hook: Handle, factor: f64) -> ApiResult<()> {
+        self.api.require("gfx.constants")?;
+        self.api.services.program_factor_set(self.api.id, hook, factor)
+    }
+
+    /// `ProgramHook.release()`.
+    pub fn release_hook(&mut self, hook: Handle) {
+        self.api.services.program_hook_release(self.api.id, hook);
     }
 }
 

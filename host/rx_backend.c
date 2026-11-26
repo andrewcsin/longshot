@@ -619,6 +619,7 @@ static const MkwVkHost vk_host = {
     game_ui_present, game_ui_theme, game_ui_font,   /* (version 64, longshot: UI, game/game.h over game/crates/ui) */
     game_engine_text,                     /* (version 65, longshot: the engine's own texts, game/game.h) */
     host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI's input method and clipboard) */
+    game_program_hooks, game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

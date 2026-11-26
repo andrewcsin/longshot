@@ -18,7 +18,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "storage.save", "storage.save.flags", "storage.saves", "items", "settings", "permissions", "dev", "i18n", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
-              "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
+              "world", "gfx", "gfx.world", "gfx.programs", "memory", "romfs", "hooks", "content", "content.read", "audio",
               "files", "settingsHost", "modsHost"]
 
 # ---- modules: what a script imports ----
@@ -592,6 +592,47 @@ since = "0.1"
 # only the picture, and nothing reads its output back into a script (no copy of the screen leaves it). What it adds is
 # the driver's compiler running the mod's SPIR-V, checked first against the template (gpu/vk/fx_spirv.h) as a browser
 # checks WebGL's, and GPU time, which the renderer measures and caps (docs/modding/gfx.md).
+
+[[permission]]
+name = "gfx.seen"
+risk = "low"
+told = "Can tell which of the game's graphics programs were drawn lately"
+since = "0.1"
+# (#2434 step 0, gfx.programs.watch and seen.) Low: one bit a program a present, by a key the mod names, read back only
+# as "drawn in the last n presents"; nothing of what was drawn.
+
+[[permission]]
+name = "gfx.afterdraw"
+risk = "medium"
+told = "Can run its own graphics effects on the game's images while it draws"
+since = "0.1"
+# (gfx.programs.afterDraw.) Medium, as gfx.shader (which it needs as well): the mod's checked effect shader, run on the
+# colour target of the program it names after that program's draws, so on an image the game reads on (a shadow mask, a
+# light buffer) and not only on the picture. Nothing read back into a script; the GPU time measured and capped.
+
+[[permission]]
+name = "gfx.pipeline"
+risk = "low"
+told = "Can change how the game's graphics are drawn (depth bias)"
+since = "0.1"
+# (gfx.programs.overridePipeline.) Low: a depth bias on the draws of a program it names or of targets of a shape, the
+# numbers checked; at worst the picture is wrong (shadow acne, missing shadows) until the mod stops.
+
+[[permission]]
+name = "gfx.replace"
+risk = "high"
+told = "Can replace the game's own graphics shaders with its own"
+since = "0.1"
+# (gfx.programs.replaceFragment.) High: the mod's fragment shader, not held to the effects' template, runs in place of a
+# program of the game's with that program's inputs (its textures and buffers), so with more than the picture to read.
+
+[[permission]]
+name = "gfx.constants"
+risk = "low"
+told = "Can change numbers the game's graphics programs read (draw distances)"
+since = "0.1"
+# (gfx.programs.scaleConstant.) Low: one float word of a program's uniform buffer scaled, in the copy the GPU reads,
+# where it is positive, by a checked factor; never the game's memory.
 
 [[permission]]
 name = "net:<origin>"

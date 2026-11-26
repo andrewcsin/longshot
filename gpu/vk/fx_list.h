@@ -23,6 +23,7 @@ inline int point_of(uint32_t game_point) {
     case GAME_PASS_BEFORE_UPSCALE: return MKWVK_FX_BEFORE_UPSCALE;
     case GAME_PASS_AFTER_UPSCALE: return MKWVK_FX_AFTER_UPSCALE;
     case GAME_PASS_OUTPUT: return MKWVK_FX_BEFORE_HUD;
+    case GAME_PASS_AFTER_DRAW: return MKWVK_FX_AFTER_DRAW;
     default: return -1;
     }
 }
@@ -126,7 +127,9 @@ inline std::vector<Taken> take(const GamePassList* l, size_t words_cap) {
             std::strncpy(t.e.mod, p.owner, MKWVK_FX_MOD - 1);
             t.e.mod[MKWVK_FX_MOD - 1] = 0;
         }
+        if (point == MKWVK_FX_AFTER_DRAW) t.e.program = p.program;
         if (point < 0) t.why = "it asks for a point the renderer does not know";
+        else if (point == MKWVK_FX_AFTER_DRAW && !p.program) t.why = "it runs after a program's draws and names no program";
         else if (!p.spirv || !p.spirv_words) t.why = "it has no SPIR-V";
         else if (p.spirv_words > words_cap) t.why = "its SPIR-V is larger than a shader may be";
         else if (p.block_len > MKWVK_FX_PARAM_BYTES || (p.block_len && !p.block)) t.why = "its params block is larger than 128 bytes";

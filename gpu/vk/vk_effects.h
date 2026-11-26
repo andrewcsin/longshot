@@ -29,6 +29,12 @@ bool fx_any();
 /// target in (an input kept as RGB9E5 bits is not written back: unsupported there). True: it recorded commands (pipelines,
 /// descriptors and viewport bound are not the caller's any more)
 bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_format);
+/// Whether an effect runs after program key's draws (MKWVK_FX_AFTER_DRAW, gfx.programs.afterDraw): relaxed loads, false at
+/// once with none
+bool fx_after_any(uint64_t key);
+/// The effects after program key's draws recorded over `target`, its first colour target (as fx_run's, after the draw: the
+/// pass is ended). True: it recorded commands
+bool fx_run_after(VkCommandBuffer cmd, uint64_t key, Texture* target);
 
 /// Whether any output effect is on (a relaxed load): present takes the window's scaling pass's path for them
 bool fx_output_on();

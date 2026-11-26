@@ -14,8 +14,10 @@ extern "C" {
 
 /* Where an effect runs: on the gameplay upscale's input (the scene at the render size), on its output (the picture at the
    output size, before the game's HUD), and after those, still before the HUD (GamePassPoint's BEFORE_UPSCALE,
-   AFTER_UPSCALE and OUTPUT, in that order); and an output effect's, at present (GAME_PASS_PRESENT: gfx.outputEffect) */
-enum { MKWVK_FX_BEFORE_UPSCALE, MKWVK_FX_AFTER_UPSCALE, MKWVK_FX_BEFORE_HUD, MKWVK_FX_OUTPUT, MKWVK_FX_POINTS };
+   AFTER_UPSCALE and OUTPUT, in that order); an output effect's, at present (GAME_PASS_PRESENT: gfx.outputEffect); and
+   one run on a program's colour target after each of its draws (GAME_PASS_AFTER_DRAW: gfx.programs.afterDraw) */
+enum { MKWVK_FX_BEFORE_UPSCALE, MKWVK_FX_AFTER_UPSCALE, MKWVK_FX_BEFORE_HUD, MKWVK_FX_OUTPUT, MKWVK_FX_AFTER_DRAW,
+       MKWVK_FX_POINTS };
 /* How the game presents, for the output effects: SDR, the SDR picture expanded to HDR10, or the game's own HDR10 picture
    (Native). And their stages: on the SDR picture (before any expansion), and on linear light in nits */
 enum { MKWVK_FX_PRESENT_SDR, MKWVK_FX_PRESENT_EXPANDED, MKWVK_FX_PRESENT_NATIVE };
@@ -39,6 +41,7 @@ typedef struct MkwVkEffect {
     uint32_t push_bytes;  /* of params, the shader's block's size */
     uint8_t params[MKWVK_FX_PARAM_BYTES];
     char mod[MKWVK_FX_MOD];
+    uint64_t program;     /* MKWVK_FX_AFTER_DRAW: the program after whose draws it runs (GamePass.program); else 0 */
 } MkwVkEffect;
 
 /* The GPU time an effect may take a frame before the renderer stops it for the session (RX_VK_FX_BUDGET_US over it) */

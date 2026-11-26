@@ -1345,6 +1345,7 @@ values = [
   { name = "afterUpscale", doc = "On the upscaled picture at the output size, before the game draws its HUD over it. The default." },
   { name = "beforeHud", doc = "The last moment before the game's HUD: in this game the HUD is drawn right after the upscale, so this is afterUpscale's moment, after the afterUpscale effects." },
   { name = "output", doc = "At present, on the finished picture with the HUD and frame generation's made frames, before Longshot's overlays: an output effect's (`gfx.outputEffect`). `gfx.effect` does not take it." },
+  { name = "afterDraw", doc = "On a program's colour target after each of its draws: an effect of `gfx.programs.afterDraw`'s. `gfx.effect` does not take it." },
 ]
 
 [[enum]]
@@ -1435,6 +1436,27 @@ since = "0.1"
 permission = "none"
 contexts = ["mod"]
 doc = "Takes the effect off the picture from the next frame. A second release does nothing."
+
+[[handle]]
+name = "ProgramHook"
+since = "0.1"
+release = "release"
+doc = """A hook of the mod's on one of the game's graphics programs (`gfx.programs`): applied from the next frame until it is released or the mod stops."""
+
+[[handle.function]]
+name = "setFactor"
+since = "0.1"
+permission = "gfx.constants"
+contexts = ["mod"]
+doc = """A `scaleConstant` hook's factor (1/1024 to 1024), from the next frame. An ArgumentError for another kind of hook, or a factor out of range."""
+params = [{ name = "factor", type = "number", doc = "The new factor." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Takes the hook off from the next frame. A second release does nothing."
 
 # ---- the world layer (gfx.world; docs/modding/world.md; the renderer's side: docs/dev/reference/architecture.md#the-world-layer) ----
 

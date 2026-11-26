@@ -108,7 +108,7 @@ struct State {
     VkSampler black[2]{};             // (an output effect's input with a black edge: [linear, nearest])
     VkDescriptorSetLayout oset = VK_NULL_HANDLE;   // (an output effect's pass: four samplers)
     VkPipelineLayout olayout = VK_NULL_HANDLE;
-    Img img[2][2];                    // [0 the render size, 1 the output size][ping, pong]
+    Img img[3][2];                    // [0 the render size, 1 the output size, 2 after a draw][ping, pong]
     Img out[2][2];                    // (the output effects' stages: [SDR RGBA8, nits RGBA16F][ping, pong], at the output size)
     VkPipeline copy[3]{};             // (a split's left side, fx_copy.frag: [RGBA16F, RGBA8, RGBA32F])
     bool told_small = false;          // (full-float nits refused on a small or integrated GPU: said once)
@@ -126,6 +126,9 @@ State& st() {
 }
 std::atomic<bool> any_on{false};      // (an effect of the gameplay upscale's points runs)
 std::atomic<bool> any_out{false};     // (an output effect runs)
+constexpr int kAfterKeys = 16;
+std::atomic<int> after_n{0};          // (the programs an effect after their draws runs for: after_keys' first after_n)
+std::atomic<uint64_t> after_keys[kAfterKeys]{};
 std::atomic<bool> ever{false};          // (a mod's effect was listed once: until then fx_poll compares the generation only)
 std::atomic<uint64_t> seen_gen{0};      // (the game side's list's generation last looked at, while none was)
 
@@ -463,7 +466,18 @@ bool runs(const State& s, const Effect& ef) {
 /// The effects' switches told to the dispatch path and to present (relaxed atomics: fx_any, fx_output_any)
 void tell_on(const State& s) {
     bool on = false, out = false;
-    for (const Effect& ef : s.fx) (ef.e.point == MKWVK_FX_OUTPUT ? out : on) |= runs(s, ef);
+    int after = 0;
+    for (const Effect& ef : s.fx) {
+        if (ef.e.point == MKWVK_FX_AFTER_DRAW) {
+            if (!runs(s, ef) || kill_switch()) continue;
+            bool have = false;
+            for (int i = 0; i < after; i++) have |= after_keys[i].load(std::memory_order_relaxed) == ef.e.program;
+            if (!have && after < kAfterKeys) after_keys[after++].store(ef.e.program, std::memory_order_relaxed);
+            continue;
+        }
+        (ef.e.point == MKWVK_FX_OUTPUT ? out : on) |= runs(s, ef);
+    }
+    after_n.store(after, std::memory_order_release);
     any_on.store(on && !kill_switch(), std::memory_order_relaxed);
     any_out.store(out && !kill_switch(), std::memory_order_relaxed);
 }
@@ -660,6 +674,11 @@ void fx_player_set(uint64_t id, bool on) {
     tell_on(s);   // (at once: the next frame's dispatch asks fx_any first)
 }
 
+namespace {
+bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Effect*>& run, Texture* target,
+                 VkFormat view_format);
+}
+
 bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_format) {
     if (!any_on.load(std::memory_order_relaxed)) return false;
     State& s = st();
@@ -671,11 +690,35 @@ bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_forma
     };
     if (point == MKWVK_FX_BEFORE_UPSCALE) take(MKWVK_FX_BEFORE_UPSCALE);
     else take(MKWVK_FX_AFTER_UPSCALE), take(MKWVK_FX_BEFORE_HUD);
+    return run_effects(s, cmd, point, run, target, view_format);
+}
+
+bool fx_after_any(uint64_t key) {
+    const int n = after_n.load(std::memory_order_acquire);
+    for (int i = 0; i < n; i++)
+        if (after_keys[i].load(std::memory_order_relaxed) == key) return true;
+    return false;
+}
+
+bool fx_run_after(VkCommandBuffer cmd, uint64_t key, Texture* target) {
+    if (!fx_after_any(key)) return false;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    std::vector<Effect*> run;
+    for (Effect& ef : s.fx)
+        if (ef.e.point == MKWVK_FX_AFTER_DRAW && ef.e.program == key && runs(s, ef)) run.push_back(&ef);
+    return run_effects(s, cmd, MKWVK_FX_AFTER_DRAW, run, target, VK_FORMAT_UNDEFINED);
+}
+
+namespace {
+/// The effects of run over target, outside a pass (fx_run's and fx_run_after's)
+bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Effect*>& run, Texture* target,
+                 VkFormat view_format) {
     if (run.empty() || !s.made) return false;
     const char* why = not_drawable(target, view_format);
     const VkImageView view = why ? VK_NULL_HANDLE : picture_view(s, target);
     if (!why && !view) why = "no view of the picture";
-    const int c = point == MKWVK_FX_BEFORE_UPSCALE ? 0 : 1;
+    const int c = point == MKWVK_FX_BEFORE_UPSCALE ? 0 : point == MKWVK_FX_AFTER_DRAW ? 2 : 1;
     const uint32_t w = target ? target->width : 0, h = target ? target->height : 0;
     if (!why) {
         end_pass(cmd);
@@ -743,6 +786,7 @@ bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_forma
     texture_written(target);   // (no reason: the picture is the upscale's output, as the upscalers' stand-ins write it)
     return true;
 }
+} // namespace
 
 namespace {
 

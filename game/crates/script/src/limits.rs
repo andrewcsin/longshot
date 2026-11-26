@@ -3,12 +3,12 @@
 //!
 //! - **heap** 64 MB a mod, counted by our allocator over every allocation of its runtime and of its workers'. Past it
 //!   the allocation fails and the script gets an out-of-memory error it cannot catch: the callback faults.
-//! - **time** Every budget is of the script's own CPU time, read on the thread's CPU clock
-//!   (`host_sys::time::thread_cpu_ns`), never of the wall clock: a PC that is loaded, paging or waiting on its disk
-//!   takes the thread off its core, and that time is not the mod's. The CPU the API's own code spends in a call the
-//!   script made (`romfs.load` reading and unpacking a file, `game.state`) is not the script's either: it is left out
-//!   of every budget, and shown in the cost line on the wall clock; the making of its result as script objects is
-//!   the script's. The wall clock is only a guard against a real
+//! - **time** Every budget is of the CPU time on the mod's thread (`host_sys::time::thread_cpu_ns`), never of the
+//!   wall clock: a PC that is loaded, paging or waiting on its disk takes the thread off its core, and that time is not
+//!   the mod's. The API's synchronous work in a call the script made is the budget's: it runs on the mod's thread, in
+//!   the frame, so a costly service is no way round the budget. What a service does off that thread (`romfs.load`'s
+//!   read, a worker's handling) is no budget's: it does not hold the frame. The API's own CPU is counted apart, by
+//!   function, in the cost line and `inspect()`'s `lastSlow` (`apiCpuMs`, each call's `cpuMs`). The wall clock is only a guard against a real
 //!   hang: [`WALL_FACTOR`] times the budget, at least [`WALL_MIN_NS`] (5 s). Major page faults are logged as
 //!   information, at most every 10 s a mod, and never fault a mod.
 //! - **callback** 5 ms. The interpreter polls the interrupt every 10,000 steps; the watchdog (crate::watchdog) has it

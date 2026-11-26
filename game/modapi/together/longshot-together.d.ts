@@ -202,11 +202,13 @@ declare module "longshot/mods" {
     /** Its script's CPU time, and the time on the wall clock its callbacks took. */
     readonly cpuMs: number;
     readonly wallMs: number;
-    /** The API's calls together (wall clock), and how many. */
+    /** The API's calls together (wall clock), their own CPU on the mod's thread (in `cpuMs`, the budget's), and how many. */
     readonly apiMs: number;
+    readonly apiCpuMs: number;
     readonly apiCalls: number;
-    /** The costliest of the API's calls by name, the most first (8 at most): its time and how many there were. */
-    readonly calls: readonly { readonly name: string; readonly ms: number; readonly count: number }[];
+    /** The costliest of the API's calls by name, the most first (8 at most): its time, its own CPU on the mod's thread and
+     * how many there were. */
+    readonly calls: readonly { readonly name: string; readonly ms: number; readonly cpuMs: number; readonly count: number }[];
     /** The collector's time in it, and its runs. */
     readonly gcMs: number;
     readonly gcRuns: number;

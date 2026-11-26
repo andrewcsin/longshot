@@ -100,13 +100,15 @@ impl Deadlines {
     }
 }
 
-/// One API function's time in a span: its name (the function's path), wall ns and calls.
+/// One API function's time in a span: its name (the function's path), wall and CPU ns, and calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameCost {
     /// The function's path ("actors.list").
     pub name: &'static str,
     /// Its wall time.
     pub ns: i64,
+    /// Its own CPU on the mod's thread (what of it the budget counted).
+    pub cpu_ns: i64,
     /// Its calls.
     pub calls: i32,
 }
@@ -115,12 +117,14 @@ pub struct NameCost {
 /// Only counters: the line is made when a budget is warned about or faulted ([`cost_line`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Cost {
-    /// Its callbacks' own CPU time: the script's, the API's calls left out (what the budgets count).
+    /// Its callbacks' CPU time on the mod's thread, the API's synchronous calls in it (what the budgets count).
     pub cpu_ns: i64,
     /// Its callbacks' wall time.
     pub wall_ns: i64,
     /// In the API's calls.
     pub host_ns: i64,
+    /// The API's calls' own CPU on the mod's thread.
+    pub host_cpu_ns: i64,
     /// In the collector the runtime ran at the frame's end.
     pub gc_ns: i64,
     /// Major page faults while its callbacks ran (-1: not counted here).
@@ -136,15 +140,17 @@ pub struct Cost {
 }
 
 impl Cost {
-    /// An API call of `name` took `ns` (wall).
-    pub fn host(&mut self, name: &'static str, ns: i64) {
+    /// An API call of `name` took `ns` (wall), `cpu_ns` of it its own CPU on the mod's thread.
+    pub fn host(&mut self, name: &'static str, ns: i64, cpu_ns: i64) {
         self.host_ns += ns;
+        self.host_cpu_ns += cpu_ns;
         self.host_calls += 1;
         if let Some(n) = self.names.iter_mut().find(|n| n.name == name) {
             n.ns += ns;
+            n.cpu_ns += cpu_ns;
             n.calls += 1;
         } else if self.names.len() < COST_NAMES {
-            self.names.push(NameCost { name, ns, calls: 1 });
+            self.names.push(NameCost { name, ns, cpu_ns, calls: 1 });
         }
     }
 }
@@ -153,7 +159,7 @@ fn ms(ns: i64) -> f64 {
     ns as f64 / 1e6
 }
 
-/// "6.1 ms of its own CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), the garbage
+/// "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms, 9.0 ms of CPU (1, the most actors.list 9.8 ms in 1, 9.0 ms of CPU), the garbage
 /// collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults" for the cost `now` less `before` (none:
 /// from zero).
 #[must_use]
@@ -163,25 +169,30 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
     let cpu = now.cpu_ns - before.cpu_ns;
     let wall = now.wall_ns - before.wall_ns;
     let host = now.host_ns - before.host_ns;
+    let host_cpu = now.host_cpu_ns - before.host_cpu_ns;
     let gc = now.gc_ns - before.gc_ns;
     let calls = now.host_calls - before.host_calls;
     let gcs = now.gcs - before.gcs;
     let autos = now.auto_gcs - before.auto_gcs;
     // the costliest call by name, over the span
-    let mut top: Option<(&str, i64, i32)> = None;
+    let mut top: Option<(&str, i64, i64, i32)> = None;
     for n in &now.names {
         let mut ns = n.ns;
+        let mut cpu_ns = n.cpu_ns;
         let mut c = n.calls;
         for b in before.names.iter().filter(|b| b.name == n.name) {
             ns -= b.ns;
+            cpu_ns -= b.cpu_ns;
             c -= b.calls;
         }
-        if c > 0 && top.is_none_or(|(_, t, _)| ns > t) {
-            top = Some((n.name, ns, c));
+        if c > 0 && top.is_none_or(|(_, t, _, _)| ns > t) {
+            top = Some((n.name, ns, cpu_ns, c));
         }
     }
     let own = (wall - host - gc).max(0);
-    let tops = top.map_or(String::new(), |(name, ns, c)| format!(", the most {name} {:.1} ms in {c}", ms(ns)));
+    let tops = top.map_or(String::new(), |(name, ns, cpu_ns, c)| {
+        format!(", the most {name} {:.1} ms in {c}, {:.1} ms of CPU", ms(ns), ms(cpu_ns))
+    });
     let gcs_s =
         if autos > 0 { format!(" and {autos} of QuickJS-ng's own inside it, not timed") } else { String::new() };
     let faults = if now.major_faults < 0 {
@@ -190,11 +201,13 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
         format!("{} major page faults", now.major_faults - before.major_faults)
     };
     format!(
-        "{:.1} ms of its own CPU, {:.1} ms on the wall clock: the API's calls {:.1} ms ({calls}{tops}), the garbage collector \
+        "{:.1} ms of CPU, {:.1} ms on the wall clock: the API's calls {:.1} ms, {:.1} ms of CPU ({calls}{tops}), the \
+         garbage collector \
          {:.1} ms ({gcs} run{}{gcs_s}), its own JavaScript ~{:.1} ms; {faults}",
         ms(cpu),
         ms(wall),
         ms(host),
+        ms(host_cpu),
         ms(gc),
         if gcs == 1 { "" } else { "s" },
         ms(own),
@@ -215,6 +228,8 @@ pub struct Slow {
     pub wall_ns: i64,
     /// In the API's calls.
     pub host_ns: i64,
+    /// The API's calls' own CPU on the mod's thread.
+    pub host_cpu_ns: i64,
     /// In the collector.
     pub gc_ns: i64,
     /// Its own JavaScript (the rest).
@@ -252,6 +267,7 @@ impl Slow {
             cpu_ns: cost.cpu_ns,
             wall_ns: cost.wall_ns,
             host_ns: cost.host_ns,
+            host_cpu_ns: cost.host_cpu_ns,
             gc_ns: cost.gc_ns,
             own_ns: (cost.wall_ns - cost.host_ns - cost.gc_ns).max(0),
             major_faults: cost.major_faults,
@@ -410,11 +426,11 @@ mod tests {
     #[test]
     fn the_cost_line_says_where_the_time_went() {
         let mut c = Cost { cpu_ns: 6_100_000, wall_ns: 14_800_000, major_faults: 3, ..Cost::default() };
-        c.host("actors.list", 9_800_000);
+        c.host("actors.list", 9_800_000, 9_000_000);
         assert_eq!(
             cost_line(&c, None),
-            "6.1 ms of its own CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms (1, the most actors.list 9.8 ms in 1), \
-             the garbage collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults"
+            "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms, 9.0 ms of CPU (1, the most actors.list \
+             9.8 ms in 1, 9.0 ms of CPU), the garbage collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults"
         );
         let before = c.clone();
         c.cpu_ns += 1_000_000;
@@ -425,7 +441,7 @@ mod tests {
         c.major_faults = -1;
         assert_eq!(
             cost_line(&c, Some(&before)),
-            "1.0 ms of its own CPU, 2.0 ms on the wall clock: the API's calls 0.0 ms (0), the garbage collector 0.5 ms (1 run \
+            "1.0 ms of CPU, 2.0 ms on the wall clock: the API's calls 0.0 ms, 0.0 ms of CPU (0), the garbage collector 0.5 ms (1 run \
              and 2 of QuickJS-ng's own inside it, not timed), its own JavaScript ~1.5 ms; major page faults not counted \
              here"
         );
@@ -436,7 +452,7 @@ mod tests {
         const NAMES: [&str; 13] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"];
         let mut c = Cost::default();
         for n in NAMES {
-            c.host(n, 1);
+            c.host(n, 1, 1);
         }
         assert_eq!(c.names.len(), COST_NAMES);
         assert_eq!(c.host_calls, 13);
@@ -446,7 +462,7 @@ mod tests {
     fn a_slow_frame_keeps_its_costliest_calls_first() {
         let mut c = Cost { wall_ns: 30, host_ns: 4, gc_ns: 1, ..Cost::default() };
         for (i, n) in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].into_iter().enumerate() {
-            c.host(n, i64::try_from(i).unwrap() % 4);
+            c.host(n, i64::try_from(i).unwrap() % 4, 0);
         }
         let s = Slow::keep(&c, 7, true);
         assert_eq!(s.calls.len(), SLOW_CALLS);

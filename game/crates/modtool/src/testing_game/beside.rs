@@ -604,9 +604,13 @@ fn last_slow(s: &J) -> J {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| json!({ "name": c["name"].as_str().unwrap_or(""), "ms": num(c, "ms"), "count": c["count"].as_u64().unwrap_or(1) }))
+        .map(|c| {
+            json!({ "name": c["name"].as_str().unwrap_or(""), "ms": num(c, "ms"), "cpuMs": num(c, "cpuMs"),
+                    "count": c["count"].as_u64().unwrap_or(1) })
+        })
         .collect();
     let api_ms = s["apiMs"].as_f64().unwrap_or_else(|| calls.iter().map(|c| num(c, "ms")).sum());
+    let api_cpu_ms = s["apiCpuMs"].as_f64().unwrap_or_else(|| calls.iter().map(|c| num(c, "cpuMs")).sum());
     let api_calls =
         s["apiCalls"].as_u64().unwrap_or_else(|| calls.iter().map(|c| c["count"].as_u64().unwrap_or(0)).sum());
     let cpu = num(s, "cpuMs");
@@ -615,7 +619,7 @@ fn last_slow(s: &J) -> J {
     let own = s["ownMs"].as_f64().unwrap_or_else(|| (wall - api_ms - gc).max(0.0));
     json!({
         "frame": s["frame"].as_u64().unwrap_or(0), "faulted": s["faulted"].as_bool().unwrap_or(false), "cpuMs": cpu,
-        "wallMs": wall, "apiMs": api_ms, "apiCalls": api_calls, "calls": calls, "gcMs": gc,
+        "wallMs": wall, "apiMs": api_ms, "apiCpuMs": api_cpu_ms, "apiCalls": api_calls, "calls": calls, "gcMs": gc,
         "gcRuns": s["gcRuns"].as_u64().unwrap_or(0), "ownMs": own,
         "pageFaults": s["pageFaults"].as_u64().map_or(J::Null, |n| json!(n)),
     })

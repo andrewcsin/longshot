@@ -1217,9 +1217,9 @@ pub(crate) fn promise_drop(m: &ModState, id: u64) {
 /// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):
 /// its result and the key its service gave it.
 ///
-/// The CPU the service's own code spends in it is no budget's (crate::limits, "time": `romfs.load` reading and
-/// unpacking a file is the API's work, not the script's): counted apart, the mod's script callbacks it ran left out
-/// (theirs is the script's). The making of its result as script objects, after it, is the script's.
+/// The CPU the service's own code spends on this thread is counted apart for the stats (`Cost`'s per-call CPU), the
+/// mod's script callbacks it ran left out (theirs is the script's). It is the budget's as well: it ran on the mod's
+/// thread, in the frame (crate::limits, "time"). What a service does off this thread is no one's budget.
 fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
     let api0 = m.api_cpu_ns();
     let script0 = m.script_cpu_ns();
@@ -1340,6 +1340,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     // (a callback the service calls at once can call the API again: what this call holds is put back after it)
     let outer = std::mem::replace(&mut m.bind.borrow_mut().call, CallFrame { callback: cb, ..CallFrame::default() });
     let t0 = now_ns();
+    let api0 = m.api_cpu_ns();
     let (mut res, mut key) = run_thunk(m, f.call, &vals);
     if let Err(e) = &res
         && refused_bytes_or_handle(e)
@@ -1449,7 +1450,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     {
         slot_free(m, c); // (let go: the call is over)
     }
-    m.cost.borrow_mut().host(f.path, now_ns() - t0);
+    m.cost.borrow_mut().host(f.path, now_ns() - t0, m.api_cpu_ns() - api0);
     if let Ok(v) = &out
         && f.cache_frame
     {

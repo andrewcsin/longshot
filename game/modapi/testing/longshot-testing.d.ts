@@ -810,8 +810,8 @@ declare module "longshot/testing" {
       claims?: string[]; lastFault?: string; lastBreakdown?: string;
       /** Its last slow frame (inspect()'s lastSlow): what is left out is worked out as the host does (the API's time the calls'
        *  sum, its own JavaScript the rest of the wall clock) */
-      lastSlow?: { frame?: number; faulted?: boolean; cpuMs?: number; wallMs?: number; apiMs?: number; apiCalls?: number;
-        calls?: { name: string; ms: number; count?: number }[]; gcMs?: number; gcRuns?: number; ownMs?: number;
+      lastSlow?: { frame?: number; faulted?: boolean; cpuMs?: number; wallMs?: number; apiMs?: number; apiCpuMs?: number;
+        apiCalls?: number; calls?: { name: string; ms: number; cpuMs?: number; count?: number }[]; gcMs?: number; gcRuns?: number; ownMs?: number;
         pageFaults?: number | null };
       /** A stand-in's (fakeMod's) log, what logs(id) gives: a mod the test runs has its own */
       logs?: { frame: number; level: "error" | "warn" | "info" | "debug"; text: string }[];

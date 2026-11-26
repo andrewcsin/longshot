@@ -47,8 +47,8 @@ pub fn view(loader: &Loader, scripts: &QuickJsHost) -> InspectView {
                 let last_slow = (s.frame != 0).then(|| {
                     json!({
                         "frame": s.frame, "faulted": s.faulted, "cpuMs": ms(s.cpu_ns), "wallMs": ms(s.wall_ns),
-                        "apiMs": ms(s.host_ns), "apiCalls": s.host_calls,
-                        "calls": s.calls.iter().map(|c| json!({"name": c.name, "ms": ms(c.ns), "count": c.calls})).collect::<Vec<_>>(),
+                        "apiMs": ms(s.host_ns), "apiCpuMs": ms(s.host_cpu_ns), "apiCalls": s.host_calls,
+                        "calls": s.calls.iter().map(|c| json!({"name": c.name, "ms": ms(c.ns), "cpuMs": ms(c.cpu_ns), "count": c.calls})).collect::<Vec<_>>(),
                         "gcMs": ms(s.gc_ns), "gcRuns": s.gcs, "ownMs": ms(s.own_ns),
                         "pageFaults": if s.major_faults < 0 { serde_json::Value::Null } else { json!(s.major_faults) },
                     })

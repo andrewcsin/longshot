@@ -212,11 +212,9 @@ pub(crate) fn call(callee: &Rc<ModState>, caller: Option<&Rc<ModState>>, call: &
     let at = format!("its export {}, called by {}", crate::budget::cut(name, 64), call.caller);
     let saved_caller = callee.caller.replace(Some(call.caller.clone()));
     let saved_to = callee.fault_to.replace(caller.map(|c| c.weak()));
-    let api0 = callee.api_cpu_ns();
     let t0 = thread_cpu_ns();
     let called = callee.call_ex(&f, &cx.undefined(), &argv, &at, call.budget_ns, true);
-    // (the script's own CPU, as every budget counts it: the API's calls in it left out)
-    let took = (thread_cpu_ns() - t0 - (callee.api_cpu_ns() - api0)).max(0);
+    let took = thread_cpu_ns() - t0;
     *callee.caller.borrow_mut() = saved_caller;
     // (the caller's budget pays for it: spec 9.8)
     callee.frame_ns.set(callee.frame_ns.get() - took);

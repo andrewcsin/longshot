@@ -237,7 +237,8 @@ pub(crate) struct ModState {
     /// The call being made is not counted in the frame (a first UI flush): no frame cut, its time not the frame's.
     pub uncounted: Cell<bool>,
     pub ts_ns: Cell<i64>,
-    /// CPU the API's own code spent in this mod's calls, all told: no budget's (`bind::api_call`).
+    /// CPU the API's own code spent on this thread in this mod's calls, all told (`bind::run_thunk`): the budget's, and
+    /// counted apart for the stats.
     api_cpu_ns: Cell<i64>,
     /// CPU the mod's script spent, all told, the API's calls left out: each call's own, nested calls apart.
     script_cpu_ns: Cell<i64>,
@@ -428,16 +429,10 @@ impl ModState {
         self.api_cpu_ns.get()
     }
 
-    /// An API call's own CPU (`ns`, its script callbacks left out) is no budget's: counted apart, and the running call's
-    /// CPU deadline moved on by it.
+    /// An API call's own CPU on this thread (`ns`, its script callbacks left out), counted apart for the stats. It is
+    /// the budget's too: it ran on the mod's thread, in the frame.
     pub fn api_cpu_spent(&self, ns: i64) {
-        let ns = ns.max(0);
-        self.api_cpu_ns.set(self.api_cpu_ns.get().saturating_add(ns));
-        let d = self.deadlines.get();
-        if d.set() {
-            self.deadlines.set(Deadlines { cpu: d.cpu.saturating_add(ns), wall: d.wall });
-            self.watch.add_watch_at(ns);
-        }
+        self.api_cpu_ns.set(self.api_cpu_ns.get().saturating_add(ns.max(0)));
     }
 
     /// The script's CPU so far, all told (an API call's own is its CPU less this and [`Self::api_cpu_ns`]'s growth).
@@ -657,9 +652,10 @@ impl ModState {
             ok = false;
         }
         self.drop_rejections();
-        // (the script's own CPU: the API's calls in it are no budget's; a nested call's script is this call's too)
-        let took = (thread_cpu_ns() - t0 - (self.api_cpu_ns.get() - api0)).max(0);
-        let own = (took - (self.script_cpu_ns.get() - script0)).max(0);
+        // (the thread's CPU, the API's synchronous calls in it included: they ran on the mod's thread, in the frame. What
+        // a service does off this thread is on no budget. The script's own, apart, for the API calls' accounting)
+        let took = thread_cpu_ns() - t0;
+        let own = (took - (self.api_cpu_ns.get() - api0) - (self.script_cpu_ns.get() - script0)).max(0);
         self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
         let wall = now_ns() - w0;
         self.depth.set(self.depth.get() - 1);
@@ -772,7 +768,6 @@ impl ModState {
         let t0 = thread_cpu_ns();
         let w0 = now_ns();
         let ts0 = self.ts_ns.get();
-        let api0 = self.api_cpu_ns.get();
         self.deadline_in(budget_ns);
         self.budget_ns.set(budget_ns);
         self.interrupted.set(Interrupt::No);
@@ -822,8 +817,8 @@ impl ModState {
         }
         self.depth.set(self.depth.get() - 1);
         // (compiling aside: the TypeScript compiler's time is no budget's)
-        // (compiling and the API's own code aside, as for a callback)
-        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0) - (self.api_cpu_ns.get() - api0);
+        // (compiling aside: the TypeScript compiler's time is no budget's)
+        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0);
         let wall = now_ns() - w0;
         self.deadline_off();
         if ok && took > budget_ns {
@@ -1416,8 +1411,8 @@ mod tests {
     }
 
     #[test]
-    fn the_apis_own_cpu_is_no_budgets() {
-        // (an API call that spends 20 ms of CPU of its own, as romfs.load unpacking a file: the script's budget is 5 ms)
+    fn the_apis_synchronous_cpu_is_the_budgets() {
+        // (an API call that spends 20 ms of CPU on the mod's thread, as a costly service would: the budget is 5 ms)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
         let weak = Rc::downgrade(&m);
@@ -1431,20 +1426,27 @@ mod tests {
                 Ok(cx.undefined())
             })
             .unwrap();
-        assert!(call_with(&m, "(function (api) { api(); let n = 0; for (let i = 0; i < 1000; i++) n += i; })", api));
-        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
-        assert!(m.api_cpu_ns() >= 20_000_000);
-        assert!(m.cost.borrow().cpu_ns < CALLBACK_NS, "the script's own CPU: {}", m.cost.borrow().cpu_ns);
-        // (the same CPU in the script's own native code is its own)
-        let own =
-            m.cx.new_function("own", 0, |cx, _, _| {
-                spin_cpu(20_000_000);
+        assert!(!call_with(&m, "(function (api) { api(); })", api));
+        let e = m.last_error.borrow().clone();
+        assert!(e.contains("over the 5 ms a callback may"), "{e}");
+        assert!(m.api_cpu_ns() >= 20_000_000, "counted apart for the stats");
+        m.destroy();
+    }
+
+    #[test]
+    fn work_off_the_mods_thread_is_no_budgets() {
+        // (a service's work on another thread, as romfs.load's read or a worker: 20 ms of CPU there, waited for here)
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let off =
+            m.cx.new_function("off", 0, |cx, _, _| {
+                std::thread::spawn(|| spin_cpu(20_000_000)).join().expect("the worker thread");
                 Ok(cx.undefined())
             })
             .unwrap();
-        assert!(!call_with(&m, "(function (own) { own(); })", own));
-        let e = m.last_error.borrow().clone();
-        assert!(e.contains("over the 5 ms a callback may"), "{e}");
+        assert!(call_with(&m, "(function (off) { off(); })", off));
+        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
+        assert!(m.cost.borrow().cpu_ns < CALLBACK_NS, "this thread's CPU: {}", m.cost.borrow().cpu_ns);
         m.destroy();
     }
 

@@ -312,12 +312,17 @@ fn used_of(d: &Path, marks: &[&str]) -> SystemTime {
     marks.iter().filter_map(|m| time_of(&d.join(m))).max().or_else(|| time_of(d)).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// `path`'s use marked now: its [`crate::sources::USED`] mark when it is a folder, its own time when a file (best
-/// effort: an unmarked entry is only older).
+/// `path`'s use marked now: its [`crate::sources::USED`] mark when it is a folder (made if missing), its own time when
+/// a file (best effort: an unmarked entry is only older). The mark is written empty and its time set too: on Windows
+/// the write leaves an empty file's time as it was, and on Unix setting a time needs the file's owner, where the write
+/// (another user's mark in a shared cache) needs only write access.
 pub fn mark_used(path: &Path) {
-    if path.is_dir() {
-        let _ = std::fs::write(path.join(crate::sources::USED), b"");
-    } else if let Ok(f) = std::fs::File::options().write(true).open(path) {
+    let file = if path.is_dir() {
+        std::fs::File::options().create(true).truncate(true).write(true).open(path.join(crate::sources::USED))
+    } else {
+        std::fs::File::options().write(true).open(path)
+    };
+    if let Ok(f) = file {
         let _ = f.set_modified(SystemTime::now());
     }
 }

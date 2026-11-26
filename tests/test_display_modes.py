@@ -96,6 +96,13 @@ int main() {
     assert(hos_output_own_shape(2560, 1080) && hos_output_own_shape(1920, 1200) && hos_output_own_shape(1024, 768));
     assert(hos_output_own_shape(5120, 1440) && hos_output_own_shape(5760, 1080));
     assert(hos_output_size_valid(7680, 2160) && !hos_output_size_valid(7680, 4320));
+    {
+        unsigned w = 0, h = 0;
+        hos_wide_picture(7680, 2160, 7680.0 / 2160.0, hos_wide_max_px(), &w, &h);
+        assert(w == 7680 && h == 2160);   // (native 32:9, not 6256x1760)
+        hos_wide_picture(3840, 2160, 32.0 / 9.0, hos_wide_max_px(), &w, &h);
+        assert(w == 6256 && h == 1760);   // (a 16:9 2160 output widened to 32:9 stays on the old budget)
+    }
     // (the picture of a size of its own shape is that size: hos_main.c's hos_wide_size at the output's height and ratio)
     for (Size x : v) {
         if (!hos_output_own_shape(x.w, x.h)) continue;

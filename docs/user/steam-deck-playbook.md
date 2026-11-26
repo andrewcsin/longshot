@@ -135,6 +135,42 @@ Camera spins in the castle town cost about 30%, loading into a busy outdoor save
 the world streams in, and the opening movie drops a few pictures at the normal clocks. The frame rates on this page
 are from a Deck LCD; the OLED has the same graphics with faster memory, so its numbers should be the same or better.
 
+### Long pauses when entering an area
+
+If walking through a gate freezes the picture for a second or more, first let shader preparation finish **on the
+Deck**, using **Most**. A normal first start does this automatically. If an older setup disabled preparation with
+`RX_VK_PRECOMPILE=0`, you can prepare the cache once without changing that setting for play. Close the game, open
+Konsole in the game folder and run the native game binary (in `bin/` on v3.2.0):
+
+```sh
+systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 \
+  env RX_VK_PRECOMPILE=1 RX_VK_LOAD=create RX_VK_WORKERS=3 RX_VK_LOAD_WORKERS=2 \
+  ./bin/longshot --prepare-shaders --compile-shaders most
+```
+
+The memory limit applies only to preparation. Wait for a successful exit before starting the game again.
+For other folder layouts, see the
+[command-line guide](advanced.md#start-the-game-from-the-command-line).
+
+If textures still hitch as scenery comes into view, try these lines in the game folder's
+[`longshot_env.txt`](advanced.md#switches-longshot_envtxt), then restart:
+
+```text
+RX_VK_LOAD=create
+RX_VK_TEX_AHEAD=1
+RX_VK_TEX_AHEAD_MS=4
+RX_VK_BC_LAYERS=4
+RX_VK_LOAD_WORKERS_LOADING=4
+```
+
+Walk the same route on a second launch. The first visit teaches Longshot which compressed textures were drawn.
+On a return visit it can upload those textures during lighter frames. To undo the experiment, restore the previous
+values or remove the lines you added.
+
+On one Deck running v3.2.0 at a 30 fps cap, the longest frame walking out of Kakariko Village into Hyrule Field
+fell from 1.86 seconds to 0.33 seconds with the prepared cache and these settings together. A short walk inside
+the village still hit 70 ms, up from 53 ms. The clearest improvement was at the gate.
+
 ## If something is wrong
 
 If the game freezes and closes in the starting area or the first dungeon, that problem has a one-line fix named here:

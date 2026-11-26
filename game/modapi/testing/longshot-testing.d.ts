@@ -861,6 +861,8 @@ declare module "longshot/testing" {
     grant(...permissions: (Permission | `net:${string}`)[]): this;
     revoke(...permissions: (Permission | `net:${string}`)[]): this;
     removeFeature(...features: Feature[]): this;
+    /** What game.state() says from now: the map, age, time of day and mode given; `loading` the game's load flag alone
+     *  (a save's load from the title's file list, the mode still "title"), after the mode, which sets it too. */
     setState(partial: Partial<Omit<GameState, "frame">>): this;
     /** Link's fields (he is there from then on); null takes him away, as on the title screen. */
     setPlayer(partial: null | (Partial<{ [K in Exclude<keyof PlayerState, "frame" | "position" | "velocity">]: number }>

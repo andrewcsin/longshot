@@ -297,6 +297,8 @@ impl Services {
             map: s.map.filter(|m| !m.is_empty() && m.is_ascii()),
             age: s.child.map(|c| if c { Age::Child } else { Age::Adult }),
             time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
+            // (the game's own flag, at the title too: a save's load from the file select, before there is a map)
+            loading: s.loading == Some(true),
         }
     }
 }

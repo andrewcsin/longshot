@@ -1330,6 +1330,12 @@ impl World {
         self.seen();
     }
 
+    /// The game's load flag alone (`GameState.loading`), the mode left as it is: a save's load from the title's file
+    /// list sets it while there is no map yet.
+    pub fn set_loading(&mut self, loading: bool) {
+        self.set_flag_hash(ls::FLAG_LOADING_BANC, &FlagValue::Bool(loading));
+    }
+
     /// Link in the game or not: his actor's class (gone, he reads absent at once), and his update.
     pub fn set_link(&mut self, here: bool) {
         self.link_here = here;

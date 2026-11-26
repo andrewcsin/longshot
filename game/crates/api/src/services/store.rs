@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use crate::bindings::{
-    PermissionsApi, SaveProfile, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StorageSavesApi, StoreApi,
-    StoreBinding,
+    PermissionsApi, SaveProfile, SaveStart, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StorageSavesApi,
+    StoreApi, StoreBinding,
 };
 use crate::call::{CallCx, Context, Promise};
 use crate::error::{ApiError, ApiResult};
@@ -191,6 +191,9 @@ impl StorageSavesApi for Services {
             vanilla_compatible: p.vanilla_compatible,
             name: p.owners.get(cx.mod_id.as_str()).cloned().flatten(),
         })
+    }
+    fn start(&self, _cx: &mut CallCx<'_>) -> ApiResult<SaveStart> {
+        Ok(crate::save_start::start_here())
     }
 }
 

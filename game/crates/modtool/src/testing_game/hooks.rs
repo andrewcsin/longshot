@@ -322,6 +322,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 let mode = Mode::by_name(m).ok_or_else(|| format!("setState: \"{m}\" is no mode of GameState"))?;
                 g.world.set_mode(mode);
             }
+            // (the game's own load flag alone, as at the title while a save loads: after the mode, which sets it too)
+            if let Some(l) = a.get("loading").and_then(J::as_bool) {
+                g.world.set_loading(l);
+            }
             Ok(J::Null)
         }
         "setPlayer" => {

@@ -152,6 +152,22 @@ JUNIT = ('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="longshot mod
          '    <testcase classname="a/m.test/a.test" name="x"/>\n  </testsuite>\n</testsuites>\n')
 
 
+class FailFast(unittest.TestCase):
+    """The run's log read as it grows: a mod under test that did not start or a fault fails it at once; the test mode's
+    last line decides it"""
+
+    def test_verdicts(self):
+        v = gametests.log_verdict
+        self.assertEqual(v("boot\n", ["a"]), (None, None))
+        self.assertEqual(v("script runtime: a did not start: syntax\n", ["a"])[0], "failed")
+        self.assertEqual(v("script runtime: other did not start: x\n", ["a"]), (None, None), "not a mod under test")
+        self.assertEqual(v("script runtime: the built-in mod menu did not start: x\n", [])[0], "failed")
+        self.assertEqual(v("[hos 1] FATAL: guest fault\n", ["a"])[0], "failed")
+        self.assertEqual(v("mod tests: 3 passed, 0 failed, 1 skipped: x/results.json (exit 0)\n", ["a"])[0], "decided")
+        self.assertEqual(v("mod tests: 3 passed, 0 failed, 0 skipped\n[hos 1] FATAL: x\n", ["a"])[0], "failed",
+                         "a fault wins over a decision")
+
+
 class Run(unittest.TestCase):
     """cmd_game_tests with the control bridge stood in for: no queue, no game"""
 

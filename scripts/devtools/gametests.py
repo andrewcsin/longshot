@@ -196,6 +196,36 @@ def queue_wrapper(desc):
             "--mode", "shared", "--desc", desc, "--"]
 
 
+# (a run that has failed or decided, read from its log: a mod that did not start (game/crates/api/src/loader), a fault
+# (host's FATAL lines, an unhandled exception), the test mode's last line (mod_tests.rs: its reports are whole then))
+FAILED_LINE = re.compile(r"script runtime: (?:the built-in mod )?(\S+) did not start|\bFATAL:|unhandled exception")
+DECIDED_LINE = re.compile(r"mod tests: \d+ passed, \d+ failed, \d+ skipped")
+# (how long a decided run may take to quit by itself before it is stopped: its reports are written by then)
+DECIDED_GRACE = 20
+
+
+def log_verdict(text, mods=()):
+    """What a run's log so far says: ("failed", line), ("decided", line) or (None, None). A mod that did not start
+    counts only when it is one of mods (the ones under test), or mods is empty"""
+    for line in text.splitlines():
+        m = FAILED_LINE.search(line)
+        if m and (not m.group(1) or not mods or m.group(1) in mods):
+            return "failed", line.strip()
+    for line in text.splitlines():
+        if DECIDED_LINE.search(line):
+            return "decided", line.strip()
+    return None, None
+
+
+def mod_id(mod):
+    """A mod folder's id (its mod.json's), else its folder's name"""
+    try:
+        with open(os.path.join(mod, "mod.json"), encoding="utf-8") as f:
+            return json.load(f).get("id") or os.path.basename(mod)
+    except (OSError, ValueError, AttributeError):
+        return os.path.basename(mod)
+
+
 def run_game(plan, quiet):
     """The one game run: queued (shared), started from the save, waited for until it quits. Its results (its own
     folder's reports, whole, with the game's exit code: read_reports) or None, and the bridge's info"""
@@ -230,7 +260,33 @@ def run_game(plan, quiet):
             return None, {"exit_code": None}
     end = time.monotonic() + plan["timeout"] + 600   # (the queue's wait, the start, the run: the game's own timeout first)
     info = session.info()
+    decided = None
+    ids = [mod_id(m) for m in plan["mods"]]
     while info["state"] not in ("finished", "failed"):
+        # (fail fast: a mod under test that did not start or a fault ends the run now; a decided run gets a moment to quit)
+        if info.get("log"):
+            try:
+                with open(info["log"], encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+            verdict, line = log_verdict(text, ids)
+            if verdict == "failed":
+                say("the run failed early (%s): stopped" % line, err=True)
+                try:
+                    info = session.stop(timeout=30, terminate=True)
+                except longshot_bridge.Failed as e:
+                    say("could not stop it: %s" % e, err=True)
+                break
+            if verdict == "decided" and decided is None:
+                decided = time.monotonic()
+        if decided is not None and time.monotonic() - decided > DECIDED_GRACE:
+            say("the tests decided but the game did not quit: stopped", err=True)
+            try:
+                info = session.stop(timeout=30, terminate=True)
+            except longshot_bridge.Failed as e:
+                say("could not stop it: %s" % e, err=True)
+            break
         if time.monotonic() > end:
             say("the game did not quit in time: stopped", err=True)
             try:

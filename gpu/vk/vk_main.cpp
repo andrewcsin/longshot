@@ -1643,7 +1643,7 @@ void prepare_with_screen() {
             const double left = eta.left();
             if (secs >= next_log && total) {
                 logf("vk: start-up: %s %zu of %zu, %.0f%% of all%s%s", stage == 2 ? "pipelines" : stage ? "predicted pipelines" : "shaders", done,
-                     total, whole * 100, left >= 0 ? ", " : "", left_text(left).c_str());
+                     total, whole * 100, left >= 0 ? ", " : "", left_text(left).english().c_str());
                 next_log = secs + 10;
             }
             if (stage == 0 && total) prepared = true;

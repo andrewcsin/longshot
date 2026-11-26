@@ -2603,27 +2603,11 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
 
 /// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on the Menu theme's dark. A little below the middle; what
 /// is under the logo at 0.86 of the logo's scale. startup_fade, 0 to 1, darkens it all to black as it ends
-/// A start-up screen's text in the menu's language (i18n::engine): as it is, or made from one of vk_progress.h's formats
-/// (its count, "1,234 / 5,678 pipelines"; the time left, "about 15 s left")
-std::string startup_text(const std::string& t) {
-    if (t.empty()) return t;
-    const char* own = i18n::engine(t.c_str());
-    if (own != t.c_str() && strcmp(own, t.c_str())) return own;
-    char buf[256];
-    for (const char* unit : {" pipelines", " shaders"}) {   // ("<done> / <total> pipelines")
-        const size_t at = t.rfind(unit), slash = t.find(" / ");
-        if (at == std::string::npos || at + strlen(unit) != t.size() || slash == std::string::npos || slash > at) continue;
-        const std::string done = t.substr(0, slash), total = t.substr(slash + 3, at - slash - 3);
-        snprintf(buf, sizeof buf, i18n::engine(unit[1] == 'p' ? "%s / %s pipelines" : "%s / %s shaders"), done.c_str(), total.c_str());
-        return buf;
-    }
-    int n = 0;
-    char unit[8] = {};
-    if (sscanf(t.c_str(), "about %d %3[smin] left", &n, unit) == 2) {   // ("about 15 s left", "about 2 min left")
-        snprintf(buf, sizeof buf, i18n::engine(!strcmp(unit, "s") ? "about %d s left" : "about %d min left"), n);
-        return buf;
-    }
-    return t;
+/// A start-up screen's text in the menu's language (i18n::engine): its key's translation, filled with its values once
+/// (vk_progress.h ProgressText: "%s / %s pipelines" with its counts, "about %d s left" with its seconds)
+std::string startup_text(const ProgressText& t) {
+    if (t.empty()) return "";
+    return fill_format(i18n::engine(t.key.c_str()), t.vars);
 }
 void draw_startup(ui::Ctx& c) {
     StartupView v;
@@ -2632,7 +2616,8 @@ void draw_startup(ui::Ctx& c) {
         v = startup;
     }
     // (in the menu's language: the engine's strings, game/strings)
-    v.title = startup_text(v.title), v.hint = startup_text(v.hint), v.left = startup_text(v.left), v.right = startup_text(v.right);
+    const std::string left = startup_text(v.left), right = startup_text(v.right);
+    v.title = startup_text(v.title), v.hint = startup_text(v.hint);
     const float s = c.s, w = c.w, h = c.h, cx = w * 0.5f, k = s * 0.86f;   // (k: the scale of what is under the logo)
     c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::kStartBg);
     const float lh = 112 * s, top = h * 0.5f - 176 * s;
@@ -2679,10 +2664,10 @@ void draw_startup(ui::Ctx& c) {
             under = by + bh;
         }
         const float px = 16.5f * k;
-        ui::text(c, c.f.body, px, ImVec2(v.fraction >= 0 ? x0 : cx - ui::size_of(c.f.body, px, v.left.c_str()).x * 0.5f, under + 12 * k),
-                 ui::kSoft, v.left.c_str());
-        if (!v.right.empty())
-            ui::text(c, c.f.body, px, ImVec2(x1 - ui::size_of(c.f.body, px, v.right.c_str()).x, under + 12 * k), ui::kSoft, v.right.c_str());
+        ui::text(c, c.f.body, px, ImVec2(v.fraction >= 0 ? x0 : cx - ui::size_of(c.f.body, px, left.c_str()).x * 0.5f, under + 12 * k),
+                 ui::kSoft, left.c_str());
+        if (!right.empty())
+            ui::text(c, c.f.body, px, ImVec2(x1 - ui::size_of(c.f.body, px, right.c_str()).x, under + 12 * k), ui::kSoft, right.c_str());
         if (!v.hint.empty()) ui::text_centre(c, c.f.body, 15.5f * k, ImVec2(cx, by + 92 * k), ui::kDim, v.hint.c_str());
     }
     if (const float f = startup_fade.load(std::memory_order_relaxed); f > 0)   // (the end: to black, the game's first frame next)

@@ -509,7 +509,8 @@ pub fn layout_root(
                     let Some(e) = texts.get_mut(&(serial, id)) else { return Size::ZERO };
                     let max = known.width.or(match avail.width {
                         AvailableSpace::Definite(w) => Some(w),
-                        AvailableSpace::MinContent => Some(0.0),
+                        // (its words whole: a word is broken only in a box narrower than it, not to measure)
+                        AvailableSpace::MinContent => Some(e.layout.min_content_width()),
                         AvailableSpace::MaxContent => None,
                     });
                     e.layout.break_lines(max);

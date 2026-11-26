@@ -331,6 +331,10 @@ pub struct TextLayout {
     cuts: Vec<(usize, f32)>,
     /// Its size, target px.
     size: (f32, f32),
+    /// Its min-content width, target px: its widest piece between two soft wrap opportunities (a word; a nowrap
+    /// text's whole line), as CSS's min-content is: `overflow-wrap: break-word` breaks a word only in a box narrower
+    /// than this, never to find this.
+    min_content: f32,
 }
 
 impl std::fmt::Debug for TextLayout {
@@ -359,7 +363,9 @@ pub fn layout(fonts: &mut Fonts, text: &str, style: &TextStyle, scale: f32) -> T
         kept: 0,
         cuts: Vec::new(),
         size: (0.0, 0.0),
+        min_content: 0.0,
     };
+    t.min_content = t.layout.calculate_content_widths().min;
     t.break_lines(None);
     t
 }
@@ -377,6 +383,9 @@ fn first_glyph(l: &Layout<()>) -> Option<u32> {
     None
 }
 
+/// How far past a width a line may run and still be whole (target px): half a pixel of rounding.
+const SLACK: f32 = 0.5;
+
 impl TextLayout {
     /// Its lines broken at `max_width` (virtual px; `None` or not finite: no width). The same width as last time
     /// does nothing.
@@ -386,7 +395,9 @@ impl TextLayout {
             return;
         }
         self.broken = Some(w);
-        self.layout.break_all_lines(if self.style.wrap { w } else { None });
+        // (a width taffy got from this text's own size can come back a rounding below it: the slack keeps such a
+        // line whole, as `over` below does its ellipsis)
+        self.layout.break_all_lines(if self.style.wrap { w.map(|w| w + SLACK) } else { None });
         let n = self.layout.len();
         let keep = self.style.max_lines.map_or(n, |m| n.min(usize::try_from(m.max(1)).unwrap_or(usize::MAX)));
         let ell = self.ellipsis.width();
@@ -394,7 +405,7 @@ impl TextLayout {
         let mut width: f32 = 0.0;
         for (i, line) in self.layout.lines().enumerate().take(keep) {
             let adv = line.metrics().advance - line.metrics().hanging_advance;
-            let over = w.is_some_and(|w| adv > w + 0.5);
+            let over = w.is_some_and(|w| adv > w + SLACK);
             let last_cut = i + 1 == keep && keep < n;
             if over || last_cut {
                 let room = w.map_or(adv, |w| (w - ell).max(0.0));
@@ -412,6 +423,13 @@ impl TextLayout {
         };
         self.kept = keep;
         self.size = (width, height);
+    }
+
+    /// Its min-content width, virtual px: the narrowest it lays out in without breaking a word (what a flex item's
+    /// automatic minimum size and a min-content constraint read).
+    #[must_use]
+    pub fn min_content_width(&self) -> f32 {
+        self.min_content / self.scale
     }
 
     /// Its size, virtual px.
@@ -1022,6 +1040,26 @@ mod tests {
         nowrap.break_lines(Some(w / 2.0));
         assert_eq!(nowrap.lines(), 1, "no wrap: one line, cut");
         assert!(nowrap.size().0 <= w / 2.0 + 1.0);
+    }
+
+    #[test]
+    fn min_content_is_the_widest_word_and_its_own_width_keeps_every_line_whole() {
+        let mut f = fonts();
+        let word = layout(&mut f, "Restart", &style(), 1.5);
+        let (w, _) = word.size();
+        assert!((word.min_content_width() - w).abs() < 0.01, "one word: its whole width, {w}");
+        let mut l = layout(&mut f, "Press to save", &style(), 1.5);
+        let min = l.min_content_width();
+        let (all, _) = l.size();
+        assert!(min > 1.0 && min < all, "the widest word, not a glyph: {min} of {all}");
+        l.break_lines(Some(min));
+        assert!((2..=3).contains(&l.lines()), "broken at its spaces alone: {} lines", l.lines());
+        // (its own width given back a rounding short: still one line)
+        let mut again = layout(&mut f, "Restart", &style(), 1.5);
+        again.break_lines(Some(w - 0.1));
+        assert_eq!(again.lines(), 1);
+        let nowrap = layout(&mut f, "Tune it", &TextStyle { wrap: false, ..style() }, 1.0);
+        assert!((nowrap.min_content_width() - nowrap.size().0).abs() < 0.01, "no wrap: the whole line");
     }
 
     #[test]

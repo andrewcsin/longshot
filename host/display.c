@@ -17,7 +17,7 @@ void hos_input_clear_toggles(void);
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <imm.h>   /* (longshot: UI2's text fields, the input method's composition; imm32.dll loaded when first needed) */
+#include <imm.h>   /* (longshot: UI's text fields, the input method's composition; imm32.dll loaded when first needed) */
 #include "hos_paths.h"   /* (hos_game_title: the game's own name, from its folder) */
 #include "../gpu/render/rx.h"
 void rx_close_asked(void);   /* host/rx_backend.c */
@@ -405,7 +405,7 @@ static void paste_clipboard(HWND w) {
 void hos_display_paste(void) {
     if (hwnd) PostMessageA(hwnd, WM_APP + 12, 0, 0);
 }
-/* (longshot, UI2's text fields: rx_backend.c's version 66) the input method's composition read as the player types it
+/* (longshot, UI's text fields: rx_backend.c's version 66) the input method's composition read as the player types it
    (shown in the field, not in the input method's own window), what it gives typed (as code points: the window is an ANSI
    one, whose WM_CHAR drops a double-byte character), its windows placed by the field's caret, and the clipboard written */
 void hos_text_compose(const char *utf8, int caret_chars);
@@ -493,7 +493,7 @@ static void ime_place(HWND w) {
     }
     imm.release(w, c);
 }
-/* WM_APP + 15: the text UI2 copied on the clipboard, as UTF-16 */
+/* WM_APP + 15: the text UI copied on the clipboard, as UTF-16 */
 static void clipboard_write(HWND w) {
     char *t = hos_clipboard_take();
     const int n = t ? MultiByteToWideChar(CP_UTF8, 0, t, -1, NULL, 0) : 0;
@@ -627,7 +627,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END || wp == VK_BACK || wp == VK_DELETE ||
                      wp == VK_RETURN || wp == VK_ESCAPE ||
-                     ((wp == 'A' || wp == 'C' || wp == 'X') && GetKeyState(VK_CONTROL) < 0))   /* (UI2's select all, copy, cut) */
+                     ((wp == 'A' || wp == 'C' || wp == 'X') && GetKeyState(VK_CONTROL) < 0))   /* (UI's select all, copy, cut) */
                 hos_text_put(HOS_TEXT_KEY | (uint32_t)wp);
         }
         return 0;
@@ -663,10 +663,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 12:   /* (longshot: the Insert menu's Paste, MkwVkHost.take_text) */
         paste_clipboard(w);
         return 0;
-    case WM_APP + 14:   /* (longshot: UI2's field's caret moved, MkwVkHost.text_area) */
+    case WM_APP + 14:   /* (longshot: UI's field's caret moved, MkwVkHost.text_area) */
         ime_place(w);
         return 0;
-    case WM_APP + 15:   /* (longshot: UI2's copy, MkwVkHost.clipboard_put) */
+    case WM_APP + 15:   /* (longshot: UI's copy, MkwVkHost.clipboard_put) */
         clipboard_write(w);
         return 0;
     case WM_IME_SETCONTEXT:   /* (longshot: a field shows the composition itself, so the input method's own window is not drawn) */

@@ -4,7 +4,7 @@
 
 It was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size
 with the input that opened it. And the banner's version (at its right; the logo and the name at its left), too long beside
-five tabs for a source build, shrinks to fit at Small and Medium (vk_ui.h fit_px) instead of going. gpu/vk/vk_ui.h's unit and fit_px and vk_menu.cpp's tx_menu_size, cut out
+five tabs for a source build, shrinks to fit at Small and Medium (vk_ui_theme.h fit_px) instead of going. gpu/vk/vk_ui_theme.h's unit and fit_px and vk_menu.cpp's tx_menu_size, cut out
 and compiled; the rest read from the source. Game-free.
 """
 import argparse
@@ -29,7 +29,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    ui = (ROOT / "gpu/vk/vk_ui.h").read_text(encoding="utf-8")
+    ui = (ROOT / "gpu/vk/vk_ui_theme.h").read_text(encoding="utf-8")
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
 

@@ -1,11 +1,11 @@
-//! The fake game's UI2 (`game.ui2`): the UI thread's [`Core`], run synchronously at each frame of the test, so a mod's
+//! The fake game's UI (`game.ui`): the UI thread's [`Core`], run synchronously at each frame of the test, so a mod's
 //! `longshot/ui` tree gets real layout (taffy, parley with the bundled fonts) headless, and the reference
 //! renderer draws its picture (`snapshot()`). The test acts as the player through the same input the renderer gives.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use api::services::ui2::Ui2Sink;
+use api::services::ui::UiSink;
 use game_ui::core::{Core, Host, Msg};
 use game_ui::draw::Frame;
 use game_ui::events::{Event, Kind as Ev, Payload};
@@ -28,7 +28,7 @@ struct Inner {
     events: Vec<Event>,
     textures: Textures,
     picture: Option<Picture>,
-    /// The page the test hosts as the Insert menu hosts one (`game.ui2.host`): its input is the menu's.
+    /// The page the test hosts as the Insert menu hosts one (`game.ui.host`): its input is the menu's.
     host: Option<Host>,
     /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
     batches: std::collections::HashMap<String, (u64, J)>,
@@ -41,15 +41,15 @@ const HOST_RECT: [f32; 4] = [240.0, 160.0, 1680.0, 980.0];
 /// The Insert menu's banner at 1920 x 1080: a settings page's top Tabs' titles.
 const BAR_RECT: [f32; 4] = [0.0, 0.0, 1920.0, 120.0];
 
-/// UI2 as the fake game runs it (its state the fake game's thread's).
+/// UI as the fake game runs it (its state the fake game's thread's).
 #[derive(Debug, Default)]
-pub struct FakeUi2;
+pub struct FakeUi;
 
 fn with<T>(f: impl FnOnce(&mut Inner) -> T) -> T {
     INNER.with(|i| f(&mut i.borrow_mut()))
 }
 
-impl Ui2Sink for FakeUi2 {
+impl UiSink for FakeUi {
     fn send(&self, m: Msg) {
         with(|g| {
             // (the test's runs never read the system's fonts: the same pictures on every PC)
@@ -76,7 +76,7 @@ fn draw(g: &mut Inner, f: &Frame) {
     g.picture = Some(game_ui::reference::render(f, &g.textures));
 }
 
-impl FakeUi2 {
+impl FakeUi {
     fn tick(&self, input: &Input) {
         with(|g| {
             let mut input = input.clone();
@@ -90,11 +90,11 @@ impl FakeUi2 {
             let ev = g.core.take_events();
             g.events.extend(ev);
             // (a focused window takes the player's input from the game, as in the game; passInput leaves it)
-            host_sys::fake::set_ui2_focus(g.core.output().flags & game_ui::input::out::FOCUS != 0);
+            host_sys::fake::set_ui_focus(g.core.output().flags & game_ui::input::out::FOCUS != 0);
         });
     }
 
-    /// One call of `game.ui2`'s.
+    /// One call of `game.ui`'s.
     pub fn call(&self, op: &str, a: &J) -> Result<J, String> {
         match op {
             // (each frame of the test: a present with no input)
@@ -108,17 +108,17 @@ impl FakeUi2 {
                 let host = match a {
                     J::Null => None,
                     J::Object(o) => {
-                        let mod_id = o.get("mod").and_then(J::as_str).ok_or("game.ui2.host({ mod, surface? })")?;
+                        let mod_id = o.get("mod").and_then(J::as_str).ok_or("game.ui.host({ mod, surface? })")?;
                         let surface = match o.get("surface").and_then(J::as_str) {
                             None | Some("settings") => 1,
                             Some("debug") => 2,
-                            Some(_) => return Err("game.ui2.host: surface is \"settings\" or \"debug\"".into()),
+                            Some(_) => return Err("game.ui.host: surface is \"settings\" or \"debug\"".into()),
                         };
                         // (a settings page with the menu's banner, where its top Tabs' titles go)
                         let bar = (surface == 1).then_some(BAR_RECT);
                         Some(Host { rect: HOST_RECT, mod_id: mod_id.into(), surface, bar, fallback: None })
                     }
-                    _ => return Err("game.ui2.host({ mod, surface? }) or host(null)".into()),
+                    _ => return Err("game.ui.host({ mod, surface? }) or host(null)".into()),
                 };
                 with(|g| g.host = host);
                 self.tick(&Input::default());
@@ -128,10 +128,10 @@ impl FakeUi2 {
                 let key = self.target(a)?;
                 if op == "layout" {
                     let r = with(|g| g.core.layout_of(key.0, key.1))
-                        .ok_or("game.ui2.layout: it is not laid out (not shown?)")?;
+                        .ok_or("game.ui.layout: it is not laid out (not shown?)")?;
                     return Ok(json!({ "x": r[0], "y": r[1], "width": r[2], "height": r[3] }));
                 }
-                let p = with(|g| g.core.middle_of(key)).ok_or("game.ui2.press: it is not drawn")?;
+                let p = with(|g| g.core.middle_of(key)).ok_or("game.ui.press: it is not drawn")?;
                 let at = |pressed, released, buttons| Input {
                     flags: flag::POINTER_IN,
                     pointer: p,
@@ -157,24 +157,21 @@ impl FakeUi2 {
                     Some("tabNext") => nav::TAB_NEXT,
                     Some("reset") => nav::RESET,
                     _ => {
-                        return Err(
-                            "game.ui2.nav(dir): \"up\", \"down\", \"left\", \"right\", \"confirm\", \"back\", \
+                        return Err("game.ui.nav(dir): \"up\", \"down\", \"left\", \"right\", \"confirm\", \"back\", \
                                      \"tabPrev\", \"tabNext\" or \"reset\""
-                                .into(),
-                        );
+                            .into());
                     }
                 };
                 self.tick(&Input { nav: bit, flags: flag::PAD, ..Input::default() });
                 Ok(J::Null)
             }
             "type" => {
-                let text = a.as_str().ok_or("game.ui2.type(text): text")?;
+                let text = a.as_str().ok_or("game.ui.type(text): text")?;
                 self.tick(&Input { text: text.into(), ..Input::default() });
                 Ok(J::Null)
             }
             "key" => {
-                let vk =
-                    a.as_u64().and_then(|v| u16::try_from(v).ok()).ok_or("game.ui2.key(vk): a virtual-key code")?;
+                let vk = a.as_u64().and_then(|v| u16::try_from(v).ok()).ok_or("game.ui.key(vk): a virtual-key code")?;
                 self.tick(&Input { keys: vec![vk], ..Input::default() });
                 Ok(J::Null)
             }
@@ -183,10 +180,10 @@ impl FakeUi2 {
                 let key = self.target(&a["target"])?;
                 let payload = match &a["value"] {
                     J::String(t) => Payload::Text(t.clone()),
-                    v => Payload::Number(v.as_f64().ok_or("game.ui2.change(target, value): a number or a text")?),
+                    v => Payload::Number(v.as_f64().ok_or("game.ui.change(target, value): a number or a text")?),
                 };
                 if !with(|g| g.core.change(key, payload)) {
-                    return Err("game.ui2.change: not a control that hears a change (or it is disabled)".into());
+                    return Err("game.ui.change: not a control that hears a change (or it is disabled)".into());
                 }
                 self.tick(&Input::default());
                 Ok(J::Null)
@@ -205,7 +202,7 @@ impl FakeUi2 {
                     }
                 });
                 if !ok {
-                    return Err(format!("game.ui2.{op}: not a control that hears it (or it is disabled)"));
+                    return Err(format!("game.ui.{op}: not a control that hears it (or it is disabled)"));
                 }
                 self.tick(&Input::default());
                 Ok(J::Null)
@@ -214,12 +211,12 @@ impl FakeUi2 {
             "look" => {
                 let key = self.target(a)?;
                 with(|g| g.core.look_of(key.0, key.1))
-                    .ok_or_else(|| "game.ui2.look: it is not laid out (not shown?)".into())
+                    .ok_or_else(|| "game.ui.look: it is not laid out (not shown?)".into())
             }
             "color" => {
-                let text = a.as_str().ok_or("game.ui2.color(text): \"#rrggbb\", \"#rrggbbaa\" or \"$token\"")?;
+                let text = a.as_str().ok_or("game.ui.color(text): \"#rrggbb\", \"#rrggbbaa\" or \"$token\"")?;
                 let c =
-                    with(|g| g.core.color(text)).ok_or_else(|| format!("game.ui2.color: \"{text}\" is no colour"))?;
+                    with(|g| g.core.color(text)).ok_or_else(|| format!("game.ui.color: \"{text}\" is no colour"))?;
                 Ok(json!(c))
             }
             "focused" => {
@@ -252,7 +249,7 @@ impl FakeUi2 {
             // (the player on a window: its close box pressed; its title bar dragged by { dx, dy }; its grip by them)
             "close" | "move" | "resize" => {
                 let key = self.window(&a["target"])?;
-                let hs = with(|g| g.core.window_handles(key)).ok_or("game.ui2: the window is not drawn")?;
+                let hs = with(|g| g.core.window_handles(key)).ok_or("game.ui: the window is not drawn")?;
                 let at = match op {
                     "close" => hs[1],
                     "move" => hs[0],
@@ -265,18 +262,18 @@ impl FakeUi2 {
             }
             // (a click where no window is: the input given back to the game)
             "clickOutside" => {
-                let p = with(|g| g.core.outside_windows()).ok_or("game.ui2.clickOutside: the windows cover it all")?;
+                let p = with(|g| g.core.outside_windows()).ok_or("game.ui.clickOutside: the windows cover it all")?;
                 self.drag(p, p);
                 Ok(J::Null)
             }
             "canvas" => {
                 let key = self.target(a)?;
-                with(|g| g.core.canvas_of(key)).ok_or_else(|| "game.ui2.canvas: not a Canvas".into())
+                with(|g| g.core.canvas_of(key)).ok_or_else(|| "game.ui.canvas: not a Canvas".into())
             }
             // (an Image node's src, and its pixels' size once the UI thread has them)
             "imageOf" => {
                 let key = self.target(a)?;
-                let (src, size) = with(|g| g.core.image_of(key)).ok_or("game.ui2.image: not an Image with a src")?;
+                let (src, size) = with(|g| g.core.image_of(key)).ok_or("game.ui.image: not an Image with a src")?;
                 Ok(json!({ "src": &*src, "size": size }))
             }
             // (the hosted page now: its root's mod and id, null none)
@@ -291,7 +288,7 @@ impl FakeUi2 {
                 // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)
                 Ok(J::Array(png.into_iter().map(J::from).collect()))
             }
-            _ => Err(format!("game.ui2.{op}: not in the fake game")),
+            _ => Err(format!("game.ui.{op}: not in the fake game")),
         }
     }
 
@@ -323,14 +320,14 @@ impl FakeUi2 {
                 all.iter().find(|w| w["mod"].as_u64() == a["mod"].as_u64() && w["root"].as_u64() == root)
             }
         };
-        found.and_then(key).ok_or_else(|| format!("game.ui2: no window {a}"))
+        found.and_then(key).ok_or_else(|| format!("game.ui: no window {a}"))
     }
 
     fn target(&self, a: &J) -> Result<(u32, u32), String> {
         // (a node of the tree as tree() gives it, or { mod, id }: its mod's serial and its id)
         if let (Some(m), Some(id)) = (a["mod"].as_u64(), a["id"].as_u64()) {
             let pair = u32::try_from(m).ok().zip(u32::try_from(id).ok());
-            return pair.ok_or_else(|| "game.ui2: no such node".to_string());
+            return pair.ok_or_else(|| "game.ui: no such node".to_string());
         }
         if let Some(id) = a.as_u64().and_then(|v| u32::try_from(v).ok()) {
             let tree = with(|g| g.core.tree());
@@ -339,17 +336,17 @@ impl FakeUi2 {
                 .and_then(|l| l.first())
                 .and_then(|r| r["mod"].as_u64())
                 .and_then(|v| u32::try_from(v).ok())
-                .ok_or("game.ui2: nothing is mounted")?;
+                .ok_or("game.ui: nothing is mounted")?;
             return Ok((serial, id));
         }
-        let text = a.as_str().ok_or("game.ui2: a target is a node id or a text shown")?;
-        with(|g| g.core.find(text)).ok_or_else(|| format!("game.ui2: no text \"{text}\" is shown"))
+        let text = a.as_str().ok_or("game.ui: a target is a node id or a text shown")?;
+        with(|g| g.core.find(text)).ok_or_else(|| format!("game.ui: no text \"{text}\" is shown"))
     }
 }
 
-/// The fake game's UI2 for a session: the last session's let go.
+/// The fake game's UI for a session: the last session's let go.
 #[must_use]
-pub fn new() -> Arc<FakeUi2> {
+pub fn new() -> Arc<FakeUi> {
     with(|g| *g = Inner::default());
-    Arc::new(FakeUi2)
+    Arc::new(FakeUi)
 }

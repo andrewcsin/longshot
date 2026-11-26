@@ -1,7 +1,7 @@
-//! UI2 for the renderer (`game.h`'s `game_ui2_present`, `game_ui2_theme`, `game_ui2_font`; game/DESIGN.md, "The
+//! UI for the renderer (`game.h`'s `game_ui_present`, `game_ui_theme`, `game_ui_font`; game/DESIGN.md, "The
 //! mods' UI in Rust"): the UI thread (`game_ui::thread::UiThread`) made at the first use,
-//! the main thread's batches sent to it ([`Sink`], `api::services::ui2::Ui2Sink`), and each present's input handed
-//! over and the newest frame given back as `gpu/vk/ui2_draw.h`'s `MkwUi2Frame`.
+//! the main thread's batches sent to it ([`Sink`], `api::services::ui::UiSink`), and each present's input handed
+//! over and the newest frame given back as `gpu/vk/ui_draw.h`'s `MkwUiFrame`.
 //!
 //! The frame stays in the thread's handle (behind one `Mutex`, taken for a copy of the input and a pointer swap), and
 //! its C view (whose arrays the view owns) in a thread-local of the presenting thread, its one caller: both live
@@ -11,7 +11,7 @@ use core::ffi::c_int;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use api::services::ui2::Ui2Sink;
+use api::services::ui::UiSink;
 use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
@@ -22,28 +22,28 @@ fn thread() -> Option<&'static Mutex<UiThread>> {
     static T: OnceLock<Option<Mutex<UiThread>>> = OnceLock::new();
     T.get_or_init(|| match UiThread::spawn(host_sys::run::thread_background) {
         Ok(t) => {
-            host_sys::log::info("mods: UI2: its thread runs");
+            host_sys::log::info("mods: UI: its thread runs");
             Some(Mutex::new(t))
         }
         Err(e) => {
-            host_sys::log::warn(&format!("mods: UI2: its thread could not be made ({e}): no UI2"));
+            host_sys::log::warn(&format!("mods: UI: its thread could not be made ({e}): no UI"));
             None
         }
     })
     .as_ref()
 }
 
-/// The main thread's way to UI2: none while it is off.
+/// The main thread's way to UI: none while it is off.
 #[must_use]
-pub fn sink() -> Option<Arc<dyn Ui2Sink>> {
-    Some(Arc::new(Sink) as Arc<dyn Ui2Sink>)
+pub fn sink() -> Option<Arc<dyn UiSink>> {
+    Some(Arc::new(Sink) as Arc<dyn UiSink>)
 }
 
-/// [`Ui2Sink`] over the UI thread.
+/// [`UiSink`] over the UI thread.
 #[derive(Debug)]
 pub struct Sink;
 
-impl Ui2Sink for Sink {
+impl UiSink for Sink {
     fn send(&self, m: Msg) {
         if let Some(t) = thread() {
             t.lock().unwrap_or_else(PoisonError::into_inner).send(m);
@@ -118,14 +118,14 @@ unsafe fn input_of(c: &InputC) -> Input {
 }
 
 /// One present: its input handed to the UI thread and the newest frame given back (the renderer's until its next
-/// call), and what the UI asks of the renderer in `out`. Null while UI2 is off or before its first frame. The thread
+/// call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame. The thread
 /// that presents, one caller.
 ///
 /// # Safety
 ///
-/// `input` is null or a valid `MkwUi2Input` (its arrays as its counts say), `out` null or writable.
+/// `input` is null or a valid `MkwUiInput` (its arrays as its counts say), `out` null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_ui2_present(
+pub unsafe extern "C" fn game_ui_present(
     input: *const InputC,
     width: u32,
     height: u32,
@@ -159,7 +159,7 @@ pub unsafe extern "C" fn game_ui2_present(
 
 /// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic). Any thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn game_ui2_theme(theme: c_int) {
+pub extern "C" fn game_ui_theme(theme: c_int) {
     if let Some(t) = thread() {
         t.lock().unwrap_or_else(PoisonError::into_inner).send(Msg::Theme(theme));
     }
@@ -171,7 +171,7 @@ pub extern "C" fn game_ui2_theme(theme: c_int) {
 ///
 /// `data` is null or points to `len` readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_ui2_font(data: *const u8, len: usize) {
+pub unsafe extern "C" fn game_ui_font(data: *const u8, len: usize) {
     if data.is_null() || len == 0 || len > 64 << 20 {
         return;
     }

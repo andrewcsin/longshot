@@ -1,6 +1,6 @@
 // The Insert menu's languages (vk_menu_i18n.cpp): the Menu language row's list, the game's language, and the language's code
 // the menu system mod looks its translations up in (game/mods/menu/strings/, longshot/i18n). The renderer's texts are
-// English: tr gives a text as it is (ui::text and the others, vk_ui.h, still call it).
+// English: tr gives a text as it is (ui::text and the others, vk_ui_theme.h, still call it).
 #pragma once
 
 #include <string>

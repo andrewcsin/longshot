@@ -1,14 +1,14 @@
-"""UI2's drawer (gpu/vk/vk_ui2.cpp, the mods' UI drawn through ImGui's draw list; its contract
-docs/dev/reference/ui2-draw-list.md), game-free:
+"""UI's drawer (gpu/vk/vk_ui.cpp, the mods' UI drawn through ImGui's draw list; its contract
+docs/dev/reference/ui-draw-list.md), game-free:
 
-  - the C twins of the draw list and the input (gpu/vk/ui2_draw.h) compiled as C and as C++, their static_asserts holding
+  - the C twins of the draw list and the input (gpu/vk/ui_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
-  - the wiring, in the source: nothing with a host that has no UI2; MkwVkHost's three members of
-    version 64 after 56's, and host/rx_backend.c's table filling them; UI2 drawn inside the overlays' ImGui frame under the menu, its
+  - the wiring, in the source: nothing with a host that has no UI; MkwVkHost's three members of
+    version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the overlays' ImGui frame under the menu, its
     tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
-python -I -B tests/test_ui2_renderer.py [--cxx g++]
+python -I -B tests/test_ui_renderer.py [--cxx g++]
 """
 import argparse
 import shutil
@@ -40,67 +40,64 @@ class Checks:
 
 
 def check_header_compiles(cxx, tmp, c):
-    """ui2_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
-    src = tmp / "ui2_draw_check.c"
-    src.write_text('#include "ui2_draw.h"\nint main(void) { return MKW_UI2_VERSION == 4u ? 0 : 1; }\n', encoding="utf-8")
+    """ui_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
+    src = tmp / "ui_draw_check.c"
+    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 4u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)
-        c.true("ui2_draw.h compiles as %s, its sizes held" % lang, r.returncode == 0, r.stdout + r.stderr)
+        c.true("ui_draw.h compiles as %s, its sizes held" % lang, r.returncode == 0, r.stdout + r.stderr)
     draw = (ROOT / "game/crates/ui/src/draw.rs").read_text(encoding="utf-8")
     for line in ("size_of::<Quad>(), 112", "size_of::<Vertex>(), 24", "size_of::<Clip>(), 48", "size_of::<Batch>(), 20",
                  "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 4;"):
-        c.true("draw.rs: its twins hold %s, as ui2_draw.h" % line, line in draw)
-    header = (VK / "ui2_draw.h").read_text(encoding="utf-8")
-    c.true("ui2_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
-           "sizeof(MkwUi2Frame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
+        c.true("draw.rs: its twins hold %s, as ui_draw.h" % line, line in draw)
+    header = (VK / "ui_draw.h").read_text(encoding="utf-8")
+    c.true("ui_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
+           "sizeof(MkwUiFrame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
     for name, value in (("SHAPE", "0u"), ("SHADOW", "1u"), ("MASK", "2u"), ("IMAGE", "3u")):
-        c.true("ui2_draw.h: MKW_UI2_QUAD_%s is %s, as draw.rs's" % (name, value), "#define MKW_UI2_QUAD_%s %s" % (name, value) in header)
+        c.true("ui_draw.h: MKW_UI_QUAD_%s is %s, as draw.rs's" % (name, value), "#define MKW_UI_QUAD_%s %s" % (name, value) in header)
 
 
 def check_wiring(c):
-    ui2 = (VK / "vk_ui2.cpp").read_text(encoding="utf-8")
-    c.true("vk_ui2.cpp: no switch (UI2 is the mods' UI)", "LONGSHOT_UI2" not in ui2)
-    for fn in ("void ui2_tick() {", "void ui2_draw(ImDrawList* dl) {"):
-        body = block(ui2, fn)
-        c.true("vk_ui2.cpp: %s does nothing with a host that has no UI2 (its first line)" % fn.split("(")[0],
+    ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
+    for fn in ("void ui_tick() {", "void ui_draw(ImDrawList* dl) {"):
+        body = block(ui, fn)
+        c.true("vk_ui.cpp: %s does nothing with a host that has no UI (its first line)" % fn.split("(")[0],
                body.split("\n")[1].strip().startswith("if (!usable()"), body[:300])
-    tex = block(ui2, "void take_textures(const MkwUi2Frame& f) {")
-    c.true("vk_ui2.cpp: a page uploads its dirty rect alone, an image only when fresh",
+    tex = block(ui, "void take_textures(const MkwUiFrame& f) {")
+    c.true("vk_ui.cpp: a page uploads its dirty rect alone, an image only when fresh",
            "(int)p.dirty[0], (int)p.dirty[1], (int)p.dirty[2], (int)p.dirty[3], p.pixels" in tex
            and "if (!im.fresh || !im.rgba) continue;" in tex)
-    draw = block(ui2, "void ui2_draw(ImDrawList* dl) {")
-    c.true("vk_ui2.cpp: a frame with the same lists takes no texture change again",
+    draw = block(ui, "void ui_draw(ImDrawList* dl) {")
+    c.true("vk_ui.cpp: a frame with the same lists takes no texture change again",
            "if (!f->same || f->serial != serial_taken)" in draw)
-    c.true("vk_ui2.cpp: no pipeline of its own (ImGui's draw list; the renderer's drawer comes at its swap)",
-           "vkCmd" not in ui2 and "VkPipeline" not in ui2)
+    c.true("vk_ui.cpp: no pipeline of its own (ImGui's draw list; the renderer's drawer comes at its swap)",
+           "vkCmd" not in ui and "VkPipeline" not in ui)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     record = block(menu, "void menu_record(")
-    c.true("vk_menu.cpp: UI2 drawn in the overlays' frame, before the menu (under it)",
-           0 <= record.index("ui2_draw(c.d);") < record.index("if (open) draw_menu(c);"), record[:400])
-    c.true("vk_menu.cpp: a frame of UI2's makes an ImGui frame (its textures are taken each present)",
-           "!open && !ui2) {" in record)
+    c.true("vk_menu.cpp: UI drawn in the overlays' frame, before the menu (under it)",
+           0 <= record.index("ui_draw(c.d);") < record.index("if (open) draw_menu(c);"), record[:400])
+    c.true("vk_menu.cpp: a frame of UI's makes an ImGui frame (its textures are taken each present)",
+           "!open && !ui) {" in record)
     tick = block(menu, "void menu_tick() {")
-    c.true("vk_menu.cpp: UI2's tick first (its window's keys before the menu reads its own)",
-           tick[tick.index("{") + 1:].lstrip().startswith("ui2_tick();"))
+    c.true("vk_menu.cpp: UI's tick first (its window's keys before the menu reads its own)",
+           tick[tick.index("{") + 1:].lstrip().startswith("ui_tick();"))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     # (version 64's after version 56's, the last before them; later versions' after them: tests/vk_host_members.py)
     c.true("vk_api.h: version 64's three members together in MkwVkHost, after version 56's",
-           in_order(host_members(api), ["game_world_models", "ui2_present", "ui2_theme", "ui2_font"]))
+           in_order(host_members(api), ["game_world_models", "ui_present", "ui_theme", "ui_font"]))
     c.true("vk_api.h: MKWVK_API_VERSION 64 or later", api_version(api) >= 64)
     c.true("vk_api.h: version 66's input method and clipboard together, after version 65's",
            in_order(host_members(api), ["engine_text", "text_compose", "text_area", "clipboard_put"]))
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     c.true("host/rx_backend.c: vk_host has them in the same place",
-           in_order(host_table(backend), ["game_world_models", "game_ui2_present", "game_ui2_theme", "game_ui2_font"]))
+           in_order(host_table(backend), ["game_world_models", "game_ui_present", "game_ui_theme", "game_ui_font"]))
     c.true("host/rx_backend.c: version 66's in the same place",
            in_order(host_table(backend), ["game_engine_text", "host_text_compose", "host_text_area", "host_clipboard_put"]))
     game = (ROOT / "game/game.h").read_text(encoding="utf-8")
-    for decl in ("const struct MkwUi2Frame *game_ui2_present(", "void game_ui2_theme(int theme);",
-                 "void game_ui2_font(const unsigned char *data, size_t len);"):
+    for decl in ("const struct MkwUiFrame *game_ui_present(", "void game_ui_theme(int theme);",
+                 "void game_ui_font(const unsigned char *data, size_t len);"):
         c.true("game/game.h declares %s" % decl, decl in game)
-    rows = (VK / "switches.def").read_text(encoding="utf-8")
-    c.true("switches: LONGSHOT_UI2 is gone (UI2 is the mods' UI)", "SW(LONGSHOT_UI2," not in rows)
 
 
 def main():
@@ -111,13 +108,13 @@ def main():
     if not cxx:
         raise SystemExit("C++ compiler not found: " + a.cxx)
     c = Checks()
-    with tempfile.TemporaryDirectory(prefix="ui2-renderer-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ui-renderer-") as tmp:
         check_header_compiles(cxx, Path(tmp), c)
     check_wiring(c)
     if c.failures:
         print("FAIL: " + "\n".join(c.failures))
         sys.exit(1)
-    print("PASS: UI2's drawer (the draw list's C twins, the wiring)")
+    print("PASS: UI's drawer (the draw list's C twins, the wiring)")
 
 
 if __name__ == "__main__":

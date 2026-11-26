@@ -27,10 +27,10 @@ What it shows:
   types drop `null`.
 
 Its tests ([test/hud.test.ts](test/hud.test.ts)) read the HUD, the World label and the window from the fake game's UI
-(`game.ui2`), check that an idle frame sends no batch and a change sends one op (`commits`, `lastBatch`), open and close
+(`game.ui`), check that an idle frame sends no batch and a change sends one op (`commits`, `lastBatch`), open and close
 the window by its key (`game.input.holdKey("F7")`), check that it takes the input only once the player clicks it
-(`game.ui2.click`, `focused()`) and gives it back on a click outside (`game.ui2.clickOutside`), press the window's
-button and the list's rows, and close the window as the player (`game.ui2.close`; then the key opens it again).
+(`game.ui.click`, `focused()`) and gives it back on a click outside (`game.ui.clickOutside`), press the window's
+button and the list's rows, and close the window as the player (`game.ui.close`; then the key opens it again).
 
 Run them from the root of a Longshot checkout (no game needed: they run headless on the game's own engine over a fake
 game; or `Longshot.exe mod test` in this folder):

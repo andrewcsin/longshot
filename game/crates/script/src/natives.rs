@@ -13,11 +13,11 @@
 //!   (`api::services::net`, over the host's network engine);
 //! - the UI's `project(x, y, z)` (`state.read`), and `hideGameHud()` (`camera.write`), whose result is a function that
 //!   shows the HUD again once (through `showGameHud`);
-//! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui2`): a UI member's array or object
+//! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui`): a UI member's array or object
 //!   argument crosses as its JSON text (`JSON.stringify`), and a function argument of any member is a callback slot
 //!   kept past the call only when its service keeps it;
-//! - `longshot/ui`'s (UI2's channel: `api::services::ui2`): `commit(ops)`, `onEvents(fn)` and
-//!   `requestFlush(fn)` as the UI's, and `measure(text, style, def)`, a text's size as UI2 lays it out; with the UI's
+//! - `longshot/ui`'s (UI's channel: `api::services::ui`): `commit(ops)`, `onEvents(fn)` and
+//!   `requestFlush(fn)` as the UI's, and `measure(text, style, def)`, a text's size as UI lays it out; with the UI's
 //!   `project`, `hideGameHud` and `showGameHud`;
 //! - the together source's `inspect()`, `logs(id)`, `restart(id)`, `setEnabled(id, on)` and `reload(id)`
 //!   (`api::services::inspect`, a system mod's alone).
@@ -51,7 +51,7 @@ use crate::runtime::ModState;
 /// Which source's `native` a member is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeGroup {
-    /// `longshot/ui` and its jsx-runtime (`game/modapi/ui/runtime.js`): UI2's channel.
+    /// `longshot/ui` and its jsx-runtime (`game/modapi/ui/runtime.js`): UI's channel.
     Ui,
     /// `longshot/mods`, `/net`, `/ipc`, `/worker` (`game/modapi/together/runtime.js`).
     Together,
@@ -131,11 +131,11 @@ pub static NATIVES: &[NativeSpec] = &[
         undo: None,
         rejects: false,
     },
-    // (longshot/ui's channel: api::services::ui2, UI2)
-    ui(NativeGroup::Ui, "commit", 1, ui2_commit),
-    ui(NativeGroup::Ui, "onEvents", 1, ui2_on_events),
-    ui(NativeGroup::Ui, "requestFlush", 1, ui2_request_flush),
-    ui(NativeGroup::Ui, "measure", 3, ui2_measure),
+    // (longshot/ui's channel: api::services::ui, UI)
+    ui(NativeGroup::Ui, "commit", 1, ui_commit),
+    ui(NativeGroup::Ui, "onEvents", 1, ui_on_events),
+    ui(NativeGroup::Ui, "requestFlush", 1, ui_request_flush),
+    ui(NativeGroup::Ui, "measure", 3, ui_measure),
     ui(NativeGroup::Ui, "project", 3, project),
     NativeSpec {
         group: NativeGroup::Ui,
@@ -154,34 +154,34 @@ pub static NATIVES: &[NativeSpec] = &[
     tg("reload", 1, false, reload),
 ];
 
-/// UI2's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
-fn ui2_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+/// UI's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
+fn ui_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let text = text_arg(args, 0, "longshot/ui commit: ops are an array of ops; the argument")?;
-    s.ui2_commit(cx, text).map(Value::Bool)
+    s.ui_commit(cx, text).map(Value::Bool)
 }
 
-/// UI2's `onEvents(fn)` (or null).
-fn ui2_on_events(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+/// UI's `onEvents(fn)` (or null).
+fn ui_on_events(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let f = match args.first() {
         Some(Value::Callback(cb)) => Some(*cb),
         Some(Value::Null) => None,
         _ => return Err(ApiError::argument("longshot/ui onEvents: a function (or null)")),
     };
-    s.ui2_on_events(cx, f).map(|()| Value::Null)
+    s.ui_on_events(cx, f).map(|()| Value::Null)
 }
 
-/// UI2's `requestFlush(fn)`.
-fn ui2_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+/// UI's `requestFlush(fn)`.
+fn ui_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let Some(Value::Callback(cb)) = args.first() else {
         return Err(ApiError::argument("longshot/ui requestFlush: a function"));
     };
-    s.ui2_request_flush(cx, *cb).map(|()| Value::Null)
+    s.ui_request_flush(cx, *cb).map(|()| Value::Null)
 }
 
-/// UI2's `measure(text, style, def)`: `{ width, height }` of a text as UI2 lays it out (virtual px), in the mod's style
+/// UI's `measure(text, style, def)`: `{ width, height }` of a text as UI lays it out (virtual px), in the mod's style
 /// `style` (an id, or null: the default text). `def`, the style's definition as JSON text, is the reconciler's for a
 /// style no batch has sent yet: the service measures with it when it has no style of that id.
-fn ui2_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+fn ui_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let text = text_arg(args, 0, "longshot/ui measure: the text")?;
     let style = match args.get(1) {
         None | Some(Value::Null) => None,
@@ -192,7 +192,7 @@ fn ui2_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<V
         Some(Value::String(t)) if style.is_some() => Some(t.as_str()),
         _ => None,
     };
-    let (width, height) = s.ui2_measure(cx, text, style, def)?;
+    let (width, height) = s.ui_measure(cx, text, style, def)?;
     Ok(Value::Record(vec![("width".into(), Value::Number(width)), ("height".into(), Value::Number(height))]))
 }
 
@@ -695,7 +695,7 @@ fn group_named(group: &str) -> NativeGroup {
 mod tests {
     use super::*;
 
-    /// Each group's name is the one `define` is given back, and the UI group has UI2's channel members.
+    /// Each group's name is the one `define` is given back, and the UI group has UI's channel members.
     #[test]
     fn the_ui_has_its_channel_members() {
         for g in [NativeGroup::Ui, NativeGroup::Together, NativeGroup::Behaviour] {
@@ -821,9 +821,9 @@ mod tests {
         let settlements = std::sync::Arc::new(api::call::Settlements::default());
         let mut host = TestHost { settlements: &settlements };
         let mut cx = CallCx::on_main(&main, &me, &mut host);
-        assert_eq!(ui2_on_events(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
-        assert_eq!(ui2_request_flush(&s, &mut cx, &[Value::Null]).map_err(|e| e.class), Err(ErrorClass::Argument));
-        assert_eq!(ui2_commit(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        assert_eq!(ui_on_events(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        assert_eq!(ui_request_flush(&s, &mut cx, &[Value::Null]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        assert_eq!(ui_commit(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
         // (a player's mod never holds mods.inspect or mods.control)
         assert_eq!(inspect(&s, &mut cx, &[]).map_err(|e| e.class), Err(ErrorClass::Permission));
         let id = [Value::String("me/b".into())];

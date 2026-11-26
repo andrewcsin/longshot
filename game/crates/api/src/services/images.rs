@@ -86,9 +86,9 @@ pub fn path_ok(p: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `src` is one UI2 takes: a PNG of the mod's folder ([`path_ok`]) or an item's icon (`item:` and its name,
+/// Whether `src` is one UI takes: a PNG of the mod's folder ([`path_ok`]) or an item's icon (`item:` and its name,
 /// [`item_ok`]: an Icon's `item`).
-pub fn ui2_src_ok(src: &str) -> Result<(), String> {
+pub fn ui_src_ok(src: &str) -> Result<(), String> {
     if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
         return item_ok(n);
     }

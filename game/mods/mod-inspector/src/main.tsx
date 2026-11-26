@@ -5,7 +5,7 @@
 // to read, so it takes the input as it opens; its action does not fire while it has the input (a mod's actions only fire
 // while the game has the input).
 //
-// A desktop tool's layout, every part in a box of its own and nothing over another, laid out by the game (UI2's flex
+// A desktop tool's layout, every part in a box of its own and nothing over another, laid out by the game (UI's flex
 // layout), so it fills any screen, an ultrawide's too:
 //   the header bar   its name and whether it reads (or is paused), Pause, and the summary: the mods' scripts' time this
 //                    frame and over a second, the mods running, their faults and their heap (and their native code's

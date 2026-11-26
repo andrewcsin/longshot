@@ -4,7 +4,7 @@ The canonical PNG and its version caption retain the upstream main capture from
 `b2911d33405e84fdad97248b409814a40dce69cb`. No Graphics image is replaced for the telemetry change.
 
 The change shares ten of the reviewed menu inputs: `fps_stats.h`, `vk_fps.h` and `vk_api.h` for the performance
-summary's counts and `perf_info` (API 26 since the rebase onto main's `mic_test`), `vk_ui.h`, `vk_imgui.h` and `vk_menu.cpp` for the crash window drawn as
+summary's counts and `perf_info` (API 26 since the rebase onto main's `mic_test`), `vk_ui_theme.h`, `vk_imgui.h` and `vk_menu.cpp` for the crash window drawn as
 the menu is, and `vk_bug_report.h`, `vk_paths.h`, `menu_i18n.h` and `vk_menu.h` for the report's fields and paths
 (three of them as main has them since the last review). It adds no menu row.
 

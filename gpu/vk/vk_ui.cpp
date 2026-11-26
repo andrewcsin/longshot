@@ -1,11 +1,11 @@
-// (longshot) UI2's drawer (vk_ui2.h; the contract docs/dev/reference/ui2-draw-list.md, the frame's layout gpu/vk/ui2_draw.h).
+// (longshot) UI's drawer (vk_ui.h; the contract docs/dev/reference/ui-draw-list.md, the frame's layout gpu/vk/ui_draw.h).
 // The mods' UI: the game side's UI thread (game/crates/ui) lays out and paints the mods' longshot/ui trees
 // into a draw list each present; the renderer only uploads what changed and draws it.
 //
-// Each present, ui2_tick (menu_tick, first) gathers the input (the mouse through MkwVkHost.pointer, read once a present
+// Each present, ui_tick (menu_tick, first) gathers the input (the mouse through MkwVkHost.pointer, read once a present
 // here; the controller's D-pad, confirm and back as the menu answers them, with its repeat; the keys from the window's
-// queue, and typed text while a field is typed into, both only while the last frame said a UI2 window has the focus),
-// hands it over (MkwVkHost.ui2_present) and keeps the frame it gets back, the host's until the next call. ui2_draw
+// queue, and typed text while a field is typed into, both only while the last frame said a UI window has the focus),
+// hands it over (MkwVkHost.ui_present) and keeps the frame it gets back, the host's until the next call. ui_draw
 // (menu_record, inside the overlays' ImGui frame, over the game and under the Insert menu) then draws it through ImGui's
 // draw list: no pipeline of its own (the renderer's own drawer of the contract, an SDF pass, comes with the
 // renderer's swap):
@@ -22,7 +22,7 @@
 // windows are placed by the field's caret (text_area); a field's selection copied or cut goes on the clipboard (clipboard_put).
 // Headless (no window), the UI is ticked with no input at the shots' size and drawn into each shot by menu_record_image, as
 // the overlays are. Not done: the Colour vision mod's correction (it applies, as ImGui's vertex colours do).
-#include "vk_ui2.h"
+#include "vk_ui.h"
 
 #include <algorithm>
 #include <atomic>
@@ -36,7 +36,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"   // (ImGui::ShadeVertsLinearUV: a polygon textured as AddImageRounded is)
-#include "ui2_draw.h"
+#include "ui_draw.h"
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)
 #include "vk_menu.h"        // (opts.menu_theme, menu_is_open)
@@ -49,14 +49,14 @@
 namespace mkwvk {
 namespace {
 
-bool usable() { return host && host->version >= 64 && host->ui2_present; }
+bool usable() { return host && host->version >= 64 && host->ui_present; }
 /// The host's input method and clipboard (version 66): the composition, the caret's place, a copy
 bool ime_usable() { return host && host->version >= 66 && host->text_compose && host->text_area && host->clipboard_put; }
 
 // ---- the frame of this present, and what the UI asked ----
 
-const MkwUi2Frame* frame = nullptr;   // (the host's until the next ui2_present: never kept past it)
-std::atomic<uint32_t> asked{0};        // (MKW_UI2_OUT_* of the last frame taken)
+const MkwUiFrame* frame = nullptr;   // (the host's until the next ui_present: never kept past it)
+std::atomic<uint32_t> asked{0};        // (MKW_UI_OUT_* of the last frame taken)
 
 // ---- the input's state across presents ----
 
@@ -70,7 +70,7 @@ int64_t rep_since[4], rep_next[4];   // (the D-pad held: repeated after 0.35 s, 
 bool told_version = false, told_room = false;
 uint32_t shot_size[2] = {1920, 1080};   // (headless: the size the shots are drawn at, menu_record_image's last)
 float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
-// (the page the Insert menu hosts, as its last draw asked: ui2_host; and what the page asked back since the menu read it)
+// (the page the Insert menu hosts, as its last draw asked: ui_host; and what the page asked back since the menu read it)
 struct HostAsk {
     float rect[4] = {0, 0, 0, 0};
     float bar[4] = {0, 0, 0, 0};   // (its banner: the page's top Tabs' titles drawn there; all 0 none)
@@ -79,8 +79,8 @@ struct HostAsk {
 } host_ask;
 std::atomic<uint32_t> host_asks{0};
 std::string help_label, help_text;
-std::atomic<uint32_t> host_nav{0};   // (actions handed over for the hosted page: ui2_host_nav, the menu's script)
-// (the debug page open in play, the menu closed: its mod's id, "" none; ui2_debug_toggle, its key or the Mods tab's line)
+std::atomic<uint32_t> host_nav{0};   // (actions handed over for the hosted page: ui_host_nav, the menu's script)
+// (the debug page open in play, the menu closed: its mod's id, "" none; ui_debug_toggle, its key or the Mods tab's line)
 std::mutex debug_mu;
 std::string debug_mod;
 
@@ -88,7 +88,7 @@ std::string debug_mod;
 
 std::unordered_map<uint32_t, ImTextureData*> pages, images;
 uint64_t serial_taken = 0;   // (the last frame whose textures were taken: a `same` frame changes none)
-bool took_any = false;       // (serial_taken is one: told to the host as MkwUi2Input.taken, MKW_UI2_IN_TAKEN)
+bool took_any = false;       // (serial_taken is one: told to the host as MkwUiInput.taken, MKW_UI_IN_TAKEN)
 
 void let_go(std::unordered_map<uint32_t, ImTextureData*>& in, uint32_t id) {
     const auto it = in.find(id);
@@ -99,17 +99,17 @@ void let_go(std::unordered_map<uint32_t, ImTextureData*>& in, uint32_t id) {
 
 /// What the frame changed of the textures taken: drops, fresh pages and images, each page's dirty rect. Inside the ImGui
 /// frame (the textures are ImGui's, uploaded by vk_imgui.cpp's record)
-void take_textures(const MkwUi2Frame& f) {
+void take_textures(const MkwUiFrame& f) {
     for (uint32_t i = 0; i < f.ndropped_pages; i++) let_go(pages, f.dropped_pages[i]);
     for (uint32_t i = 0; i < f.ndropped_images; i++) let_go(images, f.dropped_images[i]);
     for (uint32_t i = 0; i < f.npages; i++) {
-        const MkwUi2Page& p = f.pages[i];
+        const MkwUiPage& p = f.pages[i];
         if (p.fresh) {
             let_go(pages, p.id);
             ImTextureData* t = ui::user_texture_kept((int)p.width, (int)p.height,
-                                                     p.format == MKW_UI2_FORMAT_RGBA8 ? ImTextureFormat_RGBA32 : ImTextureFormat_Alpha8);
+                                                     p.format == MKW_UI_FORMAT_RGBA8 ? ImTextureFormat_RGBA32 : ImTextureFormat_Alpha8);
             if (!t) {
-                if (!told_room) told_room = true, logf("vk: UI2: no room for another texture (%d at most): some glyphs not drawn", ui::kUserTextures);
+                if (!told_room) told_room = true, logf("vk: UI: no room for another texture (%d at most): some glyphs not drawn", ui::kUserTextures);
                 continue;
             }
             pages[p.id] = t;
@@ -119,7 +119,7 @@ void take_textures(const MkwUi2Frame& f) {
         ui::user_texture_update(it->second, (int)p.dirty[0], (int)p.dirty[1], (int)p.dirty[2], (int)p.dirty[3], p.pixels);
     }
     for (uint32_t i = 0; i < f.nimages; i++) {
-        const MkwUi2Image& im = f.images[i];
+        const MkwUiImage& im = f.images[i];
         if (!im.fresh || !im.rgba) continue;
         let_go(images, im.id);
         if (ImTextureData* t = ui::user_texture((int)im.width, (int)im.height, im.rgba)) images[im.id] = t;
@@ -128,8 +128,8 @@ void take_textures(const MkwUi2Frame& f) {
 
 ImTextureData* texture_of(uint32_t code) {
     if (!code) return nullptr;
-    auto& in = code & MKW_UI2_PAGE_BIT ? pages : images;
-    const auto it = in.find(code & ~MKW_UI2_PAGE_BIT);
+    auto& in = code & MKW_UI_PAGE_BIT ? pages : images;
+    const auto it = in.find(code & ~MKW_UI_PAGE_BIT);
     return it == in.end() ? nullptr : it->second;
 }
 
@@ -148,12 +148,12 @@ ImU32 col_of(const float c[4], float k = 1.0f) {
 }
 
 /// The clip `i` of the frame pushed as a scissor (0: the whole window), over what the caller had
-void push_clip(ImDrawList* dl, const MkwUi2Frame& f, uint32_t i) {
+void push_clip(ImDrawList* dl, const MkwUiFrame& f, uint32_t i) {
     if (i == 0 || i >= f.nclips) {
         dl->PushClipRectFullScreen();
         return;
     }
-    const MkwUi2Clip& c = f.clips[i];
+    const MkwUiClip& c = f.clips[i];
     dl->PushClipRect(ImVec2(c.rect[0], c.rect[1]), ImVec2(c.rect[2], c.rect[3]), false);
 }
 
@@ -224,12 +224,12 @@ void clip_poly(Poly& poly, const Poly& by) {
 
 /// What a quad or a mesh is cut to beyond its scissor: the clip's rounded rect, when it has radii and `box` reaches one
 /// of its corners (else null: the scissor alone is exact)
-const Poly* rounded_clip(const MkwUi2Frame& f, uint32_t i, const float box[4]) {
+const Poly* rounded_clip(const MkwUiFrame& f, uint32_t i, const float box[4]) {
     static Poly shape;
     static uint32_t made_for = UINT32_MAX;
     static uint64_t made_serial = 0;
     if (i == 0 || i >= f.nclips) return nullptr;
-    const MkwUi2Clip& c = f.clips[i];
+    const MkwUiClip& c = f.clips[i];
     if (!(c.radii[0] > 0 || c.radii[1] > 0 || c.radii[2] > 0 || c.radii[3] > 0)) return nullptr;
     const float* r = c.round;
     const bool in_tl = box[0] >= r[0] + c.radii[0] || box[1] >= r[1] + c.radii[0];
@@ -344,11 +344,11 @@ void box_poly(const float r[4], const float radii[4], Poly& out) {
     round_rect(r, radii ? radii : none, 0, out);
 }
 
-void draw_quad(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Quad& q, ImTextureData* tex) {
+void draw_quad(ImDrawList* dl, const MkwUiFrame& f, const MkwUiQuad& q, ImTextureData* tex) {
     static Poly poly, inner;
     const Poly* cut = rounded_clip(f, q.clip, q.rect);
     switch (q.kind) {
-    case MKW_UI2_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: ImGui has no Gaussian)
+    case MKW_UI_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: ImGui has no Gaussian)
         const float sigma = std::max(q.blur, 0.0f);
         constexpr int kSteps = 4;
         const ImU32 col = col_of(q.color, 1.0f / kSteps);
@@ -362,7 +362,7 @@ void draw_quad(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Quad& q, ImText
         }
         break;
     }
-    case MKW_UI2_QUAD_MASK:
+    case MKW_UI_QUAD_MASK:
         if (!tex) break;
         if (!cut) {   // (the common case: a glyph's texels, whole pixels, no edge)
             dl->AddImage(tex->GetTexRef(), ImVec2(q.rect[0], q.rect[1]), ImVec2(q.rect[2], q.rect[3]), ImVec2(q.uv[0], q.uv[1]),
@@ -373,7 +373,7 @@ void draw_quad(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Quad& q, ImText
         clip_poly(poly, *cut);
         image_poly(dl, poly, tex, q.rect, q.uv, col_of(q.color));
         break;
-    case MKW_UI2_QUAD_IMAGE:
+    case MKW_UI_QUAD_IMAGE:
         if (!tex) break;
         box_poly(q.rect, q.radii, poly);
         if (cut) clip_poly(poly, *cut);
@@ -415,7 +415,7 @@ void draw_quad(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Quad& q, ImText
 
 /// A mesh's triangles, each with its own colours, on ImGui's white texel; each cut to the clip's rounded rect when it
 /// reaches a corner of it
-void draw_mesh(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Batch& b) {
+void draw_mesh(ImDrawList* dl, const MkwUiFrame& f, const MkwUiBatch& b) {
     static Poly tri;
     for (uint32_t i = 0; i + 2 < b.count; i += 3) {
         const uint32_t at = b.first + i;
@@ -424,7 +424,7 @@ void draw_mesh(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Batch& b) {
         float box[4] = {1e30f, 1e30f, -1e30f, -1e30f};
         for (int k = 0; k < 3; k++) {
             const uint32_t vi = f.indices[at + k];
-            const MkwUi2Vertex v = vi < f.nvertices ? f.vertices[vi] : MkwUi2Vertex{};
+            const MkwUiVertex v = vi < f.nvertices ? f.vertices[vi] : MkwUiVertex{};
             Pt p{v.pos[0], v.pos[1], 0, 0, {v.color[0], v.color[1], v.color[2], v.color[3]}};
             tri.push_back(p);
             box[0] = std::min(box[0], p.x), box[1] = std::min(box[1], p.y), box[2] = std::max(box[2], p.x), box[3] = std::max(box[3], p.y);
@@ -436,7 +436,7 @@ void draw_mesh(ImDrawList* dl, const MkwUi2Frame& f, const MkwUi2Batch& b) {
 
 /// The game's own menu font from the player's files, handed to the UI's fallbacks once (Libertinus is the game side's own)
 void tell_fonts() {
-    if (fonts_told || !host->ui2_font) return;
+    if (fonts_told || !host->ui_font) return;
     fonts_told = true;
     const char* off = getenv("RX_VK_UI_GAME_FONT");   // (0: Libertinus whatever the game's files have, as the menu)
     if ((off && *off == '0') || !host->romfs_read) return;
@@ -452,9 +452,9 @@ void tell_fonts() {
     int given = 0;
     for (const char* name : {"ClarimoUDPE-Regular", "ClarimoUDPE-DemiBold", "CetraDisplayPro-Medium"}) {
         const std::vector<unsigned char> bytes = open ? reader.read(name) : std::vector<unsigned char>{};
-        if (!bytes.empty()) host->ui2_font(bytes.data(), bytes.size()), given++;   // (copied: in memory only, never written)
+        if (!bytes.empty()) host->ui_font(bytes.data(), bytes.size()), given++;   // (copied: in memory only, never written)
     }
-    logf("vk: UI2: %d of the game's menu fonts given to the UI%s", given, given ? "" : " (its files have none: Libertinus alone)");
+    logf("vk: UI: %d of the game's menu fonts given to the UI%s", given, given ? "" : " (its files have none: Libertinus alone)");
 }
 
 void utf8_put(std::string& out, uint32_t c) {
@@ -466,20 +466,20 @@ void utf8_put(std::string& out, uint32_t c) {
 
 }  // namespace
 
-bool ui2_captures_input() {
+bool ui_captures_input() {
     const uint32_t a = asked.load(std::memory_order_relaxed);
-    return (a & MKW_UI2_OUT_FOCUS) && !(a & MKW_UI2_OUT_PASS_INPUT);
+    return (a & MKW_UI_OUT_FOCUS) && !(a & MKW_UI_OUT_PASS_INPUT);
 }
-bool ui2_window_focused() { return ui2_captures_input(); }
-bool ui2_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI2_OUT_TEXT) != 0; }
+bool ui_window_focused() { return ui_captures_input(); }
+bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_TEXT) != 0; }
 
-void ui2_tick() {
+void ui_tick() {
     if (!usable()) return;
     tell_fonts();
-    if (theme_told != opts.menu_theme && host->ui2_theme) host->ui2_theme(opts.menu_theme), theme_told = opts.menu_theme;
+    if (theme_told != opts.menu_theme && host->ui_theme) host->ui_theme(opts.menu_theme), theme_told = opts.menu_theme;
     const uint32_t last = asked.load(std::memory_order_relaxed);
-    MkwUi2Input in{};
-    in.version = MKW_UI2_VERSION;
+    MkwUiInput in{};
+    in.version = MKW_UI_VERSION;
     const int64_t now = prof_now();
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
     last_tick = now;
@@ -505,7 +505,7 @@ void ui2_tick() {
         debug_now = debug_mod;
     }
     const bool asked_host = (menu_is_open() && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
-    const bool hosting = asked_host && ui2_hosted();
+    const bool hosting = asked_host && ui_hosted();
     if (asked_host && !debug_now.empty()) {
         const float w = (float)dev.swap_extent.width, h = (float)dev.swap_extent.height;
         const float debug_rect[4] = {w * 0.15f, h * 0.1f, w * 0.85f, h * 0.9f};
@@ -521,10 +521,10 @@ void ui2_tick() {
     if (!menu_is_open()) host_ask = HostAsk{};   // (asked again by the menu's next draw)
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
-        if (menu_is_open()) in.flags = MKW_UI2_IN_MENU_OPEN | (hosting ? MKW_UI2_IN_HOSTED : 0u);
+        if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
         if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's: a headless run's only input)
     } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
-        in.flags = MKW_UI2_IN_MENU_OPEN;
+        in.flags = MKW_UI_IN_MENU_OPEN;
         if (text_on && host->take_text) {
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
@@ -536,25 +536,25 @@ void ui2_tick() {
         if (host->pointer && host->pointer(&ptr)) {
             int mx = 0, my = 0;
             menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
-            in.flags |= MKW_UI2_IN_POINTER_IN;
+            in.flags |= MKW_UI_IN_POINTER_IN;
             in.pointer[0] = (float)mx, in.pointer[1] = (float)my;
-            in.buttons = ptr.held & 7u;   // (HOS_MOUSE_* are MKW_UI2_BUTTON_*)
+            in.buttons = ptr.held & 7u;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
             in.pressed = ptr.pressed & 7u;
             in.wheel[1] = (float)ptr.wheel;
             if (in.pressed || ptr.wheel) pad_last = false;
         }
         in.released = held_buttons & ~in.buttons;
         held_buttons = in.buttons;
-        if (hosting) in.flags |= MKW_UI2_IN_MENU_OPEN | MKW_UI2_IN_HOSTED;
+        if (hosting) in.flags |= MKW_UI_IN_MENU_OPEN | MKW_UI_IN_HOSTED;
         // (the keyboard's state as the system has it, only while a window of the game's is in front)
         HWND fg = GetForegroundWindow();
         DWORD fg_pid = 0;
         if (fg) GetWindowThreadProcessId(fg, &fg_pid);
         const bool front = fg && fg_pid == GetCurrentProcessId();
-        if (front && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) in.flags |= MKW_UI2_IN_SHIFT;
-        if (front && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) in.flags |= MKW_UI2_IN_CTRL;
-        const bool ours = hosting || (last & MKW_UI2_OUT_FOCUS);
-        const bool pass = ours && (last & MKW_UI2_OUT_PASS_INPUT) && !(last & MKW_UI2_OUT_TEXT);
+        if (front && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) in.flags |= MKW_UI_IN_SHIFT;
+        if (front && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) in.flags |= MKW_UI_IN_CTRL;
+        const bool ours = hosting || (last & MKW_UI_OUT_FOCUS);
+        const bool pass = ours && (last & MKW_UI_OUT_PASS_INPUT) && !(last & MKW_UI_OUT_TEXT);
         const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
         pad_held = raw;
         if (ours && !pass) {
@@ -562,19 +562,19 @@ void ui2_tick() {
             int confirm = menu_keys::kSouth, back = menu_keys::kEast;
             if (host->binding) menu_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
             const int pads[4] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
-            const uint32_t dirs[4] = {MKW_UI2_NAV_UP, MKW_UI2_NAV_DOWN, MKW_UI2_NAV_LEFT, MKW_UI2_NAV_RIGHT};
+            const uint32_t dirs[4] = {MKW_UI_NAV_UP, MKW_UI_NAV_DOWN, MKW_UI_NAV_LEFT, MKW_UI_NAV_RIGHT};
             for (int i = 0; i < 4; i++) {
                 if (press >> pads[i] & 1) in.nav |= dirs[i];
                 if (!(raw >> pads[i] & 1)) { rep_since[i] = 0; continue; }
                 if (!rep_since[i]) { rep_since[i] = now, rep_next[i] = now + 350000000LL; continue; }
                 if (now >= rep_next[i]) in.nav |= dirs[i], rep_next[i] = now + 83000000LL;
             }
-            if (press >> confirm & 1) in.nav |= MKW_UI2_NAV_CONFIRM;
-            if (press >> back & 1) in.nav |= MKW_UI2_NAV_BACK;
-            if (press >> HOS_PAD_LSHOULDER & 1) in.nav |= MKW_UI2_NAV_TAB_PREV;
-            if (press >> HOS_PAD_RSHOULDER & 1) in.nav |= MKW_UI2_NAV_TAB_NEXT;
+            if (press >> confirm & 1) in.nav |= MKW_UI_NAV_CONFIRM;
+            if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
+            if (press >> HOS_PAD_LSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_PREV;
+            if (press >> HOS_PAD_RSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_NEXT;
             if (press) pad_last = true;
-            if (last & MKW_UI2_OUT_TEXT) {
+            if (last & MKW_UI_OUT_TEXT) {
                 // a field is typed into: its characters and editing keys from the window's text input (Ctrl+V pastes)
                 uint32_t got_text[64];
                 const int n = host->take_text ? host->take_text(HOS_TEXT_ON, got_text, 64) : 0;
@@ -597,80 +597,80 @@ void ui2_tick() {
                     keys.push_back((uint16_t)vk);
                     pad_last = false;
                     switch (vk) {
-                    case VK_UP: in.nav |= MKW_UI2_NAV_UP; break;
-                    case VK_DOWN: in.nav |= MKW_UI2_NAV_DOWN; break;
-                    case VK_LEFT: in.nav |= MKW_UI2_NAV_LEFT; break;
-                    case VK_RIGHT: in.nav |= MKW_UI2_NAV_RIGHT; break;
-                    case VK_RETURN: in.nav |= MKW_UI2_NAV_CONFIRM; break;
-                    case VK_ESCAPE: in.nav |= MKW_UI2_NAV_BACK; break;
-                    case VK_PRIOR: in.nav |= MKW_UI2_NAV_TAB_PREV; break;
-                    case VK_NEXT: in.nav |= MKW_UI2_NAV_TAB_NEXT; break;
-                    case VK_DELETE: in.nav |= MKW_UI2_NAV_RESET; break;
-                    case 'Q': if (hosting) in.nav |= MKW_UI2_NAV_TAB_PREV; break;   // (the menu's tab keys)
-                    case 'E': if (hosting) in.nav |= MKW_UI2_NAV_TAB_NEXT; break;
+                    case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
+                    case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
+                    case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
+                    case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
+                    case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
+                    case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
+                    case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
+                    case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+                    case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
+                    case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
+                    case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
                     default: break;
                     }
                 }
             }
         }
-        if (text_on && !(ours && (last & MKW_UI2_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
+        if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
             uint32_t drop[64];
             host->take_text(HOS_TEXT_OFF, drop, 64), text_on = false;
         }
         if (hosting) in.nav |= host_nav.exchange(0);
-        if (pad_last) in.flags |= MKW_UI2_IN_PAD;
+        if (pad_last) in.flags |= MKW_UI_IN_PAD;
     }
     in.glyphs = glyphs();
     in.keys = keys.data(), in.nkeys = (uint32_t)keys.size();
     in.text = (const uint8_t*)typed.data(), in.ntext = (uint32_t)typed.size();
     in.compose = ncompose > 0 ? (const uint8_t*)compose : nullptr, in.ncompose = (uint32_t)std::max(ncompose, 0);
     in.compose_caret = ncompose > 0 ? compose_caret : -1;
-    MkwUi2Output out{};
+    MkwUiOutput out{};
     const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
     // (the host hands a frame's texture changes over until told they were taken: a present with no draw loses none)
-    if (took_any) in.flags |= MKW_UI2_IN_TAKEN, in.taken = serial_taken;
-    frame = host->ui2_present(&in, tw, th, &out);
+    if (took_any) in.flags |= MKW_UI_IN_TAKEN, in.taken = serial_taken;
+    frame = host->ui_present(&in, tw, th, &out);
     if (ime_usable()) {
         // (the input method's windows by the field's caret, when it moved; the selection copied, on the clipboard)
-        if ((out.flags & MKW_UI2_OUT_TEXT) && memcmp(out.ime_rect, ime_told, sizeof ime_told) != 0) {
+        if ((out.flags & MKW_UI_OUT_TEXT) && memcmp(out.ime_rect, ime_told, sizeof ime_told) != 0) {
             memcpy(ime_told, out.ime_rect, sizeof ime_told);
             host->text_area(out.ime_rect, tw, th);
         }
-        if ((out.flags & MKW_UI2_OUT_COPY) && out.copy && out.ncopy) host->clipboard_put((const char*)out.copy, out.ncopy);
+        if ((out.flags & MKW_UI_OUT_COPY) && out.copy && out.ncopy) host->clipboard_put((const char*)out.copy, out.ncopy);
     }
-    if (frame && frame->version != MKW_UI2_VERSION) {
-        if (!told_version) told_version = true, logf("vk: UI2: the game side's frames are version %u, this renderer's %u: not drawn", frame->version, MKW_UI2_VERSION);
+    if (frame && frame->version != MKW_UI_VERSION) {
+        if (!told_version) told_version = true, logf("vk: UI: the game side's frames are version %u, this renderer's %u: not drawn", frame->version, MKW_UI_VERSION);
         frame = nullptr;
     }
     asked.store(out.flags, std::memory_order_relaxed);
-    if ((out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) && !debug_now.empty()) {
+    if ((out.flags & (MKW_UI_OUT_BACK | MKW_UI_OUT_CLOSE)) && !debug_now.empty()) {
         std::lock_guard lk(debug_mu);   // (the debug page in play: Back, or its "@close", closes it)
         if (debug_mod == debug_now) debug_mod.clear();
-    } else if (out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) {
-        host_asks.fetch_or(out.flags & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE));
+    } else if (out.flags & (MKW_UI_OUT_BACK | MKW_UI_OUT_CLOSE)) {
+        host_asks.fetch_or(out.flags & (MKW_UI_OUT_BACK | MKW_UI_OUT_CLOSE));
     }
     // (the focused control's name and help, for the menu's help box: copied, the texts live until the next present)
     help_label.assign(out.label ? (const char*)out.label : "", out.label ? out.nlabel : 0);
     help_text.assign(out.help ? (const char*)out.help : "", out.help ? out.nhelp : 0);
 }
 
-bool ui2_shown() {
-    const MkwUi2Frame* f = usable() ? frame : nullptr;
+bool ui_shown() {
+    const MkwUiFrame* f = usable() ? frame : nullptr;
     return f && (f->nbatches > 0 || f->ndropped_pages > 0 || f->ndropped_images > 0 || !f->same);
 }
 
-// doc: docs/dev/reference/ui2-draw-list.md#a-renderers-checklist (only what changed is uploaded; the lists again when same)
-void ui2_shot_size(uint32_t w, uint32_t h) {
+// doc: docs/dev/reference/ui-draw-list.md#a-renderers-checklist (only what changed is uploaded; the lists again when same)
+void ui_shot_size(uint32_t w, uint32_t h) {
     if (w && h) shot_size[0] = w, shot_size[1] = h;
 }
 
 namespace {
 
 /// Batches first to first + count drawn into dl
-void draw_batches(ImDrawList* dl, const MkwUi2Frame* f, uint32_t first, uint32_t count) {
+void draw_batches(ImDrawList* dl, const MkwUiFrame* f, uint32_t first, uint32_t count) {
     for (uint32_t i = first; i < first + count && i < f->nbatches; i++) {
-        const MkwUi2Batch& b = f->batches[i];
-        if (b.kind == MKW_UI2_BATCH_MESH) {
+        const MkwUiBatch& b = f->batches[i];
+        if (b.kind == MKW_UI_BATCH_MESH) {
             push_clip(dl, *f, b.clip);
             draw_mesh(dl, *f, b);
             dl->PopClipRect();
@@ -679,7 +679,7 @@ void draw_batches(ImDrawList* dl, const MkwUi2Frame* f, uint32_t first, uint32_t
         ImTextureData* tex = texture_of(b.texture);
         uint32_t clip = UINT32_MAX;
         for (uint32_t k = 0; k < b.count && b.first + k < f->nquads; k++) {
-            const MkwUi2Quad& q = f->quads[b.first + k];
+            const MkwUiQuad& q = f->quads[b.first + k];
             if (q.clip != clip) {
                 if (clip != UINT32_MAX) dl->PopClipRect();
                 clip = q.clip;
@@ -752,7 +752,7 @@ bool scene_published = false;
 
 /// A World group of occlude "depth" drawn into its cell of the labels' atlas and listed where it stands. False: no cell
 /// (the atlas full): drawn over the picture instead, tested at its point as "hide"
-bool scene_label(const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], const WorldLabelAtlas& atlas) {
+bool scene_label(const MkwUiFrame* f, const MkwUiRoot& g, const float pic[4], const WorldLabelAtlas& atlas) {
     namespace wl = world_layer;
     const float tw = g.rect[2] - g.rect[0], th = g.rect[3] - g.rect[1];
     if (!(tw >= 1) || !(th >= 1)) return true;
@@ -764,7 +764,7 @@ bool scene_label(const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], 
     if (!L.cell.ok()) {
         scene_labels.erase(g.key);
         static bool told = false;
-        if (!told) told = true, logf("vk: UI2: a World root drawn in the scene found no room in the labels' atlas: drawn over the picture");
+        if (!told) told = true, logf("vk: UI: a World root drawn in the scene found no room in the labels' atlas: drawn over the picture");
         return false;
     }
     L.seen = presents;
@@ -784,14 +784,14 @@ bool scene_label(const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], 
 }
 
 /// The frame's World groups: those tested at their point handed to the recording, the newest copy read into their shares
-void occlusion_tick(const MkwUi2Frame* f, bool scene_ok) {
+void occlusion_tick(const MkwUiFrame* f, bool scene_ok) {
     static std::vector<WorldAnchor> anchors;
     anchors.clear();
     for (uint32_t i = 0; i < f->nroots && f->roots; i++) {
-        const MkwUi2Root& g = f->roots[i];
-        if (g.kind != MKW_UI2_ROOT_WORLD || g.occlude == MKW_UI2_OCCLUDE_NONE) continue;
-        if (g.occlude == MKW_UI2_OCCLUDE_DEPTH && scene_ok) continue;   // (each pixel tested in the scene)
-        const auto mode = g.occlude == MKW_UI2_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
+        const MkwUiRoot& g = f->roots[i];
+        if (g.kind != MKW_UI_ROOT_WORLD || g.occlude == MKW_UI_OCCLUDE_NONE) continue;
+        if (g.occlude == MKW_UI_OCCLUDE_DEPTH && scene_ok) continue;   // (each pixel tested in the scene)
+        const auto mode = g.occlude == MKW_UI_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
         anchors.push_back(WorldAnchor{g.key, g.frac[0], g.frac[1], g.depth, (uint8_t)mode});
         Occlusion& o = occlusion[g.key];
         if (!o.seen) o.since = presents;
@@ -808,13 +808,13 @@ void occlusion_tick(const MkwUi2Frame* f, bool scene_ok) {
 }
 
 /// The World group g drawn over the picture: at its point on the window's picture, scaled about it, faded
-void draw_world(ImDrawList* dl, const MkwUi2Frame* f, const MkwUi2Root& g, const float pic[4], float dt) {
+void draw_world(ImDrawList* dl, const MkwUiFrame* f, const MkwUiRoot& g, const float pic[4], float dt) {
     float k = 1.0f;
-    if (g.occlude != MKW_UI2_OCCLUDE_NONE)
+    if (g.occlude != MKW_UI_OCCLUDE_NONE)
         if (const auto it = occlusion.find(g.key); it != occlusion.end()) {
             Occlusion& o = it->second;
             const float share = o.known ? o.share : presents - o.since > kOcclusionUnknown ? 1.0f : 0.0f;
-            const auto mode = g.occlude == MKW_UI2_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
+            const auto mode = g.occlude == MKW_UI_OCCLUDE_FADE ? world_depth::kFade : world_depth::kHide;
             o.factor = world_depth::ease(o.factor, world_depth::target(mode, share), dt);
             k = o.factor;
         }
@@ -828,9 +828,9 @@ void draw_world(ImDrawList* dl, const MkwUi2Frame* f, const MkwUi2Root& g, const
 
 }  // namespace
 
-void ui2_draw(ImDrawList* dl) {
+void ui_draw(ImDrawList* dl) {
     if (!usable() || !dl) return;
-    const MkwUi2Frame* f = frame;
+    const MkwUiFrame* f = frame;
     if (!f) return;
     if (!f->same || f->serial != serial_taken) take_textures(*f);   // (a `same` frame says nothing new of them)
     serial_taken = f->serial, took_any = true;
@@ -840,7 +840,7 @@ void ui2_draw(ImDrawList* dl) {
     world_last = now;
     bool world = false, depth = false;
     for (uint32_t i = 0; i < f->nroots && f->roots; i++)
-        if (f->roots[i].kind == MKW_UI2_ROOT_WORLD) world = true, depth |= f->roots[i].occlude == MKW_UI2_OCCLUDE_DEPTH;
+        if (f->roots[i].kind == MKW_UI_ROOT_WORLD) world = true, depth |= f->roots[i].occlude == MKW_UI_OCCLUDE_DEPTH;
     // (the labels drawn in the scene: the world layer's atlas, a cell each)
     WorldLabelAtlas atlas{};
     bool scene = false;
@@ -865,14 +865,14 @@ void ui2_draw(ImDrawList* dl) {
         draw_batches(dl, f, 0, f->nbatches);
     } else {
         for (uint32_t i = 0; i < f->nroots; i++) {
-            const MkwUi2Root& g = f->roots[i];
-            // (the host draws them, ui2_draw_hosted; but the debug page in play, the menu closed, is drawn here)
-            if (g.kind == MKW_UI2_ROOT_HOSTED_BAR || (g.kind == MKW_UI2_ROOT_HOSTED && menu_is_open())) continue;
-            if (g.kind != MKW_UI2_ROOT_WORLD) {
+            const MkwUiRoot& g = f->roots[i];
+            // (the host draws them, ui_draw_hosted; but the debug page in play, the menu closed, is drawn here)
+            if (g.kind == MKW_UI_ROOT_HOSTED_BAR || (g.kind == MKW_UI_ROOT_HOSTED && menu_is_open())) continue;
+            if (g.kind != MKW_UI_ROOT_WORLD) {
                 draw_batches(dl, f, g.first, g.count);
                 continue;
             }
-            if (scene && g.occlude == MKW_UI2_OCCLUDE_DEPTH && scene_label(f, g, pic, atlas)) continue;
+            if (scene && g.occlude == MKW_UI_OCCLUDE_DEPTH && scene_label(f, g, pic, atlas)) continue;
             draw_world(dl, f, g, pic, dt);
         }
     }
@@ -894,7 +894,7 @@ void ui2_draw(ImDrawList* dl) {
     }
 }
 
-void ui2_host(const float rect[4], const float bar[4], const char* mod, uint32_t surface) {
+void ui_host(const float rect[4], const float bar[4], const char* mod, uint32_t surface) {
     if (!rect || !mod) return;
     std::memcpy(host_ask.rect, rect, sizeof host_ask.rect);
     if (bar) std::memcpy(host_ask.bar, bar, sizeof host_ask.bar);
@@ -902,43 +902,43 @@ void ui2_host(const float rect[4], const float bar[4], const char* mod, uint32_t
     host_ask.mod = mod, host_ask.surface = surface;
 }
 
-uint32_t ui2_take_host_asks() { return host_asks.exchange(0); }
+uint32_t ui_take_host_asks() { return host_asks.exchange(0); }
 
-void ui2_host_nav(uint32_t nav) { host_nav.fetch_or(nav); }
+void ui_host_nav(uint32_t nav) { host_nav.fetch_or(nav); }
 
-const std::string& ui2_help_label() { return help_label; }
-const std::string& ui2_help_text() { return help_text; }
+const std::string& ui_help_label() { return help_label; }
+const std::string& ui_help_text() { return help_text; }
 
-bool ui2_hosted() {
-    const MkwUi2Frame* f = usable() ? frame : nullptr;
+bool ui_hosted() {
+    const MkwUiFrame* f = usable() ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
-        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED) return true;
+        if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) return true;
     return false;
 }
 
-void ui2_draw_hosted(ImDrawList* dl) {
-    const MkwUi2Frame* f = usable() && dl ? frame : nullptr;
+void ui_draw_hosted(ImDrawList* dl) {
+    const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
-        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
+        if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
 }
 
-void ui2_debug_toggle(const char* mod) {
+void ui_debug_toggle(const char* mod) {
     if (!mod) return;
     std::lock_guard lk(debug_mu);
     debug_mod = debug_mod == mod ? std::string() : std::string(mod);
 }
 
-void ui2_debug_open(const char* mod) {
+void ui_debug_open(const char* mod) {
     if (!mod) return;
     std::lock_guard lk(debug_mu);
     debug_mod = mod;
 }
 
-bool ui2_draw_hosted_bar(ImDrawList* dl) {
-    const MkwUi2Frame* f = usable() && dl ? frame : nullptr;
+bool ui_draw_hosted_bar(ImDrawList* dl) {
+    const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     bool drawn = false;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
-        if (f->roots[i].kind == MKW_UI2_ROOT_HOSTED_BAR) draw_batches(dl, f, f->roots[i].first, f->roots[i].count), drawn = true;
+        if (f->roots[i].kind == MKW_UI_ROOT_HOSTED_BAR) draw_batches(dl, f, f->roots[i].first, f->roots[i].count), drawn = true;
     return drawn;
 }
 

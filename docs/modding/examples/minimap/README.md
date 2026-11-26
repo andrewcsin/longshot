@@ -17,7 +17,7 @@ What it shows:
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and `useGame`), `ui.hud` for the HUD.
 
 Its tests ([test/minimap.test.ts](test/minimap.test.ts)) place Link and actors and read the draw list with the fake
-game's `game.ui2.canvas()` and the badge with `game.ui2.image()`. Run them from the root of a Longshot checkout (no game
+game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from the root of a Longshot checkout (no game
 needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in this folder):
 
 ```sh

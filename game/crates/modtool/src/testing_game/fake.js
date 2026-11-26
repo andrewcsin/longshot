@@ -378,9 +378,9 @@
   function extend(g, runner) {
     const self = runner.self;
     const info = call("info");
-    // (UI2's helpers: a target is a node (as tree() and find() give it), a node id or a text shown; each acts as the
+    // (UI's helpers: a target is a node (as tree() and find() give it), a node id or a text shown; each acts as the
     //  player at a present of its own)
-    const ui2Nodes = (surface) => {
+    const uiNodes = (surface) => {
       const out = [];
       const walk = (n, r, parent) => {
         if (!n)
@@ -390,12 +390,12 @@
         for (const c of n.children ?? [])
           walk(c, r, n.id);
       };
-      for (const r of call("ui2.tree"))
+      for (const r of call("ui.tree"))
         if (!r.closed && (surface === undefined || r.surface === surface))
           walk(r.node, r, 0);
       return out;
     };
-    const ui2Text = (n) => {
+    const uiText = (n) => {
       const parts = [];
       const walk = (x) => {
         if (x.kind === "Text" && x.text)
@@ -406,7 +406,7 @@
       walk(n);
       return parts.join(" ");
     };
-    const ui2Match = (q) => {
+    const uiMatch = (q) => {
       if (typeof q === "string")
         return (n) => n.kind === "Text" && n.text === q;
       if (q instanceof RegExp)
@@ -416,7 +416,7 @@
           if (q.kind !== undefined && n.kind !== q.kind)
             return false;
           if (q.text !== undefined) {
-            const t = n.kind === "Text" ? n.text ?? "" : ui2Text(n);
+            const t = n.kind === "Text" ? n.text ?? "" : uiText(n);
             if (q.text instanceof RegExp ? !q.text.test(t) : t !== q.text)
               return false;
           }
@@ -429,35 +429,35 @@
               return false;
           return true;
         };
-      throw new Error("a UI2 query is a text, a RegExp or { kind, text, focusKey, label, title, name, of, props }");
+      throw new Error("a UI query is a text, a RegExp or { kind, text, focusKey, label, title, name, of, props }");
     };
     let all0 = new Map();   // (the nodes by "mod:id", for within's walk up)
-    const ui2FindAll = (q, within) => {
-      const all = within ? ui2Nodes().filter((n) => {
+    const uiFindAll = (q, within) => {
+      const all = within ? uiNodes().filter((n) => {
         for (let at = n; at; at = all0.get(`${at.mod}:${at.parent}`))
           if (at.mod === within.mod && at.id === within.id)
             return true;
         return false;
-      }) : ui2Nodes();
-      return all.filter(ui2Match(q));
+      }) : uiNodes();
+      return all.filter(uiMatch(q));
     };
-    const ui2Index = () => {
-      all0 = new Map(ui2Nodes().map((n) => [`${n.mod}:${n.id}`, n]));
+    const uiIndex = () => {
+      all0 = new Map(uiNodes().map((n) => [`${n.mod}:${n.id}`, n]));
     };
-    const ui2Target = (t) => (t && typeof t === "object" && "id" in t ? { mod: t.mod, id: t.id } : t);
-    const ui2Win = (w) => (w && typeof w === "object" ? { mod: w.mod, root: w.root ?? w.id } : w);
-    const ui2Only = (kind, t) => {   // (a node of that kind: the one given, or the only one shown)
+    const uiTarget = (t) => (t && typeof t === "object" && "id" in t ? { mod: t.mod, id: t.id } : t);
+    const uiWin = (w) => (w && typeof w === "object" ? { mod: w.mod, root: w.root ?? w.id } : w);
+    const uiOnly = (kind, t) => {   // (a node of that kind: the one given, or the only one shown)
       if (t !== undefined)
-        return ui2Target(t);
-      ui2Index();
-      const all = ui2FindAll({ kind });
+        return uiTarget(t);
+      uiIndex();
+      const all = uiFindAll({ kind });
       if (all.length !== 1)
         throw new Error(`${all.length ? all.length + " " + kind + "s are" : "no " + kind + " is"} shown: name one`);
       return { mod: all[0].mod, id: all[0].id };
     };
-    const ui2Image = (t) => {
-      let src = typeof t === "string" ? t : call("ui2.imageOf", ui2Only("Image", t)).src;
-      const st = call("ui2.imageState", src);
+    const uiImage = (t) => {
+      let src = typeof t === "string" ? t : call("ui.imageOf", uiOnly("Image", t)).src;
+      const st = call("ui.imageState", src);
       if (!st)
         throw new Error(`the mod's UI shows no image "${src}"`);
       const out = { src, state: st.state };
@@ -470,109 +470,109 @@
       }
       return out;
     };
-    let debugKey = null;   // (the Open debug page key the test set, game.ui2.setDebugKey)
-    const ui2Debug = (mod) => {
-      const r = call("ui2.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.mod === mod));
+    let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
+    const uiDebug = (mod) => {
+      const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.mod === mod));
       if (!r)
         return null;
-      const h = call("ui2.hosted");
+      const h = call("ui.hosted");
       return { mod: r.mod, root: r.node, title: r.node?.props?.title ?? "",
         open: h !== null && h.mod === r.mod && h.root === r.root };
     };
-    const ui2 = Object.freeze({
-      tree: () => call("ui2.tree"),
+    const ui = Object.freeze({
+      tree: () => call("ui.tree"),
       /** Every node of the roots shown (a surface's alone, when given), depth first, each with its mod, root, surface and
        *  parent's id. */
-      nodes: (surface) => ui2Nodes(surface),
+      nodes: (surface) => uiNodes(surface),
       findAll: (query, options) => {
-        ui2Index();
-        return ui2FindAll(query, options?.within);
+        uiIndex();
+        return uiFindAll(query, options?.within);
       },
       find: (query, options) => {
-        ui2Index();
-        const all = ui2FindAll(query, options?.within);
+        uiIndex();
+        const all = uiFindAll(query, options?.within);
         if (all.length !== 1)
           throw new Error(`${all.length ? all.length + " nodes match" : "no node matches"} `
-            + `${query instanceof RegExp ? String(query) : JSON.stringify(query)} in UI2's trees`);
+            + `${query instanceof RegExp ? String(query) : JSON.stringify(query)} in UI's trees`);
         return all[0];
       },
       query: (query, options) => {
-        ui2Index();
-        return ui2FindAll(query, options?.within)[0] ?? null;
+        uiIndex();
+        return uiFindAll(query, options?.within)[0] ?? null;
       },
       /** The text under a node, or of every root shown, joined by spaces. */
-      text: (of) => (of ? ui2Text(of) : ui2Nodes().filter((n) => n.parent === 0).map(ui2Text).join(" ")),
-      layout: (target) => call("ui2.layout", ui2Target(target)),
-      press: (target) => { call("ui2.press", ui2Target(target)); },
-      click: (target) => { call("ui2.click", ui2Target(target)); },
+      text: (of) => (of ? uiText(of) : uiNodes().filter((n) => n.parent === 0).map(uiText).join(" ")),
+      layout: (target) => call("ui.layout", uiTarget(target)),
+      press: (target) => { call("ui.press", uiTarget(target)); },
+      click: (target) => { call("ui.click", uiTarget(target)); },
       /** The player gives a control a value at once: a Slider's or a Choice's number, a Tabs' tab, a List's row, a
        *  TextInput's text, a Keybind's key. */
-      change: (target, value) => { call("ui2.change", { target: ui2Target(target), value }); },
+      change: (target, value) => { call("ui.change", { target: uiTarget(target), value }); },
       /** The player confirms a control at once (a Pressable pressed, wherever it is scrolled). */
-      activate: (target) => { call("ui2.activate", { target: ui2Target(target) }); },
+      activate: (target) => { call("ui.activate", { target: uiTarget(target) }); },
       /** A TextInput's text given and submitted (its Enter). */
-      submit: (target, text) => { call("ui2.submit", { target: ui2Target(target), text: text ?? "" }); },
+      submit: (target, text) => { call("ui.submit", { target: uiTarget(target), text: text ?? "" }); },
       /** Delete on a control: its default asked for. */
-      reset: (target) => { call("ui2.reset", { target: ui2Target(target) }); },
+      reset: (target) => { call("ui.reset", { target: uiTarget(target) }); },
       /** The page the Insert menu hosts: a mod's settings page (or its debug page), its input the menu's; null: none. */
-      host: (mod, surface) => { call("ui2.host", mod === null ? null : { mod, surface: surface ?? "settings" }); },
+      host: (mod, surface) => { call("ui.host", mod === null ? null : { mod, surface: surface ?? "settings" }); },
       /** How a node is drawn: { color, background, fontSize, fontWeight, opacity }, its colours as color() gives one. */
-      look: (target) => call("ui2.look", ui2Target(target)),
+      look: (target) => call("ui.look", uiTarget(target)),
       /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it: linear light, premultiplied. */
-      color: (text) => call("ui2.color", text),
-      nav: (dir) => { call("ui2.nav", dir); },
-      type: (text) => { call("ui2.type", text); },
-      key: (vk) => { call("ui2.key", vk); },
-      focused: () => call("ui2.focused"),
+      color: (text) => call("ui.color", text),
+      nav: (dir) => { call("ui.nav", dir); },
+      type: (text) => { call("ui.type", text); },
+      key: (vk) => { call("ui.key", vk); },
+      focused: () => call("ui.focused"),
       /** The picture as the reference renderer draws it: a PNG's bytes. */
-      snapshot: () => new Uint8Array(call("ui2.snapshot")),
+      snapshot: () => new Uint8Array(call("ui.snapshot")),
       /** The windows open, back to front: { mod, root, title, open, focused, x, y, width, height } (target px). */
-      windows: () => call("ui2.windows").filter((w) => w.open),
+      windows: () => call("ui.windows").filter((w) => w.open),
       /** Each World root and where the game's host placed it this frame: { root, visible, x, y, fx, fy, depth, alpha,
        *  point } (x and y target px; point its world point, offset included; not visible: behind the camera, too far,
        *  off the picture). */
-      worlds: () => call("ui2.worlds"),
+      worlds: () => call("ui.worlds"),
       /** A window by its title (open or closed by the player), or null. */
-      window: (title) => call("ui2.windows").find((w) => w.title === title) ?? null,
+      window: (title) => call("ui.windows").find((w) => w.title === title) ?? null,
       /** The player presses a window's close box (a window as windows() gives it, or its title). */
-      close: (w) => { call("ui2.close", { target: ui2Win(w) }); },
+      close: (w) => { call("ui.close", { target: uiWin(w) }); },
       /** The player drags a window's title bar by dx, dy target px. */
-      move: (w, dx, dy) => { call("ui2.move", { target: ui2Win(w), dx, dy }); },
+      move: (w, dx, dy) => { call("ui.move", { target: uiWin(w), dx, dy }); },
       /** The player drags a resizable window's grip by dx, dy target px. */
-      resize: (w, dx, dy) => { call("ui2.resize", { target: ui2Win(w), dx, dy }); },
+      resize: (w, dx, dy) => { call("ui.resize", { target: uiWin(w), dx, dy }); },
       /** The player clicks where no window is: the input back to the game, the windows left open. */
-      clickOutside: () => { call("ui2.clickOutside"); },
+      clickOutside: () => { call("ui.clickOutside"); },
       /** A Canvas's draw list as the game draws it (the only Canvas shown, or the one given): its commands as objects,
        *  their colours as color() gives one. */
-      canvas: (target) => call("ui2.canvas", ui2Only("Canvas", target)),
+      canvas: (target) => call("ui.canvas", uiOnly("Canvas", target)),
       /** An image as the game has it: { src, state: "ready" | "failed" | "loading", width, height, bytes, why }; target
        *  an Image node, its src, or none: the only Image shown. */
-      image: (target) => ui2Image(target),
+      image: (target) => uiImage(target),
       /** The debug page mounted (the first, by mod): { mod, root, title, open }, its root a node; null none. */
-      debugPage: () => ui2Debug(),
+      debugPage: () => uiDebug(),
       /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. */
-      openDebug: (mod) => { call("ui2.host", { mod: mod ?? info.id, surface: "debug" }); },
-      closeDebug: () => { call("ui2.host", null); },
+      openDebug: (mod) => { call("ui.host", { mod: mod ?? info.id, surface: "debug" }); },
+      closeDebug: () => { call("ui.host", null); },
       /** The player sets the mod's Open debug page key in the Mods tab (a key's name, such as "F9"; null unsets it);
        *  pressDebugKey() is a press of it: as in the game, it opens the mod's debug page, or closes it when open. */
       setDebugKey: (key) => {
         if (key !== null && (typeof key !== "string" || !key))
-          throw new TypeError("game.ui2.setDebugKey(key): a key's name, such as \"F9\", or null");
+          throw new TypeError("game.ui.setDebugKey(key): a key's name, such as \"F9\", or null");
         debugKey = key;
       },
       pressDebugKey: () => {
         if (debugKey === null)
           throw new Error("no key opens the debug page: its Open debug page key is unset until the player sets one "
-            + "(game.ui2.setDebugKey)");
-        if (ui2Debug(info.id)?.open)
-          call("ui2.host", null);
+            + "(game.ui.setDebugKey)");
+        if (uiDebug(info.id)?.open)
+          call("ui.host", null);
         else
-          call("ui2.host", { mod: info.id, surface: "debug" });
+          call("ui.host", { mod: info.id, surface: "debug" });
       },
       /** The batches the mod's UI committed so far. */
-      get commits() { return call("ui2.batches", info.id).count; },
+      get commits() { return call("ui.batches", info.id).count; },
       /** The last one's changes: [op, id] each (["text", id, text] a Text's). */
-      get lastBatch() { return call("ui2.batches", info.id).last; },
+      get lastBatch() { return call("ui.batches", info.id).last; },
     });
     let stoppedByTest = false;
     const status = () => call("status");
@@ -739,8 +739,8 @@
       get time() { return call("time"); },
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
-      /** UI2 (longshot/ui), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui2.rs). */
-      get ui2() { return ui2; },
+      /** UI (longshot/ui), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui.rs). */
+      get ui() { return ui; },
       /** The Insert menu as the renderer declares it (longshot/settings-host): declarations, rows, texts, whether it is
        *  open, and what the mod asked ("set <key> <value>", "press <key>", "text <key> <text>") */
       get menu() { return menu; },
@@ -786,7 +786,7 @@
           call("dt", dt);
         for (let i = 0; i < count; i++) {
           await runner.framesLater(1);
-          call("ui2.tick");   // (UI2's present: its layout, paint, and the events the mod hears at its next frame)
+          call("ui.tick");   // (UI's present: its layout, paint, and the events the mod hears at its next frame)
           if (standInThrew) {
             const e = standInThrew;
             standInThrew = null;

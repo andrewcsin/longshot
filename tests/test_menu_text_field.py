@@ -829,7 +829,7 @@ def main():
     need(tick, r"edit_end\(false\);\s*// \(longshot: a text field being edited", "menu_tick: closing the menu does not end the edit")
     need(tick, r'!strcmp\(key, "TYPE"\)', "menu_tick: RX_VK_MENU_SCRIPT has no TYPE")
     need(tick, r"pad\(pad_paste\)", "menu_tick: a controller cannot paste")
-    ui = (ROOT / "gpu/vk/vk_ui.h").read_text(encoding="utf-8")
+    ui = (ROOT / "gpu/vk/vk_ui_theme.h").read_text(encoding="utf-8")
     need(ui, r"pr.g == kAddChar && \*l == 'L'.*?pr.g == kRemoveChar && \*l == 'R'",
          "text field: Add and Remove do not show right and left shoulders")
     need(menu, r'\{TAB_GRAPHICS, "Custom output size", nullptr,', "vk_menu.cpp: no Custom output size row")

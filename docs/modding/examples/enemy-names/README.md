@@ -31,8 +31,8 @@ for the labels (a World is drawn in the scene, hidden behind walls with `occlude
 page.
 
 Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
-and read each label's place with `game.ui2.worlds()` (the fake camera's projection), and open and close the debug page
-as the player would (`game.ui2.openDebug()`, `closeDebug()`). Run them from the root of a Longshot
+and read each label's place with `game.ui.worlds()` (the fake camera's projection), and open and close the debug page
+as the player would (`game.ui.openDebug()`, `closeDebug()`). Run them from the root of a Longshot
 checkout (no game needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in
 this folder):
 

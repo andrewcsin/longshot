@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 api.workspace = true
-# (game.ui2: UI2's Core run headless, its reference renderer for snapshot())
+# (game.ui: UI's Core run headless, its reference renderer for snapshot())
 game-ui = { workspace = true, features = ["reference"] }
 base64.workspace = true
 build-core.workspace = true

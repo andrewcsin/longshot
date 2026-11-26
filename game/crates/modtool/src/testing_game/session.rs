@@ -1,5 +1,5 @@
 //! One fake game: the mod under test in the real script engine over the real services, the game under them faked
-//! ([`World`], the stand-in host, UI2's headless core), and the game's own test runner (`longshot/testing`, runner.js in
+//! ([`World`], the stand-in host, UI's headless core), and the game's own test runner (`longshot/testing`, runner.js in
 //! its fake mode) running one of the mod's tests in it. A game is made for each test and let go after it.
 //!
 //! A frame here is the game's: the world's frame (the clock, Link's update), the permissions' switches, the services'
@@ -85,8 +85,8 @@ pub struct Game {
     pub previews: Vec<String>,
     /// The seconds of each frame from now on (`frames(n, { dt })`), `None` the game's 1/60.
     pub dt: Option<f64>,
-    /// UI2, headless (`game.ui2`).
-    pub ui2: Arc<super::ui2::FakeUi2>,
+    /// UI, headless (`game.ui`).
+    pub ui: Arc<super::ui::FakeUi>,
     /// The content stage's result (`game.content`), `None` before it ran or with no content module.
     pub content: Option<serde_json::Value>,
     /// The game's data `content.read` reads (`game.contentData`), the content stage's texts over it.
@@ -256,13 +256,13 @@ impl Session {
         Services::set_fake_ipc_pid(std::num::NonZeroU32::new(FAKE_PID));
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
-        let ui2 = super::ui2::new();
+        let ui = super::ui::new();
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
         let reader = Arc::new(super::reader::FakeReader::default());
         services.set_hosts(api::services::host::Hosts {
-            ui2: Some(Arc::clone(&ui2) as Arc<dyn api::services::ui2::Ui2Sink>),
+            ui: Some(Arc::clone(&ui) as Arc<dyn api::services::ui::UiSink>),
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
@@ -325,7 +325,7 @@ impl Session {
             camera: super::camera::Camera::default(),
             rings: rings.clone(),
             worker_rings: Arc::clone(&worker_rings),
-            ui2,
+            ui,
             content: None,
             reader,
             romfs_actors: None,

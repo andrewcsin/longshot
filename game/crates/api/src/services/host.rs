@@ -684,8 +684,8 @@ pub struct Hosts {
     pub reader: Option<Arc<dyn ContentReader>>,
     /// The mods' serial sites told in place (none: every visit is told at the next frame).
     pub in_place: Option<Arc<dyn InPlace>>,
-    /// Where UI2 goes (none: no UI thread, `longshot/ui` not available).
-    pub ui2: Option<Arc<dyn super::ui2::Ui2Sink>>,
+    /// Where UI goes (none: no UI thread, `longshot/ui` not available).
+    pub ui: Option<Arc<dyn super::ui::UiSink>>,
     /// The game's item icons, for `<Icon item>`.
     pub icons: Option<Arc<dyn ItemIcons>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).

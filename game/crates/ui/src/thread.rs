@@ -1,4 +1,4 @@
-//! The UI thread: [`crate::core::Core`] on a thread of its own (`lsmod-ui2`), ticked per present.
+//! The UI thread: [`crate::core::Core`] on a thread of its own (`lsmod-ui`), ticked per present.
 //!
 //! The presenting thread calls [`UiThread::present`] each present: it hands over that present's input and the
 //! target's size and wakes the thread, and takes the newest frame the thread finished (so the UI is at most one
@@ -49,7 +49,7 @@ impl UiThread {
     pub fn spawn(prepare: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
         let s2 = Arc::clone(&shared);
-        let join = std::thread::Builder::new().name("lsmod-ui2".into()).spawn(move || {
+        let join = std::thread::Builder::new().name("lsmod-ui".into()).spawn(move || {
             prepare();
             run(&s2);
         })?;

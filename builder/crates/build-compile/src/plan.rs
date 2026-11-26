@@ -611,10 +611,10 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
 /// llvm-mingw: what NVIDIA's static library asks of Microsoft's C++ runtime.
 const NGX_MSVC_RT: &str = "vk_ngx_msvc_rt.cpp";
 
-/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_ui2.cpp: the
+/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_ui.cpp: the
 /// mods' UI's drawer, through ImGui's draw list). A test checks every gpu/vk file that includes them is
 /// here.
-const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_ui2.cpp"];
+const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_ui.cpp"];
 
 fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[PathBuf]) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);
@@ -962,8 +962,8 @@ mod tests {
 
     #[test]
     fn every_renderer_file_that_includes_imgui_gets_its_include_dir() {
-        // (vk_ui2.cpp included imgui.h without being listed: the game build failed with imgui.h not found). A user
-        // includes ImGui's headers, or a header of gpu/vk that does (vk_ui.h).
+        // (vk_ui.cpp included imgui.h without being listed: the game build failed with imgui.h not found). A user
+        // includes ImGui's headers, or a header of gpu/vk that does (vk_ui_theme.h).
         let vk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk");
         let includes = |text: &str, names: &[String]| {
             text.lines().filter_map(|l| l.trim_start().strip_prefix("#include \"")).any(|inc| {

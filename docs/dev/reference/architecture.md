@@ -567,30 +567,30 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 
 ## Mod UI in the renderer
 
-Script mods describe their UI with `longshot/ui` (UI2); the game side keeps each mod's tree, checked whole at each batch
-(`game/crates/api` `services::ui2`, `game/crates/ui`'s shadow). Its UI thread lays out and paints the trees into a draw
-list each present (`game/crates/ui`, `game/crates/longshot-game` `ui2.rs`), and the renderer (`gpu/vk/vk_ui2.cpp`) only
+Script mods describe their UI with `longshot/ui`; the game side keeps each mod's tree, checked whole at each batch
+(`game/crates/api` `services::ui`, `game/crates/ui`'s shadow). Its UI thread lays out and paints the trees into a draw
+list each present (`game/crates/ui`, `game/crates/longshot-game` `ui.rs`), and the renderer (`gpu/vk/vk_ui.cpp`) only
 uploads the atlas pages and images that changed and draws the list, through ImGui's draw list in the overlays' frame, over
 the game and under the Insert menu. The list is a contract a second renderer can implement:
-[UI2's draw list](ui2-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md)
+[UI's draw list](ui-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md)
 ("The mods' UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
 
-1. **The renderer reads one frame that never changes.** Once a present, on the thread that presents, `ui2_tick` hands
-   the input over and takes the frame back (`MkwVkHost.ui2_present`, version 64: `game/game.h` `game_ui2_present`); the
+1. **The renderer reads one frame that never changes.** Once a present, on the thread that presents, `ui_tick` hands
+   the input over and takes the frame back (`MkwVkHost.ui_present`, version 64: `game/game.h` `game_ui_present`); the
    frame is the host's until the next call, and no pointer into it is kept past that call. The Mods tab is a mod's UI
    too (the mods-tab system mod, over `longshot/mods-host`); the renderer reads only what play needs of the mods
    (version 63: `mod_keys`, `mods_state`).
 2. **Nothing without a mod UI.** With no mod that has mounted anything the frame is empty: nothing is uploaded or drawn,
    and nothing of the UI service is made before a mod's first commit (gate 5, [parity-gates.md](parity-gates.md)).
 3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** While the last
-   frame says a window has the focus (`MKW_UI2_OUT_FOCUS`, unless it passes the input on: `ui2_captures_input`), its
-   keys are taken from the window's queue before the menu reads them (`ui2_tick` runs first in `menu_tick`;
+   frame says a window has the focus (`MKW_UI_OUT_FOCUS`, unless it passes the input on: `ui_captures_input`), its
+   keys are taken from the window's queue before the menu reads them (`ui_tick` runs first in `menu_tick`;
    `MkwVkHost.take_key_press`), so Esc closes the window instead of opening the menu. F1, Insert and the controller's
    menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
 4. **The renderer never changes a mod's value.** It hands the player's input over; the game side's widgets decide, and
    the mod hears their events at its next frame.
 5. **The World roots' depth test never waits, and costs nothing without a World root.** The thread that presents publishes
-   the World roots it draws that ask for it (`vk_ui2.cpp` `occlusion_tick`, `world_depth_publish`). At the frame's
+   the World roots it draws that ask for it (`vk_ui.cpp` `occlusion_tick`, `world_depth_publish`). At the frame's
    gameplay upscale, where the scene's depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the
    dispatch; `vk_temporal.cpp` `temporal_world_depth`, with the camera `temporal_note_scene_draw` took, engine or not),
    the recording copies five depth texels around each root's point into a small mapped buffer (`vk_world_depth.cpp`). A
@@ -905,7 +905,7 @@ output effects ([screen effects](#screen-effects)); the menu's own palette follo
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 rows declared with kinds of their own (Custom output size's text field, the Controls row's bindings grid: `Custom` items
 in the model, `bespoke_row`). The renderer draws no row: the menu hosts the menu system mod's (`system/menu`) tree as its
-body, the Mods tab mod's in its Mods tab, and UI2 gives it the keys (`menu_host_draw`, `vk_ui2.cpp` `ui2_tick`;
+body, the Mods tab mod's in its Mods tab, and UI gives it the keys (`menu_host_draw`, `vk_ui.cpp` `ui_tick`;
 [settings declarations](settings-declarations.md#hosting-the-menus-frame)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not

@@ -1,9 +1,9 @@
-//! What the renderer hands the UI each present (`MkwUi2Input`, `gpu/vk/ui2_draw.h`) and what the UI says back
-//! (`MkwUi2Output`), and the same as plain Rust ([`Input`]) for the UI thread and the tests.
+//! What the renderer hands the UI each present (`MkwUiInput`, `gpu/vk/ui_draw.h`) and what the UI says back
+//! (`MkwUiOutput`), and the same as plain Rust ([`Input`]) for the UI thread and the tests.
 
 use std::sync::Arc;
 
-/// `MKW_UI2_NAV_*`: the menu's own actions, from the keys and the controller as the Insert menu reads them
+/// `MKW_UI_NAV_*`: the menu's own actions, from the keys and the controller as the Insert menu reads them
 /// (`gpu/vk/vk_menu_keys.h`): each bit set the present it was pressed (the renderer repeats a held one as the menu
 /// does).
 pub mod nav {
@@ -27,7 +27,7 @@ pub mod nav {
     pub const RESET: u32 = 256;
 }
 
-/// `MKW_UI2_IN_*`: the input's own switches.
+/// `MKW_UI_IN_*`: the input's own switches.
 pub mod flag {
     /// The Insert menu is open: it has every input, the UI none.
     pub const MENU_OPEN: u32 = 1;
@@ -45,7 +45,7 @@ pub mod flag {
     pub const TAKEN: u32 = 128;
 }
 
-/// `MKW_UI2_OUT_*`: what the UI asks of the renderer after a present.
+/// `MKW_UI_OUT_*`: what the UI asks of the renderer after a present.
 pub mod out {
     /// A window of the UI has the focus: the game and the old UI get no keys or controller (unless `PASS_INPUT`).
     pub const FOCUS: u32 = 1;
@@ -67,7 +67,7 @@ pub mod out {
     pub const CLOSE: u32 = 128;
 }
 
-/// `MKW_UI2_BUTTON_*`: the mouse's buttons.
+/// `MKW_UI_BUTTON_*`: the mouse's buttons.
 pub mod button {
     /// The left one.
     pub const LEFT: u32 = 1;
@@ -77,11 +77,11 @@ pub mod button {
     pub const MIDDLE: u32 = 4;
 }
 
-/// `MkwUi2Input`: one present's input, the renderer's.
+/// `MkwUiInput`: one present's input, the renderer's.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct InputC {
-    /// `MKW_UI2_VERSION`.
+    /// `MKW_UI_VERSION`.
     pub version: u32,
     /// [`flag`].
     pub flags: u32,
@@ -131,8 +131,8 @@ pub struct InputC {
     pub taken: u64,
 }
 
-/// `MkwUi2Output`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
-/// NUL-terminated, and live until the renderer's next `game_ui2_present` (the caller keeps them: [`Output`]).
+/// `MkwUiOutput`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
+/// NUL-terminated, and live until the renderer's next `game_ui_present` (the caller keeps them: [`Output`]).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct OutputC {

@@ -1,7 +1,7 @@
 //! The reference renderer: the draw list drawn on the CPU, pixel by pixel, with the same formulas as the Vulkan
-//! renderer's shaders (`gpu/vk/shaders/ui2_quad.frag`, `ui2_mesh.frag`; the contract
-//! `docs/dev/reference/ui2-draw-list.md`). It is the contract's executable spec: the snapshot tests draw with it, and
-//! `mod test`'s `game.ui2.snapshot()` gives its picture. A second renderer that matches it matches the game's.
+//! renderer's shaders (`gpu/vk/shaders/ui_quad.frag`, `ui_mesh.frag`; the contract
+//! `docs/dev/reference/ui-draw-list.md`). It is the contract's executable spec: the snapshot tests draw with it, and
+//! `mod test`'s `game.ui.snapshot()` gives its picture. A second renderer that matches it matches the game's.
 //!
 //! It keeps the textures as a GPU renderer must ([`Textures::take`]: each frame's dirty rects, fresh pages and
 //! images, drops), blends premultiplied linear colour over the target in linear light (an sRGB target's view), and
@@ -95,7 +95,7 @@ impl Textures {
     }
 }
 
-/// `ui2_quad.frag`'s `sd_round_rect`.
+/// `ui_quad.frag`'s `sd_round_rect`.
 #[must_use]
 pub fn sd_round_rect(p: [f32; 2], r: [f32; 4], radii: [f32; 4]) -> f32 {
     let c = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
@@ -174,7 +174,7 @@ fn mul(c: [f32; 4], k: f32) -> [f32; 4] {
     [c[0] * k, c[1] * k, c[2] * k, c[3] * k]
 }
 
-/// The quad's premultiplied colour at pixel centre `p` (`main` of `ui2_quad.frag`), before its clip.
+/// The quad's premultiplied colour at pixel centre `p` (`main` of `ui_quad.frag`), before its clip.
 fn quad_color(q: &Quad, p: [f32; 2], tex: Option<(&Tex, bool)>) -> [f32; 4] {
     let t = || {
         [

@@ -146,7 +146,7 @@ impl Input {
                 pad.buttons |= 1 << bit;
             }
         }
-        // (a UI2 window with the focus takes the player's input: the game gets no button and the sticks at rest, as
+        // (a UI window with the focus takes the player's input: the game gets no button and the sticks at rest, as
         // with the menu open)
         if host_sys::input::input_taken() {
             pad.buttons = 0;

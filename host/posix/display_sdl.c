@@ -178,7 +178,7 @@ static void key_press(const HosSdlEvent *e) {
    only while one has it (hos_text_focus), so no input method opens over the game; its editing keys, repeats too; paste ---- */
 static volatile int paste_asked;
 void hos_display_paste(void) { __atomic_store_n(&paste_asked, 1, __ATOMIC_RELEASE); }   /* (the menu's Paste: on this thread) */
-/* (longshot, UI2's text fields: rx_backend.c's version 66) the input method's windows by the caret, and the clipboard written,
+/* (longshot, UI's text fields: rx_backend.c's version 66) the input method's windows by the caret, and the clipboard written,
    both done on this thread at its next turn */
 static volatile int text_area_asked, clipboard_asked;
 void hos_display_text_area(void) { __atomic_store_n(&text_area_asked, 1, __ATOMIC_RELEASE); }
@@ -198,7 +198,7 @@ static void text_key(const HosSdlEvent *e) {
         if (!e->repeat) paste_clipboard();
         return;
     }
-    if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300)) {   /* (UI2's select all, copy, cut) */
+    if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300)) {   /* (UI's select all, copy, cut) */
         if (!e->repeat) hos_text_put(HOS_TEXT_KEY | (uint32_t)(e->key - 'a' + 'A'));
         return;
     }

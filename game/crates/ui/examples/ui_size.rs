@@ -1,6 +1,6 @@
-//! UI2's binary-size probe (game/DESIGN.md, "The spike's metrics"): links everything a frame of the game's uses
-//! (styles, taffy, parley with its fonts and data, skrifa and zeno, lyon, the draw list). Its size less `ui2_size_empty`'s, both
-//! built with `--profile game`, is what UI2 adds to the game; with `--no-default-features`, without parley's
+//! UI's binary-size probe (game/DESIGN.md, "The spike's metrics"): links everything a frame of the game's uses
+//! (styles, taffy, parley with its fonts and data, skrifa and zeno, lyon, the draw list). Its size less `ui_size_empty`'s, both
+//! built with `--profile game`, is what UI adds to the game; with `--no-default-features`, without parley's
 //! dictionary line breaking for CJK and Southeast Asian scripts.
 
 use std::sync::Arc;

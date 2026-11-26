@@ -1,10 +1,10 @@
-//! The Insert menu's fallback: a few rows drawn with the mods' UI (UI2, `api::services::ui2`) when the menu's system mods (`system/menu` and
+//! The Insert menu's fallback: a few rows drawn with the mods' UI (UI, `api::services::ui`) when the menu's system mods (`system/menu` and
 //! `system/mods-tab`, TypeScript) do not run (the script engine or a script failed to load or start). Engine code, not a
-//! mod: its tree is the engine's own (`engine:menu-fallback`, `api::services::ui2::ENGINE_PREFIX`), so it is never in the
+//! mod: its tree is the engine's own (`engine:menu-fallback`, `api::services::ui::ENGINE_PREFIX`), so it is never in the
 //! mods' list, `profile.json` or the trust file, and a player cannot list, switch or remove it (game/DESIGN.md: the one
 //! built-in part with no folder of its own). Never the normal path: it mounts only while one of the two does not run, and
 //! UI thread hosts its page in `system/menu`'s place whenever it has one (`game_ui::core::Host`'s `fallback`, set by
-//! `crate::ui2` for the Insert menu's body).
+//! `crate::ui` for the Insert menu's body).
 //!
 //! Its rows: Resume (closes the menu: the host's `@close` key), Output resolution (the renderer's `output_res` row),
 //! Turn mods off (every mod of the player's switched off, from the next start) with Restart now after it, and Quit
@@ -91,7 +91,7 @@ const MUTED: u32 = 5;
 const FIELD: u32 = 6;
 const FIELD_LABEL: u32 = 7;
 
-/// A tree being built (UI2's ops).
+/// A tree being built (UI's ops).
 #[derive(Default)]
 struct Tree {
     ops: Vec<String>,
@@ -269,7 +269,7 @@ pub fn frame(main: &MainThread, services: &Services) {
     let id = ModId::new(ID);
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let st = guard.get_or_insert_with(Fallback::default);
-    for e in services.engine_ui2_take_events(&id) {
+    for e in services.engine_ui_take_events(&id) {
         let n = match e.payload {
             Payload::Number(n) => Some(n),
             _ => None,
@@ -279,7 +279,7 @@ pub fn frame(main: &MainThread, services: &Services) {
     let want = wanted(&|m| services.runs(&ModId::new(m)));
     if !want {
         if st.shown {
-            let _ = services.engine_ui2_commit(main, &id, "[[\"reset\"]]");
+            let _ = services.engine_ui_commit(main, &id, "[[\"reset\"]]");
             *st = Fallback::default();
         }
         return;
@@ -291,7 +291,7 @@ pub fn frame(main: &MainThread, services: &Services) {
     if b.ops != st.built.ops {
         st.built = b;
         st.shown = true;
-        if let Err(why) = services.engine_ui2_commit(main, &id, &st.built.ops) {
+        if let Err(why) = services.engine_ui_commit(main, &id, &st.built.ops) {
             host_sys::log::warn(&format!("menu: the fallback could not be drawn: {why}"));
         }
     }
@@ -331,14 +331,14 @@ mod tests {
         assert!(wanted(&|_| false), "no script engine");
     }
 
-    /// UI2's UI thread as a test sees it: the messages sent, the events to post.
+    /// The UI thread as a test sees it: the messages sent, the events to post.
     #[derive(Default)]
     struct Sink {
         sent: Mutex<Vec<game_ui::core::Msg>>,
         post: Mutex<Vec<game_ui::events::Event>>,
     }
 
-    impl api::services::ui2::Ui2Sink for Sink {
+    impl api::services::ui::UiSink for Sink {
         fn send(&self, m: game_ui::core::Msg) {
             self.sent.lock().unwrap_or_else(PoisonError::into_inner).push(m);
         }
@@ -381,12 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn the_real_services_show_it_on_ui2_while_the_menu_mod_does_not_run_and_hear_its_presses() {
+    fn the_real_services_show_it_on_ui_while_the_menu_mod_does_not_run_and_hear_its_presses() {
         let main = MainThread::for_tests();
         let mut s = Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::new()));
         let sink = std::sync::Arc::new(Sink::default());
         s.set_hosts(api::services::host::Hosts {
-            ui2: Some(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn api::services::ui2::Ui2Sink>),
+            ui: Some(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn api::services::ui::UiSink>),
             ..Default::default()
         });
         *STATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -403,14 +403,14 @@ mod tests {
             kind: Kind::Press,
             payload: Payload::None,
         });
-        s.ui2_frame_begin(&main, &mut NoScripts);
+        s.ui_frame_begin(&main, &mut NoScripts);
         frame(&main, &s);
         let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(st.as_ref().is_some_and(|f| f.asking && f.built.ops.contains("\"@yes\"")), "Quit asks first");
     }
 
     #[test]
-    fn its_batches_are_ones_ui2_keeps() {
+    fn its_batches_are_ones_ui_keeps() {
         let f = Facts {
             resolution: Some((vec!["Native".into(), "1080p".into()], vec![0, 1], 1)),
             mods_on: vec!["local/a".into()],
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn its_tree_is_the_engines_never_a_mods() {
-        assert!(api::services::ui2::is_engine(&ModId::new(ID)));
+        assert!(api::services::ui::is_engine(&ModId::new(ID)));
         assert!(!api::manifest::id_valid(ID), "no mod can have its id");
     }
 

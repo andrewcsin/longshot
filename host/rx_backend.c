@@ -616,9 +616,9 @@ static const MkwVkHost vk_host = {
                                                                                                   packs, game/game.h) */
     game_post_report, game_world_draws,   /* (version 55, longshot: the mods' screen effects' reports and world layer) */
     game_world_models,                    /* (version 56, longshot: the world layer's models) */
-    game_ui2_present, game_ui2_theme, game_ui2_font,   /* (version 64, longshot: UI2, game/game.h over game/crates/ui) */
+    game_ui_present, game_ui_theme, game_ui_font,   /* (version 64, longshot: UI, game/game.h over game/crates/ui) */
     game_engine_text,                     /* (version 65, longshot: the engine's own texts, game/game.h) */
-    host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI2's input method and clipboard) */
+    host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI's input method and clipboard) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

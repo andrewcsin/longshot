@@ -24,7 +24,7 @@ def read(*parts):
 def sources():
     menu, api, backend = read("gpu", "vk", "vk_menu.cpp"), read("gpu", "vk", "vk_api.h"), read("host", "rx_backend.c")
     win, sdl = read("host", "display.c"), read("host", "posix", "display_sdl.c")
-    # (the menu's rows are the menu system mod's, drawn and hit-tested by the mods' UI (UI2, vk_ui2.cpp); the renderer's own menu
+    # (the menu's rows are the menu system mod's, drawn and hit-tested by the mods' UI (UI, vk_ui.cpp); the renderer's own menu
     # draws only its frame, so it records no control of its own)
     if "PostMessageA(app_window(), WM_APP + 8" not in menu:
         raise SystemExit("the menu does not tell the window it opened or closed")

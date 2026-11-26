@@ -1,4 +1,4 @@
-//! The glyph atlas: glyphs rasterised by zeno from skrifa's outlines (parley's own font reader) into pages the renderer keeps as textures (`docs/dev/reference/ui2-draw-list.md`,
+//! The glyph atlas: glyphs rasterised by zeno from skrifa's outlines (parley's own font reader) into pages the renderer keeps as textures (`docs/dev/reference/ui-draw-list.md`,
 //! "Pages").
 //!
 //! - **Pages** are 1024 x 1024: R8 for coverage masks, RGBA8 (straight alpha, sRGB-encoded) for colour glyphs. A glyph

@@ -38,8 +38,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   pass kinds (output effects of their mods'), GamePass without params; 61: an output
                                   effect's before/after line, GamePass.split; 62: GAME_OUT_RGBA32F and GamePass.hdr 2,
                                   nits in full floats; 63: the Insert menu's own drawing gone: mod_keys and mods_state
-                                  in the Mods tab's seven members' place, no game_cheat_action; 64: UI2, ui2_present,
-                                  ui2_theme and ui2_font; 65: engine_text; 66: UI2's input method and clipboard,
+                                  in the Mods tab's seven members' place, no game_cheat_action; 64: the UI's draw list, ui_present,
+                                  ui_theme and ui_font; 65: engine_text; 66: UI's input method and clipboard,
                                   text_compose, text_area and clipboard_put; 67: renderer_setting_states, a page's
                                   rows in one call, last; 68: the old mods' UI gone, no ui_snapshot or ui_post) */
 
@@ -566,21 +566,21 @@ typedef struct MkwVkHost {
        transform; gpu/vk/world_models.h copies each mesh once by its id, vk_world_layer.cpp draws them in the scene before
        the shapes). Published with the shapes, the same generation, valid until it has changed twice. Any thread */
     const GameWorldModelList *(*game_world_models)(void);
-    /* (version 64, longshot) UI2, the mods' UI in Rust (game/game.h's game_ui2_*, the frame's and
-       the input's layout gpu/vk/ui2_draw.h, the contract docs/dev/reference/ui2-draw-list.md): ui2_present hands this
+    /* (version 64, longshot) UI, the mods' UI in Rust (game/game.h's game_ui_*, the frame's and
+       the input's layout gpu/vk/ui_draw.h, the contract docs/dev/reference/ui-draw-list.md): ui_present hands this
        present's input to the game side's UI thread and gives the newest frame it finished, the renderer's until the next call
-       (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui2.cpp). ui2_theme: the
-       Menu theme its tokens resolve against; ui2_font: a font's bytes (copied) for its fallbacks. Any thread */
-    const struct MkwUi2Frame *(*ui2_present)(const struct MkwUi2Input *in, uint32_t width, uint32_t height,
-                                             struct MkwUi2Output *out);
-    void (*ui2_theme)(int theme);
-    void (*ui2_font)(const unsigned char *data, size_t len);
+       (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui.cpp). ui_theme: the
+       Menu theme its tokens resolve against; ui_font: a font's bytes (copied) for its fallbacks. Any thread */
+    const struct MkwUiFrame *(*ui_present)(const struct MkwUiInput *in, uint32_t width, uint32_t height,
+                                             struct MkwUiOutput *out);
+    void (*ui_theme)(int theme);
+    void (*ui_font)(const unsigned char *data, size_t len);
     /* (version 65, longshot) the engine's own texts in a language (game/strings/<lang>.json, longshot-game engine_text.rs):
        english in lang (a menu language code, "fr", "pt-BR"), down its first part, else english itself; the string stays
        valid for the run. What the renderer draws itself: the start-up screen, the FPS counter, the menu frame's prompts.
        Any thread */
     const char *(*engine_text)(const char *lang, const char *english);
-    /* (version 66, longshot) UI2's text fields (gpu/vk/vk_ui2.cpp), while take_text is given HOS_TEXT_ON: text_compose, the
+    /* (version 66, longshot) UI's text fields (gpu/vk/vk_ui.cpp), while take_text is given HOS_TEXT_ON: text_compose, the
        input method's composition being typed (UTF-8 into out, at most max bytes, cut at a character; its caret in bytes into
        *caret, -1 its end): its length, 0 none. text_area: where the field's caret is (left, top, right, bottom in pixels of
        a target width x height), for the input method's windows. clipboard_put: len bytes of UTF-8 (copied) on the system's

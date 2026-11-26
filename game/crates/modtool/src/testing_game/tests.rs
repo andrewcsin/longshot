@@ -218,11 +218,11 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
   "the HUD": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ life: 8, maxLife: 12 });
     await game.frames(1);
-    assert.equal(game.ui2.text(), "2 hearts");
-    assert.deepEqual(game.ui2.look("2 hearts").color, game.ui2.color("$ink"));
+    assert.equal(game.ui.text(), "2 hearts");
+    assert.deepEqual(game.ui.look("2 hearts").color, game.ui.color("$ink"));
     game.setSetting("warn_at", 2);
     await game.frames(2);
-    assert.deepEqual(game.ui2.look("2 hearts").color, game.ui2.color("$danger"));
+    assert.deepEqual(game.ui.look("2 hearts").color, game.ui.color("$danger"));
   },
   "flags": async (game, assert) => {
     game.setFlag("Test.Bool", true).setFlag("Test.Int", 7).setFlag("Test.Text", "hello");
@@ -247,16 +247,16 @@ mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) })
         r#"export default {
   "its key toggles the page": async (game, assert) => {
     await game.frames(1);
-    assert.throws(() => game.ui2.pressDebugKey(), /unset until the player sets one/);
-    assert.throws(() => game.ui2.setDebugKey(""), /a key's name/);
-    game.ui2.setDebugKey("F9");
-    assert.equal(game.ui2.debugPage().open, false);
-    game.ui2.pressDebugKey();
+    assert.throws(() => game.ui.pressDebugKey(), /unset until the player sets one/);
+    assert.throws(() => game.ui.setDebugKey(""), /a key's name/);
+    game.ui.setDebugKey("F9");
+    assert.equal(game.ui.debugPage().open, false);
+    game.ui.pressDebugKey();
     await game.frames(2);
-    assert.equal(game.ui2.debugPage().open, true);
-    game.ui2.pressDebugKey();
+    assert.equal(game.ui.debugPage().open, true);
+    game.ui.pressDebugKey();
     await game.frames(2);
-    assert.equal(game.ui2.debugPage().open, false);
+    assert.equal(game.ui.debugPage().open, false);
   },
 };"#,
     );

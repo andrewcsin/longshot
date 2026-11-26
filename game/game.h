@@ -352,21 +352,21 @@ const GameWorldModelList *game_world_models(void);
    opens: pattern i (static), 0 past the last. Any thread, any process */
 int game_system_ipc(int i, const char **pattern);
 
-/* ---- UI2, the mods' UI in Rust (game/crates/ui, game/crates/longshot-game ui2.rs; the
-   frame's and the input's layout is gpu/vk/ui2_draw.h, MKW_UI2_VERSION 1; the contract docs/dev/reference/ui2-draw-list.md) */
-struct MkwUi2Frame;    /* (gpu/vk/ui2_draw.h) */
-struct MkwUi2Input;
-struct MkwUi2Output;
+/* ---- UI, the mods' UI in Rust (game/crates/ui, game/crates/longshot-game ui.rs; the
+   frame's and the input's layout is gpu/vk/ui_draw.h, MKW_UI_VERSION 1; the contract docs/dev/reference/ui-draw-list.md) */
+struct MkwUiFrame;    /* (gpu/vk/ui_draw.h) */
+struct MkwUiInput;
+struct MkwUiOutput;
 /* This present's input handed to the UI thread (copied before it returns), and the newest frame it has finished: the
    renderer's until the next call (the one it held before goes back to the game side). *out what the UI asks of the
    renderer, as of that frame. NULL while nothing shows. The thread that presents, one caller */
-const struct MkwUi2Frame *game_ui2_present(const struct MkwUi2Input *in, uint32_t width, uint32_t height,
-                                           struct MkwUi2Output *out);
+const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t width, uint32_t height,
+                                           struct MkwUiOutput *out);
 /* The Menu theme the UI's tokens resolve against: 0 Modern dark, 1 Classic. Any thread */
-void game_ui2_theme(int theme);
+void game_ui_theme(int theme);
 /* A font the renderer has (the game's own menu font from the player's files), added to the UI's fallbacks; the bytes are
    copied. Any thread */
-void game_ui2_font(const unsigned char *data, size_t len);
+void game_ui_font(const unsigned char *data, size_t len);
 
 /* ---- texture packs (gfx.textures): the textures the packs that are on replace, given to the renderer by MkwVkHost
    (version 54; gpu/vk/texture_pack.h has the renderer's rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload

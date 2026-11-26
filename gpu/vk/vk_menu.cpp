@@ -1,11 +1,11 @@
 // The Insert menu's frame and its settings. Drawn with Dear ImGui over the window's image at the last step of a present
-// (menu_record; vk_imgui.h, in the game's style: vk_ui.h), so it costs nothing while closed and it never touches the game's
+// (menu_record; vk_imgui.h, in the game's style: vk_ui_theme.h), so it costs nothing while closed and it never touches the game's
 // picture, nor what frame interpolation sees. The FPS counter and the start-up screen are drawn the same way. F1 always
 // opens and closes it, Insert too by default; the game gets no keyboard or gamepad input while it is open.
 // (longshot) Its body is the menu system mod's settings page (game/mods/menu, TypeScript, the Mods tab system mod's in its
 // Mods slot), drawn with the mods' UI: this file draws no row. It keeps the frame (the dimmed game, the banner, the help
 // box, the prompts) and gives the hosted tree its keys, the gamepad's (vk_menu_keys.h: the buttons the Switch's A and B are
-// bound to confirm and go back) and the mouse's (UI2's: vk_ui2.cpp ui2_tick; the window lets the mouse go while it is open: WM_APP + 8,
+// bound to confirm and go back) and the mouse's (UI's: vk_ui.cpp ui_tick; the window lets the mouse go while it is open: WM_APP + 8,
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
 // (longshot-game menu_fallback.rs). The renderer's own rows are its modules' (gpu/vk/menu/*.cpp), declared to the menu
 // mod with their state, sets and presses (docs/dev/reference/settings-declarations.md).
@@ -41,10 +41,10 @@
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
-#include "ui2_draw.h"   // ((longshot) MKW_UI2_OUT_*: what the hosted page asks
-#include "vk_ui2.h"     // ((longshot) UI2, the mods' UI in Rust: under the menu)
+#include "ui_draw.h"   // ((longshot) MKW_UI_OUT_*: what the hosted page asks
+#include "vk_ui.h"     // ((longshot) UI, the mods' UI in Rust: under the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
-#include "vk_ui.h"
+#include "vk_ui_theme.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -237,7 +237,7 @@ bool row_fixed(const int* value) {
            (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
-// (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
+// (longshot) Menu size: how large the overlays are drawn (vk_ui_theme.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
 constexpr float kVersionMinPt = 10;   // (the banner's version at Small and Medium: shrunk to fit, no smaller than this, in points)
@@ -1419,7 +1419,7 @@ int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 
 
 
 
-// ---- what is drawn: Dear ImGui over the window's image (vk_imgui.h) in the game's own style (vk_ui.h). Built anew at each
+// ---- what is drawn: Dear ImGui over the window's image (vk_imgui.h) in the game's own style (vk_ui_theme.h). Built anew at each
 // present while something shows, from the menu's state (menu_tick and menu_record run on the presenting thread, one at a time:
 // present_image's lock); nothing at all while nothing shows ----
 std::mutex startup_mu;   // (the start-up screen's view, set from its own thread)
@@ -1853,28 +1853,28 @@ void mods_debug_keys() {
     const bool open = open_now.load(std::memory_order_relaxed);
     static bool first = true;
     if ((was_open && !open) || first) {
-        // (every mod's key set: UI2 hosts that mod's debug page, if it mounted one)
+        // (every mod's key set: UI hosts that mod's debug page, if it mounted one)
         keys.clear(), first = false;
         for (const std::vector<std::string>& l : mod_key_lines())
             if (l.size() >= 2)
                 if (const int vk = mod_key_code(l[1].c_str())) keys.push_back({l[0], vk});
     }
     was_open = open;
-    if (open || keys.empty() || !host->take_key_press || ui2_owns_text()) return;
+    if (open || keys.empty() || !host->take_key_press || ui_owns_text()) return;
     for (const auto& k : keys)
-        if (host->take_key_press(k.second)) ui2_debug_toggle(k.first.c_str());
+        if (host->take_key_press(k.second)) ui_debug_toggle(k.first.c_str());
 }
 /// (longshot) The Mods tab's Open debug page line (mods-tab's edit "debug": renderer_setting_set("@debug:<mod id>", 1)):
-/// the menu closes, and UI2 hosts that mod's debug page in play
+/// the menu closes, and UI hosts that mod's debug page in play
 std::atomic<bool> close_for_debug{false};
 
 // ---- (longshot) the Insert menu's body drawn by the mods' UI: the menu system mod's tree (game/mods/menu, TypeScript: its tabs
 // and rows from the renderer's declarations, longshot/settings-host) and, in its Mods tab's slot, the Mods tab system mod's
 // (game/mods/mods-tab, longshot/mods-host), hosted while the Menu drawn by mods row is on (gpu/vk/menu/mod_ui_menu.cpp), so
 // the two drawings can be compared in the game before the old one goes. When a menu system mod does not run (its script did
-// not start), UI2 hosts the engine's fallback page in system/menu's place (engine:menu-fallback,
+// not start), UI hosts the engine's fallback page in system/menu's place (engine:menu-fallback,
 // game/crates/longshot-game/src/menu_fallback.rs, no mod; game_ui::core::Host's fallback). The menu keeps its frame: the
-// banner, opening and closing, the help box, the prompts; the keys go to the page (vk_ui2.cpp ui2_tick): Back to its "@no"
+// banner, opening and closing, the help box, the prompts; the keys go to the page (vk_ui.cpp ui_tick): Back to its "@no"
 // or "@back" control (else the menu closes), Enter on its "@close" control closes the menu.
 // docs/dev/reference/settings-declarations.md ----
 constexpr const char* kHostedMod = "system/menu";
@@ -1883,19 +1883,19 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
     if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
     const float top = hh + 24 * s;
-    // ((longshot) UI2: system/menu's settings page laid out by the game side into the body's rect, from the next present;
-    // once it shows, the page is UI2's and so is the menu's input: vk_ui2.cpp ui2_tick)
+    // ((longshot) UI: system/menu's settings page laid out by the game side into the body's rect, from the next present;
+    // once it shows, the page is UI's and so is the menu's input: vk_ui.cpp ui_tick)
     const float body[4] = {cx0 + 24 * s, top, cx1 - 24 * s, bottom};
     const float bar[4] = {0, 0, c.w, hh};   // (the banner: the page's top Tabs' titles, as the menu's own tabs)
-    ui2_host(body, bar, kHostedMod, 1);
-    if (ui2_hosted()) {
+    ui_host(body, bar, kHostedMod, 1);
+    if (ui_hosted()) {
         c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
-        ui2_draw_hosted(c.d);
+        ui_draw_hosted(c.d);
         c.d->PopClipRect();
-        ui2_draw_hosted_bar(c.d);
-        const std::string& t2 = ui2_help_label();
-        const std::string& h2 = ui2_help_text();
-        const char* hint2 = ui2_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
+        ui_draw_hosted_bar(c.d);
+        const std::string& t2 = ui_help_label();
+        const std::string& h2 = ui_help_text();
+        const char* hint2 = ui_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
         const char* tt = t2.empty() ? nullptr : t2.c_str();
         const char* ht = h2.empty() ? nullptr : h2.c_str();
         if ((tt || ht || hint2) && narrow)
@@ -1905,7 +1905,7 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
         const ui::Prompt typing_list[] = {{ui::kConfirm, "Set"}, {ui::kBack, "Put back"}};
         const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
                                           {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
-        if (ui2_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
+        if (ui_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
         else ui::prompt_bar(c, prompt_list, 5);
     }
 }
@@ -1957,14 +1957,14 @@ void draw_options(ui::Ctx& c) {
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    if (ui2_hosted()) {
+    if (ui_hosted()) {
         menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
-    {   // ((longshot) UI2's page asked for before it first shows)
+    {   // ((longshot) UI's page asked for before it first shows)
         const float body[4] = {cx0 + 24 * s, hh + 24 * s, cx1 - 24 * s, c.h - c.safe};
         const float bar[4] = {0, 0, c.w, hh};
-        ui2_host(body, bar, kHostedMod, 1);
+        ui_host(body, bar, kHostedMod, 1);
     }
     // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
     ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
@@ -3899,7 +3899,7 @@ void menu_decl_text(const char* key, int value, char* out, size_t cap) {
 int menu_decl_set(const char* key, int value) {
     if (key && !strncmp(key, "@debug:", 7) && key[7]) {
         if (value != 1) return -2;
-        ui2_debug_open(key + 7);
+        ui_debug_open(key + 7);
         close_for_debug = true;
         return 1;
     }
@@ -4013,7 +4013,7 @@ void outputs_follow_screen() {
 }
 
 void menu_tick() {
-    ui2_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI2)
+    ui_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     settings_decl_tick();   // (the Settings system mod's presses and typed texts: menu_decl_press, menu_decl_put_text)
     share_finish();   // (Save my pipeline list's worker, done)
@@ -4139,13 +4139,13 @@ void menu_tick() {
             for (const auto& k : edit_keys)
                 if (editing && !strcmp(key, k.name)) scripted.push_back(HOS_TEXT_KEY | (uint32_t)k.vk);
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
-            if (ui2_hosted()) {   // ((longshot) UI2's hosted page takes its input itself: the script's keys handed to it)
+            if (ui_hosted()) {   // ((longshot) UI's hosted page takes its input itself: the script's keys handed to it)
                 static const struct { const char* name; uint32_t nav; } navs[] = {
-                    {"UP", MKW_UI2_NAV_UP}, {"DOWN", MKW_UI2_NAV_DOWN}, {"LEFT", MKW_UI2_NAV_LEFT}, {"RIGHT", MKW_UI2_NAV_RIGHT},
-                    {"ENTER", MKW_UI2_NAV_CONFIRM}, {"ESC", MKW_UI2_NAV_BACK}, {"TABL", MKW_UI2_NAV_TAB_PREV},
-                    {"TABR", MKW_UI2_NAV_TAB_NEXT}, {"PADS", MKW_UI2_NAV_CONFIRM}, {"PADE", MKW_UI2_NAV_BACK}};
+                    {"UP", MKW_UI_NAV_UP}, {"DOWN", MKW_UI_NAV_DOWN}, {"LEFT", MKW_UI_NAV_LEFT}, {"RIGHT", MKW_UI_NAV_RIGHT},
+                    {"ENTER", MKW_UI_NAV_CONFIRM}, {"ESC", MKW_UI_NAV_BACK}, {"TABL", MKW_UI_NAV_TAB_PREV},
+                    {"TABR", MKW_UI_NAV_TAB_NEXT}, {"PADS", MKW_UI_NAV_CONFIRM}, {"PADE", MKW_UI_NAV_BACK}};
                 for (const auto& k : navs)
-                    if (!strcmp(key, k.name)) ui2_host_nav(k.nav);
+                    if (!strcmp(key, k.name)) ui_host_nav(k.nav);
             }
             static const char* pads[] = {"PADS", "PADE", "PADW", "PADN"};
             for (int p = 0; p < 4; p++)
@@ -4163,7 +4163,7 @@ void menu_tick() {
     uint32_t typed[64];
     int typed_n = 0;
     const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text && (editing || !ui2_owns_text()))   // (a mod window's field has the keyboard: its own)
+    if (host && host->take_text && (editing || !ui_owns_text()))   // (a mod window's field has the keyboard: its own)
         typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
     if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
@@ -4280,14 +4280,14 @@ void menu_tick() {
         }
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load()) {
-        // (the body drawn by the mods' UI: its keys are the page's (UI2); the restart question is its "@ask", whose
+        // (the body drawn by the mods' UI: its keys are the page's; the restart question is its "@ask", whose
         // answer comes as decl_answer, Back being Later)
-        if (ui2_hosted()) {
-            // ((longshot) UI2's page has the input (vk_ui2.cpp took it): Back is the menu's only when the page did not
+        if (ui_hosted()) {
+            // ((longshot) UI's page has the input (vk_ui.cpp took it): Back is the menu's only when the page did not
             // take it, or a "@close" control closes the menu)
-            const uint32_t asks = ui2_take_host_asks();
+            const uint32_t asks = ui_take_host_asks();
             for (int k : {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12}) press[k] = false;   // (not 6, F1: the menu's own)
-            press[5] = (asks & (MKW_UI2_OUT_BACK | MKW_UI2_OUT_CLOSE)) != 0;
+            press[5] = (asks & (MKW_UI_OUT_BACK | MKW_UI_OUT_CLOSE)) != 0;
             if (close_for_debug.exchange(false)) open_now = false, page = 0;   // (the Mods tab's Open debug page)
             changed = true;
         } else {
@@ -4317,11 +4317,11 @@ void menu_tick() {
             open_now = false;
         }
     }
-    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_ui2.cpp), and
+    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_ui.cpp), and
         // takes it back after (host/display.c): told from here alone for both, so the two never tell the window apart
         static bool told = false;
         const bool now_open = open_now.load();
-        const bool free_mouse = now_open || ui2_window_focused();   // (not let go and taken back as the menu closes over one)
+        const bool free_mouse = now_open || ui_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
             sim_turf_settings_flush();
             mouse_read = false;
@@ -4364,8 +4364,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    const bool ui2 = ui2_shown();      // ((longshot) UI2's frame: something to draw, or textures to take)
-    if (!start && !fps && !open && !ui2) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool ui = ui_shown();      // ((longshot) UI's frame: something to draw, or textures to take)
+    if (!start && !fps && !open && !ui) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -4382,7 +4382,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
-    if (ui2) ui2_draw(c.d);   // ((longshot) UI2: over the game and the start-up screen, under the menu)
+    if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -4392,12 +4392,12 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    ui2_shot_size(w, h);
-    const bool ui2 = ui2_shown();   // ((longshot) UI2's frame, laid out at this size)
-    if (!open && !fps && !ui2) return;
+    ui_shot_size(w, h);
+    const bool ui = ui_shown();   // ((longshot) UI's frame, laid out at this size)
+    if (!open && !fps && !ui) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
-    if (ui2) ui2_draw(c.d);
+    if (ui) ui_draw(c.d);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

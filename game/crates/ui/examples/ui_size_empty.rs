@@ -1,4 +1,4 @@
-//! The baseline of `ui2_size`: the same program's start and JSON, without UI2.
+//! The baseline of `ui_size`: the same program's start and JSON, without UI.
 
 fn main() {
     let text = std::env::args().nth(1).unwrap_or_default();

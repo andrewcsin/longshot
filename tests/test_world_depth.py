@@ -73,11 +73,11 @@ def check_sources():
           "temporal_world_depth: not one load with no root, or the output not noted, or a destroyed depth copied")
     check("s.cam.valid = false" not in twd, "temporal_world_depth takes the frame's camera from the upscalers after it")
 
-    ui2 = read("gpu/vk/vk_ui2.cpp")
-    tick = block(ui2, "void occlusion_tick(const MkwUi2Frame* f, bool scene_ok) {")
+    ui = read("gpu/vk/vk_ui.cpp")
+    tick = block(ui, "void occlusion_tick(const MkwUiFrame* f, bool scene_ok) {")
     check("if (!anchors.empty() || !occlusion.empty()) world_depth_publish(anchors);" in tick and
           "if (!occlusion.empty() && world_depth_collect(got))" in tick,
-          "vk_ui2.cpp occlusion_tick does not publish UI2's World roots, or collects with none asking")
+          "vk_ui.cpp occlusion_tick does not publish UI's World roots, or collects with none asking")
 
     arch = read("docs/dev/reference/architecture.md")
     check("5. **The World roots' depth test never waits" in arch, "architecture.md has no rule 5 for the World roots' test")

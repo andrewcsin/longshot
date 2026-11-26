@@ -56,7 +56,7 @@ guide = "ui.md"
 doc = """Custom UI (spec 11): components and hooks over the game's primitives (Box, Text, Pressable, List, Slider, \
 Window, World, Slot ...), interned styles with state blocks and the player's theme tokens, and mount() for the HUD, \
 windows, labels in the world, the settings and debug pages and other mods' slots; laid out, shaped and drawn by the \
-game in Rust (UI2). Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
+game in Rust. Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
 
 [[module]]
 name = "longshot/ui/jsx-runtime"
@@ -550,7 +550,7 @@ since = "0.1"
 # Volume still applies, and the mod's stop gives every group back.
 
 # The surfaces of longshot/ui (spec 11.6), checked by the game when a mod mounts a tree there (the UI's
-# service, api::services::ui2):
+# service, api::services::ui):
 # JavaScript the host ships, so no schema member names them.
 
 [[permission]]
@@ -558,21 +558,21 @@ name = "ui.hud"
 risk = "low"
 told = "Can draw on your screen over the game"
 since = "0.1"
-host = "longshot/ui's mount() on the HUD (api::services::ui2)"
+host = "longshot/ui's mount() on the HUD (api::services::ui)"
 
 [[permission]]
 name = "ui.window"
 risk = "low"
 told = "Can open its own windows"
 since = "0.1"
-host = "longshot/ui's mount() of a Window (api::services::ui2)"
+host = "longshot/ui's mount() of a Window (api::services::ui)"
 
 [[permission]]
 name = "ui.settings"
 risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
-host = "longshot/ui's mount() on the settings or the debug surface (api::services::ui2)"
+host = "longshot/ui's mount() on the settings or the debug surface (api::services::ui)"
 
 [[permission]]
 name = "gfx.world"
@@ -580,7 +580,7 @@ risk = "low"
 told = "Can draw its own shapes and labels in the game's world"
 since = "0.1"
 # (spec 10.1, 10.2, 12.4.) Low, as ui.hud: what it adds is drawing, as data the game checks and caps (api::services::gfx,
-# and longshot/ui's mount() of a World: api::services::ui2) and the renderer's own pipeline draws in the scene
+# and longshot/ui's mount() of a World: api::services::ui) and the renderer's own pipeline draws in the scene
 # (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back (docs/modding/world.md).
 
 [[permission]]

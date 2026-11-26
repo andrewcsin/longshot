@@ -17,25 +17,25 @@ async function start(game: Game, tab: object) {
   await game.frames(8);   // (the list's first drawing is spread over frames, a part a frame)
 }
 
-/** The tab's tree (UI2's): its root in the menu's slot. */
+/** The tab's tree (UI's): its root in the menu's slot. */
 function root(game: Game) {
-  const f = game.ui2.tree().find((r: any) => r.surface === "slot");
+  const f = game.ui.tree().find((r: any) => r.surface === "slot");
   if (!f)
     throw new Error("the tab is not mounted in system/menu's slot \"mods\"");
   return { ...f.node, mod: f.mod };
 }
-const all = (game: Game, q: object | string) => game.ui2.findAll(q, { within: root(game) });
+const all = (game: Game, q: object | string) => game.ui.findAll(q, { within: root(game) });
 const key = (game: Game, k: string) => {
   const found = all(game, { focusKey: k });
   if (found.length !== 1)
     throw new Error(`${found.length} inputs have the focus key ${k}`);
   return found[0];
 };
-const keys = (game: Game) => game.ui2.nodes("slot").map((n: any) => n.props?.focusKey)
+const keys = (game: Game) => game.ui.nodes("slot").map((n: any) => n.props?.focusKey)
   .filter((k: unknown): k is string => typeof k === "string");
 /** Pressed, and a frame for the tab to hear it and draw again. */
 async function press(game: Game, k: string) {
-  game.ui2.activate(key(game, k));
+  game.ui.activate(key(game, k));
   await game.frames(2);
 }
 
@@ -45,7 +45,7 @@ export default {
     assert.deepEqual(keys(game), ["system/settings", "system/settings:on", "local/heart-log", "local/heart-log:on",
       "local/lib", "local/lib:on", "local/cheats", "local/cheats:on"]);
     assert.equal(key(game, "system/settings:on").props.disabled, true, "a required mod's switch");
-    assert.equal(game.ui2.text(key(game, "local/heart-log")), "Heart Log >");
+    assert.equal(game.ui.text(key(game, "local/heart-log")), "Heart Log >");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. By mooki\.\n\n/);
     assert.equal(all(game, { focusKey: "@safe" }).length, 0, "no safe start: no line");
   },
@@ -63,10 +63,10 @@ export default {
 
   "Restart now and the reload of the map are the list's own lines": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
-    assert.equal(game.ui2.text(key(game, "@restart")), "Build, then start");
-    assert.equal(game.ui2.text(key(game, "@reload")), "Reload");
-    game.ui2.activate(key(game, "@reload"));
-    game.ui2.activate(key(game, "@restart"));
+    assert.equal(game.ui.text(key(game, "@restart")), "Build, then start");
+    assert.equal(game.ui.text(key(game, "@reload")), "Reload");
+    game.ui.activate(key(game, "@reload"));
+    game.ui.activate(key(game, "@restart"));
     await game.frames(2);
     assert.deepEqual(game.modsTab.edits(), ["reloadMap", "restartToApply"]);
   },
@@ -74,8 +74,8 @@ export default {
   "the tab speaks the menu's language: its words, and the parts filled in": async (game: Game, assert: Assert) => {
     game.menu.setLang("fr");
     await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
-    assert.equal(game.ui2.text(key(game, "@restart")), "Construire, puis lancer");
-    assert.equal(game.ui2.text(key(game, "@reload")), "Recharger");
+    assert.equal(game.ui.text(key(game, "@restart")), "Construire, puis lancer");
+    assert.equal(game.ui.text(key(game, "@reload")), "Recharger");
     assert.match(key(game, "@reload").props.help, /^2 fichiers modifiés ont été chargés/, "a part filled in");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. Par mooki\.\n\n/, "the loader's own text as it is");
     game.menu.setLang("en");
@@ -133,23 +133,23 @@ export default {
   "an idle tab draws nothing; a mod's row changed draws its line alone": async (game: Game, assert: Assert) => {
     await start(game, { mods: MODS });
     await game.frames(2);
-    const commits = game.ui2.commits;
+    const commits = game.ui.commits;
     await game.frames(10);
-    assert.equal(game.ui2.commits, commits, "idle: no UI batch");
+    assert.equal(game.ui.commits, commits, "idle: no UI batch");
     game.modsTab.put({ mods: MODS });   // (the same tab again)
     await game.frames(3);
-    assert.equal(game.ui2.commits, commits, "the same tab read again: nothing drawn");
+    assert.equal(game.ui.commits, commits, "the same tab read again: nothing drawn");
     game.modsTab.put({ mods: MODS.map((m) => m.id === "local/heart-log" ? { ...m, detail: "Another script." } : m) });
     await game.frames(3);
-    assert.equal(game.ui2.commits, commits + 1, "one UI batch");
+    assert.equal(game.ui.commits, commits + 1, "one UI batch");
     assert.match(key(game, "local/heart-log:on").props.help, /^Another script\./, "its line drawn with its new help");
     // (every op of the batch is on Heart Log's line or under it: the other lines are memo's, their rows shared)
     const line = all(game, { focusKey: "local/heart-log:on" })[0];
-    const row = game.ui2.nodes("slot").find((n: any) => n.id === line.parent);
+    const row = game.ui.nodes("slot").find((n: any) => n.id === line.parent);
     const under = new Set<number>();
     const walk = (n: any) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
     walk(row);
-    const ops = game.ui2.lastBatch ?? [];
+    const ops = game.ui.lastBatch ?? [];
     assert.ok(ops.length > 0, "the batch changes something");
     for (const op of ops)
       assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on Heart Log's line alone`);
@@ -162,12 +162,12 @@ export default {
       { id: "local/plain", name: "Plain", page: {} },
       { id: "local/asleep", name: "Asleep", live: false, page: { permissions: settings } }] });
     await press(game, "local/pager");
-    assert.equal(game.ui2.text(key(game, "@debug-page")), "Open debug page");
+    assert.equal(game.ui.text(key(game, "@debug-page")), "Open debug page");
     assert.match(key(game, "@debug-page").props.help, /^Enter closes the menu and opens Pager's debug page in play/);
     await press(game, "@debug-page");
     assert.deepEqual(game.modsTab.edits(), [], "no edit of the loader's: the renderer opens the page");
     assert.ok(game.logs.some((l: { text: string }) => /^edit debug: .*No debug page of that mod can be opened now/.test(l.text)),
-      "refused: Pager mounted no debug page (the game's host asks UI2)");
+      "refused: Pager mounted no debug page (the game's host asks UI)");
     await press(game, "@back");
     await press(game, "local/plain");
     assert.equal(all(game, { focusKey: "@debug-page" }).length, 0, "no ui.settings: no line");

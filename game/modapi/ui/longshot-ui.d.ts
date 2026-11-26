@@ -103,8 +103,8 @@ declare module "longshot/ui" {
   export type Overflow = "visible" | "clip" | "hidden" | "scroll";
   export type Tracks = number | readonly (number | `${number}fr` | "auto")[];
   export type GridLine = { start?: number; end?: number; span?: number };
-  /** The properties: each key is a field of what UI2 resolves a style into (game/DESIGN.md, "Styles"), by its own name:
-   *  taffy's `Style` (the layout), parley's text properties, and UI2's visual. Direction is taffy's: "rtl" runs a row
+  /** The properties: each key is a field of what UI resolves a style into (game/DESIGN.md, "Styles"), by its own name:
+   *  taffy's `Style` (the layout), parley's text properties, and UI's visual. Direction is taffy's: "rtl" runs a row
    *  from the right; the sides are physical. Text properties and direction are inherited. */
   export interface StyleProps {
     // (taffy's Style)
@@ -152,7 +152,7 @@ declare module "longshot/ui" {
     wordSpacing?: number;
     textAlign?: "start" | "end" | "left" | "right" | "center" | "justify";
     textWrapMode?: "wrap" | "noWrap";
-    // (UI2's visual)
+    // (UI's visual)
     background?: Color;
     borderColor?: Color;
     borderRadius?: Length | { topLeft?: Length; topRight?: Length; bottomRight?: Length; bottomLeft?: Length };

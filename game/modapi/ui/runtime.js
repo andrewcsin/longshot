@@ -21,8 +21,8 @@
 // and returns { "longshot/ui": ..., "longshot/ui/jsx-runtime": ... }: the modules' objects by specifier, frozen, whose
 // own members are their exports (and the object itself their default).
 //
-// Its elements are UI2's primitives (Box, Text, Pressable, List ...; game/DESIGN.md, "The mods' UI in Rust"), its nodes
-// take interned styles (styles(), the "style" op) and its batches go to UI2's host (api::services::ui2).
+// Its elements are UI's primitives (Box, Text, Pressable, List ...; game/DESIGN.md, "The mods' UI in Rust"), its nodes
+// take interned styles (styles(), the "style" op) and its batches go to UI's host (api::services::ui).
 //
 // Handlers never cross to the host: a node's "onPress" is sent as true, the function stays here. The host checks every
 // batch whole (game/crates/ui's ops and shadow; the wire format is game/DESIGN.md's).
@@ -148,7 +148,7 @@
   // fly is counted by the nodes that name it, and let go (["unstyle", sid], at the end of the flush) once none does, so
   // a style made anew for each value of a number does not fill the 4096 a mod may hold (the host's cap).
 
-  // (the keys are the fields' own names, camelCase, of what UI2 resolves a style into (game/DESIGN.md, "Styles"): taffy's
+  // (the keys are the fields' own names, camelCase, of what UI resolves a style into (game/DESIGN.md, "Styles"): taffy's
   //  Style for the layout, parley's text properties, and its visual's; the sides are taffy's physical ones)
   const STYLE_PROPS = ["display", "boxSizing", "position", "direction", "overflow", "inset", "margin", "padding", "border",
     "size", "minSize", "maxSize", "aspectRatio", "alignItems", "alignSelf", "justifyItems", "justifySelf", "alignContent",
@@ -157,7 +157,7 @@
     "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
     "boxShadow", "opacity", "accent"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled"];
-  // (CSS's names a mod may reach for, and UI2's)
+  // (CSS's names a mod may reach for, and UI's)
   const STYLE_HINTS = { width: "size: { width }", height: "size: { height }", minWidth: "minSize: { width }",
     maxWidth: "maxSize: { width }", minHeight: "minSize: { height }", maxHeight: "maxSize: { height }",
     paddingLeft: "padding: { left }", paddingRight: "padding: { right }", paddingTop: "padding: { top }",
@@ -304,7 +304,7 @@
       }
       if (!STYLE_PROPS.includes(k))
         throw new TypeErrorC(where + " has no property \"" + k + "\"" + (hasOwn.call(STYLE_HINTS, k)
-          ? ": it is " + STYLE_HINTS[k] + " (UI2's keys are taffy's, parley's and its visual's own names)"
+          ? ": it is " + STYLE_HINTS[k] + " (UI's keys are taffy's, parley's and its visual's own names)"
           : " (the properties are in docs/modding/ui.md, Styles)"));
       styleValue(k, v, where);
     }
@@ -1643,7 +1643,7 @@
     return fn;
   }
 
-  // (the elements are UI2's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
+  // (the elements are UI's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
   const E = {};
   for (const name of ["Box", "Text", "Image", "Icon", "Pressable", "Slider", "Choice", "Keybind", "TextInput",
     "Scroll", "ButtonPrompt", "Window", "Compare"])
@@ -1980,7 +1980,7 @@
   internal(Canvas, "Canvas");
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
-   *  `native.hideGameHud()` (a function that shows it again, api::services::ui2: the game's 2D layer, counted with
+   *  `native.hideGameHud()` (a function that shows it again, api::services::ui: the game's 2D layer, counted with
    *  every mod's hides) where the game's HUD can be hidden; without it, this build cannot, and the call says so */
   function hideGameHud() {
     const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
@@ -2088,7 +2088,7 @@
   }
   const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
 
-  // (UI2's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
+  // (UI's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
     h, Fragment, mount, memo, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,

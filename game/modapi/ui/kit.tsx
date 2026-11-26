@@ -1,4 +1,4 @@
-// UI2's kit, the module "longshot/ui/kit": TypeScript Longshot ships over longshot/ui's primitives and
+// UI's kit, the module "longshot/ui/kit": TypeScript Longshot ships over longshot/ui's primitives and
 // styles, so every control here is a composition a mod could write itself (docs/modding/ui.md, The kit). The game
 // compiles it with its own compiler the first time a mod imports it in a run (script::modules' shipped TypeScript),
 // as it compiles a mod's own TSX; its types are modapi/ui/longshot-ui.d.ts's "longshot/ui/kit".

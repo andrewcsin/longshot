@@ -1,6 +1,6 @@
-//! UI2's main thread (game/DESIGN.md, "The mods' UI in Rust"): `longshot/ui`'s natives (group `Ui`), each
+//! UI's main thread (game/DESIGN.md, "The mods' UI in Rust"): `longshot/ui`'s natives (group `Ui`), each
 //! mod's [`game_ui::shadow::Shadow`] that checks its batches whole, its images through the image decoding
-//! ([`images::ImageSet`]), and the hand-off to the UI thread through the host's [`Ui2Sink`]: the batches kept as
+//! ([`images::ImageSet`]), and the hand-off to the UI thread through the host's [`UiSink`]: the batches kept as
 //! [`Msg`]s, the events back to each mod's `onEvents` at its next frame. With no sink (a host with no UI thread) every
 //! commit is `NotAvailableError` and nothing here runs a frame.
 
@@ -24,7 +24,7 @@ use crate::value::{CallbackId, Value};
 use super::Services;
 use super::images::{self, ImageSet, image_state};
 
-/// UI2's mods' serials have the top bit set: their events are told apart from the old channel's in the one queue.
+/// UI's mods' serials have the top bit set: their events are told apart from the old channel's in the one queue.
 pub const SERIAL_BIT: u32 = 0x8000_0000;
 
 /// A mod's first flush may run this long (part of its start, not counted in its frame).
@@ -40,17 +40,17 @@ pub fn is_engine(id: &ModId) -> bool {
     id.as_str().starts_with(ENGINE_PREFIX)
 }
 
-/// Where UI2 goes (`longshot-game::ui2`: the UI thread; `mod test`: a [`game_ui::core::Core`] of its own).
-pub trait Ui2Sink: Send + Sync {
+/// Where UI goes (`longshot-game::ui`: the UI thread; `mod test`: a [`game_ui::core::Core`] of its own).
+pub trait UiSink: Send + Sync {
     /// A message for the UI thread.
     fn send(&self, m: Msg);
     /// The events the UI posted since the last call, and how many it has dropped in all.
     fn take_events(&self) -> (Vec<Event>, u64);
 }
 
-/// One mod's UI2.
+/// One mod's UI.
 #[derive(Debug, Default)]
-pub struct Ui2Mod {
+pub struct UiMod {
     /// Its serial (with [`SERIAL_BIT`]).
     pub serial: u32,
     /// Its tree as far as checking a batch needs.
@@ -68,7 +68,7 @@ pub struct Ui2Mod {
     hud: BTreeMap<u32, HudName>,
     /// The ops of its batches kept so far (`inspect()`'s).
     ops: u64,
-    /// An engine tree's events since they were last taken (it has no `onEvents`: [`Services::engine_ui2_take_events`]).
+    /// An engine tree's events since they were last taken (it has no `onEvents`: [`Services::engine_ui_take_events`]).
     engine_events: Vec<Event>,
     /// The World places told the UI thread, by root.
     world_sent: HashMap<u32, Option<WorldPlace>>,
@@ -129,20 +129,20 @@ fn mounts_read(batch: &mut serde_json::Value, hud: &mut BTreeMap<u32, HudName>) 
     }
 }
 
-/// UI2's state on the main thread.
+/// UI's state on the main thread.
 #[derive(Debug, Default)]
-pub struct Ui2Service {
-    mods: BTreeMap<ModId, Ui2Mod>,
+pub struct UiService {
+    mods: BTreeMap<ModId, UiMod>,
     next: u32,
     hud_hidden: bool,
     told_dropped: u64,
     measurer: Option<game_ui::text::Measurer>,
 }
 
-impl Ui2Service {
-    /// A mod's UI2, when it has one (tests).
+impl UiService {
+    /// A mod's UI, when it has one (tests).
     #[must_use]
-    pub fn mod_ui(&self, id: &ModId) -> Option<&Ui2Mod> {
+    pub fn mod_ui(&self, id: &ModId) -> Option<&UiMod> {
         self.mods.get(id)
     }
 }
@@ -183,25 +183,25 @@ fn close_ons(batch: &serde_json::Value) -> impl Iterator<Item = &str> {
 }
 
 impl Services {
-    fn ui2_is_action(&self, cx: &mut CallCx<'_>, id: &ModId, setting: &str) -> bool {
+    fn ui_is_action(&self, cx: &mut CallCx<'_>, id: &ModId, setting: &str) -> bool {
         let Ok(m) = self.manifest_of(cx) else { return false };
         matches!(self.settings.borrow().keybind(&self.storage.borrow(), id.as_str(), &m, setting), Ok(Some(_)))
     }
 
     /// An action of `id`'s pressed while the player's input is taken: the UI thread closes `id`'s focused Window if
     /// its `closeOn` names it.
-    pub(crate) fn ui2_close_on(&self, id: &ModId, action: &str) {
-        let serial = self.ui2.borrow().mods.get(id).map(|u| u.serial);
-        if let (Some(mod_serial), Some(sink)) = (serial, self.ui2_sink()) {
+    pub(crate) fn ui_close_on(&self, id: &ModId, action: &str) {
+        let serial = self.ui.borrow().mods.get(id).map(|u| u.serial);
+        if let (Some(mod_serial), Some(sink)) = (serial, self.ui_sink()) {
             sink.send(Msg::CloseOn { mod_serial, action: Arc::from(action) });
         }
     }
 
-    fn ui2_sink(&self) -> Option<Arc<dyn Ui2Sink>> {
-        self.hosts().ui2
+    fn ui_sink(&self) -> Option<Arc<dyn UiSink>> {
+        self.hosts().ui
     }
 
-    fn ui2_grants(&self, id: &ModId) -> Grants {
+    fn ui_grants(&self, id: &ModId) -> Grants {
         Grants {
             hud: self.holds(id, "ui.hud"),
             window: self.holds(id, "ui.window"),
@@ -210,25 +210,25 @@ impl Services {
         }
     }
 
-    fn ui2_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
-        if self.ui2_sink().is_none() {
+    fn ui_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
+        if self.ui_sink().is_none() {
             return Err(ApiError::not_available("longshot/ui (this game build has no UI thread)"));
         }
         let made = {
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             if g.mods.contains_key(id) {
                 false
             } else {
                 g.next = g.next.wrapping_add(1) & !SERIAL_BIT;
                 let serial = SERIAL_BIT | g.next.max(1);
-                g.mods.insert(id.clone(), Ui2Mod { serial, ..Ui2Mod::default() });
+                g.mods.insert(id.clone(), UiMod { serial, ..UiMod::default() });
                 true
             }
         };
         if made && !is_engine(id) {
             let owner = id.clone();
-            let key = self.live_add(main, id, "its UI2".into(), move |s, _| s.ui2_gone(&owner));
-            if let Some(u) = self.ui2.borrow_mut().mods.get_mut(id) {
+            let key = self.live_add(main, id, "its UI".into(), move |s, _| s.ui_gone(&owner));
+            if let Some(u) = self.ui.borrow_mut().mods.get_mut(id) {
                 u.live_key = Some(key);
             }
         }
@@ -237,12 +237,12 @@ impl Services {
 
     /// A batch (JSON text) for mod `id`: `Ok(true)` kept and sent to the UI thread, `Ok(false)` refused (a fault, as
     /// the old channel's).
-    pub fn ui2_commit(&self, cx: &mut CallCx<'_>, text: &str) -> ApiResult<bool> {
+    pub fn ui_commit(&self, cx: &mut CallCx<'_>, text: &str) -> ApiResult<bool> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
-        self.ui2_made(main, &id)?;
-        let grants = self.ui2_grants(&id);
-        match self.ui2_commit_text(&id, grants, text, &mut |a| self.ui2_is_action(cx, &id, a)) {
+        self.ui_made(main, &id)?;
+        let grants = self.ui_grants(&id);
+        match self.ui_commit_text(&id, grants, text, &mut |a| self.ui_is_action(cx, &id, a)) {
             Ok(()) => Ok(true),
             Err(why) => {
                 cx.host.fault("longshot/ui commit", &why);
@@ -253,23 +253,23 @@ impl Services {
 
     /// A batch (JSON text) for an engine tree (`engine:<name>`, no mod: the Insert menu's fallback page), with the
     /// settings page's grant alone and no `closeOn`: `Err` why it was refused or there is no UI thread.
-    pub fn engine_ui2_commit(&self, main: &MainThread, id: &ModId, text: &str) -> Result<(), String> {
+    pub fn engine_ui_commit(&self, main: &MainThread, id: &ModId, text: &str) -> Result<(), String> {
         if !is_engine(id) {
             return Err(format!("{id} is no engine tree's id ({}...)", ENGINE_PREFIX));
         }
-        self.ui2_made(main, id).map_err(|e| e.to_string())?;
+        self.ui_made(main, id).map_err(|e| e.to_string())?;
         let grants = Grants { hud: false, window: false, settings: true, world: false };
-        self.ui2_commit_text(id, grants, text, &mut |_| false)
+        self.ui_commit_text(id, grants, text, &mut |_| false)
     }
 
-    /// An engine tree's events since they were last taken (UI2's, at the frame's start).
-    pub fn engine_ui2_take_events(&self, id: &ModId) -> Vec<Event> {
-        self.ui2.borrow_mut().mods.get_mut(id).map(|u| std::mem::take(&mut u.engine_events)).unwrap_or_default()
+    /// An engine tree's events since they were last taken (UI's, at the frame's start).
+    pub fn engine_ui_take_events(&self, id: &ModId) -> Vec<Event> {
+        self.ui.borrow_mut().mods.get_mut(id).map(|u| std::mem::take(&mut u.engine_events)).unwrap_or_default()
     }
 
-    /// A batch checked whole for `id` (its UI2 made) and sent to the UI thread; `action` says whether a `closeOn`
+    /// A batch checked whole for `id` (its UI made) and sent to the UI thread; `action` says whether a `closeOn`
     /// names one of its actions.
-    fn ui2_commit_text(
+    fn ui_commit_text(
         &self,
         id: &ModId,
         grants: Grants,
@@ -294,11 +294,11 @@ impl Services {
             return Err(format!("closeOn {bad:?} is not one of the mod's keybind settings (its actions)"));
         }
         let (serial, changes) = {
-            let mut g = self.ui2.borrow_mut();
-            let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI2".into()) };
+            let mut g = self.ui.borrow_mut();
+            let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI".into()) };
             let mut hud = u.hud.clone();
             mounts_read(&mut batch, &mut hud);
-            let c = u.shadow.commit(&batch, grants, &|s| images::ui2_src_ok(s)).map_err(|e| e.to_string())?;
+            let c = u.shadow.commit(&batch, grants, &|s| images::ui_src_ok(s)).map_err(|e| e.to_string())?;
             u.ops = u.ops.saturating_add(batch.as_array().map_or(0, |a| a.len() as u64));
             for ch in &c {
                 match ch {
@@ -317,10 +317,10 @@ impl Services {
             u.places_sent.retain(|i, _| shown.contains(i));
             (u.serial, c)
         };
-        self.ui2_images_follow(id);
+        self.ui_images_follow(id);
         let name: Arc<str> =
             self.manifests.borrow().get(id).map_or_else(|| Arc::from(id.as_str()), |m| Arc::from(m.name.as_str()));
-        if let Some(sink) = self.ui2_sink() {
+        if let Some(sink) = self.ui_sink() {
             sink.send(Msg::Batch { mod_serial: serial, id: Arc::from(id.as_str()), name, changes });
         }
         Ok(())
@@ -328,11 +328,11 @@ impl Services {
 
     /// The images a mod's tree names now: new ones made (decoded at the frame's end), the others let go and the UI
     /// thread told.
-    fn ui2_images_follow(&self, id: &ModId) {
+    fn ui_images_follow(&self, id: &ModId) {
         let mut gone = Vec::new();
         let serial;
         {
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             let Some(u) = g.mods.get_mut(id) else { return };
             serial = u.serial;
             let now = u.shadow.srcs();
@@ -354,18 +354,18 @@ impl Services {
             });
             u.images.retain(&used);
         }
-        if let Some(sink) = self.ui2_sink() {
+        if let Some(sink) = self.ui_sink() {
             for src in gone {
                 sink.send(Msg::ImageGone { mod_serial: serial, src });
             }
         }
     }
 
-    /// An image a mod's tree names, as the game has it now (`mod test`'s `game.ui2.image`): `"ready"` (with its size and
+    /// An image a mod's tree names, as the game has it now (`mod test`'s `game.ui.image`): `"ready"` (with its size and
     /// its bytes decoded), `"failed"` or `"loading"`; none when no node names it.
     #[must_use]
-    pub fn ui2_image_state(&self, id: &ModId, src: &str) -> Option<(&'static str, u32, u32, usize)> {
-        let g = self.ui2.borrow();
+    pub fn ui_image_state(&self, id: &ModId, src: &str) -> Option<(&'static str, u32, u32, usize)> {
+        let g = self.ui.borrow();
         let u = g.mods.get(id)?;
         let (iid, _) = u.srcs.get(src)?;
         let v = u.images.view(*iid)?;
@@ -378,20 +378,16 @@ impl Services {
 
     /// The mod has mounted a debug page (the Mods tab's Open debug page).
     #[must_use]
-    pub fn ui2_has_debug(&self, id: &ModId) -> bool {
-        self.ui2
-            .borrow()
-            .mods
-            .get(id)
-            .is_some_and(|u| u.shadow.mounts().any(|(_, s)| s == game_ui::ops::Surface::Debug))
+    pub fn ui_has_debug(&self, id: &ModId) -> bool {
+        self.ui.borrow().mods.get(id).is_some_and(|u| u.shadow.mounts().any(|(_, s)| s == game_ui::ops::Surface::Debug))
     }
 
     /// `onEvents(fn)`.
-    pub fn ui2_on_events(&self, cx: &mut CallCx<'_>, f: Option<CallbackId>) -> ApiResult<()> {
+    pub fn ui_on_events(&self, cx: &mut CallCx<'_>, f: Option<CallbackId>) -> ApiResult<()> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
-        self.ui2_made(main, &id)?;
-        let old = self.ui2.borrow_mut().mods.get_mut(&id).and_then(|u| std::mem::replace(&mut u.on_events, f));
+        self.ui_made(main, &id)?;
+        let old = self.ui.borrow_mut().mods.get_mut(&id).and_then(|u| std::mem::replace(&mut u.on_events, f));
         if let Some(cb) = f {
             cx.host.keep(cb);
         }
@@ -402,11 +398,11 @@ impl Services {
     }
 
     /// `requestFlush(fn)`: `fn` once at the end of this frame's update round.
-    pub fn ui2_request_flush(&self, cx: &mut CallCx<'_>, f: CallbackId) -> ApiResult<()> {
+    pub fn ui_request_flush(&self, cx: &mut CallCx<'_>, f: CallbackId) -> ApiResult<()> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
-        self.ui2_made(main, &id)?;
-        let old = self.ui2.borrow_mut().mods.get_mut(&id).and_then(|u| u.flush.replace(f));
+        self.ui_made(main, &id)?;
+        let old = self.ui.borrow_mut().mods.get_mut(&id).and_then(|u| u.flush.replace(f));
         cx.host.keep(f);
         if let Some(old) = old.filter(|o| *o != f) {
             cx.host.release(old);
@@ -414,9 +410,9 @@ impl Services {
         Ok(())
     }
 
-    /// `measure(text, style, def)`: the text's size as UI2 lays it out, in virtual px, on one line unless its style
+    /// `measure(text, style, def)`: the text's size as UI lays it out, in virtual px, on one line unless its style
     /// wraps it at its `size`'s width. `def` (JSON) is the style's definition when no batch has sent it yet.
-    pub fn ui2_measure(
+    pub fn ui_measure(
         &self,
         cx: &mut CallCx<'_>,
         text: &str,
@@ -429,7 +425,7 @@ impl Services {
         }
         let id = cx.mod_id.clone();
         let theme = Theme::default();
-        let mut g = self.ui2.borrow_mut();
+        let mut g = self.ui.borrow_mut();
         let unsent = |s: u32| {
             let d = def.filter(|d| d.len() <= game_ui::caps::STYLE_BYTES)?;
             let v = serde_json::from_str::<serde_json::Value>(d).ok()?;
@@ -456,14 +452,14 @@ impl Services {
 
     /// The nodes of a mod's UI that are live now, and the ops of its batches kept so far (`inspect()`'s).
     #[must_use]
-    pub fn ui2_numbers(&self, id: &ModId) -> (usize, u64) {
-        self.ui2.borrow().mods.get(id).map_or((0, 0), |u| (u.shadow.len(), u.ops))
+    pub fn ui_numbers(&self, id: &ModId) -> (usize, u64) {
+        self.ui.borrow().mods.get(id).map_or((0, 0), |u| (u.shadow.len(), u.ops))
     }
 
     /// A mod's HUD roots as the Mods tab's HUD layout lists them: each one's key (its mount's `id`, else `#` and its
     /// place among the mod's HUD roots, `#1` the first mounted), its title, and its own region.
-    pub(crate) fn ui2_hud_roots(&self, id: &ModId) -> Vec<(String, Option<String>, u8)> {
-        let g = self.ui2.borrow();
+    pub(crate) fn ui_hud_roots(&self, id: &ModId) -> Vec<(String, Option<String>, u8)> {
+        let g = self.ui.borrow();
         let Some(u) = g.mods.get(id) else { return Vec::new() };
         let mut roots: Vec<(u32, u8)> = u
             .shadow
@@ -488,14 +484,14 @@ impl Services {
     /// Each mod's World roots placed for this frame (their point, or their actor's, through the frame's view), and
     /// its HUD roots' places the player chose: what changed told the UI thread.
     #[allow(clippy::cast_possible_truncation)]
-    fn ui2_world_and_places(&self, main: &MainThread, sink: &Arc<dyn Ui2Sink>) {
-        let ids: Vec<ModId> = self.ui2.borrow().mods.keys().cloned().collect();
+    fn ui_world_and_places(&self, main: &MainThread, sink: &Arc<dyn UiSink>) {
+        let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
             let follows = self.holds(id, "actors.read");
             let places = self.hud_layout(id);
             let keys: BTreeMap<u32, String> = {
                 let mut n = 0;
-                let g = self.ui2.borrow();
+                let g = self.ui.borrow();
                 let Some(u) = g.mods.get(id) else { continue };
                 let mut roots: Vec<u32> =
                     u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
@@ -511,7 +507,7 @@ impl Services {
                     .collect()
             };
             let worlds: Vec<(u32, game_ui::ops::WorldProps)> = {
-                let g = self.ui2.borrow();
+                let g = self.ui.borrow();
                 let Some(u) = g.mods.get(id) else { continue };
                 u.shadow
                     .mounts()
@@ -552,7 +548,7 @@ impl Services {
                 });
                 out.push((root, place));
             }
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             let Some(u) = g.mods.get_mut(id) else { continue };
             for (root, place) in out {
                 let was = u.world_sent.get(&root).copied().flatten();
@@ -572,23 +568,23 @@ impl Services {
         }
     }
 
-    /// A mod's UI2 given back (its stop): the UI thread told.
-    pub fn ui2_gone(&self, id: &ModId) {
-        let gone = self.ui2.borrow_mut().mods.remove(id);
-        if let (Some(u), Some(sink)) = (gone, self.ui2_sink()) {
+    /// A mod's UI given back (its stop): the UI thread told.
+    pub fn ui_gone(&self, id: &ModId) {
+        let gone = self.ui.borrow_mut().mods.remove(id);
+        if let (Some(u), Some(sink)) = (gone, self.ui_sink()) {
             sink.send(Msg::Gone(u.serial));
         }
     }
 
     /// Before the `frame` event: each mod's events of the last frame to its `onEvents`, in load order.
-    pub fn ui2_frame_begin(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let Some(sink) = self.ui2_sink() else { return };
+    pub fn ui_frame_begin(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        let Some(sink) = self.ui_sink() else { return };
         let (taken, dropped) = sink.take_events();
         {
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             if dropped != g.told_dropped {
                 host_sys::log::warn(&format!(
-                    "script runtime: UI2 dropped {} events (more than {} waiting)",
+                    "script runtime: UI dropped {} events (more than {} waiting)",
                     dropped.wrapping_sub(g.told_dropped),
                     game_ui::caps::EVENTS
                 ));
@@ -600,7 +596,7 @@ impl Services {
         }
         {
             // (an engine tree's events kept for it to take: it has no onEvents)
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             for (id, u) in &mut g.mods {
                 if is_engine(id) {
                     u.engine_events.extend(taken.iter().filter(|e| e.mod_serial == u.serial).cloned());
@@ -611,7 +607,7 @@ impl Services {
         }
         let order = self.load_order.borrow().clone();
         let calls: Vec<(ModId, CallbackId, Vec<Value>)> = {
-            let g = self.ui2.borrow();
+            let g = self.ui.borrow();
             order
                 .iter()
                 .filter_map(|id| {
@@ -638,11 +634,11 @@ impl Services {
     }
 
     /// After the together step: each mod's `requestFlush` function once, in load order.
-    pub fn ui2_update_end(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+    pub fn ui_update_end(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         let order = self.load_order.borrow().clone();
         for id in order {
             let (cb, first) = {
-                let mut g = self.ui2.borrow_mut();
+                let mut g = self.ui.borrow_mut();
                 let Some(u) = g.mods.get_mut(&id) else { continue };
                 let Some(cb) = u.flush.take() else { continue };
                 let first = !u.flushed;
@@ -659,21 +655,21 @@ impl Services {
     }
 
     /// At the frame's end: the images decoded since handed to the UI thread, and the game's HUD followed.
-    pub fn ui2_frame_end(&mut self, main: &MainThread) {
-        let Some(sink) = self.ui2_sink() else { return };
-        if self.ui2.borrow().mods.is_empty() {
+    pub fn ui_frame_end(&mut self, main: &MainThread) {
+        let Some(sink) = self.ui_sink() else { return };
+        if self.ui.borrow().mods.is_empty() {
             return;
         }
-        self.ui2_world_and_places(main, &sink);
+        self.ui_world_and_places(main, &sink);
         let disk = Arc::clone(&self.disk);
         let icons = self.hosts().icons;
-        let ids: Vec<ModId> = self.ui2.borrow().mods.keys().cloned().collect();
+        let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
             let root = self.mod_root(id);
             let from = images::Sources { root: root.as_ref(), disk: &disk, icons: icons.as_ref() };
             let mut ready = Vec::new();
             {
-                let mut g = self.ui2.borrow_mut();
+                let mut g = self.ui.borrow_mut();
                 let Some(u) = g.mods.get_mut(id) else { continue };
                 u.images.frame(id.as_str(), &from);
                 for (src, (iid, sent)) in &mut u.srcs {
@@ -702,7 +698,7 @@ impl Services {
         }
         let hidden = !self.hud_shown();
         let changed = {
-            let mut g = self.ui2.borrow_mut();
+            let mut g = self.ui.borrow_mut();
             let c = g.hud_hidden != hidden;
             g.hud_hidden = hidden;
             c

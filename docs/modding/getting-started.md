@@ -330,8 +330,8 @@ Since `mod.json` changed, restart the game (close it, and `Longshot.exe mod run`
 "shows the hearts on the HUD": { fake: true, run: async (game, assert) => {
   game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
   await game.frames(1);   // (the HUD shows from the end of the first frame)
-  assert.equal(game.ui2.text(), "3 / 3 hearts");
-  assert.deepEqual(game.ui2.look("3 / 3 hearts").color, game.ui2.color("$ink"));
+  assert.equal(game.ui.text(), "3 / 3 hearts");
+  assert.deepEqual(game.ui.look("3 / 3 hearts").color, game.ui.color("$ink"));
 } },
 ```
 
@@ -378,10 +378,10 @@ and its permissions. In the fake game, `game.setSetting` changes it as the playe
 "turns red at the hearts the player chose": { fake: true, run: async (game, assert) => {
   game.enterMap("test-field").setPlayer({ life: 8, maxLife: 12 });
   await game.frames(1);
-  assert.deepEqual(game.ui2.look("2 / 3 hearts").color, game.ui2.color("$ink"));
+  assert.deepEqual(game.ui.look("2 / 3 hearts").color, game.ui.color("$ink"));
   game.setSetting("warn_at", 2);
   await game.frames(2);
-  assert.deepEqual(game.ui2.look("2 / 3 hearts").color, game.ui2.color("$danger"));
+  assert.deepEqual(game.ui.look("2 / 3 hearts").color, game.ui.color("$danger"));
 } },
 ```
 

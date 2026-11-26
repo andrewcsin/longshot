@@ -1,5 +1,5 @@
 // (longshot) Dear ImGui (third_party/imgui) over the window's image (vk_imgui.h): at the window's size, after the game's picture,
-// its scaling and frame generation, in present_image. The overlays are drawn with ImGui's draw lists (vk_menu.cpp, vk_ui.h);
+// its scaling and frame generation, in present_image. The overlays are drawn with ImGui's draw lists (vk_menu.cpp, vk_ui_theme.h);
 // ImGui takes no input of its own: the menu keeps its keys, gamepad and mouse (vk_menu.cpp menu_tick).
 // Textures (the fonts' glyphs, the logo) are copied in on the present's own command buffer, before its render pass: the
 // backend's own upload (a submit and vkQueueWaitIdle on the queue) is never used, so a new glyph never stalls the game.
@@ -256,7 +256,7 @@ VkFormat target_format() { return dev.offscreen ? VK_FORMAT_R8G8B8A8_UNORM : dev
 bool is_srgb(VkFormat f) {
     return f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
 }
-/// The draw lists' colours (sRGB, as vk_ui.h gives them) in linear light, for an sRGB window image that encodes them again
+/// The draw lists' colours (sRGB, as vk_ui_theme.h gives them) in linear light, for an sRGB window image that encodes them again
 void linearize(ImDrawData* dd) {
     static unsigned char lut[256];
     if (!lut[255])
@@ -358,7 +358,7 @@ void update_texture(VkCommandBuffer cmd, ImTextureData* tex) {
         Tex made;
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ci.imageType = VK_IMAGE_TYPE_2D;
-        // (an sRGB window image without a UNORM view blends in linear light: the logo sampled as sRGB to match, vk_ui.h's
+        // (an sRGB window image without a UNORM view blends in linear light: the logo sampled as sRGB to match, vk_ui_theme.h's
         // colours made linear in record. The glyphs are white, their coverage in alpha: the same either way)
         ci.format = srgb_target ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         ci.extent = {(uint32_t)tex->Width, (uint32_t)tex->Height, 1};
@@ -468,7 +468,7 @@ bool init() {
 // (longshot) the mods' images' textures (user_texture): registered with ImGui as the logo is, so update_texture uploads them;
 // a released one is destroyed through ImGui's own path (WantDestroyNextFrame, then the backend's Destroyed), then let go here
 std::vector<ImTextureData*> users, releasing;
-std::vector<ImTextureData*> kept_pixels;   // ((longshot) UI2's pages: their pixels stay, for the next rect's update)
+std::vector<ImTextureData*> kept_pixels;   // ((longshot) UI's pages: their pixels stay, for the next rect's update)
 void sweep_users() {
     for (ImTextureData* t : users)   // (up: its pixels are the GPU's now; WantDestroyNextFrame keeps a destroyed one gone)
         if (t->Status == ImTextureStatus_OK && t->Pixels && std::find(kept_pixels.begin(), kept_pixels.end(), t) == kept_pixels.end())

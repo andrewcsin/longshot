@@ -5,7 +5,7 @@
 game does in Rust, styled by **interned styles** with **states** and the player's **theme tokens**, with a **kit** of
 ready controls written in TypeScript over them. Its modules are `longshot/ui`, `longshot/ui/jsx-runtime` and
 `longshot/ui/kit`. How it works inside, and its wire format, are [game/DESIGN.md](../../game/DESIGN.md)'s "The mods' UI
-in Rust"; the renderer's side is [docs/dev/reference/ui2-draw-list.md](../dev/reference/ui2-draw-list.md).
+in Rust"; the renderer's side is [docs/dev/reference/ui-draw-list.md](../dev/reference/ui-draw-list.md).
 
 ## A first HUD and window
 
@@ -112,12 +112,12 @@ const s = styles({
   and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic), so a mod
   styled by tokens follows it, and a theme change costs the mod nothing.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
-  small visual of UI2's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
+  small visual of UI's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
   camelCase, so what taffy's and parley's documentation say of a field holds here. The sides (`padding`, `margin`,
   `inset`, `border`) are physical: one length, or `{ left, right, top, bottom }`, a side left out keeping what it had;
   sizes (`size`, `minSize`, `maxSize`, `gap`) one length or `{ width, height }`. `direction: "rtl"` (inherited) runs a
   row from the right, puts `start` alignment on the right and lays Arabic or Hebrew out as it should. A CSS name is
-  refused with UI2's (`width` is `size: { width }`, `borderWidth` is `border`).
+  refused with UI's (`width` is `size: { width }`, `borderWidth` is `border`).
 
 The properties, by what they are part of (their values and ranges are [the wire format's](../../game/DESIGN.md),
 game/DESIGN.md, "Styles"; the types say each):
@@ -169,11 +169,11 @@ PageUp and PageDown switch a window's `Tabs`, Back closes what is open inside be
 clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot break the
 order, which is the layout's.
 
-## Testing it: game.ui2
+## Testing it: game.ui
 
-`Longshot.exe mod test` runs UI2 headless with the game's own layout and text, so a test reads real sizes:
+`Longshot.exe mod test` runs UI headless with the game's own layout and text, so a test reads real sizes:
 
-| `game.ui2.` | Does |
+| `game.ui.` | Does |
 |---|---|
 | `tree()` | the mod's mounted roots as the game has them: each `{ mod, root, surface, closed, node }`, a node `{ id, kind, text, value, children }` (`text` a Text's, `value` an input's) |
 | `layout(target)` | a node's laid-out box (`{ x, y, width, height }`, virtual px): what its `onLayout` hears |

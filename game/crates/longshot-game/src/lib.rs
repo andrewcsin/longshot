@@ -57,7 +57,7 @@ pub mod switches;
 pub mod sysmods;
 pub mod tables;
 pub mod textures;
-pub mod ui2;
+pub mod ui;
 pub mod world;
 
 use core::ffi::c_int;

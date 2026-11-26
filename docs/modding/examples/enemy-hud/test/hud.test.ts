@@ -3,7 +3,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
-const hudText = (game: FakeGame) => game.ui2.text();
+const hudText = (game: FakeGame) => game.ui.text();
 
 export default {
   "lists the enemies with health, not the others": async (game, assert) => {
@@ -21,9 +21,9 @@ export default {
     game.damage({ target: "a", hit: 6 });
     await game.frames(2);
     // (the kit's Badge: a box of the tone's colour around its text)
-    const badge = game.ui2.nodes().find((n) => n.kind === "Box" && n.children?.[0]?.text === "2 / 8");
+    const badge = game.ui.nodes().find((n) => n.kind === "Box" && n.children?.[0]?.text === "2 / 8");
     assert.ok(badge, "the badge");
-    assert.deepEqual(game.ui2.look(badge!).background, game.ui2.color("$danger"));
+    assert.deepEqual(game.ui.look(badge!).background, game.ui.color("$danger"));
     game.damage({ target: "a", hit: 6 });
     await game.frames(3);
     assert.equal(hudText(game), "1 defeated");

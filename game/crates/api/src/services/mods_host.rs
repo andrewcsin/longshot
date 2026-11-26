@@ -555,7 +555,7 @@ impl ModsHostApi for Services {
                 // (the Mods tab's Open debug page: the renderer closes the menu and hosts the page in play)
                 let opened = text_field(&a, "id", op)
                     .ok()
-                    .filter(|id| self.ui2_has_debug(&crate::call::ModId::new(id.as_str())))
+                    .filter(|id| self.ui_has_debug(&crate::call::ModId::new(id.as_str())))
                     .is_some_and(|id| host_sys::renderer_settings::set(&format!("@debug:{id}"), 1) == 1);
                 if !opened {
                     promise.reject(ApiError::mods_host("refused", "No debug page of that mod can be opened now."));

@@ -1,5 +1,5 @@
 // The menu's tests, on the fake game (Longshot.exe mod test game/mods/menu; cargo test -p modtool runs them too), its
-// settings page hosted as the Insert menu hosts it (game.ui2.host) and read from UI2's trees (game.ui2). The parity
+// settings page hosted as the Insert menu hosts it (game.ui.host) and read from UI's trees (game.ui). The parity
 // tests draw the C++ menu's every row (menu_rows.json: tests/test_settings_decls.py writes it from the menu as built)
 // and check each tab and page against it: every row and heading, in order, with its label, its input's kind and its
 // focus keys in the menu's order. The others check the values, the texts the renderer gives in its language, the
@@ -27,7 +27,7 @@ function menuDecls(): Decl[] {
 }
 
 /** The page's nodes, depth first (the hosted settings root's). */
-const page = (game: Game): Node[] => game.ui2.nodes("settings");
+const page = (game: Game): Node[] => game.ui.nodes("settings");
 
 /** The focus keys of the menu's inputs as drawn, in the tree's order. */
 function drawnKeys(game: Game): string[] {
@@ -71,7 +71,7 @@ function wantSections(page: string): string[] {
 
 async function started(game: Game, decls: Decl[]) {
   game.menu.declare(decls).open(true);
-  game.ui2.host(MENU);
+  game.ui.host(MENU);
   // (the declarations are read in a frame of their own, the page's rows the frame after: drawn by the third at most)
   await game.frames(2);
   for (let f = 0; f < 2 && shows(game, /^(Loading…|Chargement…)$/); f++)
@@ -85,16 +85,16 @@ const REREAD_S = 0.25;
 const reread = (game: Game) => game.frames(2, { dt: REREAD_S });
 
 async function showTab(game: Game, index: number) {
-  game.ui2.change(game.ui2.find({ kind: "Tabs" }), index);
+  game.ui.change(game.ui.find({ kind: "Tabs" }), index);
   await game.frames(2);
 }
 
 /** A row's drawn input, by its focus key. */
-const input = (game: Game, key: string): Node => game.ui2.find({ focusKey: key });
+const input = (game: Game, key: string): Node => game.ui.find({ focusKey: key });
 
 /** Pressed (its confirm), and a frame for the mod to hear it and draw again. */
 async function press(game: Game, key: string) {
-  game.ui2.activate(input(game, key));
+  game.ui.activate(input(game, key));
   await game.frames(2);
 }
 
@@ -107,11 +107,11 @@ export default {
     const decls = menuDecls();
     await started(game, decls);
     const tabs = decls.filter((d) => d.kind === "tab");
-    assert.deepEqual(game.ui2.find({ kind: "Tabs" }).props.options, tabs.map((t) => t.label));
+    assert.deepEqual(game.ui.find({ kind: "Tabs" }).props.options, tabs.map((t) => t.label));
     for (const [i, tab] of tabs.entries()) {
       await showTab(game, i);
       if (tab.key === "mods") {
-        assert.equal(game.ui2.findAll({ kind: "Slot", name: "mods" }).length, 1,
+        assert.equal(game.ui.findAll({ kind: "Slot", name: "mods" }).length, 1,
           "the Mods tab's body is the slot system/mods-tab fills");
         continue;
       }
@@ -122,7 +122,7 @@ export default {
         const n = input(game, d.key);
         assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);
         if (d.kind === "button" || d.kind === "link")
-          assert.equal(game.ui2.text(n), d.kind === "link" ? `${d.label} >` : d.label, `${d.key}'s label`);
+          assert.equal(game.ui.text(n), d.kind === "link" ? `${d.label} >` : d.label, `${d.key}'s label`);
         else
           assert.equal(n.props.label, d.label, `${d.key}'s label`);
       }
@@ -147,7 +147,7 @@ export default {
       assert.ok(shows(game, p.label), `the page ${p.key}'s title`);
       assert.deepEqual(drawnKeys(game), ["@back", ...wantKeys(p.key)], `the page ${p.key}`);
       await press(game, "@back");
-      assert.equal(game.ui2.findAll({ kind: "Tabs" }).length, 1, `Back from ${p.key}: the tabs again`);
+      assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, `Back from ${p.key}: the tabs again`);
     }
   },
 
@@ -159,9 +159,9 @@ export default {
       { page: "adv", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
     ]);
     await press(game, "@adv");
-    game.ui2.nav("back");
+    game.ui.nav("back");
     await game.frames(2);
-    assert.equal(game.ui2.findAll({ kind: "Tabs" }).length, 1, "Back pressed the page's @back");
+    assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, "Back pressed the page's @back");
   },
 
   "a tab or page switched to is drawn whole from its first frame: never the old page's rows, nor only its buttons": async (game: Game, assert: Assert) => {
@@ -182,16 +182,16 @@ export default {
     };
     let at = 0;
     for (const [i, tab] of [...tabs.entries()].slice(1)) {
-      game.ui2.change(game.ui2.find({ kind: "Tabs" }), i);
+      game.ui.change(game.ui.find({ kind: "Tabs" }), i);
       await watch(`${tabs[at]!.key} to ${tab.key}`, keysOf(tabs[at]!), keysOf(tab));
       at = i;
     }
     const link = decls.find((d) => d.kind === "link" && tabs.some((t) => t.key === d.page))!;
     const home = keysOf(tabs.find((t) => t.key === link.page)!);
     await showTab(game, tabs.findIndex((t) => t.key === link.page));
-    game.ui2.activate(input(game, link.key));
+    game.ui.activate(input(game, link.key));
     await watch(`the page ${link.opens}`, home, ["@back", ...wantKeys(link.opens)]);
-    game.ui2.activate(input(game, "@back"));
+    game.ui.activate(input(game, "@back"));
     await watch(`Back from ${link.opens}`, ["@back", ...wantKeys(link.opens)], home);
   },
 
@@ -239,10 +239,10 @@ export default {
       { page: "graphics", kind: "button", key: "@Apply", label: "Apply", opens: "" },
       { page: "graphics", kind: "text", key: "custom_res", label: "Custom size", opens: "" },
     ]);
-    game.ui2.activate(input(game, "vsync"));
-    game.ui2.change(input(game, "aa"), 2);
-    game.ui2.activate(input(game, "@Apply"));
-    game.ui2.submit(input(game, "custom_res"), "1600x900");
+    game.ui.activate(input(game, "vsync"));
+    game.ui.change(input(game, "aa"), 2);
+    game.ui.activate(input(game, "@Apply"));
+    game.ui.submit(input(game, "custom_res"), "1600x900");
     await game.frames(2);
     assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press @Apply", "text custom_res 1600x900"]);
   },
@@ -269,12 +269,12 @@ export default {
     await reread(game);
     assert.ok(shows(game, "Testing: 12% -> 24%"), "its text");
     // (the kit's Progress: a track and its fill, the fill 24% of it)
-    const label = game.ui2.find("Testing: 12% -> 24%");
+    const label = game.ui.find("Testing: 12% -> 24%");
     const column = page(game).find((n) => n.id === label.parent);
     const track = column.children[1];
     const fill = track.children[0];
-    const t = game.ui2.layout({ mod: label.mod, id: track.id });
-    const f = game.ui2.layout({ mod: label.mod, id: fill.id });
+    const t = game.ui.layout({ mod: label.mod, id: track.id });
+    const f = game.ui.layout({ mod: label.mod, id: fill.id });
     assert.ok(t.width > 100, "the bar is drawn: " + JSON.stringify(t));
     assert.ok(Math.abs(f.width / t.width - 0.24) < 0.02, `the level: ${f.width} of ${t.width}`);
   },
@@ -335,9 +335,9 @@ export default {
     assert.equal(input(game, "bind_jump:pad1").value, 1);
     assert.equal(input(game, "bind_jump:key2").value, "Space");
     assert.equal(input(game, "bind_jump:toggle").props.selected, undefined, "its toggle off");
-    game.ui2.change(input(game, "bind_jump:pad0"), 2);
+    game.ui.change(input(game, "bind_jump:pad0"), 2);
     await game.frames(2);
-    game.ui2.change(input(game, "bind_jump:key3"), "F7");
+    game.ui.change(input(game, "bind_jump:key3"), "F7");
     await game.frames(2);
     assert.ok(shows(game, "F7 is used by Crouch."));
     assert.equal(input(game, "@yes").props.autoFocus, true, "Swap is chosen first");
@@ -379,11 +379,11 @@ export default {
       { page: "graphics", kind: "slider", key: "sharpness", label: "Sharpness", opens: "", lo: 0, hi: 10 },
     ]);
     await press(game, "@close:sharpness");
-    const w = game.ui2.tree().find((r: any) => r.surface === "window" && !r.closed);
+    const w = game.ui.tree().find((r: any) => r.surface === "window" && !r.closed);
     assert.ok(w, "the tune window");
     assert.equal(w.node.props.dock, "bottom");
     assert.equal(w.node.props.passInput, true);
-    game.ui2.change(game.ui2.find({ kind: "Slider" }, { within: { ...w.node, mod: w.mod } }), 7);
+    game.ui.change(game.ui.find({ kind: "Slider" }, { within: { ...w.node, mod: w.mod } }), 7);
     await game.frames(2);
     assert.deepEqual(game.menu.asked, ["set sharpness 7"]);
   },
@@ -397,7 +397,7 @@ export default {
     await game.frames(3);
     assert.deepEqual(game.menu.reads, closed, "closed: nothing read");
     game.menu.open(true);
-    game.ui2.host(MENU);
+    game.ui.host(MENU);
     await game.frames(3);
     assert.equal(input(game, "vsync").props.selected, true, "open: read again");
   },
@@ -443,14 +443,14 @@ export default {
     ]);
     await game.frames(2, { dt: 0 });
     const reads = game.menu.reads;
-    const commits = game.ui2.commits;
+    const commits = game.ui.commits;
     await game.frames(30, { dt: 0 });
     assert.deepEqual(game.menu.reads, reads, "idle: no read of the renderer");
-    assert.equal(game.ui2.commits, commits, "idle: no UI batch");
+    assert.equal(game.ui.commits, commits, "idle: no UI batch");
     await reread(game);
     assert.ok(game.menu.reads.rows > reads.rows, "REREAD_S passed: the rows read again");
     assert.equal(game.menu.reads.decls, reads.decls, "the declarations once a generation");
-    assert.equal(game.ui2.commits, commits, "the rows as they were: nothing drawn again");
+    assert.equal(game.ui.commits, commits, "the rows as they were: nothing drawn again");
     const calls = game.menu.reads.rows - reads.rows;
     await reread(game);
     assert.equal(game.menu.reads.rows - reads.rows, 2 * calls, "each re-read reads the page's rows and the question once");
@@ -464,17 +464,17 @@ export default {
       { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 2, step: 1 },
     ]);
     await game.frames(2, { dt: 0 });
-    const commits = game.ui2.commits;
+    const commits = game.ui.commits;
     game.menu.setRow("hdr", { value: 1 });
     await reread(game);
-    assert.equal(game.ui2.commits, commits + 1, "one UI batch");
+    assert.equal(game.ui.commits, commits + 1, "one UI batch");
     assert.equal(input(game, "hdr").props.selected, true, "the row drawn with its value");
     // (every op of the batch is on the changed row's input or under it)
     const row = input(game, "hdr");
     const under = new Set<number>();
     const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
     walk(row);
-    const ops = game.ui2.lastBatch ?? [];
+    const ops = game.ui.lastBatch ?? [];
     assert.ok(ops.length > 0, "the batch changes something");
     for (const op of ops)
       assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
@@ -493,19 +493,19 @@ export default {
     await game.frames(2, { dt: 0 });
     for (const [f, level] of [10, 20, 30].entries()) {
       const reads = game.menu.reads.rows;
-      const commits = game.ui2.commits;
+      const commits = game.ui.commits;
       game.menu.setRow("microphone_level", { value: level * 10, text: `Testing: ${level}%` });
       game.menu.setRow("mute_bg", { value: f % 2 });   // (not live: not read in these frames)
       await game.frames(1, { dt: 0 });
       assert.equal(game.menu.reads.rows - reads, 1, `frame ${f + 1}: the live row alone read`);
       assert.ok(shows(game, `Testing: ${level}%`), `frame ${f + 1}: the meter's new level drawn`);
-      assert.equal(game.ui2.commits, commits + 1, `frame ${f + 1}: one UI batch`);
-      const label = game.ui2.find(`Testing: ${level}%`);
+      assert.equal(game.ui.commits, commits + 1, `frame ${f + 1}: one UI batch`);
+      const label = game.ui.find(`Testing: ${level}%`);
       const line = page(game).find((n) => n.id === label.parent);
       const under = new Set<number>();
       const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
       walk(line);
-      for (const op of game.ui2.lastBatch ?? [])
+      for (const op of game.ui.lastBatch ?? [])
         assert.ok(op[0] === "style" || typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the meter's line alone`);
     }
     assert.equal(input(game, "mute_bg").props.selected, undefined, "the other row as it was read before");
@@ -525,7 +525,7 @@ export default {
     const before = drawnKeys(game);
     assert.deepEqual(before, ["vsync", "hdr"]);
     const after = ["volume", "@close:volume", "mute_bg"];
-    game.ui2.change(game.ui2.find({ kind: "Tabs" }), 1);
+    game.ui.change(game.ui.find({ kind: "Tabs" }), 1);
     const seen: string[][] = [];
     for (let f = 0; f < 3; f++) {
       await game.frames(1, { dt: 0 });
@@ -547,7 +547,7 @@ export default {
     ]).open(true);
     await game.frames(5);
     assert.deepEqual(game.faults, []);
-    game.ui2.host(MENU);
+    game.ui.host(MENU);
     await game.frames(1);
     assert.ok(shows(game, "Loading…"), "the page says Loading while the renderer reads them");
     assert.equal(game.menu.reads.decls, 0, "nothing read while held");

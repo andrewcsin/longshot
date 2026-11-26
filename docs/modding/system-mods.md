@@ -196,7 +196,7 @@ input as it opens: the player opened it on purpose to read it, so the game gets 
 the D-pad move between its controls, the shoulder buttons (PageUp and PageDown) between its tabs, Enter or A presses, and
 Esc, B or its close box closes it ([the player closing a window](ui.md#windows-and-the-games-input)); its key's action
 does not fire while the window has the input. It fills the screen, an ultrawide's too: the game lays its table, graphs
-and lists out in the room there is (UI2's layout), and each graph is drawn at the size its Canvas was laid out at.
+and lists out in the room there is (UI's layout), and each graph is drawn at the size its Canvas was laid out at.
 
 It is laid out as a desktop tool, every part in a box of its own and nothing over another (its tests lay it out with the
 game's own layout, as `mod test` does): a **header bar**, then the **tabs**,

@@ -5,7 +5,7 @@
 #include "menu/reshade.h"
 #include "reshade/fx_runtime.h"
 #include "vk_menu_hit.h"
-#include "vk_ui.h"
+#include "vk_ui_theme.h"
 #endif
 
 namespace mkwvk {

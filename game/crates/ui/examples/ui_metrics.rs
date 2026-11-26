@@ -1,12 +1,12 @@
-//! UI2's spike metrics, game-free (game/DESIGN.md, "The spike's metrics"): `cargo run --release -p game-ui --example
-//! ui2_metrics [<folder for the pictures>]`. Prints one JSON line a measure:
+//! UI's spike metrics, game-free (game/DESIGN.md, "The spike's metrics"): `cargo run --release -p game-ui --example
+//! ui_metrics [<folder for the pictures>]`. Prints one JSON line a measure:
 //!
 //! - `idle`: a present with nothing changed (a window of 500 nodes laid out and painted once): its CPU time;
 //! - `menu`: a present with one text changed in it (the menu's typical frame), and one whose every style resolves
 //!   again (a theme change): their CPU time, and the draw list's size (what the GPU draws a frame);
 //! - `cjk_4k`: 2,000 distinct CJK letters in a window at 3840 x 2160: the atlas's pages and CPU bytes, and its upload;
 //! - `nav`: the controller's Down and Right over a 20 x 10 grid of controls: a step's CPU time;
-//! - `pictures`: CJK and Arabic lines drawn by the reference renderer into `<folder>/ui2_cjk_arabic.png`.
+//! - `pictures`: CJK and Arabic lines drawn by the reference renderer into `<folder>/ui_cjk_arabic.png`.
 //!
 //! The system's fonts are read for CJK and Arabic (Noto CJK, Noto Sans Arabic, or Windows' own): with none, their
 //! letters fall back and the line says so.
@@ -198,7 +198,7 @@ fn pictures(dir: &str) {
     let mut tex = game_ui::reference::Textures::default();
     tex.take(&f);
     let pic = game_ui::reference::render(&f, &tex);
-    let path = std::path::Path::new(dir).join("ui2_cjk_arabic.png");
+    let path = std::path::Path::new(dir).join("ui_cjk_arabic.png");
     let ok = std::fs::write(&path, pic.png()).is_ok();
     println!(
         "{}",

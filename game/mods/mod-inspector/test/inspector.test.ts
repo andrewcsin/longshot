@@ -1,10 +1,10 @@
 // The mod inspector's tests, run with `Longshot.exe mod test game/mods/mod-inspector` over the fake game, which lays the
-// mod's UI out as the game does (game.ui2). The fake game times nothing: a test sets the numbers inspect() gives
+// mod's UI out as the game does (game.ui). The fake game times nothing: a test sets the numbers inspect() gives
 // (game.modStats, a stand-in's log lines too), and reads what the mod's mods.control calls asked (game.controls). It
 // trusts this mod as a system mod by its folder, game/mods/. The UI shows from the end of a frame; what the player does
 // reaches the mod at its next frame. TypeScript, compiled on the fly by `mod test`, as src/ is.
 
-import type { FakeGame, Tests, Ui2Draw, Ui2Node, Ui2Query } from "longshot/testing";
+import type { FakeGame, Tests, UiDraw, UiTreeNode, UiQuery } from "longshot/testing";
 
 const TITLE = "Mod inspector";
 
@@ -23,46 +23,46 @@ const open = pressKey;
 
 /** The player closes it (its close box): closed at once, and the mod unmounts it at its next frame */
 async function close(game: FakeGame): Promise<void> {
-  game.ui2.close(TITLE);
+  game.ui.close(TITLE);
   await game.frames(2);
 }
 
-const TABLE: Ui2Query = { kind: "List", focusKey: "mods" };
+const TABLE: UiQuery = { kind: "List", focusKey: "mods" };
 /** The window's root node, or it throws */
-function root(game: FakeGame): Ui2Node {
-  const w = game.ui2.window(TITLE);
-  const r = w && w.open ? game.ui2.nodes("window").find((n) => n.parent === 0 && n.id === w.root) : undefined;
+function root(game: FakeGame): UiTreeNode {
+  const w = game.ui.window(TITLE);
+  const r = w && w.open ? game.ui.nodes("window").find((n) => n.parent === 0 && n.id === w.root) : undefined;
   if (!r)
     throw new Error("no inspector open");
   return r;
 }
-const windowText = (game: FakeGame): string => game.ui2.text(root(game));
-const listText = (game: FakeGame): string => game.ui2.text(game.ui2.find(TABLE));
+const windowText = (game: FakeGame): string => game.ui.text(root(game));
+const listText = (game: FakeGame): string => game.ui.text(game.ui.find(TABLE));
 const stored = (game: FakeGame): Record<string, unknown> =>
   ((game.storedData("global") ?? {}) as Record<string, Record<string, unknown>>).view ?? {};
-const texts = (draw: Ui2Draw[]): string[] => draw.flatMap((c) => (c.op === "text" ? [String(c.text)] : []));
+const texts = (draw: UiDraw[]): string[] => draw.flatMap((c) => (c.op === "text" ? [String(c.text)] : []));
 const hudText = (game: FakeGame): string =>
-  game.ui2.nodes("hud").filter((n) => n.parent === 0).map((n) => game.ui2.text(n)).join(" ");
+  game.ui.nodes("hud").filter((n) => n.parent === 0).map((n) => game.ui.text(n)).join(" ");
 /** A button by its label (the kit's Button: a Pressable) */
-const button = (game: FakeGame, label: string): Ui2Node => game.ui2.find({ kind: "Pressable", label });
+const button = (game: FakeGame, label: string): UiTreeNode => game.ui.find({ kind: "Pressable", label });
 /** The player presses a button by its label, wherever it is scrolled to */
 async function pressButton(game: FakeGame, label: string): Promise<void> {
-  game.ui2.activate(button(game, label));
+  game.ui.activate(button(game, label));
   await game.frames(2);
 }
 /** Shows a tab: 0 Mods, 1 Log, 2 Frame */
 async function tab(game: FakeGame, i: number): Promise<void> {
-  game.ui2.change(game.ui2.find({ kind: "Tabs" }), i);
+  game.ui.change(game.ui.find({ kind: "Tabs" }), i);
   await game.frames(2);
 }
 /** Chooses the table's row i (0: the inspector itself, the system mods first): the mod shown beside it */
 async function choose(game: FakeGame, i: number): Promise<void> {
-  game.ui2.change(game.ui2.find(TABLE), i);
+  game.ui.change(game.ui.find(TABLE), i);
   await game.frames(2);
 }
 /** A control given a value (a Slider's, a Choice's) and the frames for the mod to hear it */
-async function set(game: FakeGame, query: Ui2Query, value: number): Promise<void> {
-  game.ui2.change(game.ui2.find(query), value);
+async function set(game: FakeGame, query: UiQuery, value: number): Promise<void> {
+  game.ui.change(game.ui.find(query), value);
   await game.frames(2);
 }
 
@@ -76,7 +76,7 @@ const sortOf = (game: FakeGame, title: string): string | null => {
   return /the most first/.test(help) ? "most" : /the least first/.test(help) ? "least" : null;
 };
 /** Whether a node, or one under it, is an Icon (a header cell's sort arrow) */
-const hasIcon = (n: Ui2Node): boolean => n.kind === "Icon" || (n.children ?? []).some(hasIcon);
+const hasIcon = (n: UiTreeNode): boolean => n.kind === "Icon" || (n.children ?? []).some(hasIcon);
 /** The frame (frames ago) at x of a graph `w` wide: the plot between the scale's 64 px at its left and 10 at its right */
 const frameAt = (x: number, w: number): number => 119 - Math.min(119, Math.floor((x - 64) / ((w - 74) / 120)));
 const framesAgo = (n: number): string => (n === 1 ? "1 frame ago" : `${n} frames ago`);
@@ -90,9 +90,9 @@ export default {
   "costs nothing with the window closed: no window, no UI sent, nothing stored": async (game, assert) => {
     game.fakeMod("mooki/heart-hud", {});
     await game.frames(60);
-    assert.equal(game.ui2.windows().length, 0);
-    assert.equal(game.ui2.tree().length, 0);
-    assert.equal(game.ui2.commits, 0);
+    assert.equal(game.ui.windows().length, 0);
+    assert.equal(game.ui.tree().length, 0);
+    assert.equal(game.ui.commits, 0);
     assert.equal(stored(game).page, undefined);
   },
 
@@ -102,49 +102,49 @@ export default {
     game.modStats("mooki/heart-hud", { frameMs: 1.5, averageMs: 1.25, maxMs: 9, history: [0.5, 1, 1.5], heapBytes: 300 << 10,
       faults: 1, warnings: 4 });
     await open(game);
-    assert.deepEqual(game.ui2.windows().map((w) => w.title), [TITLE]);
-    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "the game gets no input while it is open");
+    assert.deepEqual(game.ui.windows().map((w) => w.title), [TITLE]);
+    assert.equal(game.ui.focused().window, game.ui.window(TITLE)?.root, "the game gets no input while it is open");
     const text = windowText(game);
     for (const s of ["Mod inspector", "Live: 4 reads a second", "Pause", "Scripts this frame", "1.50 ms", "Over a second",
       "1.25 ms", "a mod's most 9.00 ms", "Mods running", "2 of 2", "Faults", "4 frames over 2 ms", "Heap", "300 KB"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
-    assert.deepEqual(game.ui2.find({ kind: "Tabs" }).props?.options, ["Mods", "Log", "Frame"]);
+    assert.deepEqual(game.ui.find({ kind: "Tabs" }).props?.options, ["Mods", "Log", "Frame"]);
     const rows = listText(game);
     assert.ok(rows.includes("mooki/heart-hud") && rows.includes("running"), rows);
     assert.ok(rows.includes("1.50 ms") && rows.includes("1.25 ms") && rows.includes("9.00 ms"), rows);
     assert.ok(rows.includes("1 / 4") && rows.includes("300 KB"), rows);
     assert.ok(text.includes("All 2 mods"), text);
     assert.ok(text.includes("Its last frames") && text.includes("mooki/heart-hud"), "the first mod not itself, beside: " + text);
-    assert.equal(game.ui2.findAll({ kind: "Canvas" }).length, 1, "only the tab shown has its content: the mod's graph");
+    assert.equal(game.ui.findAll({ kind: "Canvas" }).length, 1, "only the tab shown has its content: the mod's graph");
     await close(game);
-    assert.equal(game.ui2.windows().length, 0);
-    assert.equal(game.ui2.tree().length, 0, "its onClose unmounted it");
-    assert.equal(game.ui2.focused().window, null);
+    assert.equal(game.ui.windows().length, 0);
+    assert.equal(game.ui.tree().length, 0, "its onClose unmounted it");
+    assert.equal(game.ui.focused().window, null);
     await pressKey(game);
-    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "opened again, with the input again");
+    assert.equal(game.ui.focused().window, game.ui.window(TITLE)?.root, "opened again, with the input again");
   },
 
   "Back (Esc, B) closes it, once: it unmounts, and the game has the input": async (game, assert) => {
     await open(game);
-    game.ui2.nav("back");
-    assert.equal(game.ui2.windows().length, 0, "Back closed the window with the input");
-    assert.equal(game.ui2.focused().window, null);
+    game.ui.nav("back");
+    assert.equal(game.ui.windows().length, 0, "Back closed the window with the input");
+    assert.equal(game.ui.focused().window, null);
     await game.frames(2);
-    assert.equal(game.ui2.tree().length, 0, "its onClose unmounted it");
-    game.ui2.nav("back");
+    assert.equal(game.ui.tree().length, 0, "its onClose unmounted it");
+    game.ui.nav("back");
     await game.frames(2);
-    assert.equal(game.ui2.windows().length, 0, "Back with no window open opens nothing of the mod's");
+    assert.equal(game.ui.windows().length, 0, "Back with no window open opens nothing of the mod's");
   },
 
   "its key closes it while it has the input (closeOn), and opens it again after": async (game, assert) => {
     await open(game);
-    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "opened with the input");
+    assert.equal(game.ui.focused().window, game.ui.window(TITLE)?.root, "opened with the input");
     await pressKey(game);
-    assert.equal(game.ui2.windows().length, 0, "F8 closed it through the focused window");
-    assert.equal(game.ui2.tree().length, 0, "its onClose unmounted it");
-    assert.equal(game.ui2.focused().window, null);
+    assert.equal(game.ui.windows().length, 0, "F8 closed it through the focused window");
+    assert.equal(game.ui.tree().length, 0, "its onClose unmounted it");
+    assert.equal(game.ui.focused().window, null);
     await pressKey(game);
-    assert.equal(game.ui2.focused().window, game.ui2.window(TITLE)?.root, "one press opens it again");
+    assert.equal(game.ui.focused().window, game.ui.window(TITLE)?.root, "one press opens it again");
   },
 
   "a fullscreen window: the whole screen, never dragged nor resized; its graphs as large as the game laid them out":
@@ -152,21 +152,21 @@ export default {
     game.fakeMod("mooki/heart-hud", {});
     game.modStats("mooki/heart-hud", { history: ramp(120, () => 1) });
     await open(game);
-    const at = game.ui2.window(TITLE);
+    const at = game.ui.window(TITLE);
     assert.ok(at && at.x === 0 && at.y === 0 && at.width === 1920 && at.height === 1080, JSON.stringify(at));
-    assert.throws(() => game.ui2.clickOutside(), /cover it all/, "no place of the screen outside it");
-    game.ui2.move(TITLE, 300, 200);
+    assert.throws(() => game.ui.clickOutside(), /cover it all/, "no place of the screen outside it");
+    game.ui.move(TITLE, 300, 200);
     await game.frames(1);
-    const after = game.ui2.window(TITLE);
+    const after = game.ui.window(TITLE);
     assert.deepEqual([after?.x, after?.y, after?.width, after?.height], [0, 0, 1920, 1080]);
-    const w = game.ui2.layout(game.ui2.find({ kind: "Canvas" })).width;
+    const w = game.ui.layout(game.ui.find({ kind: "Canvas" })).width;
     assert.ok(w >= 600, `the mod's graph keeps its room: ${w}`);
-    const plot = game.ui2.canvas().find((c) => c.op === "rect");
+    const plot = game.ui.canvas().find((c) => c.op === "rect");
     assert.equal(Math.round(Number(plot?.w)), Math.round(w - 64 - 10), "drawn at the size laid out (onLayout)");
     await tab(game, 2);
-    const big = game.ui2.layout(game.ui2.find({ kind: "Canvas" }));
+    const big = game.ui.layout(game.ui.find({ kind: "Canvas" }));
     assert.ok(big.width > w && big.height > 300, `the stacked graph beside its legend: ${JSON.stringify(big)}`);
-    const stacked = game.ui2.canvas().find((c) => c.op === "rect");
+    const stacked = game.ui.canvas().find((c) => c.op === "rect");
     assert.equal(Math.round(Number(stacked?.w)), Math.round(big.width - 64 - 10), "drawn at its size too");
   },
 
@@ -178,13 +178,13 @@ export default {
     await choose(game, 1);
     for (let page = 0; page < 3; page++) {
       await tab(game, page);
-      const box = game.ui2.layout(root(game));
+      const box = game.ui.layout(root(game));
       // (the panes of each tab: the mod pane's content scrolls inside its Scroll, so only the Scroll itself is checked)
-      const panes: Ui2Query[][] = [[{ kind: "Tabs" }, TABLE, { kind: "Scroll" }], [{ kind: "Tabs" }, { kind: "List" }],
+      const panes: UiQuery[][] = [[{ kind: "Tabs" }, TABLE, { kind: "Scroll" }], [{ kind: "Tabs" }, { kind: "List" }],
         [{ kind: "Tabs" }, { kind: "Canvas" }]];
       for (const q of panes[page] ?? [])
-        for (const n of game.ui2.findAll(q)) {
-          const r = game.ui2.layout(n);
+        for (const n of game.ui.findAll(q)) {
+          const r = game.ui.layout(n);
           assert.ok(r.x >= box.x - 0.5 && r.y >= box.y - 0.5 && r.x + r.width <= box.x + box.width + 0.5
             && r.y + r.height <= box.y + box.height + 0.5, `tab ${page}: ${n.kind} ${JSON.stringify(r)} in ${JSON.stringify(box)}`);
         }
@@ -229,7 +229,7 @@ export default {
     await choose(game, 0);
     assert.ok(windowText(game).includes("system/mod-inspector (built in)"), windowText(game));
     await choose(game, 1);
-    assert.equal(game.ui2.find(TABLE).props?.selected, 1);
+    assert.equal(game.ui.find(TABLE).props?.selected, 1);
     const text = windowText(game);
     for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "38% of 8 ms", "2.0 MB", "of 64.0 MB", "0.50 ms", "7 runs",
       "12 nodes", "40 ops", "camera", "Slow frames", "over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
@@ -247,10 +247,10 @@ export default {
       assert.ok(t.includes(s), `${s} in: ${t}`);
     assert.ok(!t.includes("mooki/enemy-names"), t);
     await choose(game, 1);
-    assert.ok(game.ui2.query(/^Enemy Names /) && windowText(game).includes("mooki/enemy-names"), windowText(game));
+    assert.ok(game.ui.query(/^Enemy Names /) && windowText(game).includes("mooki/enemy-names"), windowText(game));
     await tab(game, 1);
-    assert.ok(game.ui2.query("7  [Twins (mooki/bbb)]  warn: b1"), game.ui2.text(game.ui2.find({ kind: "List" })));
-    const options = game.ui2.find({ kind: "Choice", label: "Mod" }).props?.options as string[];
+    assert.ok(game.ui.query("7  [Twins (mooki/bbb)]  warn: b1"), game.ui.text(game.ui.find({ kind: "List" })));
+    const options = game.ui.find({ kind: "Choice", label: "Mod" }).props?.options as string[];
     assert.deepEqual(options.slice(2), ["Enemy Names", "Twins (mooki/aaa)", "Twins (mooki/bbb)"]);
   },
 
@@ -259,10 +259,10 @@ export default {
     game.fakeMod("mooki/bbb", {});
     await open(game);
     // (it opens on the first mod not itself: row 1, mooki/aaa; the table has the focus)
-    assert.ok(game.ui2.query(/^mooki\/aaa /), windowText(game));
-    game.ui2.nav("down");
+    assert.ok(game.ui.query(/^mooki\/aaa /), windowText(game));
+    game.ui.nav("down");
     await game.frames(2);
-    assert.ok(game.ui2.query(/^mooki\/bbb /), "Down: the next row, " + windowText(game));
+    assert.ok(game.ui.query(/^mooki\/bbb /), "Down: the next row, " + windowText(game));
     assert.equal(stored(game).mod, "mooki/bbb");
   },
 
@@ -271,18 +271,18 @@ export default {
     game.modStats("mooki/heart-hud", { frameMs: 1, history: ramp(120, (i) => (i === 100 ? 12 : 0.5 + (i % 7) * 0.5)) });
     await open(game);
     await choose(game, 1);
-    let draw = game.ui2.canvas();
+    let draw = game.ui.canvas();
     const rects = draw.filter((c) => c.op === "rect"), lines = draw.filter((c) => c.op === "line");
     assert.equal(rects.length, 121, "the plot and 120 bars");
     assert.ok(draw.length <= 120 + 18, `${draw.length} commands`);
-    const danger = JSON.stringify(game.ui2.color("$danger"));
+    const danger = JSON.stringify(game.ui.color("$danger"));
     assert.equal(rects.filter((r) => JSON.stringify(r.fill) === danger).length, 1, "the 12 ms frame, past a callback's budget");
     for (const label of ["warning 2 ms", "callback 5 ms", "fault 8 ms"])
       assert.ok(texts(draw).includes(label), label);
     assert.equal(lines.length, 5, "the middle, three budget lines and the cursor");
     await pressButton(game, "Slowest");
     assert.ok(windowText(game).includes("19 frames ago: 12.0 ms"), windowText(game));
-    draw = game.ui2.canvas();
+    draw = game.ui.canvas();
     assert.ok(texts(draw).includes("12.0 ms"), "the marked frame's value");
     await set(game, { kind: "Slider", label: "Frames ago" }, 3);
     assert.ok(windowText(game).includes("3 frames ago: "), windowText(game));
@@ -293,14 +293,14 @@ export default {
     game.modStats("mooki/heart-hud", { frameMs: 1, history: ramp(120, (i) => (i === 100 ? 12 : 1)) });
     await open(game);
     await choose(game, 1);
-    const canvas = game.ui2.find({ kind: "Canvas" });
-    const w = game.ui2.layout(canvas).width;
+    const canvas = game.ui.find({ kind: "Canvas" });
+    const w = game.ui.layout(canvas).width;
     const ago = frameAt(w / 2, w);   // (the player's click: the Canvas's middle)
-    game.ui2.press(canvas);
+    game.ui.press(canvas);
     await game.frames(2);
     assert.ok(windowText(game).includes(`${framesAgo(ago)}: ${ago === 19 ? "12.0" : "1.00"} ms`),
       `a click marks frame ${ago}: ` + windowText(game));
-    assert.equal(game.ui2.find({ kind: "Slider", label: "Frames ago" }).value, ago, "the slider says it too");
+    assert.equal(game.ui.find({ kind: "Slider", label: "Frames ago" }).value, ago, "the slider says it too");
   },
 
   "where the time of its last slow frame went, as bars: inspect()'s lastSlow": async (game, assert) => {
@@ -309,7 +309,7 @@ export default {
     await open(game);
     await choose(game, 1);
     const text = windowText(game);
-    assert.ok(game.ui2.query("Its last slow frame (frame 40, a fault for time)"), text);
+    assert.ok(game.ui.query("Its last slow frame (frame 40, a fault for time)"), text);
     for (const s of ["9.10 ms of CPU, 14.8 ms on the wall clock; 3 major page faults", "actors.list (3 calls)", "7.50 ms",
       "game.flags.get (8 calls)", "1.50 ms", "the API's other calls (1)", "0.80 ms", "the garbage collector (2 runs)", "1.00 ms",
       "its own JavaScript", "4.00 ms", "Last fault: the frame: its script ran 9.1 ms in one frame"])
@@ -323,11 +323,11 @@ export default {
     await open(game);
     await choose(game, 1);
     const text = windowText(game);
-    assert.ok(game.ui2.query(/^Its last slow frame .*over the warning\)$/), text);
+    assert.ok(game.ui.query(/^Its last slow frame .*over the warning\)$/), text);
     assert.ok(text.includes("major page faults not counted here")
       && text.includes("the garbage collector (0 runs)") && text.includes("its own JavaScript"), text);
     await choose(game, 2);
-    assert.equal(game.ui2.query(/^Its last slow frame/), null, windowText(game));
+    assert.equal(game.ui.query(/^Its last slow frame/), null, windowText(game));
   },
 
   "its log, with level colours and a filter": async (game, assert) => {
@@ -336,12 +336,12 @@ export default {
       { frame: 11, level: "info", text: "hello" }, { frame: 12, level: "error", text: "boom" }] });
     await open(game);
     await choose(game, 1);
-    assert.deepEqual(game.ui2.look("10  debug: tick").color, game.ui2.color("$muted"));
-    assert.deepEqual(game.ui2.look("11  hello").color, game.ui2.color("$ink"));
-    assert.deepEqual(game.ui2.look("12  error: boom").color, game.ui2.color("$danger"));
+    assert.deepEqual(game.ui.look("10  debug: tick").color, game.ui.color("$muted"));
+    assert.deepEqual(game.ui.look("11  hello").color, game.ui.color("$ink"));
+    assert.deepEqual(game.ui.look("12  error: boom").color, game.ui.color("$danger"));
     await set(game, { kind: "Choice", label: "Show" }, 3);
-    assert.equal(game.ui2.query("11  hello"), null);
-    assert.ok(game.ui2.query("12  error: boom"));
+    assert.equal(game.ui.query("11  hello"), null);
+    assert.ok(game.ui.query("12  error: boom"));
     assert.equal(stored(game).level, 3, "the filter is kept");
   },
 
@@ -349,11 +349,11 @@ export default {
     game.fakeMod("mooki/heart-hud", {});
     await open(game);
     await choose(game, 0);
-    assert.equal(game.ui2.query({ kind: "Pressable", label: "Turn off" }), null, "the inspector cannot turn itself off");
+    assert.equal(game.ui.query({ kind: "Pressable", label: "Turn off" }), null, "the inspector cannot turn itself off");
     await choose(game, 1);
     await pressButton(game, "Turn off");
     assert.deepEqual(game.controls, [{ op: "setEnabled", id: "mooki/heart-hud", on: false }]);
-    assert.equal(game.ui2.query({ kind: "Pressable", label: "Reload" }), null, "no Reload for a stand-in, which is no folder mod");
+    assert.equal(game.ui.query({ kind: "Pressable", label: "Reload" }), null, "no Reload for a stand-in, which is no folder mod");
   },
 
   "Restart for a mod stopped by its faults, and the card counts it": async (game, assert) => {
@@ -375,12 +375,12 @@ export default {
     game.modStats("mooki/bbb", { logs: [{ frame: 7, level: "error", text: "b1" }] });
     await open(game);
     await tab(game, 1);
-    const logText = (): string => game.ui2.text(game.ui2.find({ kind: "List" }));
+    const logText = (): string => game.ui.text(game.ui.find({ kind: "List" }));
     const t = logText();
     assert.ok(t.indexOf("a1") < t.indexOf("b1") && t.indexOf("b1") < t.indexOf("a2"), t);
-    assert.ok(game.ui2.query("7  [mooki/bbb]  error: b1"), t);
+    assert.ok(game.ui.query("7  [mooki/bbb]  error: b1"), t);
     await set(game, { kind: "Choice", label: "Mod" }, 3);   // (All mods, the inspector, aaa, bbb)
-    assert.ok(game.ui2.query("7  error: b1") && !logText().includes("a1"), logText());
+    assert.ok(game.ui.query("7  error: b1") && !logText().includes("a1"), logText());
     await set(game, { kind: "Choice", label: "Mod" }, 0);
     await set(game, { kind: "Choice", label: "Show" }, 2);
     assert.ok(!logText().includes("a1") && logText().includes("a2"), logText());
@@ -393,7 +393,7 @@ export default {
     }
     await open(game);
     await tab(game, 2);
-    const draw = game.ui2.canvas();
+    const draw = game.ui.canvas();
     assert.equal(draw.filter((c) => c.op === "rect").length - 1, 7 * 120,
       "six mods by name and the others together, a bar each a frame");
     assert.ok(draw.length <= 7 * 120 + 16, `${draw.length} commands`);
@@ -410,8 +410,8 @@ export default {
     game.seedStorage("global", { view: { page: 2, tab: 3, width: 1400, height: 1000, x: 300, y: 40, size: 2, sort: "heapBytes",
       desc: true, future: 1 } });
     await open(game);
-    assert.equal(game.ui2.find({ kind: "Tabs" }).props?.selected, 2);
-    const at = game.ui2.window(TITLE);
+    assert.equal(game.ui.find({ kind: "Tabs" }).props?.selected, 2);
+    const at = game.ui.window(TITLE);
     assert.deepEqual([at?.x, at?.y, at?.width], [0, 0, 1920], "fullscreen: no place or size of its own");
     await tab(game, 0);
     assert.equal(sortOf(game, "Heap"), "most", "the sort kept");
@@ -462,9 +462,9 @@ export default {
     game.setSetting("overlay", true);
     await game.frames(2);
     assert.equal(hudText(game), "mods: 1.20 ms, 0 faults");
-    assert.deepEqual(game.ui2.look("mods: 1.20 ms, 0 faults").color, game.ui2.color("$muted"));
+    assert.deepEqual(game.ui.look("mods: 1.20 ms, 0 faults").color, game.ui.color("$muted"));
     game.setSetting("overlay", false);
     await game.frames(2);
-    assert.equal(game.ui2.nodes("hud").length, 0);
+    assert.equal(game.ui.nodes("hud").length, 0);
   },
 } satisfies Tests;

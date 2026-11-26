@@ -370,7 +370,7 @@ impl Services {
             fired.push((if held { EventId::ActionPressed } else { EventId::ActionReleased }, h));
         }
         for (id, action) in close_on {
-            self.ui2_close_on(&id, &action);
+            self.ui_close_on(&id, &action);
         }
         for (ev, h) in fired {
             scripts.fire_handle(main, self, ev as u16, h, &ActionEvent { frame }.to_value());

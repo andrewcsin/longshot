@@ -31,7 +31,7 @@ static struct {
         *GetDesktopDisplayMode, *Vulkan_CreateSurface, *PixelSize, *GetKeyboardState, *GetMouseState, *WaitEventTimeout,
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
     void *StartTextInput, *StopTextInput, *GetClipboardText;   /* (longshot: the menu's text fields; optional) */
-    void *SetTextInputArea, *SetClipboardText;   /* (longshot: UI2's input method and copy; optional) */
+    void *SetTextInputArea, *SetClipboardText;   /* (longshot: UI's input method and copy; optional) */
     void *PushEvent;   /* (longshot: the control bridge's keys, hos_sdl_push_key; optional) */
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */

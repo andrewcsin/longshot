@@ -1,6 +1,6 @@
 // (longshot) Dear ImGui over the window's image (vk_imgui.cpp, third_party/imgui): the context, its Vulkan backend on the
 // renderer's device, the fonts, and the textures. The Insert menu, the FPS counter and the start-up screen draw with it
-// (vk_menu.cpp, vk_ui.h). Nothing here runs while nothing is shown: no ImGui frame, no render pass.
+// (vk_menu.cpp, vk_ui_theme.h). Nothing here runs while nothing is shown: no ImGui frame, no render pass.
 #pragma once
 
 #include "vk_internal.h"
@@ -18,13 +18,13 @@ bool begin(uint32_t w, uint32_t h);
 const Fonts& fonts();
 /// The start-up screen's logo (assets/longshot.png), or null; its width over its height in *aspect
 ImTextureData* logo(float* aspect);
-/// (longshot) A texture of its own for a mod's image (vk_ui2.cpp): w x h RGBA8 pixels copied in, uploaded on the next
+/// (longshot) A texture of its own for a mod's image (vk_ui.cpp): w x h RGBA8 pixels copied in, uploaded on the next
 /// frame's record as the logo is, its copy of the pixels let go once it is up. Null while ImGui is not up (call it inside a
 /// frame), or when kUserTextures are made already
 ImTextureData* user_texture(int w, int h, const unsigned char* rgba);
 /// One user_texture made given back: destroyed once no present in flight can still sample it
 void user_texture_release(ImTextureData* tex);
-/// (longshot) A texture whose pixels stay on the CPU for updates (UI2's glyph pages: vk_ui2.cpp): w x h of format
+/// (longshot) A texture whose pixels stay on the CPU for updates (UI's glyph pages: vk_ui.cpp): w x h of format
 /// (ImTextureFormat_Alpha8 coverage, drawn white with it as alpha; or RGBA32), all clear. Null when ImGui has no room
 ImTextureData* user_texture_kept(int w, int h, int format);   // (an ImTextureFormat: this header does not include imgui.h)
 /// (longshot) The rect x, y, w, h of a kept texture replaced by bytes (its format's, tightly packed), uploaded at the next
@@ -36,7 +36,7 @@ constexpr int kUserTextures = 256;
 /// first frame): an image offscreen draws into is of it
 VkFormat overlay_format();
 /// (longshot) A draw list of this frame's own (made with ImGui::GetDrawListSharedData(), filled inside the frame) drawn into an
-/// image of its own instead of over the window's: vk_ui2.cpp's World roots drawn in the scene (vk_world_layer.h
+/// image of its own instead of over the window's: vk_ui.cpp's World roots drawn in the scene (vk_world_layer.h
 /// world_labels_atlas). At this frame's record, on the present's command buffer, after its textures are up and before the
 /// window's pass: all of image (w x h of overlay_format(), colour attachment and sampled) cleared to nothing and the list
 /// drawn, its colours as over the window's image (made linear for an sRGB one). Its layout before: UNDEFINED when fresh,

@@ -20,7 +20,7 @@ use taffy::style::Overflow;
 
 use crate::caps;
 
-/// The states a style block can be for (`MKW_UI2_STATE_*` as bits), in the order their blocks apply.
+/// The states a style block can be for (`MKW_UI_STATE_*` as bits), in the order their blocks apply.
 pub mod state {
     /// The pointer is over it.
     pub const HOVER: u8 = 1;
@@ -759,7 +759,7 @@ pub struct Theme {
 pub const SPACE: [f32; 9] = [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0];
 
 impl Theme {
-    /// Modern dark (`vk_ui.h` `set_theme(kModernDark)`).
+    /// Modern dark (`vk_ui_theme.h` `set_theme(kModernDark)`).
     #[must_use]
     pub fn modern_dark() -> Self {
         Self {

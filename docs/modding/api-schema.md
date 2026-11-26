@@ -33,7 +33,7 @@ fake game with `Longshot.exe mod test`.
 > ships as JavaScript, `game/modapi/together/runtime.js`, over `api::services::together` and `api::services::net` and
 > the script engine's `script::worker`, `script::export` and `script::natives`
 > ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)). The UI's game
-> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui2`, and the mod inspector's members
+> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui`, and the mod inspector's members
 > are `api::services::inspect`.
 >
 > Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), trusts its system
@@ -217,7 +217,7 @@ loader, under the entry's budget), so a mod that never imports it never pays for
 
 - `native`: the game's part, an object of `script::natives`' members: the UI's host side ([the
   channel](../../game/DESIGN.md)), `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (call `fn` once at the end of this
-  frame's update round; a host without it would have the reconciler commit from a promise job) and `measure(text, style, def)` (`api::services::ui2`, UI2); `project` and `hideGameHud`; and `settings` (`get(id)`, `set(id, value)`, `onChange(fn)`:
+  frame's update round; a host without it would have the reconciler commit from a promise job) and `measure(text, style, def)` (`api::services::ui`, UI); `project` and `hideGameHud`; and `settings` (`get(id)`, `set(id, value)`, `onChange(fn)`:
   `longshot/settings`' `get`, `set` and `changed.on`, the mod's own functions, so `useSetting` is the same service;
   a host without it would have `useSetting` throw `NotAvailableError`);
 - `api`: `{ game, longshot, permissions }`, the mod's own frozen objects of those modules (events to subscribe to, error
@@ -316,7 +316,7 @@ scope = "mod"                      # fired to one mod by the game (an Outgoing e
   param's `ts` its type. The bindings and the checks keep the schema's types.
 - **`scope = "mod"`** on an event: the game fires it to one mod (`ScriptHost::fire` with the mod as `to`), for what is the mod's own (its settings, its permissions, its reload).
 - A **permission's `host`** key names where it is checked when no function of the schema needs it: the UI's
-  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and by the UI's service, `api::services::ui2`). A
+  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and by the UI's service, `api::services::ui`). A
   JavaScript module's `permissions` (`longshot/net`'s `net:<origin>`, `net:*`, `net.lan`) are its users too: every
   permission has a user (a member, a JavaScript module, or its `host`), and one with a member or a module has no
   `host`. These features of the schema came with settings (callback, subscription, async, ts, scope, host) and with
@@ -689,7 +689,7 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
    way. A function added to the schema is there as soon as its service is.
 2. What is faked, in Rust, is the game under the services: its records in a stand-in host's guest memory, laid out
    as `oot` reads them (`world.rs`), so the services read the game through the same code; the controller, keyboard
-   and mouse (`input.rs`), the camera, UI2's headless core (`ui2.rs`), the network engine
+   and mouse (`input.rs`), the camera, UI's headless core (`ui.rs`), the network engine
    (`net.rs`: a test's servers), the disk (`disk.rs`) and the mapped memory of the unsafe tier (`memory.rs`).
 3. Each test gets a game of its own (`session.rs`): the engine, the services, the mod started when the test asks
    (`game.start()`, or its first `frames()`). A frame is the game's: the world's frame, the permissions' switches,

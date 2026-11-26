@@ -46,7 +46,7 @@ function Tools() {
   const [name, setName] = useState("");
   const [loud, setLoud] = useState(false);
   return (
-    <Window title="UI2 demo" width={720}>
+    <Window title="UI demo" width={720}>
       <Column>
         <Card>
           <Section title="Name">

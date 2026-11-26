@@ -113,7 +113,7 @@ pub struct WorldPlace {
     pub point: [f32; 3],
 }
 
-/// A page the renderer hosts this present (`MkwUi2Input.host_*`): a mod's settings or debug root laid into a rect.
+/// A page the renderer hosts this present (`MkwUiInput.host_*`): a mod's settings or debug root laid into a rect.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Host {
     /// Where, pixels: left, top, right, bottom.
@@ -579,7 +579,7 @@ impl Core {
         None
     }
 
-    /// How a node is drawn as last laid out, for `mod test` (`game.ui2.look`): its text's colour, its background (each
+    /// How a node is drawn as last laid out, for `mod test` (`game.ui.look`): its text's colour, its background (each
     /// linear light, premultiplied, as [`Core::color`] gives one), its text's size and weight, and its opacity.
     #[must_use]
     pub fn look_of(&self, mod_serial: u32, id: u32) -> Option<serde_json::Value> {
@@ -1911,7 +1911,7 @@ impl Core {
         self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(t)));
     }
 
-    /// Every mod's mounted trees as plain data, for `mod test` (`game.ui2.tree()`): `[{mod, root, surface, node}]`,
+    /// Every mod's mounted trees as plain data, for `mod test` (`game.ui.tree()`): `[{mod, root, surface, node}]`,
     /// each node `{id, kind, text?, value?, props?, children}`: `value` a Keybind's or a TextInput's text, a Slider's,
     /// a Choice's or a Compare's number; `props` what a test finds a control by and reads, those given (focusKey,
     /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput).
@@ -2020,7 +2020,7 @@ impl Core {
         None
     }
 
-    /// The player gives a control a value at once, as its own input would (for `mod test`, `game.ui2.change`): a
+    /// The player gives a control a value at once, as its own input would (for `mod test`, `game.ui.change`): a
     /// Slider's or a Choice's number, a Tabs' tab, a List's row, a TextInput's text, a Keybind's key; heard as its
     /// change at the mod's next frame. False when it is no such control, is disabled or hears no change.
     pub fn change(&mut self, k: Key, payload: Payload) -> bool {
@@ -2054,7 +2054,7 @@ impl Core {
         true
     }
 
-    /// The player acts on a control at once, as its own input would (for `mod test`: `game.ui2.activate`, `submit`,
+    /// The player acts on a control at once, as its own input would (for `mod test`: `game.ui.activate`, `submit`,
     /// `reset`): a Pressable pressed (its confirm), a TextInput's text submitted (its Enter), a control's default asked
     /// for (Delete); heard at the mod's next frame. False when it is disabled or hears no such event.
     pub fn act(&mut self, k: Key, kind: Ev, payload: Payload) -> bool {
@@ -2094,7 +2094,7 @@ impl Core {
         self.widgets.places.get(&k).copied()
     }
 
-    /// Every window mounted, back to front, for `mod test` (`game.ui2.windows()`): `{mod, root, title, open, focused,
+    /// Every window mounted, back to front, for `mod test` (`game.ui.windows()`): `{mod, root, title, open, focused,
     /// x, y, width, height}`, its frame in target px (its title bar included; 0 until it is first drawn). Closed by
     /// the player is `open: false`; closed by its mod, it is not mounted.
     #[must_use]
@@ -2117,7 +2117,7 @@ impl Core {
     }
 
     /// Where the player presses on a window, target px: its title bar's middle, its close box's and its resize
-    /// grip's (what `game.ui2.close`, `move` and `resize` press); none until it is drawn.
+    /// grip's (what `game.ui.close`, `move` and `resize` press); none until it is drawn.
     #[must_use]
     pub fn window_handles(&self, k: Key) -> Option<[[f32; 2]; 3]> {
         let f = self.window_frame(k)?;
@@ -2146,7 +2146,7 @@ impl Core {
         self.hosted.map(|h| h.0)
     }
 
-    /// A Canvas's draw list as its mod sent it, checked, for `mod test` (`game.ui2.canvas()`): each command an object
+    /// A Canvas's draw list as its mod sent it, checked, for `mod test` (`game.ui.canvas()`): each command an object
     /// (`rect` x y w h fill stroke lineWidth radius, `line` x1 y1 x2 y2 color lineWidth, `circle` x y r fill stroke
     /// lineWidth, `path` points fill stroke lineWidth closed, `text` x y text color size align bold, `image` src x y w
     /// h tint fit, `clip` x y w h, `unclip`), its colours as [`Core::color`] gives one (null: none, or the ink). None:

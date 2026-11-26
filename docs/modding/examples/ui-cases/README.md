@@ -4,7 +4,7 @@
 ([Mods' UI](../../ui.md)), picked by its setting `case`, which each test sets before the mod starts
 (`game.setSetting("case", "keys")`).
 
-Its tests ([test/reconciler.test.ts](test/reconciler.test.ts)) check, through the fake game's UI2 (`game.ui2`, which
+Its tests ([test/reconciler.test.ts](test/reconciler.test.ts)) check, through the fake game's UI (`game.ui`, which
 applies each batch with the game's own host and lays it out as the game does): the first batch's changes; an idle tree
 sends nothing; keyed children keep their state and move with `insert` only, and one removed is one `remove`; effects
 run after the commit and are cleaned up when their component goes; a component that throws is a fault naming it, and

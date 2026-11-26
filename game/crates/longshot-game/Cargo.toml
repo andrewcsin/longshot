@@ -15,7 +15,7 @@ game-sites.workspace = true
 api.workspace = true
 # (a mod's screen effects compiled from its GLSL when it asks for them: shaderc, glslang inside)
 effect-compiler.workspace = true
-# (UI2's thread and its C frame: game/DESIGN.md, "The mods' UI in Rust")
+# (UI's thread and its C frame: game/DESIGN.md, "The mods' UI in Rust")
 game-ui.workspace = true
 profile-mods.workspace = true
 content.workspace = true

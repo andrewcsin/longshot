@@ -11,13 +11,13 @@ const show = (name: string): Step => ({ kind: "show", name });
 const NOTHING: Step = { kind: "nothing" };
 const HIDE: Step = { kind: "hide" };
 
-/** The HUD roots shown (UI2's). */
-const huds = (game: FakeGame) => game.ui2.tree().filter((r) => r.surface === "hud" && !r.closed);
+/** The HUD roots shown (UI's). */
+const huds = (game: FakeGame) => game.ui.tree().filter((r) => r.surface === "hud" && !r.closed);
 
 /** The banner's text, or null while none is shown. */
 function bannerText(game: FakeGame): string | null {
   const [hud] = huds(game);
-  return hud ? game.ui2.text(hud.node) : null;
+  return hud ? game.ui.text(hud.node) : null;
 }
 
 async function seconds(game: FakeGame, s: number) {
@@ -95,7 +95,7 @@ export default {
     assert.equal(bannerText(game), "Kokiri Forest");
     const [hud] = huds(game);
     // (at the top centre, 40 virtual px down: the HUD root's region, anchor and margin)
-    const box = game.ui2.layout({ ...hud.node, mod: hud.mod });
+    const box = game.ui.layout({ ...hud.node, mod: hud.mod });
     assert.ok(Math.abs(box.x + box.width / 2 - 960) < 1 && box.y === 40, JSON.stringify(box));
     assert.ok(box.width >= 320 && box.width <= 1200, "as wide as the name, within its bounds");
     await seconds(game, SHOWN_S + FADE_S / 2);

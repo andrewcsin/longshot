@@ -18,7 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cxx', default='g++')
     args = parser.parse_args()
-    ui = (ROOT/'gpu/vk/vk_ui.h').read_text(encoding='utf-8')
+    ui = (ROOT/'gpu/vk/vk_ui_theme.h').read_text(encoding='utf-8')
     fixture = r'''
 #include <algorithm>
 #include <cassert>

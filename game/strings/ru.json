@@ -56,5 +56,8 @@
  "Quit": "Выход",
  "Quit the game? Progress since your last save is lost.": "Выйти из игры? Прогресс с последнего сохранения будет потерян.",
  "The menu is starting.": "Меню запускается.",
- "Close": "Закрыть"
+ "Close": "Закрыть",
+ "Longshot's menu stopped": "Меню Longshot остановлено",
+ "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "Системный мод меню (system/menu) остановлен после %s сбоев, поэтому показано запасное меню. Последний: %s",
+ "Restart the menu": "Перезапустить меню"
 }

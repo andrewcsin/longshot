@@ -56,5 +56,8 @@
  "Quit": "Esci",
  "Quit the game? Progress since your last save is lost.": "Uscire dal gioco? I progressi dall'ultimo salvataggio andranno persi.",
  "The menu is starting.": "Il menu si sta avviando.",
- "Close": "Chiudi"
+ "Close": "Chiudi",
+ "Longshot's menu stopped": "Il menu di Longshot si è fermato",
+ "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "La mod di sistema del menu (system/menu) si è fermata dopo %s errori, quindi questo è il menu di riserva. L'ultimo: %s",
+ "Restart the menu": "Riavvia il menu"
 }

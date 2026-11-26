@@ -56,5 +56,8 @@
  "Quit": "Afsluiten",
  "Quit the game? Progress since your last save is lost.": "Het spel afsluiten? Voortgang sinds je laatste opslag gaat verloren.",
  "The menu is starting.": "Het menu start.",
- "Close": "Sluiten"
+ "Close": "Sluiten",
+ "Longshot's menu stopped": "Het menu van Longshot is gestopt",
+ "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "De systeemmod van het menu (system/menu) is na %s fouten gestopt, dus dit is het reservemenu. De laatste: %s",
+ "Restart the menu": "Menu opnieuw starten"
 }

@@ -6,16 +6,17 @@
 //! UI thread hosts its page in `system/menu`'s place whenever it has one (`game_ui::core::Host`'s `fallback`, set by
 //! `crate::ui` for the Insert menu's body).
 //!
-//! Its rows: Resume (closes the menu: the host's `@close` key), Output resolution (the renderer's `output_res` row),
-//! Turn mods off (every mod of the player's switched off, from the next start) with Restart now after it, and Quit
-//! (asked first). Built only while the menu is open.
+//! Its rows: what happened to the menu (it never started, or it stopped after its faults, the last one's reason), Resume
+//! (closes the menu: the host's `@close` key), Restart the menu (system/menu started again, when it stopped), Output
+//! resolution (the renderer's `output_res` row), Turn mods off (every mod of the player's switched off, from the next
+//! start) with Restart now after it, and Quit (asked first). Built only while the menu is open.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use api::call::ModId;
 use api::json::string as js;
-use api::loader::Edit;
+use api::loader::{Edit, Loader, State};
 use api::services::Services;
 use game_sites::MainThread;
 use game_ui::events::{Kind, Payload};
@@ -25,6 +26,8 @@ use host_sys::renderer_settings as rs;
 pub const ID: &str = "engine:menu-fallback";
 /// The system mods it stands in for: it shows while one of them does not run.
 pub const MENU_MODS: [&str; 2] = ["system/menu", "system/mods-tab"];
+/// The menu's own system mod (the one Restart the menu starts again).
+pub const MENU: &str = "system/menu";
 /// The renderer's row of the output resolution.
 pub const RESOLUTION: &str = "output_res";
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
@@ -45,13 +48,53 @@ pub enum Action {
     ModsOff,
     /// Restart now.
     Restart,
+    /// system/menu started again (it stopped after its faults).
+    RestartMenu,
     /// The resolution set to the value of the option's index.
     Resolution(Vec<i32>),
 }
 
-/// What the page drew from: the resolution row, and the player's mods that are on.
+/// Why the menu is not there: what the page's first lines say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Down {
+    /// system/menu never started (no script engine, its start failed), or only system/mods-tab is down.
+    #[default]
+    NotStarted,
+    /// system/menu ran and was stopped after `faults` faults; `last` the last one's reason, on one line.
+    Stopped {
+        /// Its faults in the minute before the stop.
+        faults: u32,
+        /// The last one's reason.
+        last: String,
+    },
+}
+
+/// The longest reason the page shows, in chars (the log has it whole).
+const REASON_CHARS: usize = 240;
+
+impl Down {
+    /// What the loader's row of system/menu says: stopped after its faults (the runtime's "stopped after N faults in a
+    /// minute; the last, in <where>: <what>"), else not started.
+    #[must_use]
+    pub fn of(state: Option<(State, &str)>) -> Self {
+        let Some((State::Stopped, why)) = state else { return Self::NotStarted };
+        let Some(rest) = why.strip_prefix("stopped after ") else { return Self::NotStarted };
+        let Some((n, rest)) = rest.split_once(' ') else { return Self::NotStarted };
+        let (Ok(faults), Some(rest)) = (n.parse::<u32>(), rest.strip_prefix("faults")) else { return Self::NotStarted };
+        let last = rest.split_once("; the last, in ").map_or("", |(_, l)| l);
+        let mut line: String = last.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.chars().count() > REASON_CHARS {
+            line = line.chars().take(REASON_CHARS).collect::<String>() + "…";
+        }
+        Self::Stopped { faults, last: line }
+    }
+}
+
+/// What the page drew from: why the menu is down, the resolution row, and the player's mods that are on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// Why the menu is not there.
+    pub down: Down,
     /// `output_res`'s texts of its values, its values and its value now (`None`: no such row).
     pub resolution: Option<(Vec<String>, Vec<i32>, i32)>,
     /// The player's mods that are on (the ones Turn mods off switches off).
@@ -155,13 +198,31 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
         t.button(line, "@yes", &tr("Quit"), "", Some(Action::Quit));
         t.button(line, "@no", &tr("Cancel"), ",\"autoFocus\":true", Some(Action::No));
     } else {
-        let sec = t.section(page, &tr("Longshot's menu could not start"));
-        t.text(
-            sec,
-            &tr("The menu's system mod (system/menu) did not start, so this is the fallback. The log says why."),
-            MUTED,
-        );
+        let sec = match &facts.down {
+            Down::NotStarted => {
+                let sec = t.section(page, &tr("Longshot's menu could not start"));
+                t.text(
+                    sec,
+                    &tr(
+                        "The menu's system mod (system/menu) did not start, so this is the fallback. The log says why.",
+                    ),
+                    MUTED,
+                );
+                sec
+            }
+            Down::Stopped { faults, last } => {
+                let sec = t.section(page, &tr("Longshot's menu stopped"));
+                let line = tr("The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s")
+                    .replacen("%s", &faults.to_string(), 1)
+                    .replacen("%s", last, 1);
+                t.text(sec, &line, MUTED);
+                sec
+            }
+        };
         t.button(sec, "@close", &tr("Resume"), ",\"autoFocus\":true", None);
+        if matches!(facts.down, Down::Stopped { .. }) {
+            t.button(sec, "@restart-menu", &tr("Restart the menu"), "", Some(Action::RestartMenu));
+        }
         if let Some((texts, values, now)) = &facts.resolution {
             let options = texts.iter().map(|o| js(o)).collect::<Vec<_>>().join(",");
             let index = values.iter().position(|v| v == now).unwrap_or(0);
@@ -196,8 +257,8 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
     Built { ops: format!("[{}]", t.ops.join(",")), actions: t.actions }
 }
 
-/// The facts now: the renderer's resolution row and the loader's mods.
-fn facts() -> Facts {
+/// The facts now: why the menu is down (as given), the renderer's resolution row and the loader's mods.
+fn facts(down: Down) -> Facts {
     let (_, decls) = rs::list();
     let resolution = decls.iter().find(|d| d.key == RESOLUTION).and_then(|d| {
         let step = d.step.max(1);
@@ -212,7 +273,13 @@ fn facts() -> Facts {
     });
     let snap = crate::mods_host::latest(true);
     let mods_on = snap.rows.iter().filter(|r| r.enabled && !r.system && !r.required).map(|r| r.id.clone()).collect();
-    Facts { resolution, mods_on }
+    Facts { down, resolution, mods_on }
+}
+
+/// Why system/menu is down, as the loader's row of it says.
+#[must_use]
+pub fn down(loader: &Loader) -> Down {
+    Down::of(loader.rows().iter().find(|r| r.id == MENU).map(|r| (r.state, r.why.as_str())))
 }
 
 /// Whether the fallback shows: one of the menu's system mods does not run (`runs` says which do).
@@ -243,13 +310,16 @@ impl Fallback {
                 rs::press("quit");
             }
             (Action::ModsOff, Kind::Press) => {
-                for id in facts().mods_on {
+                for id in facts(Down::NotStarted).mods_on {
                     crate::mods_host::queue(Edit::Switch { id, on: false });
                 }
                 self.turned_off = true;
             }
             (Action::Restart, Kind::Press) => {
                 rs::press("restart");
+            }
+            (Action::RestartMenu, Kind::Press) => {
+                crate::mods_host::queue(Edit::Restart { id: MENU.to_owned() });
             }
             (Action::Resolution(values), Kind::Change) => {
                 let i = number.filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 1e6);
@@ -265,7 +335,7 @@ impl Fallback {
 
 /// The fallback's frame (the acquire phase, after the services'): its events, then its page mounted while it is
 /// [`wanted`] and the menu is open, taken down once it is not.
-pub fn frame(main: &MainThread, services: &Services) {
+pub fn frame(main: &MainThread, services: &Services, down: Down) {
     let id = ModId::new(ID);
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let st = guard.get_or_insert_with(Fallback::default);
@@ -287,7 +357,7 @@ pub fn frame(main: &MainThread, services: &Services) {
     if host_sys::options::renderer(MENU_OPEN, 0) == 0 && st.shown {
         return;
     }
-    let b = build(&facts(), st.asking, st.turned_off);
+    let b = build(&facts(down), st.asking, st.turned_off);
     if b.ops != st.built.ops {
         st.built = b;
         st.shown = true;
@@ -310,6 +380,7 @@ mod tests {
         let f = Facts {
             resolution: Some((vec!["Native".into(), "1080p".into()], vec![0, 1], 1)),
             mods_on: vec!["local/a".into()],
+            ..Facts::default()
         };
         let b = build(&f, false, false);
         assert!(b.ops.contains("\"focusKey\":\"@close\""), "Resume closes the menu: {}", b.ops);
@@ -393,7 +464,7 @@ mod tests {
         // (the Insert menu open, as when the player presses: closed, a page once shown is not built again)
         host_sys::fake::set_renderer_option(MENU_OPEN, 1);
         // (no script engine here: system/menu and system/mods-tab never started, as when theirs failed)
-        frame(&main, &s);
+        frame(&main, &s, Down::NotStarted);
         let (serial, mounted) = last_batch(&sink).expect("its batch sent to the UI thread");
         assert!(mounted, "its settings page, which the menu hosts in system/menu's place");
         let built = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|f| f.built.clone()).unwrap();
@@ -406,7 +477,7 @@ mod tests {
             payload: Payload::None,
         });
         s.ui_frame_begin(&main, &mut NoScripts);
-        frame(&main, &s);
+        frame(&main, &s, Down::NotStarted);
         let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(st.as_ref().is_some_and(|f| f.asking && f.built.ops.contains("\"@yes\"")), "Quit asks first");
     }
@@ -416,6 +487,7 @@ mod tests {
         let f = Facts {
             resolution: Some((vec!["Native".into(), "1080p".into()], vec![0, 1], 1)),
             mods_on: vec!["local/a".into()],
+            ..Facts::default()
         };
         let grants = game_ui::shadow::Grants { hud: false, window: false, settings: true, world: false };
         for b in [build(&f, false, true), build(&f, true, false)] {
@@ -428,6 +500,44 @@ mod tests {
     fn its_tree_is_the_engines_never_a_mods() {
         assert!(api::services::ui::is_engine(&ModId::new(ID)));
         assert!(!api::manifest::id_valid(ID), "no mod can have its id");
+    }
+
+    #[test]
+    fn a_menu_that_never_started_says_so_and_offers_no_restart() {
+        let down = Down::of(Some((State::Failed, "its entry threw")));
+        assert_eq!(down, Down::NotStarted);
+        let b = build_in("en", &Facts { down, ..Facts::default() }, false, false);
+        assert!(b.ops.contains("Longshot's menu could not start") && b.ops.contains("did not start"), "{}", b.ops);
+        assert!(!b.ops.contains("@restart-menu"), "{}", b.ops);
+        assert_eq!(Down::of(None), Down::NotStarted, "no row: no script engine");
+    }
+
+    #[test]
+    fn a_menu_stopped_by_its_faults_says_how_many_and_the_last_and_offers_a_restart() {
+        let why = "stopped after 3 faults in a minute; the last, in longshot/ui flush: interrupted: it ran past the 5 ms \
+                   of CPU it may (6.4 ms of CPU,\n21.6 ms on the wall clock)";
+        let down = Down::of(Some((State::Stopped, why)));
+        let Down::Stopped { faults, last } = &down else { panic!("{down:?}") };
+        assert_eq!(*faults, 3);
+        assert_eq!(
+            last,
+            "longshot/ui flush: interrupted: it ran past the 5 ms of CPU it may (6.4 ms of CPU, 21.6 ms on the wall clock)"
+        );
+        let b = build_in("en", &Facts { down, ..Facts::default() }, false, false);
+        assert!(b.ops.contains("Longshot's menu stopped"), "{}", b.ops);
+        assert!(
+            b.ops.contains("stopped after 3 faults, so this is the fallback. The last: longshot/ui flush"),
+            "{}",
+            b.ops
+        );
+        assert!(!b.ops.contains("did not start"), "{}", b.ops);
+        assert_eq!(kinds(&b), [Action::RestartMenu, Action::AskQuit], "Resume, Restart the menu, Quit");
+        assert!(b.ops.contains("\"@close\"") && b.ops.contains("\"@restart-menu\""), "{}", b.ops);
+        // (a stop of another kind, as it stopped itself: not its faults)
+        assert_eq!(Down::of(Some((State::Stopped, "it called mods.stop()"))), Down::NotStarted);
+        let long = format!("stopped after 4 faults in a minute; the last, in the frame: {}", "x".repeat(1000));
+        let Down::Stopped { last, .. } = Down::of(Some((State::Stopped, &long))) else { panic!() };
+        assert_eq!(last.chars().count(), REASON_CHARS + 1, "cut, the log has it whole");
     }
 
     #[test]

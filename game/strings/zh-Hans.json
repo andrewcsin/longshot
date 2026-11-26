@@ -56,5 +56,8 @@
  "Quit": "退出",
  "Quit the game? Progress since your last save is lost.": "退出游戏？自上次存档以来的进度将丢失。",
  "The menu is starting.": "菜单正在启动。",
- "Close": "关闭"
+ "Close": "关闭",
+ "Longshot's menu stopped": "Longshot 的菜单已停止",
+ "The menu's system mod (system/menu) stopped after %s faults, so this is the fallback. The last: %s": "菜单的系统模组 (system/menu) 在 %s 次故障后停止，因此显示的是备用菜单。最后一次：%s",
+ "Restart the menu": "重新启动菜单"
 }

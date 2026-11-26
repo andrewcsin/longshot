@@ -25,6 +25,8 @@ export const BADGES = [
   { test: /\bshown unless the Upscaler fixes the render size\b/i, label: 'Unless the Upscaler fixes the render size', shown: true },
   { test: /\bshown while Frame generation is Fixed\b/i, label: 'While Frame generation is Fixed', shown: true },
   { test: /\bshown with a CRT filter on\b/i, label: 'With a CRT filter on', shown: true },
+  { test: /\bshown while Test microphone runs\b/i, label: 'While Test microphone runs', shown: true },
+  { test: /\bnot shown in the menu for now\b/i, label: 'Not in the menu for now', shown: true },
   { test: /\bshown with HUD layout set to Custom and no `HOS_WIDE_UI` override\b/i, label: 'Custom HUD layout without a HOS_WIDE_UI override', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
@@ -104,6 +106,8 @@ function readModuleRows(text) {
     if (m[1]) { page = m[2]; section = null; continue; }
     if (m[3]) { section = m[3]; rows.push({ page, heading: true, key: m[3], name: cString(`"${m[4]}"`), section: m[3] }); continue; }
     if (m[5]) { section = m[5]; continue; }
+    // (a row built at run time, `.row(s)`: the game's rows, read from the system mods' manifests instead)
+    if (!/^\s*\{/.test(text.slice(m.index + m[0].length))) continue;
     const open = text.indexOf('{', m.index);
     const initEnd = closing(text, open);
     const callEnd = closing(text, m.index + m[0].length - 1);
@@ -119,31 +123,33 @@ function readModuleRows(text) {
   return rows;
 }
 
-/// The game's rows (game/menu/rows.c), using the same keys and placement anchors as the renderer modules.
+/// The game's rows: the settings of the system mods (game/mods/*/mod.json) that have a place in the Insert menu, the
+/// text after GAME_ROWS_MARKER a JSON list of those manifests (`gameRowsSource`). Each row has the keys and placement
+/// anchors the renderer modules use.
 function readGameRows(text) {
-  const table = text.match(/\bGameMenuRow\s+rows\[\]\s*=\s*\{/);
-  if (!table) throw new Error('Missing game menu row table');
-  const open = table.index + table[0].length - 1;
-  const body = text.slice(open + 1, closing(text, open) - 1);
+  const manifests = JSON.parse(text);
+  if (!Array.isArray(manifests)) throw new Error('Missing game menu rows');
   const rows = [];
-  const init = /\{\s*\.key\s*=/g;
-  let m;
-  while ((m = init.exec(body))) {
-    const end = closing(body, m.index);
-    const fields = designated(body.slice(m.index, end));
-    init.lastIndex = end;
-    const page = cString(fields.tab || '');
-    const key = cString(fields.key || '');
-    const name = cString(fields.label || '');
-    const help = cString(fields.help || '');
-    if (!page || !PAGE_TABS[page] || !key || !name || !help ||
-        !/^GAME_MENU_(TOGGLE|SLIDER|CHOICE)$/.test(fields.kind) || !/^HOS_OPT_\w+$/.test(fields.option))
-      throw new Error(`Unrecognized game menu row: ${key || name}`);
-    rows.push({ page, key, name, help, value: fields.option, restart: fields.restart === '1',
-      gameRow: true, section: null, place: cString(fields.after || fields.before || '') });
+  for (const manifest of manifests) {
+    for (const setting of manifest.settings || []) {
+      const place = setting.place;
+      if (!place || !['toggle', 'slider', 'choice', 'button'].includes(setting.type)) continue;
+      const page = place.tab || '';
+      if (!PAGE_TABS[page] || !setting.id || !setting.label || !setting.help)
+        throw new Error(`Unrecognized game menu row: ${setting.id || setting.label} (${manifest.id})`);
+      rows.push({ page, key: setting.id, name: setting.label, help: setting.help, value: `${manifest.id}:${setting.id}`,
+        restart: setting.restart === true, gameRow: true, section: place.section || null,
+        place: place.after || place.before || '' });
+    }
   }
   if (!rows.length) throw new Error('Missing game menu rows');
   return rows;
+}
+
+/// The text after GAME_ROWS_MARKER: the system mods' manifests (each mod.json's text, read as JSON), in their folders'
+/// order.
+export function gameRowsSource(manifestTexts) {
+  return JSON.stringify(manifestTexts.map(text => JSON.parse(text)));
 }
 
 /// The menu's rows: vk_menu.cpp's own table (`Row rows[]`: the core's section headings and its custom rows), then the
@@ -193,7 +199,7 @@ export function readMenuRows(menu) {
 
 /// vk_menu.cpp's own row table (`Row rows[]`), read without evaluating C++: each `{TAB_..., ...}` entry split at
 /// its top-level commas, strings and comments skipped. The fields are Row's: tab, name, value, lo, hi, step, text, help, hint,
-/// restart, preset_exempt, cheat, heading.
+/// restart, preset_exempt, heading.
 function readCoreRows(menu) {
   const body = menu.match(/Row rows\[\]\s*=\s*\{([\s\S]*?)\n\};/)?.[1];
   if (!body) throw new Error('Missing menu row table');
@@ -223,7 +229,7 @@ function readCoreRows(menu) {
         const name = cString(fields[1] || '');
         if (!tab || name === null) throw new Error(`Unrecognized menu row: ${fields.slice(0, 2).join(', ')}`);
         rows.push({ tab, name, value: fields[2], help: cString(fields[7] || '') || '', restart: fields[9] === 'true',
-          heading: fields[12] === 'true', shown: true,
+          heading: fields[11] === 'true', shown: true,
           // This registered selector stores an opaque display identity rather than an Options integer.
           monitorSelector: tab === 'GRAPHICS' && name === 'Fullscreen monitor' && fields[2] === '&monitor_pick'
             && fields[6] === 'tx_fullscreen_monitor' && fields[8] === 'hn_fullscreen_monitor' });
@@ -336,7 +342,10 @@ export function readGraphicsSettings(page, menu) {
   for (const tabName of OTHER_TABS) {
     const listed = (otherTabs.get(tabName) || []).map(setting => setting.name).sort();
     const source = rows.filter(row => !row.heading && TAB_NAMES[row.tab] === tabName && !ACTIONS.has(row.name)).map(row => row.name).sort();
-    if (listed.join('\n') !== source.join('\n')) throw new Error(`table/menu ${tabName} coverage mismatch`);
+    if (listed.join('\n') !== source.join('\n')) {
+      const only = (a, b) => a.filter(name => !b.includes(name)).join(', ') || 'none';
+      throw new Error(`table/menu ${tabName} coverage mismatch: the table alone has ${only(listed, source)}; the menu alone has ${only(source, listed)}`);
+    }
   }
   return [
     ...groups.map(({ section: _section, ...group }) => ({ ...group, tab: 'Graphics', id: `settings-${slug(group.name)}` })),

@@ -138,7 +138,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
-| | Microphone level | A live bar while Test microphone runs: the level after the gain | |
+| | Microphone level | A live bar, shown while Test microphone runs: the level after the gain | |
 | Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
@@ -152,6 +152,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | `language.txt`'s, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
+| | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
@@ -177,8 +178,8 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
-| | Compact menu key | Right Shift, Right Ctrl | Right Shift |
-| | Command palette key | None, F2 to F9 (opens the commands your mods offer, the Mods tab's Commands page, while you play; Esc or B closes it) | None |
+| | Compact menu key | Right Shift, Right Ctrl (not shown in the menu for now: the compact bar went with the old menu; the line is kept) | Right Shift |
+| | Command palette key | None, F2 to F9 (not shown in the menu for now: it opened the old menu's Commands page, which the Mods tab does not open from play yet; the line is kept) | None |
 | NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |

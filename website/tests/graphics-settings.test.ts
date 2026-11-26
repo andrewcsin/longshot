@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { createMarkdownProcessor } from '@astrojs/markdown-remark';
-import { readGraphicsSettings, formatGraphicsSettings, readMenuRows, GAME_ROWS_MARKER, MODULES_MARKER, SHORT_CHOICES } from '../src/repo-docs/graphics-settings.ts';
+import { readGraphicsSettings, formatGraphicsSettings, readMenuRows, GAME_ROWS_MARKER, gameRowsSource, MODULES_MARKER, SHORT_CHOICES } from '../src/repo-docs/graphics-settings.ts';
 import { matchesSetting, installGraphicsSettings } from '../src/lib/graphics-settings.ts';
 
 // The settings page holds the table of every menu row's choices and defaults; the menu's source holds the rest.
@@ -12,7 +12,9 @@ const moduleDir = new URL('../../gpu/vk/menu/', import.meta.url);
 const modules = await Promise.all((await readdir(moduleDir)).filter(name => name.endsWith('.cpp')).sort()
   .map(name => readFile(new URL(name, moduleDir), 'utf8')));
 const menu = await readFile(new URL('../../gpu/vk/vk_menu.cpp', import.meta.url), 'utf8') + MODULES_MARKER + modules.join('\n') +
-  GAME_ROWS_MARKER + await readFile(new URL('../../game/menu/rows.c', import.meta.url), 'utf8');
+  GAME_ROWS_MARKER + gameRowsSource(await Promise.all((await readdir(new URL('../../game/mods/', import.meta.url), { withFileTypes: true }))
+    .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    .map(name => readFile(new URL(`../../game/mods/${name}/mod.json`, import.meta.url), 'utf8'))));
 const processor = await createMarkdownProcessor();
 
 test('game rows supply the published menu help, section and restart flag', () => {

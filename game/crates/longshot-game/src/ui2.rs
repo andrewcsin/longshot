@@ -113,6 +113,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         compose: String::from_utf8_lossy(compose).into_owned(),
         compose_caret: usize::try_from(c.compose_caret).ok(),
         host,
+        taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
     }
 }
 

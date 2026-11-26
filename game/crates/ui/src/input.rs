@@ -41,6 +41,8 @@ pub mod flag {
     pub const CTRL: u32 = 16;
     /// The input is the hosted page's (`host_*`): the Insert menu's keys, controller, typed text and pointer.
     pub const HOSTED: u32 = 64;
+    /// `taken` holds the serial of the last frame whose texture changes the renderer took.
+    pub const TAKEN: u32 = 128;
 }
 
 /// `MKW_UI2_OUT_*`: what the UI asks of the renderer after a present.
@@ -124,6 +126,9 @@ pub struct InputC {
     /// The host's banner, pixels (left, top, right, bottom; all 0: none): the hosted page's top Tabs' titles are
     /// drawn there (`root::HOSTED_BAR`), its panels in `host_rect`.
     pub bar_rect: [f32; 4],
+    /// [`flag::TAKEN`]: the serial of the last frame whose texture changes the renderer took. Until then a frame's
+    /// changes are handed over again (carried into newer frames), never dropped.
+    pub taken: u64,
 }
 
 /// `MkwUi2Output`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
@@ -225,6 +230,9 @@ pub struct Input {
     pub compose_caret: Option<usize>,
     /// The page the renderer hosts this present.
     pub host: Option<crate::core::Host>,
+    /// The serial of the last frame whose texture changes the renderer took (`None`: none yet), for
+    /// [`crate::thread::UiThread::present`].
+    pub taken: Option<u64>,
 }
 
 impl Input {

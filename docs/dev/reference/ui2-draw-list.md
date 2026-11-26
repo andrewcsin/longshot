@@ -20,7 +20,7 @@ colours carried along; a border's band piece by piece, unfringed). The colours a
 this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
 swap, against the same frames.
 
-`MKW_UI2_VERSION` is 4 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI2_VERSION` is 5 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -248,7 +248,8 @@ controller's face for prompts), `keys` (Windows key codes pressed), `text` (type
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
 page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI2_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
 `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
-`WM_IME_COMPOSITION`).
+`WM_IME_COMPOSITION`), `taken` (with `MKW_UI2_IN_TAKEN`: the `serial` of the last frame whose texture changes the
+renderer took).
 
 - While the **Insert menu is open** the renderer sets `MKW_UI2_IN_MENU_OPEN` and gives nothing else, unless the page it
   hosts shows: then `MKW_UI2_IN_HOSTED` too, and the menu's keys, controller, typed text and pointer are the page's.
@@ -274,13 +275,19 @@ the last one with `same` 1, no dirty rect, no fresh image and nothing dropped. T
 and records the batches again from the buffers it filled last (a ring of `kPresentSlotsMax + 2` places, the one written
 next never one a present in flight reads).
 
+A frame's texture changes (fresh pages and images, dirty rects, drops) are handed over until the renderer says, by
+the input's `taken`, that it took them: a present with no draw (headless, where only the shots draw) loses none. A frame
+held untaken keeps them; a newer one carries them forward (a page dirtied in both sent whole, `fresh`). A new frame's
+`serial` is always above the last one's, so `taken` names one frame.
+
 ## A renderer's checklist
 
 1. Call `game_ui2_present` once a present on the thread that presents; draw nothing when it returns NULL or a frame of
    another `version`.
 2. Drop the frame's `dropped_pages` and `dropped_images` (destroy them once no present in flight samples them).
 3. For each page: `fresh`, make its texture (R8 UNORM or RGBA8 sRGB); a non-empty `dirty` rect, copy `pixels` into it.
-   For each fresh image, make its texture (RGBA8 sRGB) and copy `rgba`. Nothing else is uploaded.
+   For each fresh image, make its texture (RGBA8 sRGB) and copy `rgba`. Nothing else is uploaded. Take a frame's
+   changes once (by its `serial`), and give that serial back as `taken` with `MKW_UI2_IN_TAKEN` at the next present.
 4. `same` 0: copy the quads, clips, vertices and indices where the GPU reads them (never over what a present in flight
    reads); `same` 1: draw what you copied last.
 5. One pass over the target, loading it; for each batch in order: quads instanced (a box of two triangles each, grown by

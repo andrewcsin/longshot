@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI2_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A quad's kind (`MKW_UI2_QUAD_*`).
 pub mod quad {
@@ -418,6 +418,9 @@ pub struct PageInfo {
     pub pixels: Vec<u8>,
     /// New since the last frame taken.
     pub fresh: bool,
+    /// The whole page's texels when `dirty` is a part of it (not for the renderer: a frame it never took merged into a
+    /// newer one sends the page whole when the two rects' union is more than the newer one's).
+    pub whole: Option<std::sync::Arc<[u8]>>,
 }
 
 /// An image as a frame has it.
@@ -595,7 +598,8 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 136);
+        assert_eq!(size_of::<crate::input::InputC>(), 144);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, taken), 136);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, bar_rect), 120);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, host_mod), 104);
         assert_eq!(size_of::<crate::input::OutputC>(), 56);

@@ -431,6 +431,7 @@ impl Atlas {
                 format: p.format,
                 width: PAGE_SIZE,
                 height: PAGE_SIZE,
+                whole: (!p.fresh && dirty[2] > 0).then(|| std::sync::Arc::from(p.pixels.as_slice())),
                 dirty,
                 pixels,
                 fresh: p.fresh,

@@ -87,7 +87,8 @@ std::string debug_mod;
 // ---- the textures: a page's or an image's, by its id ----
 
 std::unordered_map<uint32_t, ImTextureData*> pages, images;
-uint64_t serial_taken = 0;   // (the last frame's lists whose textures were taken: a `same` frame changes none)
+uint64_t serial_taken = 0;   // (the last frame whose textures were taken: a `same` frame changes none)
+bool took_any = false;       // (serial_taken is one: told to the host as MkwUi2Input.taken, MKW_UI2_IN_TAKEN)
 
 void let_go(std::unordered_map<uint32_t, ImTextureData*>& in, uint32_t id) {
     const auto it = in.find(id);
@@ -626,6 +627,8 @@ void ui2_tick() {
     in.compose_caret = ncompose > 0 ? compose_caret : -1;
     MkwUi2Output out{};
     const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
+    // (the host hands a frame's texture changes over until told they were taken: a present with no draw loses none)
+    if (took_any) in.flags |= MKW_UI2_IN_TAKEN, in.taken = serial_taken;
     frame = host->ui2_present(&in, tw, th, &out);
     if (ime_usable()) {
         // (the input method's windows by the field's caret, when it moved; the selection copied, on the clipboard)
@@ -830,7 +833,7 @@ void ui2_draw(ImDrawList* dl) {
     const MkwUi2Frame* f = frame;
     if (!f) return;
     if (!f->same || f->serial != serial_taken) take_textures(*f);   // (a `same` frame says nothing new of them)
-    serial_taken = f->serial;
+    serial_taken = f->serial, took_any = true;
     presents++;
     const int64_t now = prof_now();
     const float dt = world_last ? (float)std::min((now - world_last) / 1e9, 0.25) : 0.0f;

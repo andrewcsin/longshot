@@ -65,7 +65,12 @@ impl UiThread {
 
     /// One present: its input handed over, and the newest frame (the last one again, `same`, when none is new;
     /// `None` before the first). The frame is the caller's until its next call.
+    ///
+    /// What a frame changed of the textures (fresh pages and images, dirty rects, drops) is handed over until the
+    /// renderer says it took it (`input.taken`, the frame's serial): the held frame keeps it, and a newer frame that
+    /// replaces it carries it forward. A new frame's serial is always above the last one's, so `taken` names one frame.
     pub fn present(&mut self, input: Input, width: u32, height: u32) -> (Option<&Frame>, Output) {
+        let taken = input.taken;
         let (mx, cv) = &*self.shared;
         let (fresh, out) = {
             let mut g = lock(mx);
@@ -75,25 +80,7 @@ impl UiThread {
             (g.done.take(), out)
         };
         cv.notify_one();
-        match fresh {
-            Some(f) => self.held = Some(f),
-            None => {
-                if let Some(h) = &mut self.held {
-                    h.same = true;
-                    // (what changed of the textures was the last frame's: told once)
-                    for p in &mut h.pages {
-                        p.dirty = [0; 4];
-                        p.pixels = Vec::new();
-                        p.fresh = false;
-                    }
-                    for i in &mut h.images {
-                        i.fresh = None;
-                    }
-                    h.dropped_pages.clear();
-                    h.dropped_images.clear();
-                }
-            }
-        }
+        hand_over(&mut self.held, fresh, taken);
         (self.held.as_ref(), out)
     }
 
@@ -163,6 +150,49 @@ fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
     }
 }
 
+/// The frame held for the renderer after a present: `fresh` (the thread's newest, if any) carrying what `held` changed
+/// of the textures unless the renderer `taken` it, or `held` again, its changes told no more once taken.
+fn hand_over(held: &mut Option<Frame>, fresh: Option<Frame>, taken: Option<u64>) {
+    let took = |h: &Frame| taken == Some(h.serial);
+    match fresh {
+        Some(mut f) => {
+            if let Some(h) = held.as_ref() {
+                f.serial = f.serial.max(h.serial.saturating_add(1));
+            }
+            *held = Some(match held.take() {
+                Some(old) if !took(&old) => carry(old, f),
+                _ => f,
+            });
+        }
+        None => {
+            if let Some(h) = held
+                && took(h)
+            {
+                h.same = true;
+                // (what changed of the textures was taken: told no more)
+                for p in &mut h.pages {
+                    p.dirty = [0; 4];
+                    p.pixels = Vec::new();
+                    p.fresh = false;
+                    p.whole = None;
+                }
+                for i in &mut h.images {
+                    i.fresh = None;
+                }
+                h.dropped_pages.clear();
+                h.dropped_images.clear();
+            }
+        }
+    }
+}
+
+/// `new` over `old`, a frame the renderer was handed but never took: [`merge`], the whole pages from `new`'s own copies.
+fn carry(old: Frame, new: Frame) -> Frame {
+    let wholes: Vec<(u32, std::sync::Arc<[u8]>)> =
+        new.pages.iter().filter_map(|p| Some((p.id, p.whole.clone()?))).collect();
+    merge(old, new, &|id| wholes.iter().find(|(i, _)| *i == id).map(|(_, w)| w.to_vec()))
+}
+
 /// `new` over `old`, a frame the renderer never took: `old`'s texture changes kept (a page's dirty rects merged, its
 /// pixels taken whole from `new` when both changed it; images still fresh; drops of both).
 fn merge(old: Frame, mut new: Frame, whole: &dyn Fn(u32) -> Option<Vec<u8>>) -> Frame {
@@ -205,4 +235,86 @@ fn merge(old: Frame, mut new: Frame, whole: &dyn Fn(u32) -> Option<Vec<u8>>) -> 
     di.extend(new.dropped_images);
     new.dropped_images = di;
     new
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::hand_over;
+    use crate::draw::{Frame, ImageInfo, PageInfo};
+
+    fn page(id: u32, fresh: bool, dirty: [u32; 4], fill: u8) -> PageInfo {
+        let whole: Arc<[u8]> = vec![fill; 16].into();
+        let n = (dirty[2] * dirty[3]) as usize;
+        PageInfo {
+            id,
+            format: 0,
+            width: 4,
+            height: 4,
+            dirty,
+            pixels: if fresh { whole.to_vec() } else { vec![fill; n] },
+            fresh,
+            whole: (!fresh && n > 0).then_some(whole),
+        }
+    }
+    fn image(id: u32, fresh: bool) -> ImageInfo {
+        ImageInfo { id, width: 1, height: 1, fresh: fresh.then(|| Arc::from(&[1u8, 2, 3, 4][..])) }
+    }
+    fn frame(serial: u64, pages: Vec<PageInfo>, images: Vec<ImageInfo>) -> Frame {
+        Frame { serial, pages, images, ..Frame::default() }
+    }
+    fn fresh_ids(f: &Frame) -> (Vec<u32>, Vec<u32>) {
+        (
+            f.pages.iter().filter(|p| p.fresh).map(|p| p.id).collect(),
+            f.images.iter().filter(|i| i.fresh.is_some()).map(|i| i.id).collect(),
+        )
+    }
+
+    /// Several presents with no draw between them: every page and image made since is handed over until taken, then
+    /// never again.
+    #[test]
+    fn texture_changes_are_kept_until_taken() {
+        let mut held = None;
+        hand_over(&mut held, Some(frame(1, vec![page(1, true, [0, 0, 4, 4], 7)], vec![image(10, true)])), None);
+        // (presents with nothing new and nothing taken: the changes stay)
+        hand_over(&mut held, None, None);
+        hand_over(&mut held, None, None);
+        let f = held.as_ref().expect("a frame");
+        assert_eq!(fresh_ids(f), (vec![1], vec![10]));
+        assert!(!f.same);
+        // (a newer frame, still untaken: page 1 and image 10 carried into it with its own page 2 and image 11)
+        let mut p1 = page(1, false, [0, 0, 0, 0], 7);
+        p1.pixels.clear();
+        hand_over(
+            &mut held,
+            Some(frame(1, vec![p1, page(2, true, [0, 0, 4, 4], 8)], vec![image(10, false), image(11, true)])),
+            None,
+        );
+        let f = held.as_ref().expect("a frame");
+        assert_eq!(f.serial, 2, "a new frame's serial is above the last one's");
+        assert_eq!(fresh_ids(f), (vec![1, 2], vec![10, 11]));
+        assert_eq!(f.pages[0].pixels, vec![7; 16], "page 1 whole, as it was made");
+        // (the renderer takes serial 2: its changes are told no more)
+        hand_over(&mut held, None, Some(2));
+        let f = held.as_ref().expect("a frame");
+        assert!(f.same);
+        assert_eq!(fresh_ids(f), (vec![], vec![]));
+        assert!(f.pages.iter().all(|p| p.dirty[2] == 0 && p.pixels.is_empty()));
+        // (a newer frame after the take: only its own change, none twice)
+        hand_over(&mut held, Some(frame(3, vec![page(3, true, [0, 0, 4, 4], 9)], vec![image(10, false)])), Some(2));
+        assert_eq!(fresh_ids(held.as_ref().expect("a frame")), (vec![3], vec![]));
+    }
+
+    /// A page dirtied in two untaken frames, the rects apart: sent whole from the newer frame's texels.
+    #[test]
+    fn two_untaken_dirty_rects_send_the_page_whole() {
+        let mut held = None;
+        hand_over(&mut held, Some(frame(1, vec![page(1, false, [0, 0, 1, 1], 5)], vec![])), None);
+        hand_over(&mut held, Some(frame(2, vec![page(1, false, [3, 3, 1, 1], 6)], vec![])), None);
+        let p = &held.as_ref().expect("a frame").pages[0];
+        assert!(p.fresh);
+        assert_eq!(p.dirty, [0, 0, 4, 4]);
+        assert_eq!(p.pixels, vec![6; 16]);
+    }
 }

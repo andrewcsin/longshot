@@ -552,9 +552,9 @@ fails with the code `no_game` (exit status 1).
     mods that load (from 0), else `null`.
   - `manifest`: the game's reading of its `mod.json`, every default filled in: `{"id", "name", "version", "author",
     "licence", "runtime", "entry", "content", "api", "builds", "permissions": {"required", "optional"}, "net", "ipc",
-    "exports", "dependencies": [{"kind", "id", "range"}], "requires", "claims", "replaces", "multiplayer", "saves",
-    "saveFlags": [{"id", "kind", "default", "min", "max"}], "defaultLanguage", "sites", "settings", "switch"}`. A
-    dependency's `kind` is `required`, `optional`, `hidden`, `incompatible` or `unordered`, its `range` `>= 1.2.0` or
+    "exports", "dependencies": [{"kind", "id", "range"}], "requires", "claims", "reads", "replaces", "multiplayer",
+    "saves", "saveFlags": [{"id", "kind", "default", "min", "max"}], "defaultLanguage", "sites", "settings", "switch"}`.
+    `reads`: the other mods' settings it reads, `"<mod>:<id>"` (with the permission `settings.read`). A dependency's `kind` is `required`, `optional`, `hidden`, `incompatible` or `unordered`, its `range` `>= 1.2.0` or
     `*`. `switch` is how the player switches it: `{"system", "enabled", "required", "legacySwitch"}`, `enabled`
     `always` or `with-mods` (a system mod) or `player`. `settings` are as `settings` gives them, without values. It is
     `null` when its `mod.json` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key

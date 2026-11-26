@@ -107,7 +107,7 @@ pub fn setting(s: &SettingSpec) -> J {
 
 /// The manifest as JSON (format [`FORMAT`]): `{id, name, version, author, licence, runtime, entry, content, api,
 /// builds, permissions: {required, optional}, net, ipc, exports, dependencies: [{kind, id, range}], requires, claims,
-/// replaces, multiplayer, saves, saveFlags: [{id, kind, default, min, max}], defaultLanguage, sites, settings, switch}`.
+/// reads, replaces, multiplayer, saves, saveFlags: [{id, kind, default, min, max}], defaultLanguage, sites, settings, switch}`.
 ///
 /// `switch` is how the player switches it: `{system, enabled, required, legacySwitch}`, `enabled` `"always"` (a system
 /// mod that loads with no mod of the player's too), `"with-mods"` (a system mod that loads beside one) or `"player"`
@@ -150,6 +150,7 @@ pub fn to_json(m: &ModManifest) -> J {
         "dependencies": m.dependencies.iter().map(dep).collect::<Vec<J>>(),
         "requires": m.requires,
         "claims": m.claims,
+        "reads": m.reads,
         "replaces": m.replaces,
         "multiplayer": match m.multiplayer {
             Multiplayer::Local => "local",
@@ -223,6 +224,20 @@ mod tests {
         assert_eq!(c["shownIf"], "speed");
         assert_eq!(c["store"], "global");
         assert_eq!(c["place"], J::Null);
+        assert_eq!(j["reads"], json!([]));
+    }
+
+    #[test]
+    fn the_settings_it_reads_are_listed() {
+        let m = parse(
+            br#"{"id": "me/a", "name": "A", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+                "permissions": ["settings.read"], "reads": ["system/cheats:debug_tools"]}"#,
+            Reader::Player,
+        )
+        .unwrap();
+        let j = to_json(&m);
+        assert_eq!(j["reads"], json!(["system/cheats:debug_tools"]));
+        assert_eq!(j["permissions"]["required"], json!(["settings.read"]));
     }
 
     #[test]

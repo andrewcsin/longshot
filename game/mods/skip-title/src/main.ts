@@ -5,7 +5,8 @@
 // - the game's button waits: a capture rule (RULES) at the mod's own sites menu.buttonWait and
 //   menu.buttonWaitNoDecideAnim (sites.toml) takes each wait's screen name as it begins, natively; the script reads
 //   them at its next frame (hooks.captures);
-// - the presses: input.press, A held 200 ms (or a move down or up the file list);
+// - the presses: input.press, A held 200 ms (or a move down or up the file list); with a slot chosen, the title's A
+//   a one-frame tap through input.pad.intercept;
 // - the clock: the frames' real time; the Insert menu: gfx.renderer().menuOpen; the game: game.state()'s mode and its
 //   loading flag; the save: storage.saves.start(), the newest save and the launcher's slot (HOS_START_SLOT);
 // - Skip opening: two rules.skips of the opening's events, Opening_Introduction and Opening_LoadingKokiriForest, the
@@ -18,12 +19,12 @@
 import { frame, state } from "longshot/game";
 import gfx from "longshot/gfx";
 import { captures, setRules, sites } from "longshot/hooks";
-import { press } from "longshot/input";
+import { pad, press } from "longshot/input";
 import log from "longshot/log";
 import { skips } from "longshot/rules";
 import settings, { changed } from "longshot/settings";
 import { saves } from "longshot/storage";
-import { Machine, screenOf, type Env, type Press, type Start, type Wait } from "./machine.js";
+import { Machine, TAP_FRAMES, screenOf, type Env, type Press, type Start, type Wait } from "./machine.js";
 import { CAPTURES, KEY, OPENING_EVENTS, OPENING_KEY, PRESS_SECONDS, RULES, SITES } from "./skip.js";
 
 // ---- Skip opening ----
@@ -63,7 +64,21 @@ function startOf(): Start {
   return { kind: "newest" };
 }
 
-const BUTTONS: { [p in Press]: "a" | "dpadDown" | "dpadUp" } = { a: "a", down: "dpadDown", up: "dpadUp" };
+const BUTTONS: { [p in Press]: "a" | "dpadDown" | "dpadUp" } = { a: "a", aTap: "a", down: "dpadDown", up: "dpadUp" };
+
+/** A for exactly TAP_FRAMES game frames: a filter sets it in the frames it reads, and is let go at the next (the
+ *  button released there), so the game samples it once at any frame rate. */
+function tapA(): void {
+  let left = TAP_FRAMES;
+  const filter = pad.intercept((draft) => {
+    if (left <= 0) {
+      filter.off();
+      return;
+    }
+    left--;
+    draft.buttons.a = true;
+  });
+}
 
 const env: Env = {
   settingOn: () => settings.get(KEY) === true,
@@ -82,7 +97,7 @@ const env: Env = {
     return SITES.every((name) => built.some((s) => s.name === name && s.built));
   },
   frame: () => frameNo,
-  tap: (p) => press(BUTTONS[p], { seconds: PRESS_SECONDS }),
+  tap: (p) => (p === "aTap" ? tapA() : press(BUTTONS[p], { seconds: PRESS_SECONDS })),
   log: (line) => log.info(line),
 };
 

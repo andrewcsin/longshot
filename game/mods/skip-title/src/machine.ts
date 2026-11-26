@@ -55,8 +55,13 @@ export const TAKEN_MS = RELEASED_MS + SETTLE_MS;
  *  landed as the file list opened would be the list's A, on the newest save. */
 export const SLOT_TITLE_AGAIN_MS = 8_000;
 
-/** A press: A, or a move on the file list. */
-export type Press = "a" | "down" | "up";
+/** A press: A (held PRESS_SECONDS), A as a one-game-frame tap, or a move on the file list. */
+export type Press = "a" | "aTap" | "down" | "up";
+
+/** A tap's hold, in game frames: with a slot chosen the title's A is pressed in one frame and released in the next,
+ *  whatever the frame rate, so the file list it opens never takes it as its own A (a held one did: the list chose
+ *  the newest save). */
+export const TAP_FRAMES = 1;
 
 /** The run's start (storage.saves.start): the newest save, a chosen slot with a save, or a choice left to the list. */
 export type Start =
@@ -224,8 +229,8 @@ export class Machine {
     this.nextOwn = this.ownMs + EVERY_MS;
   }
 
-  private press(now: number, env: Env) {
-    env.tap("a");
+  private press(now: number, env: Env, press: Press = "a") {
+    env.tap(press);
     this.lastPressMs = now;
   }
 
@@ -344,7 +349,8 @@ export class Machine {
       this.nextOwn = this.ownMs + AGAIN_MS;
       return;
     }
-    this.press(now, env);
+    // (with a slot chosen, the title's A is a one-frame tap: the list it opens never sees it held)
+    this.press(now, env, this.explicit && screen === 0 ? "aTap" : "a");
     if (this.waitPresses === 0)
       env.log(`skip title: A on ${PRESS_ON[screen]} at frame ${env.frame()}`);
     this.waitPresses++;

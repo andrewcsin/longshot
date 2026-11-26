@@ -2,7 +2,7 @@
 // the waits told at the input after they began. Game-free; Longshot.exe mod test game/mods/skip-title runs them.
 
 import type { Assert, Tests } from "longshot/testing";
-import { Machine, type Env, type Press, type Start, type Wait } from "../src/machine.js";
+import { Machine, TAP_FRAMES, type Env, type Press, type Start, type Wait } from "../src/machine.js";
 
 class Fake implements Env {
   on = false;
@@ -15,6 +15,8 @@ class Fake implements Env {
   now = 0;
   begin: Start = { kind: "newest" };
   pressed: string[] = [];
+  /** Each press as the machine asked it ("aTap": A as a one-frame tap). */
+  kinds: Press[] = [];
   constructor(init: Partial<Fake> = {}) {
     Object.assign(this, init);
   }
@@ -28,7 +30,8 @@ class Fake implements Env {
   frame() { return Math.floor(this.now / 16); }
   tap(p: Press) {
     this.taps.push(this.now);
-    this.pressed.push(p === "a" ? "A" : p);
+    this.pressed.push(p === "a" || p === "aTap" ? "A" : p);
+    this.kinds.push(p);
   }
   log(line: string) { this.lines.push(line); }
   has(...parts: string[]) {
@@ -136,6 +139,23 @@ const tests: Tests = {
     assert.ok(!m.finished(), f.lines.join("\n"));
     assert.deepEqual(f.pressed, ["A", "down", "down", "A"], f.lines.join("\n"));
     assert.ok(f.has("after the title's A", "moving its cursor first"));
+  },
+
+  "a chosen slot: the title's A is a one-game-frame tap, released before the list opens, and the moves come first": async (_game, assert) => {
+    // (a held A leaked into the list it opened, which took it on the newest save: the title's A is a tap with a slot)
+    const m = new Machine();
+    const f = new Fake({ on: true, sites: true, begin: { kind: "slot", slot: 1, moves: -1 } });
+    run(m, f, 0, 9_340, [[1_000, 0]]);
+    assert.ok(f.kinds.length >= 2, "the title's A repeats while the title waits: " + f.kinds.join(","));
+    assert.ok(f.kinds.every((k) => k === "aTap"), "every title A a tap: " + f.kinds.join(","));
+    // (the fake's input is one game frame, 16 ms: the tap is released TAP_FRAMES frames after it, and the list
+    // opens 3 frames after the tap)
+    const last = f.taps[f.taps.length - 1]!;
+    const opens = last + 3 * 16;
+    assert.ok(Math.floor(last / 16) + TAP_FRAMES < Math.floor(opens / 16), "released before the list's first frame");
+    const n = f.kinds.length;
+    run(m, f, 9_340, 12_000, [[opens, 1]]);
+    assert.deepEqual(f.kinds.slice(n, n + 2), ["up", "a"], "the move, then the list's A (held as before)");
   },
 
   "a chosen slot: a check that opens before the moves ends the presses": async (_game, assert) => {

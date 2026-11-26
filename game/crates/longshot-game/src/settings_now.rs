@@ -47,8 +47,11 @@ pub struct DocOptions {
     doc: Mutex<OptionsDoc>,
     /// Where it is written; `None` (no file for this run) keeps it in memory.
     path: Option<PathBuf>,
-    /// The area mods' declarations, read once.
+    /// The settings the game owns for the native sides ([`options_store::area_decls`]), read once.
     decls: Vec<SettingDecl>,
+    /// The optional mods' among them, each key's owner ([`options_store::optional_owners`]): its declared default in
+    /// the snapshot while that mod is switched off.
+    optional: BTreeMap<String, String>,
     /// The run's environment switches over saved values, by key: each line's text as the file would hold it.
     overrides: Mutex<BTreeMap<String, String>>,
     /// A write is owed.
@@ -98,6 +101,7 @@ impl DocOptions {
             doc: Mutex::new(doc),
             path,
             decls,
+            optional: options_store::optional_owners(),
             overrides: Mutex::new(held),
             dirty: AtomicBool::new(moved),
             generation: AtomicU64::new(0),
@@ -132,7 +136,20 @@ impl DocOptions {
         for (k, t) in lock(&self.overrides).iter() {
             doc.set(k, t);
         }
-        let values = options_store::read_values(&doc, &self.decls);
+        let mut values = options_store::read_values(&doc, &self.decls);
+        // (an optional mod switched off: its settings at their declared defaults, its feature off)
+        let off: Vec<&SettingDecl> = self
+            .decls
+            .iter()
+            .filter(|d| self.optional.get(d.key.as_ref()).is_some_and(|id| api::settings::native_off(id)))
+            .collect();
+        for d in off {
+            if let Some(v) =
+                options_store::read_values(&OptionsDoc::default(), std::slice::from_ref(d)).remove(d.key.as_ref())
+            {
+                values.insert(d.key.to_string(), v);
+            }
+        }
         options_store::snapshot(&values, self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1))
     }
 
@@ -250,6 +267,14 @@ impl DocOptions {
         writer_wake();
     }
 
+    /// The snapshot made again and handed to the renderer and the host, with nothing owed to the file.
+    fn republish(&self) {
+        let now = self.snapshot();
+        let at_start = AT_START.get_or_init(|| now.clone());
+        let _ = host_sys::settings_link::apply(&now, at_start);
+        self.publish_host();
+    }
+
     /// The latest snapshot made the host's ([`game_settings`]).
     fn publish_host(&self) {
         let mut ring = lock(&RING);
@@ -331,6 +356,7 @@ pub fn open() -> Arc<DocOptions> {
         );
         let _ = AT_START.set(doc.snapshot());
         doc.publish_host();
+        api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
         }
@@ -343,6 +369,14 @@ pub fn open() -> Arc<DocOptions> {
         }
         Arc::new(doc)
     }))
+}
+
+/// A native mod switched on or off: the snapshot made again for the renderer and the host (an optional mod's settings
+/// at their defaults while it is off). Nothing is written: the file's lines are as they were.
+fn switched() {
+    if let Some(doc) = DOC.get() {
+        doc.republish();
+    }
 }
 
 /// The game's options file, `None` before [`open`].
@@ -431,6 +465,21 @@ mod tests {
 
     fn has_line(d: &DocOptions, line: &str) -> bool {
         d.text().lines().any(|l| l == line)
+    }
+
+    #[test]
+    fn an_optional_mods_abi_settings_read_their_defaults_while_it_is_off() {
+        // (system/hdr is optional: its HDR values are snapshot fields, and with it off HDR is off)
+        assert_eq!(options_store::optional_owners().get("hdr").map(String::as_str), Some("system/hdr"));
+        let d = doc("hdr=2\nhdr_paper_white=300\n", &[]);
+        let s = d.snapshot();
+        assert_eq!((s.hdr, s.hdr_paper_white), (2, 300), "on: the file's values");
+        api::settings::set_native_off("system/hdr", true);
+        let s = d.snapshot();
+        api::settings::set_native_off("system/hdr", false);
+        assert_eq!((s.hdr, s.hdr_paper_white), (0, 200), "off: the declared defaults");
+        assert!(has_line(&d, "hdr=2"), "the file keeps the player's value for when it is on again");
+        assert_eq!(d.snapshot().hdr, 2, "on again: the file's value");
     }
 
     #[test]

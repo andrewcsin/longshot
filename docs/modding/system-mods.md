@@ -121,7 +121,9 @@ Every other system mod is optional (Widescreen UI, Shadows, Grass, HDR, Scene, C
 Sprint and walk, Cheats, Area names, the text mods, the Discord status, the mod inspector and the rest): off, it does
 not start, and its settings' rows leave the menu (their values are kept for when it is on again). Scene is optional
 though Widescreen UI reads it: with Scene off the world counts as drawn, so the output effects run as in play and the
-Ultrawide menus row's sides do not show; the picture, the HUD and the game play as before. The player switches a system mod
+Ultrawide menus row's sides do not show; the picture, the HUD and the game play as before. An optional mod's settings that the
+renderer or the host reads (`"abi"`, fields of the settings snapshot) take their declared defaults while it is off:
+HDR off is HDR off. The player switches a system mod
 in the Mods tab's **Built in** group, which comes before their own mods (under **Your mods**). The switch takes effect
 at once, as for any script mod with nothing a start makes ([lifecycle](scripting.md#when-the-player-turns-your-mod-off)). The profile's `profile.json` gets the
 mod's entry (`{ "id": "system/mod-inspector", "on": false }`) only once the player changes the switch. Until then the manifest's

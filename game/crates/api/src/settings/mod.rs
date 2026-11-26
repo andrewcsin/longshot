@@ -26,6 +26,36 @@ pub fn declared_now(mod_id: &str) -> bool {
     AREA_SETTINGS_LIVE || !AREA_MODS.contains(&mod_id)
 }
 
+/// The built-in native mods switched off now ([`service::Settings::set_shown`]): the game's settings snapshot gives
+/// their `"abi"` settings their declared defaults while they are off (an optional mod off is its feature off).
+static NATIVE_OFF: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// What runs when a native mod is switched on or off (the game's: its snapshot made again), once set.
+static NATIVE_SWITCHED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Whether native mod `mod_id` is switched off now.
+#[must_use]
+pub fn native_off(mod_id: &str) -> bool {
+    NATIVE_OFF.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(mod_id)
+}
+
+/// Native mod `mod_id` switched off (`off`) or on; the switch's hook runs when that changed anything.
+pub fn set_native_off(mod_id: &str, off: bool) {
+    let changed = {
+        let mut set = NATIVE_OFF.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if off { set.insert(mod_id.to_owned()) } else { set.remove(mod_id) }
+    };
+    if changed && let Some(f) = NATIVE_SWITCHED.get() {
+        f();
+    }
+}
+
+/// Sets what runs when a native mod is switched on or off (once: later calls are ignored).
+pub fn on_native_switched(f: fn()) {
+    let _ = NATIVE_SWITCHED.set(f);
+}
+
 pub use decl::{Codec, Format, NativeUse, Reader, Section, SettingDecl, SettingKind, SettingValue, Store};
 #[cfg(feature = "runtime")]
 pub use options::OptionsFile;

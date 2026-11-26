@@ -672,6 +672,8 @@ impl Settings {
     pub fn set_shown(&mut self, id: &str, shown: bool) {
         let changed = if shown { self.hidden.remove(id) } else { self.hidden.insert(id.to_owned()) };
         self.menu_dirty |= changed;
+        // (and its "abi" settings at their defaults in the game's snapshot while it is off)
+        super::set_native_off(id, !shown);
     }
 
     /// Why a mod may not start with its settings, `None` when it may: a key of the options file (`"store":

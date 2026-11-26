@@ -391,13 +391,34 @@ pub fn snapshot(values: &BTreeMap<String, Saved>, generation: u64) -> LsSettings
     s
 }
 
-/// The area mods' declarations, from the registry: every setting the game owns for the renderer and the host.
+/// The settings the game owns for the renderer and the host, from the registry: every one of the area mods', and every
+/// other built-in native mod's that a native side reads (`"abi"`, a field of the snapshot: `system/hdr`'s HDR values).
 #[must_use]
 pub fn area_decls() -> Vec<SettingDecl> {
     crate::registry::NATIVE_MODS
         .iter()
-        .filter(|m| api::settings::AREA_MODS.contains(&&*m.manifest().id))
-        .flat_map(|m| m.manifest().settings.iter().cloned())
+        .flat_map(|m| {
+            let area = api::settings::AREA_MODS.contains(&&*m.manifest().id);
+            m.manifest().settings.iter().filter(move |d| area || !d.native.abi.is_empty()).cloned()
+        })
+        .collect()
+}
+
+/// The owner of each of [`area_decls`]' settings that is not an area mod's, by key: an optional mod, whose settings
+/// read their declared defaults in the snapshot while it is switched off.
+#[must_use]
+pub fn optional_owners() -> BTreeMap<String, String> {
+    crate::registry::NATIVE_MODS
+        .iter()
+        .filter(|m| !api::settings::AREA_MODS.contains(&&*m.manifest().id))
+        .flat_map(|m| {
+            let id = m.manifest().id.to_string();
+            m.manifest()
+                .settings
+                .iter()
+                .filter(|d| !d.native.abi.is_empty())
+                .map(move |d| (d.key.to_string(), id.clone()))
+        })
         .collect()
 }
 

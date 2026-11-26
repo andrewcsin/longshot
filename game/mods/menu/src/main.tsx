@@ -12,8 +12,9 @@
 // Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read again and again, a
 // few calls a frame (ROWS_A_CALL rows a call, READ_MS of the wall clock a frame: each row takes the renderer's menu lock,
 // and a whole page read at once ran past a script's CPU budget in the game), and the page drawn again only when a pass
-// over its rows found one changed. A tab or page switched to is drawn once its rows are all read, the page before shown
-// till then: never a frame of it with rows missing. Its questions (Restart Needed, Keep changes?) are read every frame.
+// over its rows found one changed. The first page, and a tab or page switched to, are read whole in one frame (a page's
+// rows, a frame now and then: within the budget), so each is drawn whole from its first frame. Its questions (Restart
+// Needed, Keep changes?) are read every frame.
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
@@ -127,18 +128,19 @@ function read(before: Data, view: View): Data {
   if (!pass || pass.page !== page || pass.generation !== generation)
     pass = { page, generation, keys: page === null || page === MODS_TAB ? [] : pageKeys(decls, page), got: [] };
   const p = pass;
+  // (the first page, and a tab or page switched to, are read whole this frame: drawn from their first frame, never the
+  //  page before for frames on end nor a page with rows missing; only the re-reads of the page shown go in passes)
+  const switched = !before.ready || page !== before.page || generation !== before.generation;
   const t0 = Date.now();
   do {
     const at = p.got.length;
     if (at >= p.keys.length)
       break;
     p.got.push(...host.rows(p.keys.slice(at, at + ROWS_A_CALL)));
-  } while (Date.now() - t0 < READ_MS);
+  } while (switched || Date.now() - t0 < READ_MS);
   const qs = questionsOf(decls).map((q) => q.key);
   const asked = qs.length ? host.rows(qs) : [];
   const whole = p.got.length >= p.keys.length;
-  if (!whole && !before.ready)
-    return before;   // (nothing drawn yet: Loading till the first page is read whole)
   // (a pass done: the page's rows as it read them; else the rows drawn now, the page before's while one is switched to)
   const rows = new Map<string, SettingsHostRow | null>(whole ? [] : before.rows);
   if (whole) {
@@ -146,8 +148,9 @@ function read(before: Data, view: View): Data {
     pass = null;   // (the next frame begins the next pass)
   }
   qs.forEach((k, i) => rows.set(k, asked[i] ?? null));
+  // (between passes the view drawn follows the view: the same page, its rows those read before)
   const at = whole ? { page, generation, decls, view } : { page: before.page, generation: before.generation,
-    decls: before.decls, view: before.view };
+    decls: before.decls, view };
   const seen = JSON.stringify([at.page, [...rows]]);   // (the page too: another page's rows in the same states are not these)
   if (before.ready && at.generation === before.generation && seen === before.seen && at.view === before.view)
     return before;
@@ -423,8 +426,8 @@ function Menu() {
   const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
   useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
   // (read only while the menu is open: closed, the script costs nothing a frame)
-  // (a tab or page just switched to is drawn once read() has all its rows, the page before till then: drawn with the
-  //  rows of the page before, it would show a frame of only its buttons and lines, its other rows not yet read)
+  // (a tab or page just switched to is drawn once read() has read it whole, its next frame, the page before till then:
+  //  drawn with the rows of the page before, it would show a frame of only its buttons and lines)
   const data = held;
   useFrame(() => {
     if (!menuOpen)

@@ -390,6 +390,8 @@ mod tests {
             ..Default::default()
         });
         *STATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // (the Insert menu open, as when the player presses: closed, a page once shown is not built again)
+        host_sys::fake::set_renderer_option(MENU_OPEN, 1);
         // (no script engine here: system/menu and system/mods-tab never started, as when theirs failed)
         frame(&main, &s);
         let (serial, mounted) = last_batch(&sink).expect("its batch sent to the UI thread");

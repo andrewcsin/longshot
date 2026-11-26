@@ -21,7 +21,7 @@ pub enum Dir {
 pub struct Item {
     /// Its box.
     pub rect: [f32; 4],
-    /// Some of it shows (not scrolled out of its Scroll's view).
+    /// The focus may go to it: some of it shows, or it is scrolled out of a view that the focus scrolls to it.
     pub shown: bool,
 }
 
@@ -70,7 +70,8 @@ pub fn nav(rects: &[[f32; 4]], cur: Option<usize>, dir: Dir) -> Option<usize> {
 }
 
 /// Where `dir` moves the focus from `cur` among `items` (`modui::nav_focus`): among the controls that show, and
-/// `cur`, never to one scrolled out of its view (which may lie over other controls).
+/// `cur`. The caller says which show: a control scrolled out of its view counts as shown (the focus scrolls it in),
+/// one hidden otherwise does not.
 #[must_use]
 pub fn nav_focus(items: &[Item], cur: Option<usize>, dir: Dir) -> Option<usize> {
     let mut rects = Vec::with_capacity(items.len());

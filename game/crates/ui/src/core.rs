@@ -1818,7 +1818,16 @@ impl Core {
                 hits.iter().filter(|h| h.kind.focusable() && !h.props.disabled || h.kind == Kind::List).collect();
             let items: Vec<Item> = focusable
                 .iter()
-                .map(|h| Item { rect: h.rect, shown: h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1] })
+                // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
+                // a scrolling page to its end; not a List's rows, which the List walks itself)
+                .map(|h| {
+                    let in_scroll = h
+                        .scrollers
+                        .first()
+                        .is_some_and(|sc| hits.iter().any(|x| (x.serial, x.id) == *sc && x.kind == Kind::Scroll));
+                    let shows = h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1];
+                    Item { rect: h.rect, shown: shows || in_scroll }
+                })
                 .collect();
             let at = cur.as_ref().and_then(|c| focusable.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
             if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {

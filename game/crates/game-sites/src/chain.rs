@@ -647,7 +647,7 @@ mod tests {
 
     /// A site no other test uses (tests run at once, and the table is the process's).
     fn site(name: &str) -> SiteId {
-        SiteId::by_name(name).unwrap_or_else(|| panic!("game/sites.def has {name}"))
+        SiteId::by_name(name).unwrap_or_else(|| panic!("the site tables have {name}"))
     }
 
     fn run(site: SiteId) -> i32 {

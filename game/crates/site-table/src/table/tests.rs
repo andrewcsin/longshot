@@ -168,7 +168,7 @@ fn who_may_change_the_outcome_on_a_worker_thread() {
         named.push(("name", Some("\"test.engine\"")));
         assert_eq!(read(&table(&[&site(&named)]), Some(&engine)).unwrap()[0].name, "test.engine");
         let e = read(&table(&[&site(&form)]), Some(&engine)).unwrap_err().to_string();
-        for w in ["worker thread", "HOS_SITE_ENGINE", "data rule", "serial"] {
+        for w in ["worker thread", "engine = ", "data rule", "serial"] {
             assert!(e.contains(w), "{w}: {e}");
         }
         read(&table(&[&site(&form)]), None).expect("no list: the rule left out");

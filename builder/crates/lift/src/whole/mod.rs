@@ -180,12 +180,12 @@ const LIFTER: &str = env!("LIFTER_SOURCES");
 /// of it is a lift to do, whose functions' own keys say which units it changes.
 const EDITS: &str = env!("EDITS_SOURCES");
 
-/// The files of the site tables a lift reads, into `k`: every owner's sites (each with its place in every build), the
-/// host's list and the game's list of named locations.
+/// The files of the site tables a lift reads, into `k`: every owner's sites (each with its place in every build, and
+/// the core's values and tables) and the game's list of named locations.
 fn tables_key(k: &mut Key, tables: &Path) -> Result<()> {
     let t = sites::Tables::new(tables);
     let defs = t.definition_files().into_iter().map(|(_, p)| p);
-    for path in defs.chain([t.host_list(), t.game_list()]) {
+    for path in defs.chain([t.game_list()]) {
         if path.is_file() {
             k.file(tables, &path)?;
         } else {

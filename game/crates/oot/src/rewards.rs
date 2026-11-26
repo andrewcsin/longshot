@@ -113,7 +113,7 @@ pub(crate) fn guest_text(at: u64, max: usize) -> Vec<u8> {
 /// Why a table was not published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RewardsError {
-    /// The host has no such table (`game/sites.def` has no `HOS_TABLE` line of that name).
+    /// The host has no such table (`game/sites/sites.toml` has no `[[table]]` of that name).
     #[error("the host has no rule table {0}")]
     NoTable(&'static str),
     /// Not now: no guest thread to ask the game on, or the pouch is not there yet. Ask again at a later frame.

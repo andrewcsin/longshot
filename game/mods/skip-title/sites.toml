@@ -8,6 +8,7 @@ format = 1
 # Skip title screen (mods/skip-title, its src/hooks.rs).
 [[site]]
 name = "menu.buttonWait"
+engine = "hos_site_menu_button_wait"
 doc = "A sequence node starts waiting for a press of a screen's button (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
 shape = "event"
 thread = "worker"
@@ -29,6 +30,7 @@ builds.e0f3ccfa = { fn = "f_832e8ad0" }
 
 [[site]]
 name = "menu.buttonWaitNoDecideAnim"
+engine = "hos_site_menu_button_wait"
 doc = "A sequence node starts waiting for a press of a screen's button, its decide animation left out (x0 the node; its screen's name at [[x0 + 0xe8] & ~3])"
 shape = "event"
 thread = "worker"

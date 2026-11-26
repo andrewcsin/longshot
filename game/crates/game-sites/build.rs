@@ -1,83 +1,20 @@
-//! Makes the site table from `game/sites.def` (and each site's form, and which sites each supported build places, from
-//! the site tables, `game/sites/sites.toml` and the built-in mods' `game/mods/<name>/sites.toml`, read by the lifter's
-//! own reader, site-table). A built-in mod's own site that is not a data rule and has no line in `sites.def` gets one
-//! made from its row, as a `HOS_SITE` line (after the file's, in the mods' folders' order): the mod's folder says the
-//! site is the game's, and the mod puts its handler on it by name.
+//! Makes the site table from the site tables, the one source (`game/sites/sites.toml` and the built-in mods'
+//! `game/mods/<name>/sites.toml`, read by the lifter's own reader, site-table): a flag and a slot for each site that is
+//! not a data rule (the core's then each built-in mod's, in the rows' order), with its form, its engine callback's name
+//! (`engine`) and whether it changes the outcome on a worker thread; the values (`[[value]]`) and the tables
+//! (`[[table]]`) the data rules read; and which sites each supported build places.
 //!
 //! For each site the lifted code names two symbols, which must be defined with exactly these names:
 //! `hos_site_on_<ident>` (a byte: the hook calls the slot when it is not 0) and `hos_site_fn_<ident>` (the slot: the
 //! function the hook calls). This writes them as `#[unsafe(no_mangle)]` statics, with the site's dispatcher and its
-//! entry in the table the runtime works from. Values (`HOS_VALUE`) are the host's variables, declared `extern`;
-//! tables (`HOS_TABLE`) are defined here, with their readers' counters.
+//! entry in the table the runtime works from. Values are the host's variables, declared `extern`; tables are defined
+//! here, with their readers' counters.
 //!
 //! The output is `$OUT_DIR/sites_gen.rs`, included by `src/table.rs`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-
-/// One line of sites.def.
-enum Line {
-    Site { ident: String, name: String, engine: Option<String> },
-    Value { name: String, ty: String, symbol: String },
-    Table { ident: String, name: String, symbol: String },
-    Outcome { name: String },
-}
-
-/// The arguments of a `HOS_X(...)` line, split on commas, quotes taken off.
-fn args_of(line: &str) -> Option<(String, Vec<String>)> {
-    let line = line.trim();
-    if !line.starts_with("HOS_") {
-        return None;
-    }
-    let open = line.find('(')?;
-    let close = line.rfind(')')?;
-    let kind = line[..open].to_owned();
-    let args = line[open + 1..close].split(',').map(|a| a.trim().trim_matches('"').to_owned()).collect();
-    Some((kind, args))
-}
-
-fn parse_def(text: &str) -> Vec<Line> {
-    let mut out = Vec::new();
-    let mut in_comment = false;
-    for raw in text.lines() {
-        let mut line = raw.trim();
-        if in_comment {
-            match line.find("*/") {
-                Some(end) => {
-                    in_comment = false;
-                    line = line[end + 2..].trim();
-                }
-                None => continue,
-            }
-        }
-        if line.starts_with("/*") {
-            if !line.contains("*/") {
-                in_comment = true;
-            }
-            continue;
-        }
-        let Some((kind, a)) = args_of(line) else { continue };
-        let line = match (kind.as_str(), a.as_slice()) {
-            ("HOS_SITE" | "HOS_VSLOT", [ident, name]) => {
-                Line::Site { ident: ident.clone(), name: name.clone(), engine: None }
-            }
-            ("HOS_SITE_ENGINE", [ident, name, f]) => {
-                Line::Site { ident: ident.clone(), name: name.clone(), engine: Some(f.clone()) }
-            }
-            ("HOS_VALUE", [_ident, name, ty, symbol]) => {
-                Line::Value { name: name.clone(), ty: ty.clone(), symbol: symbol.clone() }
-            }
-            ("HOS_TABLE", [ident, name, symbol]) => {
-                Line::Table { ident: ident.clone(), name: name.clone(), symbol: symbol.clone() }
-            }
-            ("HOS_SITE_OUTCOME", [_ident, name]) => Line::Outcome { name: name.clone() },
-            _ => panic!("game/sites.def: a line build.rs does not know: {raw}"),
-        };
-        out.push(line);
-    }
-    out
-}
 
 /// What the site table says of a site: its form (the `at` key, entry by default), whether it runs on the serial
 /// thread, whether an entry site can return, and its arguments as the table writes them.
@@ -106,7 +43,7 @@ fn rust_int(c_type: &str) -> &'static str {
         "uint16_t" | "int16_t" => "AtomicU16",
         "uint32_t" | "int32_t" | "float" => "AtomicU32",
         "uint64_t" | "int64_t" | "double" => "AtomicU64",
-        other => panic!("game/sites.def: a value of type {other}, which build.rs cannot make atomic"),
+        other => panic!("the site tables: a value of type {other}, which build.rs cannot make atomic"),
     }
 }
 
@@ -145,42 +82,25 @@ fn placed_tables(tables: &site_table::Tables, host: &site_table::HostList) -> Ve
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let game = manifest.join("../..");
-    let def_path = game.join("sites.def");
-    println!("cargo::rerun-if-changed={}", def_path.display());
     // (every owner's sites: the core's, then each built-in mod's, as the lift reads them)
     println!("cargo::rerun-if-changed={}", game.join("sites").display());
     println!("cargo::rerun-if-changed={}", game.join("mods").display());
     let tables = site_table::Tables::new(&game);
 
-    let def = std::fs::read_to_string(&def_path).expect("game/sites.def is read");
-    let mut lines = parse_def(&def);
     let owned = tables.owned_definitions().unwrap_or_else(|e| panic!("{e}"));
     let forms: BTreeMap<String, Form> =
         owned.iter().filter_map(|(_, t)| Some((t.get("name")?.as_str()?.to_owned(), form_of(t)))).collect();
-    let owners: BTreeMap<String, String> =
-        owned.iter().filter_map(|(o, t)| Some((t.get("name")?.as_str()?.to_owned(), o.clone()))).collect();
-    // (a built-in mod's own site that is not a data rule, with no line of its own: its slot made from its row)
-    for (owner, t) in &owned {
-        let Some(name) = t.get("name").and_then(toml::Value::as_str) else { continue };
-        if owner == site_table::CORE || t.contains_key("rule") {
-            continue;
-        }
-        if !lines.iter().any(|l| matches!(l, Line::Site { name: n, .. } if n == name)) {
-            lines.push(Line::Site { ident: name.replace('.', "_"), name: name.to_owned(), engine: None });
-        }
-    }
-    let host = tables.host().unwrap_or_else(|e| panic!("{e}")).unwrap_or_default();
-    let outcome: Vec<&str> =
-        lines.iter().filter_map(|l| if let Line::Outcome { name } = l { Some(name.as_str()) } else { None }).collect();
+    let sites = tables.host_sites().unwrap_or_else(|e| panic!("{e}"));
+    let values = tables.values().unwrap_or_else(|e| panic!("{e}"));
+    let host = site_table::HostList::new(&sites, values.clone());
 
     let mut o = String::new();
-    o.push_str("// Generated by game/crates/game-sites/build.rs from game/sites.def: do not edit.\n\n");
+    o.push_str("// Generated by game/crates/game-sites/build.rs from the site tables: do not edit.\n\n");
 
     // ---- sites ----
     let mut entries = String::new();
     let mut n = 0usize;
-    for l in &lines {
-        let Line::Site { ident, name, engine } = l else { continue };
+    for site_table::HostSite { name, ident, engine, outcome, owner } in &sites {
         let i = n;
         n += 1;
         writeln!(
@@ -197,9 +117,9 @@ fn main() {
         .unwrap();
         writeln!(
             o,
-            "#[allow(non_snake_case, reason = \"named after the site's identifier in sites.def\")]\n\
+            "#[allow(non_snake_case, reason = \"named after the site's identifier\")]\n\
              unsafe extern \"C\" fn dispatch_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::dispatch({i}, c) }}\n\
-             #[allow(non_snake_case, reason = \"named after the site's identifier in sites.def\")]\n\
+             #[allow(non_snake_case, reason = \"named after the site's identifier\")]\n\
              unsafe extern \"C\" fn plain_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::plain({i}, c) }}\n"
         )
         .unwrap();
@@ -217,9 +137,9 @@ fn main() {
             entries,
             "    SiteDef {{ name: {name:?}, on: &hos_site_on_{ident}, slot: &hos_site_fn_{ident}, \
              dispatch: dispatch_{ident}, plain: plain_{ident}, outcome: {}, engine: {:?}, owner: {:?}, form: {form} }},",
-            outcome.contains(&name.as_str()),
+            outcome,
             engine.as_deref().unwrap_or(""),
-            owners.get(name).map_or("", String::as_str)
+            owner
         )
         .unwrap();
     }
@@ -236,7 +156,7 @@ fn main() {
     o.push_str("];\n\n");
     writeln!(
         o,
-        "/// Every site, in game/sites.def's order, then the built-in mods' own.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"
+        "/// Every site, the core's then each built-in mod's, in their rows' order.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"
     )
     .unwrap();
 
@@ -246,9 +166,9 @@ fn main() {
     let mut fakes = String::new();
     let mut vals = String::new();
     let mut nv = 0usize;
-    for l in &lines {
-        let Line::Value { name, ty, symbol } = l else { continue };
-        let at = rust_int(ty);
+    for (name, v) in values.iter().filter(|(_, v)| v.ctype != site_table::TABLE_TYPE) {
+        let symbol = &v.symbol;
+        let at = rust_int(&v.ctype);
         let i = nv;
         nv += 1;
         writeln!(externs, "        pub(super) static {symbol}: {at};").unwrap();
@@ -291,15 +211,15 @@ fn main() {
     writeln!(o, "/// How many values the host has.\npub const VALUE_COUNT: usize = {nv};\n").unwrap();
     writeln!(
         o,
-        "/// Every value, in game/sites.def's order.\npub(crate) static VALUES: [ValueDef; VALUE_COUNT] = [\n{vals}];\n"
+        "/// Every value, in the core's sites file's order.\npub(crate) static VALUES: [ValueDef; VALUE_COUNT] = [\n{vals}];\n"
     )
     .unwrap();
 
     // ---- tables: defined here ----
     let mut tabs = String::new();
     let mut nt = 0usize;
-    for l in &lines {
-        let Line::Table { ident, name, symbol } = l else { continue };
+    for (name, v) in values.iter().filter(|(_, v)| v.ctype == site_table::TABLE_TYPE) {
+        let (ident, symbol) = (&v.ident, &v.symbol);
         nt += 1;
         writeln!(
             o,
@@ -315,17 +235,9 @@ fn main() {
     writeln!(o, "/// How many tables the data rules read.\npub const TABLE_COUNT: usize = {nt};\n").unwrap();
     writeln!(
         o,
-        "/// Every table, in game/sites.def's order.\npub(crate) static TABLES: [TableDef; TABLE_COUNT] = [\n{tabs}];"
+        "/// Every table, in the core's sites file's order.\npub(crate) static TABLES: [TableDef; TABLE_COUNT] = [\n{tabs}];"
     )
     .unwrap();
-
-    // every outcome line names a site above it
-    for name in &outcome {
-        assert!(
-            lines.iter().any(|l| matches!(l, Line::Site { name: n, .. } if n == name)),
-            "game/sites.def: HOS_SITE_OUTCOME names {name}, which has no HOS_SITE line"
-        );
-    }
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out_dir.join("sites_gen.rs"), o).expect("sites_gen.rs is written");

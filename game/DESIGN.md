@@ -139,14 +139,15 @@ game thread, but a mod's own serial site reached on the main thread.
 
 ## Site chains
 
-`game/sites.def` lists every site the host knows, as today (`HOS_SITE`, `HOS_SITE_ENGINE`, `HOS_VALUE`, `HOS_TABLE`,
-`HOS_SITE_OUTCOME`, `HOS_MODSITE`), and a built-in mod's own site with no line there is given one from its row in
-`game/mods/<name>/sites.toml`. `game-sites`' `build.rs` reads them (the tables with site-table, the lifter's reader)
-and generates, besides each supported build's placed sites (`PLACED`), for each site, the two symbols the
+The site tables are the one list of every site the host knows (`game/sites/sites.toml`, then each built-in mod's
+`game/mods/<name>/sites.toml`): every row that is not a data rule is a site with a flag and a slot, an engine
+feature's when its row names its callback (`engine`), an outcome site when its keys say it changes the outcome on a
+worker thread; the core's `[[value]]`s and `[[table]]`s are what the data rules read. `game-sites`' `build.rs` reads
+them with site-table, the lifter's reader, and generates, besides each supported build's placed sites (`PLACED`), for each site, the two symbols the
 lifted code names (`hos_site_on_<ident>`, a byte, and `hos_site_fn_<ident>`, the slot), its dispatcher, and its entry in
 the table. The lift and its key do not change.
 
-- **A site's own callback** (`HOS_SITE_ENGINE`'s, or one set at run time) runs last, innermost.
+- **A site's own callback** (an engine feature's, or one set at run time) runs last, innermost.
 - **Handlers** (`Sites::add(site, priority, handler)`) run lowest priority first, the earlier added first among equals.
   Each runs the rest with `cx.next()` and returns the site's answer. One that does not call `next` stops the chain.
 - **A handler is Rust** (`fn(&mut SiteCx<'_>) -> i32`) or C (`unsafe extern "C" fn(*mut Ctx) -> c_int`, for the host's
@@ -156,7 +157,7 @@ the table. The lift and its key do not change.
   sites, which store theirs.
 - **The cursor is the guest context's,** not the OS thread's: a fiber can resume on another OS thread in the middle of
   a handler, and its chain goes on there. A context claims a place at its first chain and keeps it.
-- **Outcome sites** (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) take no
+- **Outcome sites** (a branch, allow, jump, replace or can-return site on a worker thread) take no
   handler and no callback at run time: `add` and `set` refuse them with `SiteError::Outcome`. Their engine callback
   alone answers, since nothing would order a run-time answer with the game's other threads.
 - **A system mod on an outcome site** answers through an engine callback of its own crate (Voice language's
@@ -1627,7 +1628,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `oot::call`, through `host-sys` |
 | `game/flags.c`, `flags.h` | `oot::flags` |
 | `game/phases.c`, `phases.h` | `game_sites::phase` |
-| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list); `hos_site_callee`, the thread-local the lifted code writes, is the game module's (`builder/rt/a64_rt.c`) |
+| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (the site tables are the list; `sites.def` is gone, its facts in the rows); `hos_site_callee`, the thread-local the lifted code writes, is the game module's (`builder/rt/a64_rt.c`) |
 | the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
 | `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are the host's C, `host/render_sites.c`, installed by `oot::engine` through `host_sys::sites` |
 | `game/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |

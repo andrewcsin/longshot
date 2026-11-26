@@ -2,7 +2,7 @@
 //!
 //! A write is never made from the main thread: the actor's own update runs on the game's job threads through the
 //! acquire phase, so a store from there would race it. The main thread queues the frame's writes ([`super::writes`],
-//! after every mod's update) and publishes them as one table, `actors.writes` (game/sites.def's `HOS_TABLE` line); the
+//! after every mod's update) and publishes them as one table, `actors.writes` (a `[[table]]` of game/sites/sites.toml); the
 //! inline site `actors.write`, at the entry of GameActor's per-frame method (the instruction `actors.update` records
 //! at), looks the actor up in it and makes the write there ([`site_writes`]), on the thread about to update it, before
 //! anything of that frame's update (the frame's hits are applied on top later in the same method). With no table

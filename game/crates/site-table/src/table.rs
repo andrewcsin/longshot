@@ -55,6 +55,8 @@ const DEF_KEYS: &[&str] = &[
     "value",
     "require",
     "hot",
+    // (the C name of the callback of the engine feature that owns the site: it has its flag and slot from the start)
+    "engine",
     // (a site's finder in any build, when its location for the build does not give one: a mod's)
     "signature",
     "signature_offset",
@@ -384,8 +386,8 @@ pub enum Returns {
     Value(ArgType),
 }
 
-/// An inline data rule: the lifter's own code at the site, reading a host value (game/sites.def's HOS_VALUE) or a
-/// table (its HOS_TABLE). A rule over a table calls the game side's function for it only while a table is published,
+/// An inline data rule: the lifter's own code at the site, reading a host value (a `[[value]]` of the core's sites
+/// file) or a table (its `[[table]]`). A rule over a table calls the game side's function for it only while a table is published,
 /// inside the table's reader count (docs/dev/reference/hooks.md#inline-data-rules).
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,12 +473,12 @@ impl Rule {
         }
     }
 
-    /// Whether it reads a table (a HOS_TABLE line), not a value.
+    /// Whether it reads a table (a `[[table]]`), not a value.
     pub fn reads_table(self) -> bool {
         !matches!(self, Rule::MulF32 | Rule::ScaleF32 | Rule::NoteU64)
     }
 
-    /// The C type of the host value it reads: `table` for a rule over a table (a HOS_TABLE line).
+    /// The C type of the host value it reads: `table` for a rule over a table (a `[[table]]`).
     pub fn host_type(self) -> &'static str {
         match self {
             Rule::MulF32 | Rule::ScaleF32 => "uint32_t",
@@ -512,11 +514,11 @@ impl Rule {
     }
 }
 
-/// The host type of a table (a HOS_TABLE line), as a rule over one names it ([`Rule::host_type`]).
+/// The host type of a table (a `[[table]]`), as a rule over one names it ([`Rule::host_type`]).
 pub const TABLE_TYPE: &str = "table";
 
 /// The readers' counter of the table of this name: `hos_table_readers_<ident>`, as game/crates/game-sites/build.rs
-/// defines it from the table's HOS_TABLE line (whose identifier the lift checks is the name's).
+/// defines it from the table's `[[table]]`.
 pub fn table_readers(name: &str) -> String {
     format!("hos_table_readers_{}", ident(name))
 }
@@ -666,7 +668,7 @@ impl Fingerprint {
 pub struct RuleUse {
     /// The rule.
     pub rule: Rule,
-    /// The host value's name (game/sites.def's HOS_VALUE).
+    /// The host value's name (a `[[value]]` or `[[table]]` of the core's sites file).
     pub value: String,
 }
 
@@ -766,7 +768,7 @@ impl Site {
     }
 
     /// Whether it changes the game's outcome on a worker thread with a callback (a code site of an outcome form, or
-    /// `can_return`, with no inline rule): the host's `HOS_SITE_OUTCOME` lines list exactly these, and the host refuses
+    /// `can_return`, with no inline rule): the host's outcome sites are exactly these, and the host refuses
     /// them a callback set at run time (docs/dev/reference/hooks.md, who may change the outcome).
     pub fn decides_on_worker(&self) -> bool {
         self.thread == Thread::Worker
@@ -837,7 +839,7 @@ fn flag(raw: &Table, key: &str, default: bool) -> Result<bool, String> {
 // ---- one site
 
 /// One `[[site]]` table checked (definition and location joined): a [`Site`], or what is wrong. `engine`: the names of
-/// the sites the engine's own features own (game/sites.def's HOS_SITE_ENGINE lines), for the rule on who may change
+/// the sites the engine's own features own (the rows with `engine`), for the rule on who may change
 /// the outcome on a worker thread; `None` leaves that rule out.
 pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site, String> {
     let kind = match raw.get("kind") {
@@ -865,6 +867,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         Some(d) if !d.trim().is_empty() => d.to_string(),
         _ => return Err("doc: one line saying what the site is".into()),
     };
+    crate::host::engine_of(raw)?;
     let shape = match one_of(raw.get("shape"), "", &["event", "filter", "data"], "shape")?.as_str() {
         "event" => Shape::Event,
         "filter" => Shape::Filter,
@@ -1014,8 +1017,8 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
                 Some(v) if is_name(v) => v.to_string(),
                 _ => {
                     return Err(
-                        "value: the name of the host value the rule reads (game/sites.def's HOS_VALUE lines, or for a \
-                         rule over a table its HOS_TABLE line)"
+                        "value: the name of the host value the rule reads (a [[value]] of game/sites/sites.toml, or \
+                         for a rule over a table its [[table]])"
                             .into(),
                     );
                 }
@@ -1077,8 +1080,8 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
     let changes = form.changes_outcome() || can_return;
     if changes && thread == Thread::Worker && rule.is_none() && engine.is_some_and(|e| !e.contains(&name)) {
         return Err(format!(
-            "{} on a worker thread changes the game's outcome: such a site is an engine feature's (a HOS_SITE_ENGINE \
-             line in game/sites.def) or an inline data rule, never a callback set at run time (a HOS_SITE line); \
+            "{} on a worker thread changes the game's outcome: such a site is an engine feature's (its row names \
+             the callback, engine = \"...\") or an inline data rule, never a callback set at run time; \
              on the serial thread any site may (docs/dev/reference/hooks.md, who may change the outcome)",
             if can_return { "can_return".to_string() } else { format!("at = \"{}\"", form.name()) }
         ));
@@ -1511,8 +1514,9 @@ pub fn parse_definitions(text: &str, place: &str) -> Result<Vec<Table>, TableErr
 }
 
 /// The top-level keys of a sites file: `format`, its sites (`[[site]]`) and, the core's only, its named locations
-/// (`[[location]]`, the lifter's `sites::named`).
-pub const FILE_KEYS: &[&str] = &["format", "site", "location"];
+/// (`[[location]]`, the lifter's `sites::named`) and the values and tables the data rules read (`[[value]]`,
+/// `[[table]]`: [`crate::host::values_of`]).
+pub const FILE_KEYS: &[&str] = &["format", "site", "location", "value", "table"];
 
 /// A row's entry for build `id` (its `builds` key that names it, [`names_build`]), `None` when it has none.
 pub fn build_entry<'a>(row: &'a Table, id: &str) -> Option<&'a Table> {

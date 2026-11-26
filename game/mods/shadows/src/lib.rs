@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(s[1].key, STEADY);
         assert!(s.iter().all(|d| d.store == Store::Options));
         for site in SITES {
-            let id = SiteId::by_name(site).expect("in game/sites.def");
+            let id = SiteId::by_name(site).expect("in the site tables");
             assert!(!id.is_outcome(), "{site}: a mod may handle it");
         }
         assert_eq!(manifest().sites.as_ref(), SITES);

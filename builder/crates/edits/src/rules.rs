@@ -1,5 +1,5 @@
-//! The data rules over a table (game/sites.def's `HOS_TABLE` lines): the mods' damage, actor-life, scale, reward,
-//! price and bottle rules, the actors' queued writes and binds, the query answers and the lit bombs
+//! The data rules over a table (the `[[table]]`s of game/sites/sites.toml): the mods' damage, actor-life, scale,
+//! reward, price and bottle rules, the actors' queued writes and binds, the query answers and the lit bombs
 //! (docs/dev/reference/hooks.md#inline-data-rules). Each is the C era's template (nx2/hooks.py's `LIFE_RULES`,
 //! `TABLE_CALL` and `TABLE_ANSWER`) as statements: one relaxed load of the table's pointer while no table is
 //! published; while one is, the table's reader count around a call of the game side's function for it
@@ -69,7 +69,7 @@ fn w(n: u8) -> Expr {
     Expr::x(n).trunc(Type::I32)
 }
 
-/// The code of a rule over a table at a placed site: `symbol` the table's pointer (its HOS_TABLE symbol).
+/// The code of a rule over a table at a placed site: `symbol` the table's pointer (its `[[table]]`'s symbol).
 pub(crate) fn code(p: &Placed, rule: Rule, symbol: &str) -> Vec<Stmt> {
     let Hook::Rule { value, .. } = &p.hook else { unreachable!("{}: a rule's code for a callback site", p.name) };
     let Template { function, params, answer } = template(rule);

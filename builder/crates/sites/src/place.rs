@@ -193,7 +193,7 @@ pub fn summary(sites: &[Site], found: &Found) -> String {
 }
 
 /// Each found site checked against the lift and placed. `found`: [`crate::resolve`]'s and [`crate::locate`]'s; `host`:
-/// the host's list, for the rules' values. Every site that does not fit is named.
+/// what the host gives the sites ([`site_table::Tables::host`]), for the rules' values. Every site that does not fit is named.
 pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) -> Result<Placement, ResolveError> {
     let mut out = Placement::default();
     let mut bad = Vec::new();

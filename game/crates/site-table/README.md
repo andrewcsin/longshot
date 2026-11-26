@@ -11,7 +11,8 @@ all of them read a table one way.
   checked before anything is placed (`parse_definitions`, `parse_locations`, `join`, `check_site`, `Site`).
 - [`src/signature.rs`](src/signature.rs): `Signature`, `MaskedWord`: a few instruction words with masked nibbles or
   bits.
-- [`src/host.rs`](src/host.rs): `HostList`, the host's list `game/sites.def`.
+- [`src/host.rs`](src/host.rs): `HostList`, what the host gives the sites (a flag and a slot
+  each, the engine callbacks, the outcome sites, the values and tables), read from the tables.
 - [`src/fixtures.rs`](src/fixtures.rs) (feature `fixtures`): made-up tables for this crate's tests and the lifter's.
 
 ## Used by / uses

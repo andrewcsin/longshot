@@ -1,6 +1,6 @@
 """Field of view's hook site and its wiring, game-free: the site camera.lens (after the camera update's load of its
-vertical angle, game/sites/sites.toml) is in the supported build's table at its place, with its words; game/sites.def
-gives it a slot; the core installs its engine callback there (game/crates/oot/src/engine.rs: the mods' field-of-view
+vertical angle, game/sites/sites.toml) is in the supported build's table at its place, with its words, and its row
+gives it a slot and names its engine callback; the core installs its engine callback there (game/crates/oot/src/engine.rs: the mods' field-of-view
 factors and their cameras, oot::camera::lens), and the Field of view system mod is TypeScript over longshot/camera's
 setFovScale (game/mods/fov, no site of its own); the setting keeps the Insert menu row's key, range and old option id
 (51), so longshot_options.ini and input movies read the same.
@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from sitecheck import host_sites, site  # noqa: E402
+from sitecheck import engine_callback, host_sites, site  # noqa: E402
 
 
 # (the angle load, the half-angle's multiply and the projection angle's store, as main's nx2/oot_fov.py checked them)
@@ -42,8 +42,8 @@ class FieldOfViewTests(unittest.TestCase):
         self.assertEqual(x.signature_offset, x.offset, "camera.lens's signature does not start at the angle's load")
         self.assertEqual([w for w, _ in x.signature], list(WORDS))
         self.assertTrue(all(m == 0xffffffff for _, m in x.signature))
-        self.assertEqual(host_sites().get(x.ident), "camera.lens", "game/sites.def has no slot for camera.lens")
-        self.assertIn('HOS_SITE_ENGINE(camera_lens, "camera.lens",', read("game/sites.def"))
+        self.assertEqual(host_sites().get(x.ident), "camera.lens", "the host has no slot for camera.lens")
+        self.assertIsNotNone(engine_callback(x.ident), "camera.lens's row names no engine callback")
 
     def test_the_core_is_on_the_site_and_the_mod_sets_its_factor(self):
         engine = read("game/crates/oot/src/engine.rs")

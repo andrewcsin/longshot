@@ -275,7 +275,7 @@ impl ScaleKind {
 /// Why a rule table was not published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RulesError {
-    /// The host has no such table (`game/sites.def` has no `HOS_TABLE` line of that name).
+    /// The host has no such table (`game/sites/sites.toml` has no `[[table]]` of that name).
     #[error("the host has no rule table {0}")]
     NoTable(&'static str),
 }

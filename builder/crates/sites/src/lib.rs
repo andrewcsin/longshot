@@ -14,9 +14,9 @@
 //! - [`modsites`]: the mods' own sites (a manifest mod's `sites.toml`), placed after the game's, each mod whole or
 //!   not at all, and the game folder's `mod_sites.txt`.
 //!
-//! [`apply`] does all of it for an image and a plan, and checks the host's list (`game/sites.def`) for every
-//! site's slot, every rule's value, and its `HOS_SITE_OUTCOME` lines against the sites that change the outcome on a
-//! worker thread. Nothing here matches lifted text.
+//! [`apply`] does all of it for an image and a plan, and checks that every rule's value is one the tables give of the
+//! rule's type (every other site's flag and slot are made from its row, [`Tables::host`]). Nothing here matches lifted
+//! text.
 
 mod code;
 pub mod modsites;
@@ -179,8 +179,8 @@ pub fn find_unlocated(mut loaded: Loaded, image: &Image) -> Option<Loaded> {
 }
 
 /// The build's tables read, resolved and placed, for an image and the lift's functions. `None` when the tables have no
-/// locations for the image's build. Each site needs its host line (a flag and a slot, or a rule's value of the rule's
-/// type), or the game would not link.
+/// locations for the image's build. A rule's value must be a `[[value]]` (or `[[table]]`) of the rule's type, or the
+/// game would not link.
 pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<Site>, Placement)>, ResolveError> {
     let build_id = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
     let host = tables.host()?;
@@ -188,55 +188,17 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
     let Some(loaded) = find_unlocated(loaded, image) else { return Ok(None) };
     let host = host.unwrap_or_default();
     let sites = loaded.sites;
-    let missing: Vec<&str> = sites
-        .iter()
-        .filter(|s| s.code().is_none_or(|c| c.rule.is_none()) && host.sites.get(&s.ident()) != Some(&s.name))
-        .map(|s| s.name.as_str())
-        .collect();
-    if !missing.is_empty() {
-        return Err(ResolveError::Host(format!(
-            "game/sites.def has no HOS_SITE line for {}: the game would not link",
-            missing.join(", ")
-        )));
-    }
     let wrong: Vec<String> = sites
         .iter()
         .filter_map(|s| s.code()?.rule.as_ref().map(|r| (s, r)))
-        // (a table's readers' counter is named by its line's identifier, which the rule names by the table's name)
-        .filter(|(_, r)| {
-            host.values.get(&r.value).is_none_or(|v| {
-                v.ctype != r.rule.host_type() || (r.rule.reads_table() && v.ident != table::ident(&r.value))
-            })
-        })
+        .filter(|(_, r)| host.values.get(&r.value).is_none_or(|v| v.ctype != r.rule.host_type()))
         .map(|(s, r)| format!("{} ({})", s.name, r.value))
         .collect();
     if !wrong.is_empty() {
         return Err(ResolveError::Host(format!(
-            "game/sites.def has no HOS_VALUE line of the rule's type (a HOS_TABLE line, its identifier the table's name's, \
-             for a rule over a table) for {}: the game would not link",
+            "game/sites/sites.toml has no [[value]] of the rule's type (a [[table]] for a rule over a table) for {}: \
+             the game would not link",
             wrong.join(", ")
-        )));
-    }
-    // (the host refuses run-time callbacks on the sites its HOS_SITE_OUTCOME lines name: one missing would take one.
-    // The list is every build's, so every owner's sites count, those this build left out too)
-    let decides: std::collections::BTreeMap<String, String> = tables
-        .owned_definitions()?
-        .iter()
-        .filter(|(_, d)| site_table::row_decides_on_worker(d))
-        .filter_map(|(_, d)| d.get("name").and_then(toml::Value::as_str).map(|n| (table::ident(n), n.to_owned())))
-        .collect();
-    if host.outcome != decides {
-        let not_in = |a: &std::collections::BTreeMap<String, String>,
-                      b: &std::collections::BTreeMap<String, String>| {
-            let mut n: Vec<&str> = a.iter().filter(|(i, n)| b.get(*i) != Some(n)).map(|(_, n)| n.as_str()).collect();
-            n.sort_unstable();
-            if n.is_empty() { "none".to_string() } else { n.join(", ") }
-        };
-        return Err(ResolveError::Host(format!(
-            "game/sites.def's HOS_SITE_OUTCOME lines are not the table's sites that change the game's outcome on a \
-             worker thread: missing {}; not such a site {}",
-            not_in(&decides, &host.outcome),
-            not_in(&host.outcome, &decides)
         )));
     }
     // (a vslot site is hooked at run time, in its slot: nothing in the code, its slot checked here)

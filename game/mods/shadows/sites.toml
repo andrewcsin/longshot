@@ -8,6 +8,7 @@ format = 1
 # The sun's shadow map size (mods/shadows).
 [[site]]
 name = "shadow.cascadeSize"
+engine = "hos_site_shadow_cascade_size"
 doc = "The sun's cascade size has been rounded to a multiple of 8 (w23; x19 the shadow object), before its store at +0xe0"
 at = "after"
 shape = "data"
@@ -23,6 +24,7 @@ builds.e0f3ccfa = { fn = "f_80492370", offset = 0x680 }
 # Steady sun shadows near Link (mods/shadows).
 [[site]]
 name = "shadow.fitBasis"
+engine = "hos_site_shadow_fit_basis"
 doc = "The cascade fit's light basis has been built (the call returned; x19 the cascade), before the slice's arguments are set"
 at = "after"
 shape = "data"
@@ -43,6 +45,7 @@ point = { call = "f_80733620", shift = 1 }   # (+0x6c: the instruction after the
 
 [[site]]
 name = "shadow.fitBox"
+engine = "hos_site_shadow_fit_box"
 doc = "The box fit's two modes have met with the slice's bounds in s5/s4 (min/max x) and s2/s3 (min/max y), x20 the cascade"
 at = "after"
 shape = "data"

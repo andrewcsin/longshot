@@ -5,8 +5,8 @@
 //! is not listed as a write of the option, so a saved Voice Language stood in the Options screen while the voices stayed
 //! the text language's default. [`hooks`] explains the game's side.
 //!
-//! The site, `options.voiceWritten`, is the mod's own (its `sites.toml`) and an outcome site (`HOS_SITE_OUTCOME` in
-//! `game/sites.def`): nothing may set a handler on it at run time. Its engine callback is the mod's
+//! The site, `options.voiceWritten`, is the mod's own (its `sites.toml`, its row naming its engine callback) and an
+//! outcome site (a replace site on a worker thread): nothing may set a handler on it at run time. Its engine callback is the mod's
 //! ([`hooks::ENGINE_CALLBACKS`]), installed by `longshot-game` at start beside the core's, and reads [`FOLLOW`]. So
 //! this mod has no handler and no setting: while it runs [`FOLLOW`] is on, and its stop sets it back off (the game as
 //! shipped) through the undo journal. Turning the mod off is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the

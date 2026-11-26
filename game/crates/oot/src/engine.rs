@@ -1,12 +1,12 @@
-//! The engine's own callbacks at the game's hook sites, installed at start: every `HOS_SITE_ENGINE` line of
-//! `game/sites.def` that belongs to the core (this was `host/oot_sites.c`).
+//! The engine's own callbacks at the game's hook sites, installed at start: every site of the tables whose row
+//! names an engine callback (`engine`) and that belongs to the core (this was `host/oot_sites.c`).
 //!
 //! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
 //! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the
 //! few that sit over a host feature (the mouse look, the button prompts, the zstd decodes, the camera centering, the
 //! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`.
 //!
-//! Outcome sites (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) can only be
+//! Outcome sites (a branch, allow, jump, replace or can-return site on a worker thread) can only be
 //! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
 //! `options.voiceWritten`, in its own `sites.toml`) has its engine callback in the mod's crate, installed by
 //! `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists them). The system mods' other sites (text speed,
@@ -22,7 +22,7 @@ use crate::layout::engine as layout;
 /// One engine callback: its site's name and what runs there.
 #[derive(Debug, Clone)]
 pub struct EngineCallback {
-    /// The site, by its name in `game/sites.def`.
+    /// The site, by its name in the site tables.
     pub site: &'static str,
     /// What runs there.
     pub handler: Handler,
@@ -286,7 +286,7 @@ mod tests {
     fn every_callback_names_a_site_of_the_def_once() {
         let mut seen = std::collections::HashSet::new();
         for cb in callbacks() {
-            assert!(SiteId::by_name(cb.site).is_some(), "{} is not in game/sites.def", cb.site);
+            assert!(SiteId::by_name(cb.site).is_some(), "{} is not in the site tables", cb.site);
             assert!(seen.insert(cb.site), "{} is installed twice", cb.site);
         }
     }
@@ -325,8 +325,8 @@ pub const MOD_OUTCOME_SITES: &[&str] = &["options.voiceWritten"];
 mod coverage {
     use super::*;
 
-    /// Every engine site of `game/sites.def` the core does not install is a system mod's: listed here so a new
-    /// engine line is placed on purpose.
+    /// Every engine site of the tables the core does not install is a system mod's: listed here so a new
+    /// engine site is placed on purpose.
     const SYSTEM_MODS: &[&str] = &[
         "menu.buttonWait",
         "menu.buttonWaitNoDecideAnim",

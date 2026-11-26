@@ -23,7 +23,7 @@ pub const OVER_FRAMES: u32 = 30;
 /// Where a counter is: one of the game's sites, or one of the mods' slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Counted {
-    /// A site of `game/sites.def` (its index).
+    /// A site of the site table (its index).
     Site(usize),
     /// A slot of the mods' own sites.
     Slot(usize),

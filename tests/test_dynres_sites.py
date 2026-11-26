@@ -51,7 +51,7 @@ def main():
         x = sites.get(name)
         check(x is not None and (x.function, x.at, x.offset) == ("f_80825aa0", at, offset),
               "%s is not the %s site at f_80825aa0+%#x" % (name, at, offset))
-        check(host_sites().get(ident(name)) == name, "game/sites.def has no slot for " + name)
+        check(host_sites().get(ident(name)) == name, "the host has no slot for " + name)
 
     calls = (ROOT / "host" / "render_sites.c").read_text(encoding="utf-8")
     branch = sitehooks.line(sites["dynres.fixedPath"]).replace(sitehooks.GOTO, "goto L_fixed;")

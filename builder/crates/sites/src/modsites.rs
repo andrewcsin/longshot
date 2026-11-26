@@ -10,8 +10,8 @@
 //!   failure, not the build's: the lift goes on. What happened is the game folder's `mod_sites.txt`
 //!   ([`ModPlacement::list`]), which `api::services::hooks` reads at the start.
 //!
-//! A mod's site is a numbered slot of the game side's pool (`game_sites::modsite`), not a line of `game/sites.def`:
-//! the game side is built before any mod is known. Slot `k` is placed as a site named `modsite.s<k>`, so its hook
+//! A mod's site is a numbered slot of the game side's pool (`game_sites::modsite`), not a flag and a slot of its own
+//! (a built-in table's row's): the game side is built before any mod is known. Slot `k` is placed as a site named `modsite.s<k>`, so its hook
 //! tests `hos_site_on_modsite_s<k>` and calls `hos_site_fn_modsite_s<k>` (the pool's trampoline, which calls
 //! `hos_modsite_call(c, k)`), and a data rule reads `hos_modsite_value_<k>`: the same forms, code and checks as every
 //! site of the game's, with nothing of the edits changed.
@@ -21,9 +21,10 @@
 //!
 //! - the one format of every owner's sites (`format = 1`, read by site-table's [`crate::parse_rows`]): each row the
 //!   site, with where it is in each build it lists (`builds.<id> = { fn = "f_...", ... }`);
-//! - no `value`, `kind` or `module`; no `point`, `within`, `fingerprint` or `require`; an entry holds only `fn`,
-//!   `offset`, `signature`, `signature_offset`, `guards` and `args`. In a build it lists, the site is where its entry
-//!   says, its signature (when it has one) checked there; in any other, its signature finds it, exactly once;
+//! - no `value`, `engine`, `kind` or `module`, and no `[[value]]` or `[[table]]`; no `point`, `within`, `fingerprint`
+//!   or `require`; an entry holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args`. In a
+//!   build it lists, the site is where its entry says, its signature (when it has one) checked there; in any other,
+//!   its signature finds it, exactly once;
 //! - the forms `entry`, `return`, `after`, `before`, `branch` and `allow`;
 //! - a `worker` site is an event or a data rule (`mul_f32`, `scale_f32` over its slot's value): never a filter, a
 //!   branch, an allow or a `can_return`;
@@ -228,6 +229,7 @@ pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
     check_row(raw)?;
     let not_mods = [
         ("value", "a mod's data rule reads its own slot's value (hooks.setValue), never a host value"),
+        ("engine", "a site with an engine callback is a built-in table's; a mod's script listens to its own sites"),
         ("kind", "a mod's site is found by its signature (vslot sites are the engine's)"),
         ("module", "a mod's site is in the game's main"),
         ("point", "a mod's site is at an offset from its function's entry (anchors are the game's tables' for now)"),
@@ -266,6 +268,12 @@ pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
 pub fn parse_mod_table(text: &str, place: &str) -> Result<Vec<ModSite>, TableError> {
     let fault = |site: Option<String>, what: String| TableError { place: place.into(), site, what };
     let rows = parse_rows(text, place, true)?;
+    // (the values and tables the data rules read are the core's)
+    if let Ok(doc) = text.parse::<Table>()
+        && let Some(k) = ["value", "table"].into_iter().find(|k| doc.contains_key(*k))
+    {
+        return Err(fault(None, format!("[[{k}]]: the core's (game/sites/sites.toml), never a mod's")));
+    }
     if rows.is_empty() {
         return Err(fault(None, "no [[site]] rows".into()));
     }
@@ -818,6 +826,7 @@ mod tests {
         assert!(with("function = \"f_80000000\"\n").unwrap_err().starts_with("function is where"));
         assert!(with("require = false\n").unwrap_err().starts_with("require:"));
         assert!(with("within = \"a.b\"\n").unwrap_err().starts_with("within:"));
+        assert!(with("engine = \"hos_site_x\"\n").unwrap_err().starts_with("engine:"), "an engine site is the game's");
         assert!(with("can_return = true\n").unwrap_err().contains("cannot answer"), "a worker site never answers");
         let filter = OWN.replace("shape = \"event\"", "shape = \"filter\"");
         assert!(row(&filter).is_err(), "a filter is serial");
@@ -864,6 +873,10 @@ mod tests {
         let other = format!("format = 2\n[[site]]\n{OWN}");
         assert!(parse_mod_table(&other, "t").unwrap_err().to_string().contains("format = 1 expected"), "one format");
         assert!(parse_mod_table("format = 1\n", "t").is_err(), "no rows");
+        for k in ["value", "table"] {
+            let own = format!("format = 1\n[[site]]\n{OWN}\n[[{k}]]\nname = \"a.b\"\nsymbol = \"s\"\n");
+            assert!(parse_mod_table(&own, "t").unwrap_err().to_string().contains("the core's"), "{k}");
+        }
         let many =
             format!("format = 1\n{}", (0..33).map(|i| format!("[[site]]\nsite = \"a.s{i}\"\n")).collect::<String>());
         assert!(parse_mod_table(&many, "t").unwrap_err().to_string().contains("at most 32"));

@@ -1,4 +1,4 @@
-/* (longshot) The renderer's features on the game's hook sites (game/sites/sites.toml, game/sites.def): the scene's
+/* (longshot) The renderer's features on the game's hook sites (game/sites/sites.toml): the scene's
    format for Native HDR, the dynamic resolution's paths and the fixed path's scale. They read and write the host's own
    variables (host/nn_vi.c sets them at each present from the Insert menu's rows), so they are the host's C: the game
    side installs them as its engine callbacks on those sites (game/crates/oot's engine, through host-sys's

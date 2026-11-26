@@ -20,7 +20,8 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 - **The hook sites** ([docs/dev/reference/hooks.md](../docs/dev/reference/hooks.md)): `sites/sites.toml` and the built-in
   mods' `mods/<name>/sites.toml` (what each
-  site is, and where it is in each supported build: its `builds.<id>` entries) and `sites.def` (each site's flag and slot). The
+  site is, and where it is in each supported build: its `builds.<id>` entries; every site but a rule gets its flag and
+  slot from its row, and the core's file ends with the values and tables the rules read). The
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
@@ -47,9 +48,9 @@ The C is gone where the Rust replaced it, and the host and the renderer call the
 C had (the hook sites' slots and tables, `game_*`, the `hos_*` the host already called). A feature on a hook site is
 written as the camera's lens is:
 
-- the site's slot is `game-sites`', made from `sites.def` (a built-in mod's own site's from its `sites.toml`, with
-  no line there: Text speed and size's, in `mods/text`); the core installs its engine callbacks at start
-  (`crates/oot/src/engine.rs`: the camera API's lens on `camera.lens`, `oot::camera::lens`, which the Field of view
+- the site's slot is `game-sites`', made from its row (`sites/sites.toml`, or a built-in mod's own site's
+  `sites.toml`: Text speed and size's, in `mods/text`; an engine feature's row names its callback, `engine`); the core
+  installs its engine callbacks at start (`crates/oot/src/engine.rs`: the camera API's lens on `camera.lens`, `oot::camera::lens`, which the Field of view
   mod's `setFovScale` scales), and a Rust system mod puts its handler on the sites its manifest names;
 - the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;
 - the guest's addresses and the fields' offsets are named constants (`oot::layout`), never numbers in feature code;
@@ -80,8 +81,7 @@ where things are.
 |---|---|
 | `DESIGN.md` | The contract the code follows: crates, threads, the journal, settings, site chains, what moved where |
 | `game.h` | What the game side gives the host and the renderer (exported by `crates/longshot-game`) |
-| `sites.def` | Every hook site the host knows: its flag and slot, values, tables, outcome sites |
-| `sites/` | The core's site table (`sites.toml`: each site with its entry for each supported build, and the named locations; each built-in mod's own is its `mods/<name>/sites.toml`), read by `crates/site-table` for the builder and `game-sites` |
+| `sites/` | The core's site table (`sites.toml`: each site with its entry for each supported build, the named locations, and the values and tables the rules read; each built-in mod's own is its `mods/<name>/sites.toml`), the one source of every site's flag and slot,, read by `crates/site-table` for the builder and `game-sites` |
 | `modapi/` | The mod API's schema (`schema/*.toml`, the source of `longshot.d.ts` and the reference) and the JavaScript Longshot ships to mods |
 | `crates/guest` | Guest memory and registers: the only `unsafe` for them |
 | `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |

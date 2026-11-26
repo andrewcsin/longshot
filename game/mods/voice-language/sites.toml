@@ -4,7 +4,7 @@
 # row (game-sites' build.rs). A build with no place for one of these sites leaves the whole mod out, and the game holds
 # it back with why.
 #
-# options.voiceWritten is an outcome site (a replace site on a worker thread, HOS_SITE_OUTCOME): no handler may be set
+# options.voiceWritten is an outcome site (a replace site on a worker thread): no handler may be set
 # there at run time. Its engine callback is this mod's (src/hooks.rs), installed by longshot-game at start beside the
 # core's (NATIVE_ENGINE), and it reads the mod's switch, on while the mod runs.
 format = 1
@@ -12,6 +12,7 @@ format = 1
 # The Voice Language option kept after a restart (issue 430; mods/voice-language).
 [[site]]
 name = "options.voiceWritten"
+engine = "hos_site_voice_written"
 doc = "The voice resource asks whether its option was written (bl f_80a9d1c0): the callback makes the call, its answer in x0"
 at = "replace"
 shape = "data"

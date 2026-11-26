@@ -87,7 +87,7 @@ def literals():
                     found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))
     # (the game's Rust: a whole literal in code, not in a comment and not in a test module (a file's code from its first
     #  column-0 #[cfg(test)] over a mod on, or a tests.rs); the schema crate, the site tables' reader (site-table, which
-    #  reads game/sites.def's macro names) and build scripts hold names as data, not reads)
+    #  reads the tables' keys) and build scripts hold names as data, not reads)
     for path in sorted((ROOT / "game").rglob("*.rs")):
         rel = path.relative_to(ROOT)
         if SKIP_DIRS & set(rel.parts) or path.name in ("build.rs", "tests.rs") or rel.parts[:3] in (("game", "crates", "schema"), ("game", "crates", "site-table")):

@@ -182,6 +182,7 @@ their operands masked. Never more of the game's code than the signature needs, n
 | Rule | Why |
 |---|---|
 | No `value`, `kind` or `module`; a build's function only in its entry (`builds.<build> = { fn = ... }`), which holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args` | A mod names no host value, and a function only for the build it is that build's |
+| No `engine`, and no `[[value]]` or `[[table]]` | An engine callback (`engine`) and the values and tables the game's rules read are the game's own tables' (the core's and the built-in mods'): your site's listener is your script, and its data rule's value is its own |
 | No `point`, `within`, `fingerprint` or `require` | A site is found by its signature or its entry, and its instruction by its `offset` from its function's entry: the anchors and fingerprints of the game's tables are not a mod's yet |
 | `at` is `entry`, `return`, `after`, `before`, `branch` or `allow` | `replace` does an instruction's work in C, and `jump` needs the lift's flags kept: the engine's |
 | A `worker` site is an `event`, or a `data` rule | On the game's threads nothing can ask your script in order: what a worker site saw is recorded and told at the next frame. It never answers (no `branch`, `allow` or `can_return`) |

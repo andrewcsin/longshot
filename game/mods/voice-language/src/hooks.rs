@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn its_engine_site_is_an_outcome_site() {
         for (site, _) in ENGINE_CALLBACKS {
-            let id = game_sites::SiteId::by_name(site).expect("in game/sites.def");
+            let id = game_sites::SiteId::by_name(site).expect("in the site tables");
             assert!(id.is_outcome(), "{site}: an engine callback alone answers there");
         }
     }

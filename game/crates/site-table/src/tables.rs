@@ -1,7 +1,7 @@
 //! The repository's site tables (`game`), each owner's in a file of its own, all in the one format
 //! ([`crate::table`]): the core's sites and named locations (`sites/sites.toml`) and each built-in mod's
-//! (`mods/<name>/sites.toml`), each site with where it is in each supported build (`builds.<id>`), and the host's list
-//! (`sites.def`).
+//! (`mods/<name>/sites.toml`), each site with where it is in each supported build (`builds.<id>`), and what the host
+//! gives the sites, read from them ([`Tables::host`]).
 //!
 //! [`load`] reads a build's sites: every file's rows as the build has them, the core's first, then each mod's by its
 //! folder's name (the order of several hooks at one instruction), checked whole. A site with no entry for the build
@@ -11,8 +11,8 @@
 //! mod's leaves all of that mod's sites out ([`Loaded::left_out`], with why), the others going on, and the game holds
 //! the mod back with the same reason (game-sites' `build.rs` reads which sites a build places from these same tables).
 
-use crate::host::HostList;
-use crate::table::{Site, TableError, build_entry, check_sites, merge, names_build, parse_definitions};
+use crate::host::{HostList, HostSite, HostValue, host_sites, values_of};
+use crate::table::{Site, TableError, build_entry, check_sites, merge, names_build, parse_definitions, parse_toml};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use toml::Table;
@@ -97,8 +97,7 @@ pub struct Loaded {
     pub left_out: Vec<LeftOut>,
 }
 
-/// The site tables' folder (`game`): every owner's sites file, and the host's list (`sites.def`, which the game's C
-/// includes).
+/// The site tables' folder (`game`): every owner's sites file.
 #[derive(Clone, Debug)]
 pub struct Tables {
     dir: PathBuf,
@@ -117,7 +116,7 @@ impl Tables {
 
     /// Every sites file: the core's ([`Tables::definitions`]), then each built-in mod's (`mods/<name>/sites.toml`,
     /// owner `system/<name>`), by the folder's name. A built-in mod's sites are the game's own as the core's are: each
-    /// has its flag and slot (made from its row, [`Tables::host`], or its `game/sites.def` line).
+    /// has its flag and slot, made from its row ([`Tables::host`]).
     pub fn folders(&self) -> Vec<Folder> {
         let mut mods: Vec<(String, PathBuf)> = std::fs::read_dir(self.dir.join("mods"))
             .into_iter()
@@ -186,11 +185,6 @@ impl Tables {
         Ok(out)
     }
 
-    /// The host's list: `sites.def`.
-    pub fn host_list(&self) -> PathBuf {
-        self.dir.join("sites.def")
-    }
-
     /// The named locations the game's Rust reads: `crates/oot/src/locations.rs` (its `locations!` list).
     pub fn game_list(&self) -> PathBuf {
         self.dir.join("crates").join("oot").join("src").join("locations.rs")
@@ -208,20 +202,46 @@ impl Tables {
         std::fs::read_to_string(path).map_err(|source| ReadError::Io { path: path.into(), source })
     }
 
-    /// The host's list, or `None` when there is no `sites.def`: its lines, and a slot for each built-in mod's own site
-    /// that is not a data rule and has no line there ([`HostList::with_mod_sites`]), as game-sites' `build.rs` makes
-    /// one.
+    /// The values and tables the data rules read: the core's `[[value]]` and `[[table]]` ([`crate::host::values_of`],
+    /// in its order). Only the core's file has them: a built-in mod's that holds one is refused.
+    pub fn values(&self) -> Result<Vec<(String, HostValue)>, ReadError> {
+        let mut out = Vec::new();
+        for (owner, file) in self.definition_files() {
+            if !file.is_file() {
+                continue;
+            }
+            let shown = self.shown(&file);
+            let doc = parse_toml(&self.read(&file)?, &shown)?;
+            if owner != CORE {
+                if let Some(k) = ["value", "table"].into_iter().find(|k| doc.contains_key(*k)) {
+                    return Err(TableError {
+                        place: shown,
+                        site: None,
+                        what: format!("[[{k}]]: the values and tables the data rules read are the core's"),
+                    }
+                    .into());
+                }
+                continue;
+            }
+            out = values_of(&doc, &shown)?;
+        }
+        Ok(out)
+    }
+
+    /// Every site the host gives a flag and a slot ([`host_sites`]: each row that is not a data rule, every owner's,
+    /// in [`Tables::owned_definitions`]' order).
+    pub fn host_sites(&self) -> Result<Vec<HostSite>, ReadError> {
+        let rows = self.owned_definitions()?;
+        host_sites(&rows).map_err(|what| TableError { place: self.shown(&self.definitions()), site: None, what }.into())
+    }
+
+    /// What the host gives the sites ([`HostList`]), read from every owner's rows and the core's values and tables;
+    /// `None` when there is no core's sites file.
     pub fn host(&self) -> Result<Option<HostList>, ReadError> {
-        let path = self.host_list();
-        if !path.is_file() {
+        if !self.definitions().is_file() {
             return Ok(None);
         }
-        let mut list = HostList::parse(&self.read(&path)?);
-        for (_, file) in self.definition_files().into_iter().skip(1) {
-            let shown = self.shown(&file);
-            list.with_mod_sites(&parse_definitions(&self.read(&file)?, &shown)?);
-        }
-        Ok(Some(list))
+        Ok(Some(HostList::new(&self.host_sites()?, self.values()?)))
     }
 }
 

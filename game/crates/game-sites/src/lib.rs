@@ -8,7 +8,7 @@
 //! if (hos_site_on_camera_lens) hos_site_fn_camera_lens(c);
 //! ```
 //!
-//! This crate defines those flags and slots (from `game/sites.def`, by `build.rs`), and everything behind them:
+//! This crate defines those flags and slots (from the site tables, `game/sites/sites.toml` and the built-in mods', by `build.rs`), and everything behind them:
 //!
 //! - [`chain`]: a site's chain of handlers, its owner and its subscribers, published whole and run by the hook;
 //! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
@@ -50,7 +50,7 @@ pub use phase::{MainCell, MainThread, Phase, PhaseFn, PhaseHandle};
 pub use rules::{TableId, ValueId};
 pub use table::{CSiteFn, Form, SITE_COUNT, SiteForm};
 
-/// A site the host knows, by its index in `game/sites.def`.
+/// A site the host knows, by its index in the site table (the core's rows, then each built-in mod's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SiteId(pub(crate) usize);
 
@@ -101,7 +101,7 @@ impl SiteId {
         table::SITES[self.0].name
     }
 
-    /// Its index in `game/sites.def`.
+    /// Its index in the site table.
     #[must_use]
     pub fn index(self) -> usize {
         self.0
@@ -127,7 +127,7 @@ impl SiteId {
         table::SITES[self.0].owner
     }
 
-    /// Every site, in `game/sites.def`'s order.
+    /// Every site, in the site table's order.
     pub fn all() -> impl Iterator<Item = SiteId> {
         (0..SITE_COUNT).map(SiteId)
     }

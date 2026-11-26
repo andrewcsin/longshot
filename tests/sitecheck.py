@@ -1,5 +1,6 @@
 """The hook site tables (game/sites/sites.toml and the built-in mods' game/mods/<name>/sites.toml, each site with its
-place in each supported build, its builds.<id> entry; game/sites.def) as the site tests read them, and the checks a feature's hook sites (docs/dev/reference/hooks.md) make of them, game-free.
+place in each supported build, its builds.<id> entry) as the site tests read them, and the checks a feature's hook
+sites (docs/dev/reference/hooks.md) make of them, game-free.
 Standard library only. The builder's own reader and its every rule of the format are game/crates/site-table; here a site
 is only what a check needs of it: its name, form and place. Its hook as the lifted code runs it is tests/sitehooks.py's
 (the real lowering, through longshot-builder dev site-hooks).
@@ -8,12 +9,13 @@ is only what a check needs of it: its name, form and place. Its hook as the lift
     from sitecheck import site, callback
 
 load(build): the build's sites (each row with its entry for the build over it, in the rows' order), None for a build no
-site of the core's names; host_sites(), engine_sites(), engine_callback(ident), host_values(): game/sites.def's lines.
-site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that place and of
-that form, with its host slot (game/sites.def); the Site. callback(marker, source="host/render_sites.c"): the C of a
+site of the core's names; host_sites(), engine_sites(), engine_callback(ident), host_values(): what the host gives the
+sites, read from the rows (a flag and a slot for each row that is not a rule, its engine callback, `engine`) and the core's
+[[value]]s. site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that
+place and of that form, with its host slot; the Site. callback(marker, source="host/render_sites.c"): the C of a
 callback of that host file, from its marker to its closing brace, after the file's block of the build's address names.
-slot(x, on=1): C defining the site's flag (on or off) and its slot, holding the engine's callback game/sites.def
-names for it (a fixture defines or cuts the callback before it); engine_fn(x): that callback's name. hooked(x, marker):
+slot(x, on=1): C defining the site's flag (on or off) and its slot, holding the engine's callback its row
+names (a fixture defines or cuts the callback before it); engine_fn(x): that callback's name. hooked(x, marker):
 the callback cut at marker with its flag and slot, and the site's hook (sitehooks.line). run(cc, code): a fixture's C with
 hooks in it, compiled with cc and the hooks' object, run: its output. looks(cc, sites, stubs): each (site, marker) of
 a site whose hook only hands registers to the host, its callback cut at marker, run in a function of its own over
@@ -38,7 +40,6 @@ from srccut import block, between  # noqa: E402
 
 BUILD = sitehooks.BUILD   # (the supported dump's build: the one table)
 DEFS = ROOT / "game" / "sites" / "sites.toml"   # (each site's row: its definition and its builds.<id> entries)
-SITES_DEF = ROOT / "game" / "sites.def"   # (the host's flag and slot for each site)
 
 __all__ = ["BUILD", "ROOT", "check", "site", "callback", "slot", "engine_fn", "hooked", "load", "host_sites",
            "engine_sites", "engine_callback", "host_values", "ident", "Site", "run", "looks", "Looked", "REG", "hands", "CTX", "reg"]
@@ -160,36 +161,31 @@ def load(build_id, defs=DEFS):
     return out
 
 
-def site_lines(path=SITES_DEF):
-    """[(ident, name, engine callback or None)] of game/sites.def's HOS_SITE and HOS_SITE_ENGINE lines, in order:
-    the one reader of them"""
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    return [(i, n, fn or None) for engine, i, n, fn in
-            re.findall(r'^HOS_SITE(_ENGINE)?\((\w+),\s*"([^"]+)"(?:,\s*(\w+))?\)', text, re.M)
-            if bool(engine) == bool(fn)]
+def site_lines(path=DEFS):
+    """[(ident, name, engine callback or None)] of the sites the host gives a flag and a slot: every row that is not a
+    rule, in the rows' order (definitions())"""
+    return [(ident(r["name"]), r["name"], r.get("engine")) for r in definitions(path) if "rule" not in r]
 
 
-def host_sites(path=SITES_DEF):
-    """{ident: name} of the sites the host gives a flag and a slot (game/sites.def's HOS_SITE lines)"""
+def host_sites(path=DEFS):
+    """{ident: name} of the sites the host gives a flag and a slot"""
     return {i: n for i, n, _ in site_lines(path)}
 
 
-def engine_sites(path=SITES_DEF):
-    """The names of the sites the engine's own features own (game/sites.def's HOS_SITE_ENGINE lines)"""
+def engine_sites(path=DEFS):
+    """The names of the sites the engine's own features own (the rows with engine)"""
     return {n for _, n, fn in site_lines(path) if fn}
 
 
-def engine_callback(ident, path=SITES_DEF):
-    """The engine's callback sites.def names for the site of this identifier, or None"""
+def engine_callback(ident, path=DEFS):
+    """The engine's callback the row of the site of this identifier names, or None"""
     return next((fn for i, _, fn in site_lines(path) if i == ident and fn), None)
 
 
-def host_values(path=SITES_DEF):
-    """{name: (ident, C type, symbol)} of the values the host gives the rules (game/sites.def's HOS_VALUE lines)"""
-    with open(path, encoding="utf-8") as f:
-        return {n: (i, t, sym) for i, n, t, sym in
-                re.findall(r'^HOS_VALUE\((\w+),\s*"([^"]+)",\s*(\w+),\s*(\w+)\)', f.read(), re.M)}
+def host_values(path=DEFS):
+    """{name: (ident, C type, symbol)} of the values the host gives the rules (the core's [[value]]s)"""
+    with open(path, "rb") as f:
+        return {v["name"]: (ident(v["name"]), v["type"], v["symbol"]) for v in tomllib.load(f).get("value", [])}
 
 
 def check(cond, what):
@@ -204,7 +200,7 @@ def site(name, function, at="entry", offset=None, can_return=False):
     check(offset is None or x.offset == offset, "%s is not at %s+%#x" % (name, function, offset or 0))
     check(bool(x.can_return) == bool(can_return), "%s %s return from the function" % (name, "cannot" if can_return else "can"))
     if not x.rule:
-        check(host_sites().get(x.ident) == name, "game/sites.def has no HOS_SITE line for %s" % name)
+        check(host_sites().get(x.ident) == name, "the host has no slot for %s" % name)
     return x
 
 
@@ -221,7 +217,7 @@ def callback(marker, source="host/render_sites.c"):
 
 def engine_fn(x):
     fn = engine_callback(x.ident)
-    check(fn is not None, "game/sites.def has no HOS_SITE_ENGINE line for %s" % x.name)
+    check(fn is not None, "%s's row names no engine callback (engine = ...)" % x.name)
     return fn
 
 

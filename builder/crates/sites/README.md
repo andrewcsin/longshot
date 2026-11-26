@@ -32,8 +32,9 @@ site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, `site-ta
 - **A hook is never placed by guess**: a signature, anchor or fingerprint found nowhere or more than once stops the
   lift naming the site (a signature found nowhere names its nearest misses).
 - A fault in a table stops with the file, the site and the rule.
-- Every site has its line in `game/sites.def` (a built-in mod's own site its slot from its `sites.toml` instead,
-  `Tables::host`), and every rule's value is there, or the lift stops (it would not link).
+- Every site but a rule has its flag and slot made from its row (`Tables::host`, as game-sites' `build.rs` makes
+  them), and every rule's value is a `[[value]]` (or `[[table]]`) of the core's file of the rule's type, or the lift
+  stops (it would not link).
 - Nothing here matches lifted text: it reads instruction words and the plan only.
 - The tables hold names, offsets and a few masked words per site, nothing else of the game
   ([what a table may hold](../../../docs/dev/reference/hooks.md#what-a-table-may-hold)).

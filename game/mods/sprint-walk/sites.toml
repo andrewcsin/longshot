@@ -8,6 +8,7 @@ format = 1
 # Sprint (mods/sprint-walk).
 [[site]]
 name = "sprint.link"
+engine = "hos_site_sprint_link"
 doc = "Link's movement update has loaded his input flags into x10 (x19 Link), before the sprint's start and keep tests"
 at = "after"
 shape = "data"
@@ -23,6 +24,7 @@ builds.e0f3ccfa = { fn = "f_804caa80", offset = 0x3d18 }
 
 [[site]]
 name = "sprint.stance"
+engine = "hos_site_sprint_stance"
 doc = "Link's stance and camera update has loaded his input flags' low byte into x8 (x19 Link), before it tests the dash bit"
 at = "after"
 shape = "data"

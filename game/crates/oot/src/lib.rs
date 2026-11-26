@@ -9,7 +9,7 @@
 //!   [`pause`], [`player`], [`queries`], [`rays`], [`rewards`], [`rules`], [`skips`], [`songs`], [`spawn`],
 //!   [`state`], [`texts`], [`watch`], [`travel`].
 //! - The core, always on: [`fixes`], [`state_tap`], [`menus`], [`session`], [`heart_protection`], and
-//!   [`engine::install`], which installs every engine callback of `game/sites.def` that belongs to the core.
+//!   [`engine::install`], which installs every engine callback of the site tables (a row's `engine`) that belongs to the core.
 //!
 //! There is no `unsafe` here and nothing exported: guest memory is the `guest` crate's, the host is `host-sys`'s.
 

@@ -12,7 +12,7 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | The reader: one, for the core and every mod (built-in or player) | `game/crates/site-table`, used by the lift, by `game-sites`' `build.rs` and by `Longshot.exe mod` |
 | The resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
-| Each site's flag byte and callback slot, and what runs there | `game/sites.def` (the list), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
+| Each site's flag byte and callback slot, and what runs there | made from the site's row (every row that is not a rule; the values and tables from the core's `[[value]]` and `[[table]]`), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
 | The core's own callbacks, on their sites from the start | `game/crates/oot` (`oot::engine::install`) |
 | The mods' own sites (the unsafe tier: a manifest mod's `sites.toml`) | `builder/crates/sites/src/modsites.rs`, placed by the lift after the game's (`lift::whole::mod_sites`), taken by the build (`build-driver`'s `modsites.rs`); the slots they call, `game_sites::modsite` ([below](#a-mods-own-sites-the-unsafe-tier)) |
 | `vslot` sites: a thunk in a vtable's slot | `builder/crates/sites/src/vslot.rs` (the slot checked and named), `game_sites::vslot` (the thunk put in at the start) ([below](#vslot-sites)) |
@@ -66,8 +66,8 @@ point = { call = "f_80733620", shift = 1 }
 A site's sites file is its owner's, and each site has one owner: the core or one mod
 (`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). A mod uses only the core's sites and its own
 (the same test reads each built-in mod's `mod.json` and sources). A built-in mod's site is the game's own all the same
-(a flag, a slot and its entries: one that is not a rule needs no `game/sites.def` line, its slot made from its row by
-`game-sites`' `build.rs` and `Tables::host`, and its mod puts its handler on it by name at start). The order of the
+(a flag, a slot and its entries: one that is not a rule has its slot made from its row by `game-sites`' `build.rs` and
+`Tables::host`, as a core site has, and its mod puts its handler on it by name at start). The order of the
 rows (the core's, then the built-in mods' by folder name) is the order of several hooks at one instruction.
 
 **Where a site is in a build**, by the builder, for each site:
@@ -96,7 +96,8 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`) |
 | `can_return` | row | `entry` only: the callback's non-zero answer returns from the function at once | `false` | both (a mod's: serial sites) |
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
-| `value` | row | a rule's host value, by name (`game/sites.def`'s `HOS_VALUE` lines) | | core |
+| `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
+| `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
 | `hot` | row | `true`: known to be reached many times a frame (the UI's per-pane sites, the animation loop, the actors' update, the heaps, the barriers). Metadata for now: nothing is placed otherwise; a hit-count run will confirm the marks | `false` | both |
@@ -127,6 +128,31 @@ The reader takes each row as the build has it (its entry's keys over its own) an
 placed. It stops on the first fault, naming the file, the site and the rule: a definition's key in an entry, an entry's
 `fn` outside one, other arguments than the definition's, a `builds` key that is no build's or that starts another.
 Unknown keys are faults, so a misspelt key is not silently left out.
+
+#### The values and tables the rules read
+
+The core's file holds, after its sites and named locations, the values and tables its inline data rules read
+([below](#inline-data-rules)), one table each; game-sites' `build.rs` declares each value and defines each table, and
+the lift writes their symbols into the rules' code. A built-in mod's file and a player's hold none.
+
+```toml
+[[value]]
+name = "frame.seconds"                 # (a rule site's value names it)
+doc = "The frame's real time at the step divides, a float's bits (host/nn_vi.c)"
+type = "uint32_t"                      # (its C type: the rule's, uint32_t for mul_f32 and scale_f32, uint64_t for note_u64)
+symbol = "hos_frame_seconds_bits"      # (the host's volatile C variable, defined by the feature that owns it)
+
+[[table]]
+name = "rules.life"
+symbol = "hos_rules_life_table"        # (a const void *volatile game-sites defines, beside hos_table_readers_rules_life)
+```
+
+Each one's C identifier is its name with each dot an underscore. The order of the `[[value]]`s and of the
+`[[table]]`s is the game side's (`game_sites::ValueId`, `TableId`). What else the host gives the sites is read from
+the rows themselves: a flag and a slot for each row that is not a rule (`hos_site_on_<ident>`, `hos_site_fn_<ident>`),
+an engine feature's callback where a row names one (`engine`), and the outcome sites, the rows that change the outcome
+on a worker thread ([who may change the outcome](#who-may-change-the-outcome)). One file says all of it, so nothing
+else has to agree with it.
 
 ### Signatures
 
@@ -318,7 +344,7 @@ with no frame phase around it to hand anything over. There, a site that changes 
 (`branch`, `allow`, `jump`, and `entry` with `can_return`) or what an instruction or a call does (`replace`: the callback
 does the work in its place), is one of two things:
 
-- **an engine feature's**: a `HOS_SITE_ENGINE` line in `game/sites.def`, its callback the core's own, installed at
+- **an engine feature's**: its row names the callback (`engine = "..."`), the core's own, installed at
   start (`oot::engine::install`), or a built-in mod's in its own crate (Voice language's `options.voiceWritten`, in the
   mod's `sites.toml`: `longshot-game`'s `NATIVE_ENGINE`, installed right after, whether the mod runs or not, and
   listed in `oot::engine::MOD_OUTCOME_SITES`); a system mod whose feature sits there sets a value the callback reads,
@@ -326,12 +352,11 @@ does the work in its place), is one of two things:
   retries' replaced calls); or
 - **an inline data rule** (below): the lifter's own code over a host value, no callback at all.
 
-Never a callback set at run time (a `HOS_SITE` line, off until `hos_site_set()`): nothing orders its answer with the
-game's other threads. The reader checks it (`sites::check_site`, with the engine's site names from
-`game/sites.def` when it reads a build's table): a site with one of those forms on a worker thread that is
-neither stops the lift, naming the site. Each such site has a `HOS_SITE_OUTCOME(<ident>, "<name>")` line in
-`game/sites.def` too (the lift stops when those lines are not exactly the table's such sites: `sites::apply`), and
-the runtime refuses it an owner, a handler or a subscriber at run time (`SiteError::Outcome`; `hos_site_add`,
+Never a callback set at run time (a site with no `engine`, off until `hos_site_set()`): nothing orders its answer with
+the game's other threads. The reader checks it (`sites::check_site`, with the engine sites, the rows with `engine`,
+when it reads a build's table): a site with one of those forms on a worker thread that is neither stops the lift,
+naming the site. Each such site is an outcome site, read from its row's keys (`site_table::row_decides_on_worker`;
+game-sites' `build.rs` marks it in the site table), and the runtime refuses it an owner, a handler or a subscriber at run time (`SiteError::Outcome`; `hos_site_add`,
 `hos_site_set` answer 0). The other forms
 (`entry` without `can_return`, `return`, `after`, `before`) leave the game's own instructions and branches in place
 (their callbacks may still change the registers the game reads next), and are not checked here; on the `serial` thread
@@ -341,15 +366,15 @@ any form may be any site's.
 
 A data rule on a hot path should cost a load and a branch, not a call. A site with `rule` is inlined: the lifter's own
 mid IR for that template (`edits::site`, and `edits::rules` for a rule over a table), reading a host value, with no flag
-and no callback (no `HOS_SITE` line; a `HOS_VALUE` line of the template's type instead, or a `HOS_TABLE` line for a rule
-over a table). Off is a value of 0: one load and a predicted branch.
+and no callback (no flag and no slot; a `[[value]]` of the template's type instead, or a `[[table]]` for a rule over a
+table: [the values and tables](#the-values-and-tables-the-rules-read)). Off is a value of 0: one load and a predicted branch.
 
 | `rule` | Its `args` | Value | What it does |
 |---|---|---|---|
 | `mul_f32` | `sN:f32:out`, `sM:f32:in` | `uint32_t`, a float's bits | `out = in * value` when the value is not 0 (after a divide: the divide still runs, its flags as before) |
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
-| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write |
+| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`[[table]]`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write |
 | `actor_writes` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_writes(c, table, actor)`: the mods' writes to an actor, made at the entry of its own update |
 | `actor_binds` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_binds(c, table, actor)`: the mods' asked clears and binds of an actor's model bind, made at the entry of its own update |
 | `reward_rules_drop` | `xN:ptr:drop`, `xN:ptr:info` | a table | while a table is published, `hos_rewards_drop(c, table, drop, info)`: the mods' rewards, where a placement's drop was just read |
@@ -373,10 +398,10 @@ below.
 
 How the game side fills a rule, with no lock on the game's side (`game_sites::rules`):
 
-- a **value** is one word (`HOS_VALUE(<ident>, "<name>", <type>, <symbol>)`, the symbol the feature already owns): the host
+- a **value** is one word (a `[[value]]`: its name, C type and symbol, the symbol the feature already owns): the host
   stores it with one atomic store (`hos_value_set`, or the feature's own store), the hook reads it with one load and sees a
   whole value, old or new;
-- a **table** (`HOS_TABLE(<ident>, "<name>", <symbol>)`, for rules over many keys: rewards, damage by source) is built
+- a **table** (a `[[table]]`: its name and symbol, for rules over many keys: rewards, damage by source) is built
   whole by the host, never written again, and published with one atomic exchange of the pointer
   (`hos_table_publish`); a hook that loaded the old pointer finishes with the old table, so the old one is retired and
   freed only once no hook can still hold it (below). The rules over a table read it as `hos_table_enter` /
@@ -446,8 +471,8 @@ naming the site, as a signature not found does. The slot's address goes into `ge
 each such slot the address of a host call (`host/hos_hostcall.c`) whose thunk runs the site as the lifted code runs a
 code site (`if (on) slot(c)`, the same flag, slot and chain) and then calls the method the slot held, the registers as
 the caller left them. So a virtual call through that slot is the site's, on the caller's thread; a direct call of the
-method is not (the site is the slot, not the function). A site needs its `HOS_SITE` line in `game/sites.def`,
-as a code site does. A hooked slot costs each virtual call through it a host call's dispatch and one more indirect call,
+method is not (the site is the slot, not the function). Its flag and slot are made from its row,
+as a code site's are. A hooked slot costs each virtual call through it a host call's dispatch and one more indirect call,
 whether the site is on or not: measure a slot the game calls often before it lands. No site of the supported build's
 table is a `vslot` site yet, and none has run in the game.
 
@@ -641,8 +666,8 @@ At lift time, after the lift has found the game's functions:
    exactly once, or the build stops naming what it found.
 4. **Check against the lift**: the function found must be one the lift found, and the one the entry's `fn` names; an `after`
    point must be a plain instruction of it (a branch has no "after" inside the function: pick the instruction before it
-   and test the branch's condition in the callback, as text speed does with the letter count). The host must list the
-   site in `game/sites.def`, or the game would not link.
+   and test the branch's condition in the callback, as text speed does with the letter count). A rule's value must be
+   a `[[value]]` (or `[[table]]`) of the rule's type, or the game would not link.
 5. **Edit**: the placed site (`sites::Placed`) becomes its form's code as mid IR (`edits::site`), planned with the
    function's other edits (`edits::plan_edits`) and written in by the function builder at the instruction it belongs
    to, never by matching lifted text. A site whose instruction is lifted in several functions (code they share) is in
@@ -673,8 +698,7 @@ if (hos_site_on_camera_lens) hos_site_fn_camera_lens(c);    /* the state synced 
 | `no place in build ..., which the core's other sites name` | a required site of the core's has no entry for a build the others list, and no signature to find it by | its entry, or `require = false` in its row |
 | `hooks: system/<name>: left out of this build, the mod held back: ...` (not a stop) | a built-in mod's required site has no place in this build | its entry (`mod sites port`); the game says so in the Mods tab |
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
-| `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width; for a rule over a table, no `HOS_TABLE` line, or one whose identifier is not the table's name with each dot an underscore (its readers' counter would be another's) | add the line, of the template's type |
-| `game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
+| `... no [[value]] of the rule's type` | the core's file has no value for the rule, or one of another width; for a rule over a table, no `[[table]]` | add it, of the template's type |
 | `<site>: its slot at ... is not in main's data` / `... holds ..., which is not a function the lift found` / `its slot holds f_..., the table names f_...` | a `vslot` site's vtable or slot is not this build's | find the vtable again |
 
 ## Named locations
@@ -721,9 +745,10 @@ what needs it is off there. Struct offsets are not locations: they stay in `oot:
    function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-builder dev sites --image
    <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
-4. Give the site its line in `game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for a core feature
-   (installed at start by `oot::engine::install`); `HOS_SITE(<ident>, "<name>")` for one a service sets at run time;
-   none for a built-in mod's own site (its slot is made from its `sites.toml`); and `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread.
+4. Its flag and slot are made from its row. For a core feature's site, name its callback in the row (`engine =
+   "hos_site_<what>"`, installed at start by `oot::engine::install`); a site a service sets at run time, or a built-in
+   mod's own, has none. A site that changes the outcome on a worker thread must be an engine feature's (the reader stops
+   otherwise), and is an outcome site from its keys alone.
    The callback is a `fn(&mut SiteCx) -> i32`: it reads and writes the registers `args` names through `cx.guest()`
    (by the names in `oot::layout`, never a number), and returns the site's answer (0 where its form takes none). A
    system mod's handler goes through the API (`hooks.unsafe`).
@@ -746,8 +771,8 @@ what needs it is off there. Struct offsets are not locations: they stay in `oot:
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
-- **What builds again**: the site tables and the host's list (`game/sites.def`, whose `HOS_VALUE`
-  symbols the lift writes and whose lines it checks) are in the lift's key, and each function's edits in its own key
+- **What builds again**: the site tables (with the core's values and tables, whose symbols the lift writes) are in the
+  lift's key, and each function's edits in its own key
   ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
   whose sites changed. A change to the game side's Rust (`game/crates/`) alone lifts and compiles none of the game's
   units again.

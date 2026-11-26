@@ -122,7 +122,6 @@ fn site_tables(dir: &Path, at: &str) -> PathBuf {
         &BUILD[..8]
     );
     std::fs::write(t.join("sites").join("sites.toml"), def).unwrap();
-    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\n").unwrap();
     t
 }
 
@@ -233,12 +232,15 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!((moved.units_lifted, moved.units_written), (1, 1));
     let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
     assert!(unit.contains(&format!("define void @f_1{F1:08x}(")), "the body under its wrapper: {unit}");
-    // (the host's list changed, its sites' tables not: the lift writes its HOS_VALUE symbols and checks its lines, so
-    // the key holds it and the build lifts again)
+    // (the core's values changed, its sites not: the lift writes the values' symbols, so the key holds them and the
+    // build lifts again)
     let t = o.tables.clone().unwrap();
     assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
-    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\nHOS_SITE(t_two, \"t.two\")\n").unwrap();
-    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted, "game/sites.def changed, the same key");
+    let file = t.join("sites").join("sites.toml");
+    let more = std::fs::read_to_string(&file).unwrap()
+        + "\n[[value]]\nname = \"t.value\"\ntype = \"uint32_t\"\nsymbol = \"hos_t_value\"\n";
+    std::fs::write(&file, more).unwrap();
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted, "a value added, the same key");
 
     // (a unit file damaged or removed is written again)
     o.tables = None;
@@ -370,7 +372,6 @@ fn a_site_table_with_no_sites_lifts_the_same_files() {
     let t = dir.join("tables");
     std::fs::create_dir_all(t.join("sites")).unwrap();
     std::fs::write(t.join("sites").join("sites.toml"), "format = 1\n").unwrap();
-    std::fs::write(t.join("sites.def"), "").unwrap();
     empty.tables = Some(t);
     let out = run(&empty, &quiet()).unwrap();
     assert_eq!(out.edited, 0);

@@ -1,9 +1,9 @@
-//! The repository's own tables (`game`): every owner's sites read as each supported build has them, every site with
-//! its line in the host's list, every engine site placed by a table, and every mod using only the core's sites and its
+//! The repository's own tables (`game`): every owner's sites read as each supported build has them, every rule with
+//! its value of its type, every engine site placed in a build, and every mod using only the core's sites and its
 //! own. Game-free: the tables hold names, offsets and a
 //! few masked words per site, nothing else of the game.
 
-use sites::{HostList, ResolveError, Space, Tables, ident, is_name, load, resolve};
+use sites::{ResolveError, Space, Tables, ident, is_name, load, resolve};
 use std::path::PathBuf;
 
 /// The build the repository supports (the one table it must have).
@@ -13,19 +13,15 @@ fn game() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game"))
 }
 
-fn host_text() -> String {
-    std::fs::read_to_string(game().join("sites.def")).unwrap()
-}
-
 fn builds() -> Vec<String> {
     // (each build the core's sites name, by its id's first digits)
     Tables::new(game()).builds().unwrap()
 }
 
 #[test]
-fn every_table_reads_and_has_its_host_lines() {
+fn every_table_reads_and_each_rule_has_its_value() {
     let tables = Tables::new(game());
-    let host = tables.host().unwrap().expect("game/sites.def");
+    let host = tables.host().unwrap().expect("game/sites/sites.toml");
     let builds = builds();
     assert!(builds.iter().any(|b| SUPPORTED.starts_with(b.as_str())), "no entries for the supported build");
     let defs: Vec<toml::Table> = tables.owned_definitions().unwrap().into_iter().map(|(_, d)| d).collect();
@@ -42,18 +38,18 @@ fn every_table_reads_and_has_its_host_lines() {
         for s in &sites {
             placed.insert(s.name.clone());
             if let Some(r) = s.code().and_then(|c| c.rule.as_ref()) {
-                // (an inline rule has no flag or slot: the value or table it reads has its line, of the rule's type;
+                // (an inline rule has no flag or slot: the value or table it reads is the core's, of the rule's type;
                 // its signature is the C era's table's, which held the rules to no word count)
                 let v = host.values.get(&r.value);
                 assert!(
                     v.is_some_and(|v| v.ctype == r.rule.host_type()),
-                    "{}: no HOS_VALUE (or HOS_TABLE) line of its rule's type for {}",
+                    "{}: no [[value]] (or [[table]]) of its rule's type for {}",
                     s.name,
                     r.value
                 );
                 continue;
             }
-            assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no HOS_SITE line", s.name);
+            assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no flag and slot", s.name);
             // (as few words as find it: docs/dev/reference/hooks.md, what the repository may hold)
             if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
                 assert!(sig.len() <= 8, "{}: a signature of {} words", s.name, sig.len());
@@ -74,116 +70,50 @@ fn every_table_reads_and_has_its_host_lines() {
         assert_eq!(got, want, "{b}");
     }
     // (every engine callback's site is a row of a table, or nothing places its hook and the feature is silently gone)
-    assert!(!host.engine.is_empty(), "game/sites.def has no HOS_SITE_ENGINE line: this check reads it wrong");
+    // (every engine feature's site is placed in a build, or the feature is silently gone)
+    assert!(!host.engine.is_empty(), "no row names an engine callback: this check reads the tables wrong");
     let unplaced: Vec<&String> = host.engine.iter().filter(|n| !placed.contains(*n)).collect();
-    assert!(unplaced.is_empty(), "HOS_SITE_ENGINE lines whose site no table has: {unplaced:?}");
-    // (each definition has its host line, or is a rule)
-    for d in &defs {
-        let name = d.get("name").and_then(|v| v.as_str()).unwrap();
-        assert!(host.sites.values().any(|n| n == name) || d.contains_key("rule"), "{name}: no host line");
-    }
+    assert!(unplaced.is_empty(), "engine sites no supported build places: {unplaced:?}");
 }
 
 #[test]
 fn the_worker_outcome_sites_are_listed() {
-    // (game/sites.def's HOS_SITE_OUTCOME lines are exactly the sites that change the game's outcome on a worker
-    // thread, so the host refuses them a run-time handler; the lift stops on one missing or one too many)
+    // (the host's outcome sites, read from the rows' keys, are exactly the sites that change the game's outcome on a
+    // worker thread as each build has them, so the host refuses each a run-time handler)
     let tables = Tables::new(game());
-    let host = tables.host().unwrap().expect("game/sites.def");
+    let host = tables.host().unwrap().expect("game/sites/sites.toml");
     for b in builds() {
         let sites = load(&tables, &b, Some(&host)).unwrap().unwrap().sites;
         let want: std::collections::BTreeMap<String, String> =
             sites.iter().filter(|s| s.decides_on_worker()).map(|s| (s.ident(), s.name.clone())).collect();
         assert!(!want.is_empty(), "no worker-thread outcome site in {b}: this check reads the table wrong");
-        assert_eq!(host.outcome, want, "game/sites.def's HOS_SITE_OUTCOME lines are not {b}'s outcome sites");
+        assert_eq!(host.outcome, want, "the rows' outcome sites are not {b}'s");
     }
-    let starts = host_text().lines().filter(|l| l.starts_with("HOS_SITE_OUTCOME(")).count();
-    assert_eq!(starts, host.outcome.len(), "a HOS_SITE_OUTCOME line the reader does not take, or one named twice");
+    // (each an engine feature's: a callback set at run time is refused there)
+    let plain: Vec<&String> = host.outcome.values().filter(|n| !host.engine.contains(*n)).collect();
+    assert!(plain.is_empty(), "outcome sites no engine callback owns: {plain:?}");
 }
 
 #[test]
-fn the_host_list_names_each_site_once() {
-    let text = host_text();
-    let lines = HostList::site_lines(&text);
-    assert!(!lines.is_empty());
-    let idents: std::collections::BTreeSet<&String> = lines.iter().map(|(i, _)| i).collect();
-    assert_eq!(idents.len(), lines.len(), "an identifier named twice in game/sites.def");
-    for (i, n) in &lines {
-        assert!(is_name(n), "{n}: not a site name");
-        assert_eq!(&ident(n), i, "{n}: its identifier is not {i}");
-    }
-    // (and lines that start like a site's but are none would be left out: every HOS_SITE line is one)
-    let starts = text.lines().filter(|l| l.starts_with("HOS_SITE(") || l.starts_with("HOS_SITE_ENGINE(")).count();
-    assert_eq!(starts, lines.len(), "a HOS_SITE line the reader does not take");
-}
-
-#[test]
-fn a_built_in_mod_s_site_has_its_slot_from_its_own_table() {
-    // (a built-in mod's own site with no line in game/sites.def has its slot made from its row, under the same
-    // identifier, so the lifted code names the same two symbols as before)
+fn each_site_s_symbols_are_its_own_and_the_values_are_read() {
+    // (each site's two symbols are named by its identifier, its name's: one identifier a site)
     let tables = Tables::new(game());
-    let host = tables.host().unwrap().unwrap();
-    let lines = HostList::site_lines(&host_text());
-    let mut from_row = 0;
-    for (owner, d) in tables.owned_definitions().unwrap() {
-        let name = d.get("name").and_then(|v| v.as_str()).unwrap();
-        if owner != sites::CORE && !d.contains_key("rule") {
-            assert_eq!(host.sites.get(&ident(name)).map(String::as_str), Some(name), "{owner}'s {name}: no slot");
-            if !lines.iter().any(|(_, n)| n == name) {
-                assert!(!host.engine.contains(name), "{name}: not an engine feature's: the mod's");
-                from_row += 1;
-            }
-        }
+    let sites = tables.host_sites().unwrap();
+    assert!(!sites.is_empty());
+    let idents: std::collections::BTreeSet<&String> = sites.iter().map(|s| &s.ident).collect();
+    assert_eq!(idents.len(), sites.len(), "an identifier two sites share");
+    for s in &sites {
+        assert!(is_name(&s.name), "{}: not a site name", s.name);
+        assert_eq!(ident(&s.name), s.ident, "{}: its identifier is not {}", s.name, s.ident);
     }
-    assert!(from_row > 0, "no built-in mod's site has its slot from its row: this check reads the tables wrong");
-}
-
-#[test]
-fn a_mod_uses_only_the_core_s_sites_and_its_own() {
-    // (each built-in mod's sites, those its mod.json lists and every site name its sources write, are the core's or its
-    // own: a site of another mod's would leave the two tied, and one owner per site would mean nothing)
-    let tables = Tables::new(game());
-    let owners: std::collections::BTreeMap<String, String> = tables
-        .owned_definitions()
-        .unwrap()
-        .into_iter()
-        .map(|(o, d)| (d.get("name").and_then(|v| v.as_str()).unwrap().to_owned(), o))
-        .collect();
-    let mut checked = 0;
-    for e in std::fs::read_dir(game().join("mods")).unwrap() {
-        let dir = e.unwrap().path();
-        let id = format!("system/{}", dir.file_name().unwrap().to_string_lossy());
-        let ok = |site: &str| owners.get(site).is_none_or(|o| o == sites::CORE || *o == id);
-        let manifest = dir.join("mod.json");
-        if let Ok(text) = std::fs::read_to_string(&manifest) {
-            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-            for site in doc.get("sites").and_then(|v| v.as_array()).into_iter().flatten() {
-                let site = site.as_str().unwrap();
-                assert!(owners.contains_key(site), "{id}'s mod.json lists {site}, which no table defines");
-                assert!(ok(site), "{id}'s mod.json lists {site}, {}'s site", owners[site]);
-                checked += 1;
-            }
-        }
-        let mut todo = vec![dir.clone()];
-        while let Some(d) = todo.pop() {
-            for f in std::fs::read_dir(&d).into_iter().flatten().map(|e| e.unwrap().path()) {
-                if f.is_dir() {
-                    todo.push(f);
-                } else if f.extension().is_some_and(|x| x == "rs" || x == "ts") {
-                    let text = std::fs::read_to_string(&f).unwrap();
-                    for (site, owner) in &owners {
-                        let quoted = format!("\"{site}\"");
-                        assert!(
-                            !text.contains(&quoted) || ok(site),
-                            "{} names {site}, {owner}'s site: a mod uses the core's sites and its own",
-                            f.display()
-                        );
-                    }
-                }
-            }
-        }
-    }
-    assert!(checked > 0, "no built-in mod lists a site: this check reads mod.json wrong");
+    // (a built-in mod's own sites have theirs too, made from its rows)
+    assert!(sites.iter().any(|s| s.owner != sites::CORE), "no built-in mod's site: this check reads the tables wrong");
+    // (the core's values and tables are read: some of each)
+    let values = tables.values().unwrap();
+    assert!(
+        values.iter().any(|(_, v)| v.ctype == sites::TABLE_TYPE)
+            && values.iter().any(|(_, v)| v.ctype != sites::TABLE_TYPE)
+    );
 }
 
 // ---- the drive target's two sites (tests/test_drive_target.py checks their callbacks)

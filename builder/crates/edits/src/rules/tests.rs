@@ -320,7 +320,7 @@ fn the_life_rule_looks_at_the_table_only_for_a_write_that_lowers_the_life() {
 
 #[test]
 fn a_rule_over_a_value_has_no_reader_count() {
-    // (the rules of a HOS_VALUE line stay as they were: one load of the value, no count)
+    // (the rules of a `[[value]]` stay as they were: one load of the value, no count)
     let mut p = placed(Rule::NoteU64, "frame.stepObject", &["x3:u64:what"]);
     p.hook = Hook::Rule { rule: Rule::NoteU64, value: "frame.stepObject".into(), symbol: "hos_step_probe".into() };
     let f = lowered(&p);

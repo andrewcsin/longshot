@@ -3,7 +3,7 @@
 //!
 //! The build checks each vslot site of the game build's table and names its slot's guest address as the location
 //! `vslot.<site>` (the builder's `sites::vslot`). [`install`], once before the guest's first instruction, puts in each
-//! such slot whose site `game/sites.def` lists the address of a host call (`hos_hostcall`), whose thunk runs the
+//! such slot whose site the tables have the address of a host call (`hos_hostcall`), whose thunk runs the
 //! site as the lifted code runs a code site (`if (on) slot(c)`: its owner, handlers and subscribers, `chain`) and then
 //! calls the method the slot held, with the registers as the caller left them. So a virtual call through that slot
 //! is the site's, on the caller's thread; a direct call of the method is not (the site is the slot, not the
@@ -46,7 +46,7 @@ unsafe extern "C" fn thunk(c: *mut Ctx, user: *mut c_void) {
 }
 
 /// Each vslot site's thunk put in its slot, from the build's locations (`(name, address)`, the lift's
-/// `hos_locations_resolved`): those named `vslot.<site>` whose site `game/sites.def` lists. Once, before the guest's
+/// `hos_locations_resolved`): those named `vslot.<site>` whose site the tables have. Once, before the guest's
 /// first instruction (`game_init`). The sites hooked, by name.
 pub fn install(locations: &[(String, u64)]) -> Vec<&'static str> {
     let mut out = Vec::new();

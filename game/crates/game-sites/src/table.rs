@@ -1,4 +1,5 @@
-//! The site table `build.rs` makes from `game/sites.def`: every site's symbols, values and tables.
+//! The site table `build.rs` makes from the site tables (`game/sites/sites.toml`, the built-in mods'): every site's
+//! symbols, values and tables.
 #![allow(non_upper_case_globals)]
 
 use core::ffi::{c_int, c_void};
@@ -60,7 +61,7 @@ pub(crate) struct SiteDef {
     pub dispatch: CSiteFn,
     pub plain: CSiteFn,
     pub outcome: bool,
-    /// The C name of the engine's callback `sites.def` names (`""` for none): for the reader and the log only.
+    /// The C name of the engine's callback its row names (`engine`) (`""` for none): for the reader and the log only.
     #[allow(dead_code)]
     pub engine: &'static str,
     /// Who defines it: `"core"`, a built-in mod's id (`"system/text"`), or `""` for a site no table of this checkout
@@ -72,9 +73,9 @@ pub(crate) struct SiteDef {
 /// A value's storage, by its width.
 #[derive(Clone, Copy)]
 pub(crate) enum ValueCell {
-    #[allow(dead_code, reason = "no value of sites.def is 8 bits now; the generator makes one when a value is")]
+    #[allow(dead_code, reason = "no value of the tables is 8 bits now; the generator makes one when a value is")]
     U8(&'static AtomicU8),
-    #[allow(dead_code, reason = "no value of sites.def is 16 bits now; the generator makes one when a value is")]
+    #[allow(dead_code, reason = "no value of the tables is 16 bits now; the generator makes one when a value is")]
     U16(&'static AtomicU16),
     U32(&'static AtomicU32),
     U64(&'static AtomicU64),

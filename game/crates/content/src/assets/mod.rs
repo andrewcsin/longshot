@@ -601,6 +601,25 @@ pub struct AnimFile {
     pub missing: Vec<String>,
 }
 
+/// Whether an animation file (a BFRES 10's skeletal animations, as the game's own `Model/<name>.anim.bfres` are) has an
+/// animation of one of these names. False for a file that is not one.
+#[must_use]
+pub fn anim_named(b: &[u8], names: &[&str]) -> bool {
+    if b.len() < 0x100 || &b[..8] != b"FRES    " || r32(b, 0x1C) as usize > b.len() {
+        return false;
+    }
+    let n = u64::from(r32(b, 0x1C));
+    let (count, arr) = (u64::from(r16(b, 0xE2)), r64(b, 0x58));
+    if count > 4096 || !fits(n, arr, FSKA_SIZE * count) {
+        return false;
+    }
+    (0..count).any(|i| {
+        let a = arr + FSKA_SIZE * i;
+        &b[a as usize..a as usize + 4] == b"FSKA"
+            && name_at(b, n, r64(b, a + 8)).is_some_and(|nm| names.contains(&nm.as_str()))
+    })
+}
+
 /// An animation file a mod brings (`Model/<name>.anim.bfres`: a BFRES 10 of skeletal animations, FSKA, and no model),
 /// checked whole (every animation, bone and curve inside the file), against the skeleton of the actor's model
 /// (`model`, decompressed; `None` not known). Never a refusal for missing bones: the game binds an animation's bones

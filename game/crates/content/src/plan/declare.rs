@@ -1,8 +1,12 @@
 //! Each kind's checks: what a declaration may hold, with the C's messages (the mod's author sees them), and the name
 //! it gets. Ported from the `*_ok` functions of `host/mod_content.c`.
 
+use super::curve::{self, Knot};
 use super::raw::Src;
-use super::{Content, DeclareError, ID, Kind, NAME, count, cut, place_hash, str_field};
+use super::{
+    Content, Decl, DeclareError, ID, Kind, NAME, PATH_POINTS, PATH_SPACING, PATH_WAIT, SCHEDULE_ACTIONS,
+    SCHEDULE_PLACES, count, cut, path_hash, place_hash, str_field,
+};
 use crate::json::Json;
 
 /// What a declaration that passed its checks is named.
@@ -48,6 +52,9 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Messages => messages_ok(c, d),
         Kind::Sound => sound_ok(c, d),
         Kind::Text => text_ok(d),
+        Kind::Path => path_ok(c, d),
+        Kind::Patrol => patrol_ok(c, d),
+        Kind::Schedule => schedule_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -736,6 +743,398 @@ fn change_ok(d: &Json) -> R<String> {
     Ok(format!("0x{id:016x}"))
 }
 
+/// What a walker does at a path's point before it walks on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Stop<'a> {
+    /// Seconds it waits.
+    pub(super) wait: f64,
+    /// The animation it plays meanwhile (its actor's own name for one).
+    pub(super) animation: Option<&'a str>,
+    /// Degrees about y it turns to, standing on the point.
+    pub(super) face: Option<f64>,
+}
+
+/// A path's points' stops, a point each (checked by [`path_ok`]): `None` where the walker walks through.
+pub(super) fn path_stops(d: &Json) -> Vec<Option<Stop<'_>>> {
+    fn stop(p: &Json) -> Option<Stop<'_>> {
+        let wait = p.get("wait")?.as_f64()?;
+        Some(Stop { wait, animation: str_field(p, "animation"), face: p.get("face").and_then(Json::as_f64) })
+    }
+    d.get("points").and_then(Json::as_array).unwrap_or_default().iter().map(stop).collect()
+}
+
+/// An angle about y in degrees, as a placement's rotation has one.
+fn degrees_ok(v: &Json) -> bool {
+    v.as_f64().is_some_and(|a| (-360.0..=360.0).contains(&a))
+}
+
+/// A path's point: `[x, y, z]`, or `{ at: [x, y, z], corner, wait, animation, face }`.
+fn path_point(v: &Json) -> Option<Knot> {
+    let (at, corner) = match v {
+        Json::Object(_) => (v.get("at"), v.get("corner") == Some(&Json::Bool(true))),
+        _ => (Some(v), false),
+    };
+    if !number_list(at, 3) {
+        return None;
+    }
+    let a = at?.as_array()?;
+    Some(Knot { at: [a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?], corner })
+}
+
+/// A path's points (checked by [`path_ok`]; a point that is not one is left out).
+pub(super) fn path_knots(d: &Json) -> Vec<Knot> {
+    d.get("points").and_then(Json::as_array).unwrap_or_default().iter().filter_map(path_point).collect()
+}
+
+/// Whether a path is a circuit ("closed": true).
+pub(super) fn path_closed(d: &Json) -> bool {
+    d.get("closed") == Some(&Json::Bool(true))
+}
+
+/// The map files a path's rail goes into, for its age: the static ones (where the game keeps its rails), a child's
+/// first.
+pub(super) fn path_files(d: &Json) -> Vec<String> {
+    let (map, age) = (str_field(d, "map").unwrap_or_default(), str_field(d, "age"));
+    let mut v = Vec::new();
+    if age != Some("adult") {
+        v.push(place_file(map, false, Some("static")));
+    }
+    if age != Some("child") {
+        v.push(place_file(map, true, Some("static")));
+    }
+    v
+}
+
+/// A path through a map (`{ id, map, age, points, closed, curve }`): one of the game's Guide rails, made of the mod's
+/// waypoints.
+fn path_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["id", "map", "age", "points", "closed", "curve"], "a path")?;
+    const POINT: &str = "[x, y, z], or { at: [x, y, z], corner, wait, animation, face }";
+    if !str_field(d, "map").is_some_and(game_name_ok) {
+        bail!("a path's \"map\" is a map's name (SomeVillage)");
+    }
+    if d.get("age").is_some() && !matches!(str_field(d, "age"), Some("child" | "adult" | "both")) {
+        bail!("a path's \"age\" is \"child\", \"adult\" or \"both\"");
+    }
+    if d.get("closed").is_some_and(|c| c.as_bool().is_none()) {
+        bail!("a path's \"closed\" is true (a circuit: its last point leads back to its first) or false");
+    }
+    if d.get("curve").is_some() && !matches!(str_field(d, "curve"), Some("smooth" | "straight")) {
+        bail!("a path's \"curve\" is \"smooth\" (a curve through its points) or \"straight\"");
+    }
+    let closed = path_closed(d);
+    let Some(list) = d.get("points").and_then(Json::as_array) else {
+        bail!("a path's \"points\" is a list of points: {POINT}");
+    };
+    if list.len() < if closed { 3 } else { 2 } || list.len() > PATH_POINTS {
+        bail!("a path has 2 to {PATH_POINTS} points (a closed one 3 or more)");
+    }
+    let mut knots = Vec::with_capacity(list.len());
+    for (i, p) in list.iter().enumerate() {
+        if p.as_object().is_some() {
+            only(p, &["at", "corner", "wait", "animation", "face"], "a path's point")?;
+            if p.get("corner").is_some_and(|c| c.as_bool().is_none()) {
+                bail!("a path's point {}: \"corner\" is true (the curve does not round it) or false", i + 1);
+            }
+            if p.get("wait").is_some_and(|w| !w.as_f64().is_some_and(|w| w > 0.0 && w <= PATH_WAIT)) {
+                bail!(
+                    "a path's point {}: \"wait\" is the seconds a walker stands there, above 0 to {PATH_WAIT}",
+                    i + 1
+                );
+            }
+            if p.get("animation").is_some_and(|a| !a.as_str().is_some_and(game_name_ok)) {
+                bail!(
+                    "a path's point {}: \"animation\" is the walker's own name for what it does while it waits \
+                     (letters, digits and _)",
+                    i + 1
+                );
+            }
+            if p.get("face").is_some_and(|a| !degrees_ok(a)) {
+                bail!(
+                    "a path's point {}: \"face\" is the way it stands there, in degrees about y (-360 to 360)",
+                    i + 1
+                );
+            }
+            if p.get("wait").is_none() && (p.get("animation").is_some() || p.get("face").is_some()) {
+                bail!("a path's point {}: \"animation\" and \"face\" go with \"wait\"", i + 1);
+            }
+        }
+        let Some(k) = path_point(p) else {
+            bail!("a path's point {} is {POINT}", i + 1);
+        };
+        knots.push(k);
+    }
+    let n = knots.len();
+    for i in 0..if closed { n } else { n - 1 } {
+        let j = (i + 1) % n;
+        let apart = curve::distance(knots[i].at, knots[j].at);
+        if apart < PATH_SPACING {
+            bail!(
+                "a path's points {} and {} are {:.2} apart: two points that follow each other are at least \
+                 {PATH_SPACING} apart",
+                i + 1,
+                j + 1,
+                apart
+            );
+        }
+    }
+    let files = path_files(d);
+    let id = str_field(d, "id").unwrap_or_default();
+    Ok(format!("0x{:016x}", path_hash(&c.mod_id, files.first().map_or("", String::as_str), id)))
+}
+
+/// A patrol's gait: "walk" when left out.
+pub(super) fn patrol_gait(d: &Json) -> &str {
+    str_field(d, "gait").unwrap_or("walk")
+}
+
+/// One thing a routine's walker does: a path walked, or a place gone to, from an hour on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Action<'a> {
+    /// When it starts, hour and minute (`None`: the one action of a routine, at every hour).
+    pub(super) at: Option<(u32, u32)>,
+    /// The path walked (its id).
+    pub(super) walk: Option<&'a str>,
+    /// The place gone to.
+    pub(super) go: Option<[f64; 3]>,
+    /// How it stands at the place, in degrees about y.
+    pub(super) face: Option<f64>,
+    /// What it does at the place.
+    pub(super) animation: Option<&'a str>,
+    /// At a run.
+    pub(super) run: bool,
+}
+
+/// A time of day: `"6:30"`, `"18:00"` or `"7"`, or a whole number of hours.
+fn clock(v: &Json) -> Option<(u32, u32)> {
+    if let Some(h) = v.as_f64() {
+        return (h.fract() == 0.0 && (0.0..24.0).contains(&h)).then_some((h as u32, 0));
+    }
+    let (h, m) = v.as_str()?.split_once(':').unwrap_or((v.as_str()?, "0"));
+    let digits = |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit());
+    if !digits(h, 2) || !digits(m, 2) {
+        return None;
+    }
+    let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// A routine's actions in their order (a patrol's one walk, a schedule's `actions`), checked by its declaration.
+pub(super) fn routine_actions(kind: Kind, d: &Json) -> Vec<Action<'_>> {
+    if kind == Kind::Patrol {
+        let run = patrol_gait(d) == "run";
+        return vec![Action { at: None, walk: str_field(d, "path"), go: None, face: None, animation: None, run }];
+    }
+    fn action(a: &Json) -> Action<'_> {
+        let go = a.get("go").and_then(Json::as_array).filter(|g| g.len() == 3);
+        Action {
+            at: a.get("at").and_then(clock),
+            walk: str_field(a, "walk"),
+            go: go.map(|g| std::array::from_fn(|k| g[k].as_f64().unwrap_or(0.0))),
+            face: a.get("face").and_then(Json::as_f64),
+            animation: str_field(a, "animation"),
+            run: patrol_gait(a) == "run",
+        }
+    }
+    d.get("actions").and_then(Json::as_array).unwrap_or_default().iter().map(action).collect()
+}
+
+/// The map file a schedule is in: its placement's, its path's and its places'.
+pub(super) fn schedule_file(d: &Json) -> String {
+    place_file(str_field(d, "map").unwrap_or_default(), str_field(d, "age") == Some("adult"), Some("static"))
+}
+
+/// Whether an actor's kit names the component `stem` (changed, added or taken away).
+fn kit_names(d: &Json, stem: &str) -> bool {
+    let changed = ["params", "components"]
+        .iter()
+        .any(|l| d.get(l).and_then(Json::as_object).unwrap_or_default().iter().any(|(k, _)| ref_stem(k) == stem));
+    let added = d.get("add").and_then(Json::as_array).unwrap_or_default().iter();
+    let removed = d.get("remove").and_then(Json::as_array).unwrap_or_default().iter();
+    changed
+        || added.filter_map(|a| str_field(a, "ref")).any(|r| ref_stem(r) == stem)
+        || removed.filter_map(Json::as_str).any(|r| ref_stem(r) == stem)
+}
+
+/// The actor of this mod's that a routine names (a new actor or item, by its game name).
+pub(super) fn own_actor<'c>(c: &'c Content, actor: &str) -> Option<&'c Decl> {
+    c.decls.iter().find(|e| e.kind.is_actor() && e.name == actor)
+}
+
+/// The placement of this mod's that a routine names (by its id).
+pub(super) fn own_place<'c>(c: &'c Content, placement: &str) -> Option<&'c Decl> {
+    c.decls.iter().find(|e| e.kind == Kind::Place && e.name == placement)
+}
+
+/// Who walks a routine (`what`: "a patrol", "a schedule") in the map file `file`: its actor and its placement, the
+/// game's or this mod's own (an actor made of a game actor, a placement in that file). The placement's id.
+fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<String> {
+    let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
+        bail!(
+            "{what}'s \"actor\" is the actor that is placed there: the game's (Npc_SomeVillager), or one this mod's actor() gave"
+        );
+    };
+    if names_a_word(actor) {
+        let Some(own) = own_actor(c, actor) else {
+            bail!("{what}'s actor \"{}\" is another mod's: a mod schedules its own and the game's", cut(actor, 63));
+        };
+        if str_field(&own.json, "from").is_some_and(names_a_word) {
+            bail!("{what}'s actor {actor} copies a mod's actor: its schedule is made of a game actor's");
+        }
+        if kit_names(&own.json, "AISchedule") {
+            bail!(
+                "{what}'s actor {actor} changes its AISchedule component itself: {what} or its own changes, one of them"
+            );
+        }
+    }
+    let Some(id) = str_field(d, "placement").and_then(placement_id) else {
+        bail!(
+            "{what}'s \"placement\" is the id of the actor's placement in the map: 16 hex digits (as \
+             content.read.placements gives it, or content.place)"
+        );
+    };
+    let name = format!("0x{id:016x}");
+    if let Some(p) = own_place(c, &name) {
+        let placed = str_field(&p.json, "actor").unwrap_or_default();
+        if placed != actor {
+            bail!("{what}'s placement {name} is this mod's placement of {}, not of {actor}", cut(placed, 63));
+        }
+        let (age, layer) = (str_field(&p.json, "age"), str_field(&p.json, "layer"));
+        let its = place_file(str_field(&p.json, "map").unwrap_or_default(), age == Some("adult"), layer);
+        if !matches!(age, Some("child" | "adult")) || its != file {
+            bail!(
+                "{what}'s placement {name} is not in the map's file of rails ({file}): a placement that walks is \
+                 placed with layer \"static\" and one age"
+            );
+        }
+    }
+    for e in c.decls.iter().filter(|e| e.kind.is_routine()) {
+        if e.name == name {
+            bail!("the placement {name} has a patrol or a schedule already: one a placement");
+        }
+        if str_field(&e.json, "actor") != Some(actor) {
+            continue;
+        }
+        // (the schedule is the actor's: every placement of it has the same day)
+        if e.kind != Kind::Patrol || kind != Kind::Patrol {
+            bail!("{actor} has a patrol or a schedule already: its schedule is one for all its placements");
+        }
+        if patrol_gait(&e.json) != patrol_gait(d) {
+            bail!(
+                "{actor} patrols at a {} already: its schedule is one gait for all its placements",
+                patrol_gait(&e.json)
+            );
+        }
+    }
+    Ok(name)
+}
+
+/// A patrol (`{ path, actor, placement, gait }`): a placed character walking one of the mod's paths at every hour,
+/// its actor's schedule made the walk.
+fn patrol_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["path", "actor", "placement", "gait"], "a patrol")?;
+    let path = str_field(d, "path").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
+    let Some(path) = path else {
+        bail!("a patrol's \"path\" is a path's id that content.path gave, declared before it");
+    };
+    if !matches!(str_field(&path.json, "age"), Some("child" | "adult")) {
+        bail!(
+            "a patrol's path is of one age (\"child\" or \"adult\"): the placement that walks it is in one of the \
+             map's two files"
+        );
+    }
+    if d.get("gait").is_some() && !matches!(str_field(d, "gait"), Some("walk" | "run")) {
+        bail!("a patrol's \"gait\" is \"walk\" or \"run\"");
+    }
+    let file = path_files(&path.json).into_iter().next().unwrap_or_default();
+    walker_ok(c, d, "a patrol", &file, Kind::Patrol)
+}
+
+/// A schedule (`{ actor, placement, map, age, actions }`): a placed character's day. Each action walks a path or goes
+/// to a place, from its hour until the next one's.
+fn schedule_ok(c: &Content, d: &Json) -> R<String> {
+    only(d, &["actor", "placement", "map", "age", "actions"], "a schedule")?;
+    if !str_field(d, "map").is_some_and(game_name_ok) {
+        bail!("a schedule's \"map\" is a map's name (SomeVillage)");
+    }
+    if !matches!(str_field(d, "age"), Some("child" | "adult")) {
+        bail!("a schedule's \"age\" is \"child\" or \"adult\": the placement is in one of the map's two files");
+    }
+    let file = schedule_file(d);
+    let list = d.get("actions").and_then(Json::as_array).filter(|l| (1..=SCHEDULE_ACTIONS).contains(&l.len()));
+    let Some(list) = list else {
+        bail!(
+            "a schedule's \"actions\" is a list of 1 to {SCHEDULE_ACTIONS} actions: {{ at, walk }} or {{ at, go, face, \
+             animation }}"
+        );
+    };
+    let (mut walked, mut places, mut last) = (None::<&str>, 0, None::<(u32, u32)>);
+    for (i, a) in list.iter().enumerate() {
+        let n = i + 1;
+        if a.as_object().is_none() {
+            bail!("a schedule's action {n} is {{ at, walk }} or {{ at, go, face, animation }}");
+        }
+        only(a, &["at", "walk", "go", "face", "animation", "gait"], "a schedule's action")?;
+        if a.get("walk").is_some() == a.get("go").is_some() {
+            bail!("a schedule's action {n} has \"walk\" (a path) or \"go\" (a place), one of them");
+        }
+        if a.get("walk").is_some() {
+            let path = str_field(a, "walk").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
+            let Some(path) = path else {
+                bail!("a schedule's action {n}: \"walk\" is a path's id that content.path gave, declared before it");
+            };
+            if path_files(&path.json) != [file.as_str()] {
+                bail!("a schedule's action {n}: its path is not of the schedule's map and age alone ({file})");
+            }
+            if walked.is_some_and(|w| w != path.name) {
+                bail!("a schedule walks one path, the rail its placement names: action {n} walks another");
+            }
+            walked = Some(path.name.as_str());
+            if a.get("face").is_some() || a.get("animation").is_some() {
+                bail!(
+                    "a schedule's action {n}: \"face\" and \"animation\" go with \"go\" (a path's points have their own)"
+                );
+            }
+        } else {
+            if !number_list(a.get("go"), 3) {
+                bail!("a schedule's action {n}: \"go\" is the place it goes to, [x, y, z]");
+            }
+            places += 1;
+            if places > SCHEDULE_PLACES {
+                bail!("a schedule goes to at most {SCHEDULE_PLACES} places");
+            }
+            if a.get("face").is_some_and(|f| !degrees_ok(f)) {
+                bail!("a schedule's action {n}: \"face\" is the way it stands there, in degrees about y (-360 to 360)");
+            }
+            if a.get("animation").is_some_and(|x| !x.as_str().is_some_and(game_name_ok)) {
+                bail!(
+                    "a schedule's action {n}: \"animation\" is the actor's own name for what it does there (letters, \
+                     digits and _)"
+                );
+            }
+        }
+        if a.get("gait").is_some() && !matches!(str_field(a, "gait"), Some("walk" | "run")) {
+            bail!("a schedule's action {n}: \"gait\" is \"walk\" or \"run\"");
+        }
+        if list.len() == 1 {
+            if a.get("at").is_some() {
+                bail!("a schedule of one action holds at every hour: it has no \"at\"");
+            }
+            continue;
+        }
+        let Some(at) = a.get("at").and_then(clock) else {
+            bail!("a schedule's action {n}: \"at\" is when it starts, as \"6:30\" or \"18:00\" (0:00 to 23:59)");
+        };
+        if last.is_some_and(|l| at <= l) {
+            bail!(
+                "a schedule's actions are in the order of their hours: action {n} starts no later than the one before it"
+            );
+        }
+        last = Some(at);
+    }
+    walker_ok(c, d, "a schedule", &file, Kind::Schedule)
+}
+
 /// A tree's source, `AI/<name>.<kind>.ainb`: its `<kind>.ainb` ("action.root.ainb").
 fn tree_rest(from: &str) -> Option<&str> {
     let name = from.strip_prefix("AI/")?;
@@ -1128,6 +1527,186 @@ mod tests {
         let own = format!("Obj_{}_X", c.word());
         let def = format!(r#"{{"id": "P", "map": "Field", "actor": "{own}", "position": [0, 0, 0]}}"#);
         assert!(c.declare("place", def.as_bytes()).is_ok(), "its own word");
+    }
+
+    #[test]
+    fn a_path_and_its_patrol() {
+        let mut c = Content::new("a/b", "");
+        let loop_def = br#"{"id": "Loop", "map": "Village", "age": "adult", "closed": true,
+            "points": [[0, 0, 0], {"at": [8, 0, 0], "corner": true}, [8, 1, 6], [0, 0, 6]]}"#;
+        let rail = c.declare("path", loop_def).unwrap();
+        let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
+        assert_eq!(rail, format!("0x{:016x}", path_hash("a/b", file, "Loop")));
+        assert_eq!(c.declare("path", loop_def).unwrap_err().to_string(), "the id \"Loop\" is this mod's path already");
+        let bad = |c: &mut Content, def: &str| c.declare("path", def.as_bytes()).unwrap_err().to_string();
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], [0.3, 0, 0.4]]}"#),
+            "a path's points 1 and 2 are 0.50 apart: two points that follow each other are at least 0.65 apart"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "closed": true, "points": [[0, 0, 0], [4, 0, 0]]}"#),
+            "a path has 2 to 64 points (a closed one 3 or more)"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], {"at": [4, 0], "corner": true}]}"#),
+            "a path's point 2 is [x, y, z], or { at: [x, y, z], corner, wait, animation, face }"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], {"at": [4, 0, 0], "face": 90}]}"#),
+            "a path's point 2: \"animation\" and \"face\" go with \"wait\""
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], {"at": [4, 0, 0], "wait": 0}]}"#),
+            "a path's point 2: \"wait\" is the seconds a walker stands there, above 0 to 3600"
+        );
+        let stops = c
+            .declare(
+                "path",
+                br#"{"id": "Stops", "map": "Village", "age": "adult", "points": [[0, 0, 0],
+                    {"at": [4, 0, 0], "wait": 2.5, "animation": "Act_LookAround", "face": -90}]}"#,
+            )
+            .map(|_| path_stops(&c.decls.last().unwrap().json));
+        assert_eq!(
+            stops.unwrap(),
+            [None, Some(Stop { wait: 2.5, animation: Some("Act_LookAround"), face: Some(-90.0) })]
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"id": "A", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]], "curve": "round"}"#),
+            "a path's \"curve\" is \"smooth\" (a curve through its points) or \"straight\""
+        );
+        // a closed path's last point and its first are two that follow each other
+        assert!(
+            bad(
+                &mut c,
+                r#"{"id": "A", "map": "Village", "closed": true, "points": [[0, 0, 0], [4, 0, 0], [0.1, 0, 0]]}"#
+            )
+            .starts_with("a path's points 3 and 1 are 0.10 apart")
+        );
+
+        let patrol = |rail: &str, more: &str| {
+            format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607"{more}}}"#)
+        };
+        let id = c.declare("patrol", patrol(&rail, "").as_bytes()).unwrap();
+        assert_eq!(id, "0x00a1b2c3d4e5f607");
+        let bad = |c: &mut Content, def: String| c.declare("patrol", def.as_bytes()).unwrap_err().to_string();
+        assert_eq!(
+            bad(&mut c, patrol(&rail, "")),
+            "the placement 0x00a1b2c3d4e5f607 has a patrol or a schedule already: one a placement"
+        );
+        assert_eq!(
+            bad(&mut c, patrol("0x0000000000000001", "")),
+            "a patrol's \"path\" is a path's id that content.path gave, declared before it"
+        );
+        assert_eq!(bad(&mut c, patrol(&rail, r#", "gait": "hop""#)), "a patrol's \"gait\" is \"walk\" or \"run\"");
+        let other = patrol(&rail, r#", "gait": "run""#).replace("00a1b2c3d4e5f607", "00a1b2c3d4e5f608");
+        assert_eq!(
+            bad(&mut c, other),
+            "Npc_Villager patrols at a walk already: its schedule is one gait for all its placements"
+        );
+        let other = patrol(&rail, "").replace("Npc_Villager", "Npc_M00000000_Theirs");
+        assert!(bad(&mut c, other).contains("is another mod's: a mod schedules its own and the game's"));
+        let both = c.declare("path", br#"{"id": "Both", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]]}"#).unwrap();
+        assert!(bad(&mut c, patrol(&both, "")).starts_with("a patrol's path is of one age"));
+    }
+
+    #[test]
+    fn a_schedule_by_the_hour() {
+        let mut c = Content::new("a/b", "");
+        let path = br#"{"id": "Loop", "map": "Village", "age": "adult", "closed": true,
+            "points": [[0, 0, 0], [8, 0, 0], [8, 0, 6]]}"#;
+        let rail = c.declare("path", path).unwrap();
+        let day = |actions: &str| {
+            format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+                    "actions": [{actions}]}}"#
+            )
+        };
+        let bad =
+            |c: &mut Content, actions: &str| c.declare("schedule", day(actions).as_bytes()).unwrap_err().to_string();
+        let walk = format!(r#"{{"at": "6:00", "walk": "{rail}"}}"#);
+        assert_eq!(
+            bad(&mut c, &format!(r#"{walk}, {{"at": "5:30", "go": [1, 0, 1]}}"#)),
+            "a schedule's actions are in the order of their hours: action 2 starts no later than the one before it"
+        );
+        assert_eq!(
+            bad(&mut c, &format!(r#"{walk}, {{"go": [1, 0, 1]}}"#)),
+            "a schedule's action 2: \"at\" is when it starts, as \"6:30\" or \"18:00\" (0:00 to 23:59)"
+        );
+        assert_eq!(
+            bad(&mut c, r#"{"at": "6:00", "go": [1, 0, 1]}"#),
+            "a schedule of one action holds at every hour: it has no \"at\""
+        );
+        assert_eq!(
+            bad(&mut c, &format!(r#"{{"at": 6, "walk": "{rail}", "go": [1, 0, 1]}}, {walk}"#)),
+            "a schedule's action 1 has \"walk\" (a path) or \"go\" (a place), one of them"
+        );
+        assert_eq!(
+            bad(&mut c, &format!(r#"{{"at": 6, "walk": "{rail}", "face": 90}}, {{"at": 7, "go": [1, 0, 1]}}"#)),
+            "a schedule's action 1: \"face\" and \"animation\" go with \"go\" (a path's points have their own)"
+        );
+        let id = c
+            .declare(
+                "schedule",
+                day(&format!(
+                    r#"{walk}, {{"at": "12:30", "go": [1, 0, 1], "face": 90, "animation": "Act_Think_Wait"}},
+                       {{"at": 20, "go": [3, 0, 3], "gait": "run"}}"#
+                ))
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(id, "0x00a1b2c3d4e5f607");
+        let actions = routine_actions(Kind::Schedule, &c.decls.last().unwrap().json);
+        assert_eq!(actions.iter().map(|a| a.at).collect::<Vec<_>>(), [Some((6, 0)), Some((12, 30)), Some((20, 0))]);
+        assert_eq!(actions[0].walk, Some(rail.as_str()));
+        assert_eq!(
+            (actions[1].go, actions[1].face, actions[1].animation),
+            (Some([1.0, 0.0, 1.0]), Some(90.0), Some("Act_Think_Wait"))
+        );
+        assert!(actions[2].run && !actions[1].run);
+        // (the schedule is the actor's: no patrol of it beside)
+        let patrol = format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f608"}}"#);
+        assert_eq!(
+            c.declare("patrol", patrol.as_bytes()).unwrap_err().to_string(),
+            "Npc_Villager has a patrol or a schedule already: its schedule is one for all its placements"
+        );
+        assert_eq!(clock(&Json::String("7".to_owned())), Some((7, 0)));
+        assert_eq!(clock(&Json::String("24:00".to_owned())), None);
+        assert_eq!(clock(&Json::String("6:5x".to_owned())), None);
+        assert_eq!(clock(&Json::Number(6.5)), None);
+    }
+
+    #[test]
+    fn a_mods_own_actor_and_placement_walk() {
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare("path", br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#)
+            .unwrap();
+        let actor = c.declare("actor", br#"{"id": "Guard", "from": "Npc_Villager"}"#).unwrap();
+        let place = |c: &mut Content, id: &str, more: &str| {
+            let def = format!(r#"{{"id": "{id}", "map": "Village", "actor": "{actor}", "position": [1, 0, 2]{more}}}"#);
+            c.declare("place", def.as_bytes()).unwrap()
+        };
+        let patrol = |placement: &str, actor: &str| {
+            format!(r#"{{"path": "{rail}", "actor": "{actor}", "placement": "{placement}"}}"#)
+        };
+        let bad = |c: &mut Content, def: String| c.declare("patrol", def.as_bytes()).unwrap_err().to_string();
+        let dynamic = place(&mut c, "Dyn", r#", "age": "adult""#);
+        assert!(
+            bad(&mut c, patrol(&dynamic, &actor)).contains("is not in the map's file of rails"),
+            "the dynamic layer"
+        );
+        let both = place(&mut c, "Both", r#", "layer": "static""#);
+        assert!(bad(&mut c, patrol(&both, &actor)).contains("is not in the map's file of rails"), "both ages");
+        let placed = place(&mut c, "Post", r#", "age": "adult", "layer": "static""#);
+        assert!(bad(&mut c, patrol(&placed, "Npc_Villager")).contains("is this mod's placement of"));
+        assert_eq!(c.declare("patrol", patrol(&placed, &actor).as_bytes()).unwrap(), placed);
+        // (an actor that changes its schedule itself, or copies a mod's actor)
+        let own = c
+            .declare("actor", br#"{"id": "Odd", "from": "Npc_Villager", "components": {"AISchedule": {"A": 1}}}"#)
+            .unwrap();
+        assert!(bad(&mut c, patrol("00a1b2c3d4e5f607", &own)).contains("changes its AISchedule component itself"));
+        let copy = c.declare("actor", format!(r#"{{"id": "Copy", "from": "{actor}"}}"#).as_bytes()).unwrap();
+        assert!(bad(&mut c, patrol("00a1b2c3d4e5f607", &copy)).contains("copies a mod's actor"));
     }
 
     #[test]

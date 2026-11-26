@@ -131,7 +131,7 @@ pub enum PackError {
         member: String,
     },
     /// The component a reference names is not in the pack.
-    #[error("{actor}'s component {reference} ({member}) is not in its pack")]
+    #[error("{actor}'s component {reference} ({member}) cannot be read from its pack or RomFS")]
     ComponentNotInPack {
         /// The actor copied.
         actor: String,
@@ -1105,7 +1105,11 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             LineKind::Component | LineKind::Tree => {
                 let (from_member, used) =
                     resolve_ref(base, &s.from, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(no_component)?;
-                let Some(mut comp) = member(base, &from_member) else {
+                let source = match raw_member(base, &from_member) {
+                    Some(bytes) => Document::read(bytes).ok(),
+                    None => read(&format!("romfs:{from_member}")).and_then(|bytes| Document::read(&bytes).ok()),
+                };
+                let Some(mut comp) = source else {
                     return Err(PackError::ComponentNotInPack {
                         actor: s.from.clone(),
                         reference: used,
@@ -1229,6 +1233,20 @@ fn inline_refs(pack: &[u8], node: &mut Node, depth: usize) {
             None => inline_refs(pack, c, depth),
         }
     }
+}
+
+/// The file an actor's component reference names (through the actor's `$parent` chain; `reference` with or without
+/// `"Ref"`): its path as the reference has it, a member of the pack or a file of the RomFS the packs share (an NPC's
+/// schedule). `None` when the actor has no such component, or takes it away.
+#[must_use]
+pub fn reference(pack: &[u8], actor: &str, reference: &str) -> Option<String> {
+    resolve_ref(pack, actor, reference).map(|(member, _)| member).filter(|m| !m.is_empty())
+}
+
+/// A member of a pack by its path, when the pack has it exactly once.
+#[must_use]
+pub fn member_bytes<'p>(pack: &'p [u8], name: &str) -> Option<&'p [u8]> {
+    raw_member(pack, name)
 }
 
 /// An actor's component as the actor sees it: the file its reference names (through the actor's `$parent` chain;
@@ -1389,6 +1407,22 @@ mod tests {
         let sub = read_member(&made, "Component/LifeParam/Obj_N.game__life__P.bgyml");
         assert_eq!(sub.get("MaxLife"), Some(&Node::Int(10)), "a relative change through the reference");
         assert_eq!(read_member(&made, LIFE_A).get("Life"), Some(&Node::Int(10)), "the copied actor's own is kept");
+    }
+
+    #[test]
+    fn patches_a_loose_component_into_the_new_actor_pack() {
+        let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
+        let base = sarc::build(&[(PARAM_A, &param)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert(format!("romfs:{LIFE_A}"), file(dict(&[("Life", Node::Int(3))])));
+        files.insert(
+            "p.json".into(),
+            br#"{"target":"component","ops":[{"op":"set","path":"Life","value":7}]}"#.to_vec(),
+        );
+        let made =
+            make(&base, b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life p.json", &mut reader(files))
+                .unwrap();
+        assert_eq!(component(&made, "Obj_N", "Life").unwrap().0.root.unwrap().get("Life"), Some(&Node::Int(7)));
     }
 
     #[test]

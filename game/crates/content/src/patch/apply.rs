@@ -1,8 +1,8 @@
-//! Applying patches to a BYML document: the keys' ops by path, a table's rows, a map's placements and the flag list's
-//! new entries (`host/mod_patch.c`'s `mod_patch_apply` and the `apply_*` functions). A texts patch's ops apply to a
-//! text archive instead ([`crate::text`]): here each fails. Every reason is the C's.
+//! Applying patches to a BYML document: the keys' ops by path, a table's rows, a map's placements and rails and the
+//! flag list's new entries (`host/mod_patch.c`'s `mod_patch_apply` and the `apply_*` functions). A texts patch's ops
+//! apply to a text archive instead ([`crate::text`]): here each fails. Every reason is the C's (the rails' are new).
 
-use super::parse::split_path;
+use super::parse::{POINT_NUMBERS, POINT_VECTORS, hash_text, split_path};
 use super::value::{Num, Value};
 use super::{Applied, FLAG_TEXT, FlagKind, OpFailure, OpKind, Patch, PatchKind, PatchOp, PatchUse, flag_hash};
 use crate::byml::{Dict, Document, Node, kind};
@@ -15,6 +15,7 @@ const THROUGH: Why = "its path goes through a value that is not a container";
 const WRONG: Why = "the value is not of the node's type (or the one \"type\" names)";
 const NO_ROW: Why = "the table has no row of that key";
 const NO_PLACEMENT: Why = "the file has no placement of that hash";
+const NO_RAIL: Why = "the file has no rail of that hash";
 
 /// The ops of `uses` applied to `doc`, in order. An op that does not apply (its path is not there, a value that does
 /// not fit) is left out, and said in [`Applied::failures`].
@@ -37,6 +38,7 @@ fn apply_op(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         PatchKind::Placements => apply_place(doc, op),
         PatchKind::Texts => Err("a text's op applies to a text archive, not to BYML"),
         PatchKind::Flags => apply_flag(doc, op),
+        PatchKind::Rails => apply_rail(doc, op),
         PatchKind::Keys => {
             let root = doc.root.as_mut().ok_or("the document is empty")?;
             apply_at(root, op.op, &op.parts, op.raw.as_ref(), op.value_type)
@@ -359,6 +361,12 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
         .as_mut()
         .and_then(Node::as_dict_mut)
         .ok_or("the file is not a map's placements (a dictionary of Actors)")?;
+    if let Some(rail) = op.rail {
+        return follow(root, op.hash, rail);
+    }
+    if let Some(to) = op.link {
+        return link(root, op.hash, to);
+    }
     if root.get("Actors").is_none() && op.op == OpKind::Add {
         // (a file with no actors yet)
         root.insert("Actors", Node::Array(Vec::new()));
@@ -391,11 +399,13 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
                 floats(&mut a, key);
             }
             let d = a.as_dict_mut().ok_or(WRONG)?;
-            // (the game's SRTHash is a uint: a JSON whole number reads as an int)
-            if let Some(srt) = d.get_mut("SRTHash")
-                && let Node::Int(v) = *srt
-            {
-                *srt = Node::UInt(v as u32);
+            // (the game's SRTHash is a uint: a JSON whole number reads as an int, or past 2^31 as an int64)
+            if let Some(srt) = d.get_mut("SRTHash") {
+                match *srt {
+                    Node::Int(v) => *srt = Node::UInt(v as u32),
+                    Node::Int64(v) if u32::try_from(v).is_ok() => *srt = Node::UInt(v as u32),
+                    _ => {}
+                }
             }
             d.set("Hash", Node::UInt64(op.hash));
             let phive = sub_dict(d, "Phive", "its Phive is not a dictionary")?;
@@ -405,6 +415,211 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             Ok(())
         }
     }
+}
+
+// ---- rails: the root's Rails an array of dictionaries, each with its Hash and its Points
+
+/// A whole number or a float of `d`'s key made a float (the game's distances and radii are floats).
+fn float_at(d: &mut Dict, key: &str) {
+    match d.get(key) {
+        Some(&Node::Int(i)) => d.set(key.as_bytes(), Node::Float(i as f32)),
+        Some(&Node::Int64(i)) => d.set(key.as_bytes(), Node::Float(i as f32)),
+        _ => {}
+    }
+}
+
+/// A rail's numbers made the game's types: each point's Hash a uint64 (written `"0x..."` or as a number), its
+/// vectors and distances floats, its `Dynamic`'s WaitFrame a float.
+fn rail_types(rail: &mut Node) {
+    let Some(Node::Array(points)) = rail.get_mut("Points") else { return };
+    for p in points {
+        for key in POINT_VECTORS {
+            floats(p, key);
+        }
+        let Some(d) = p.as_dict_mut() else { continue };
+        let hash = match d.get("Hash") {
+            Some(Node::String(s)) => std::str::from_utf8(s).ok().and_then(hash_text),
+            Some(&Node::Int(v)) => Some(u64::from(v as u32)),
+            Some(&Node::UInt(v)) => Some(u64::from(v)),
+            Some(&Node::Int64(v)) => Some(v as u64),
+            _ => None,
+        };
+        if let Some(h) = hash {
+            d.set("Hash", Node::UInt64(h));
+        }
+        for key in POINT_NUMBERS {
+            float_at(d, key);
+        }
+        if let Some(dynamic) = d.get_mut("Dynamic").and_then(Node::as_dict_mut) {
+            float_at(dynamic, "WaitFrame");
+        }
+    }
+}
+
+fn apply_rail(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
+    let root =
+        doc.root.as_mut().and_then(Node::as_dict_mut).ok_or("the file is not a map's (a dictionary with its Rails)")?;
+    if root.get("Rails").is_none() && op.op == OpKind::Add {
+        // (a map with no rails yet)
+        root.insert("Rails", Node::Array(Vec::new()));
+    }
+    let rails = root.get_mut("Rails").and_then(Node::as_array_mut).ok_or("the file has no Rails array")?;
+    let found = rails.iter().position(|r| r.as_dict().is_some() && place_hash(r) == Some(op.hash));
+    match op.op {
+        OpKind::Remove => {
+            rails.remove(found.ok_or(NO_RAIL)?);
+            Ok(())
+        }
+        OpKind::Set => {
+            let at = found.ok_or(NO_RAIL)?;
+            if op.parts.get(1).is_some_and(|p| p == "Hash") {
+                return Err("a rail's hash is not set (add one of the new hash)");
+            }
+            let r = &mut rails[at];
+            apply_at(r, OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type)?;
+            rail_types(r);
+            Ok(())
+        }
+        OpKind::Add => {
+            if found.is_some() {
+                return Err("the file has a rail of that hash already");
+            }
+            let mut r = convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?;
+            rail_types(&mut r);
+            r.as_dict_mut().ok_or(WRONG)?.set("Hash", Node::UInt64(op.hash));
+            rails.push(r);
+            Ok(())
+        }
+    }
+}
+
+/// Three numbers of a node's key.
+fn vec3(n: &Node, key: &str) -> Option<[f64; 3]> {
+    let v = n.get(key)?.as_array()?;
+    if v.len() != 3 {
+        return None;
+    }
+    Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?])
+}
+
+/// Steps a span of a rail is sampled at, for how far the rail reaches.
+const REACH_STEPS: usize = 16;
+
+/// Places along a rail: each span the cubic from a point by its `Control1` and the next point's `Control0` (a point
+/// without one: the point itself, a straight end), a closed rail's last span back to its first point.
+fn rail_samples(rail: &Node) -> Vec<[f64; 3]> {
+    let Some(points) = rail.get("Points").and_then(Node::as_array) else { return Vec::new() };
+    let at: Vec<[f64; 3]> = points.iter().filter_map(|p| vec3(p, "Translate")).collect();
+    if at.len() != points.len() || at.is_empty() {
+        return at;
+    }
+    let closed = matches!(rail.get("IsClosed"), Some(Node::Bool(true)));
+    let spans = if closed { at.len() } else { at.len() - 1 };
+    let mut out = at.clone();
+    for i in 0..spans {
+        let j = (i + 1) % at.len();
+        let (p0, p3) = (at[i], at[j]);
+        let p1 = vec3(&points[i], "Control1").unwrap_or(p0);
+        let p2 = vec3(&points[j], "Control0").unwrap_or(p3);
+        for s in 1..REACH_STEPS {
+            let t = s as f64 / REACH_STEPS as f64;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * t * u * u, 3.0 * t * t * u, t * t * t);
+            out.push(std::array::from_fn(|k| a * p0[k] + b * p1[k] + c * p2[k] + d * p3[k]));
+        }
+    }
+    out
+}
+
+/// The placement `actor` follows the rail `rail` of the same file: its `Rails` names the rail, in place of the rail of
+/// the same kind (`Gyaml`) it named, and its `MoveRadius` reaches the farthest place of the rail from where it is
+/// placed (the game's own placements': the radius is no smaller than it was).
+fn follow(root: &mut Dict, actor: u64, rail: u64) -> Result<(), Why> {
+    let rails = root.get("Rails").and_then(Node::as_array).ok_or(NO_RAIL)?;
+    let target = rails.iter().find(|r| r.as_dict().is_some() && place_hash(r) == Some(rail)).ok_or(NO_RAIL)?;
+    let kind_of = |r: &Node| r.get("Gyaml").and_then(Node::as_bytes).map(<[u8]>::to_vec);
+    let kind = kind_of(target);
+    // (the rails of the same kind: one of them named by the placement is the one replaced)
+    let same: Vec<u64> = rails.iter().filter(|r| kind_of(r) == kind).filter_map(place_hash).collect();
+    let samples = rail_samples(target);
+    let actors = root.get_mut("Actors").and_then(Node::as_array_mut).ok_or("the file has no Actors array")?;
+    let a = actors.iter_mut().find(|a| a.as_dict().is_some() && place_hash(a) == Some(actor)).ok_or(NO_PLACEMENT)?;
+    let home = vec3(a, "Translate");
+    let d = a.as_dict_mut().ok_or(NO_PLACEMENT)?;
+    if d.get("Rails").is_none() {
+        d.insert("Rails", Node::Array(Vec::new()));
+    }
+    let refs = d.get_mut("Rails").and_then(Node::as_array_mut).ok_or("the placement's Rails is not an array")?;
+    match refs.iter_mut().find(|r| dst(r).is_some_and(|h| same.contains(&h))) {
+        Some(r) => {
+            if let Some(r) = r.as_dict_mut() {
+                r.set("Dst", Node::UInt64(rail));
+            }
+        }
+        None => refs.push(entry(vec![
+            ("Dst", Node::UInt64(rail)),
+            ("Gyaml", Node::string("Reference")),
+            ("Name", Node::string("Reference")),
+        ])),
+    }
+    reach(d, home, &samples);
+    Ok(())
+}
+
+/// A placement's `MoveRadius` made to reach `places` from where it is placed (`home`), never smaller than it was.
+fn reach(d: &mut Dict, home: Option<[f64; 3]>, places: &[[f64; 3]]) {
+    let Some(home) = home else { return };
+    let far = places
+        .iter()
+        .map(|p| (0..3).map(|k| (p[k] - home[k]) * (p[k] - home[k])).sum::<f64>().sqrt())
+        .fold(0.0f64, f64::max);
+    let had = d.get("MoveRadius").and_then(Node::as_f64).unwrap_or(0.0);
+    d.set("MoveRadius", Node::Float(far.max(had) as f32));
+}
+
+/// A reference's `Dst`.
+fn dst(r: &Node) -> Option<u64> {
+    match r.get("Dst") {
+        Some(&Node::UInt64(h)) => Some(h),
+        Some(&Node::Int64(h)) => Some(h as u64),
+        _ => None,
+    }
+}
+
+/// The placement `actor` is linked to the placement `to` of the same file (a character to the place one of its
+/// schedule's actions goes to): its `Links` leads there, in place of its link to a placement of the same actor
+/// (`Gyaml`: a character has one anchor of each kind), and its `MoveRadius` reaches it.
+fn link(root: &mut Dict, actor: u64, to: u64) -> Result<(), Why> {
+    let actors = root.get_mut("Actors").and_then(Node::as_array_mut).ok_or("the file has no Actors array")?;
+    let kind_of = |a: &Node| a.get("Gyaml").and_then(Node::as_bytes).map(<[u8]>::to_vec);
+    let target = actors
+        .iter()
+        .find(|a| a.as_dict().is_some() && place_hash(a) == Some(to))
+        .ok_or("the file has no placement of the hash it links to")?;
+    let (kind, there) = (kind_of(target), vec3(target, "Translate"));
+    let same: Vec<u64> = actors.iter().filter(|a| kind_of(a) == kind).filter_map(place_hash).collect();
+    let a = actors.iter_mut().find(|a| a.as_dict().is_some() && place_hash(a) == Some(actor)).ok_or(NO_PLACEMENT)?;
+    let home = vec3(a, "Translate");
+    let d = a.as_dict_mut().ok_or(NO_PLACEMENT)?;
+    if d.get("Links").is_none() {
+        d.insert("Links", Node::Array(Vec::new()));
+    }
+    let links = d.get_mut("Links").and_then(Node::as_array_mut).ok_or("the placement's Links is not an array")?;
+    match links.iter_mut().find(|l| dst(l).is_some_and(|h| same.contains(&h))) {
+        Some(l) => {
+            if let Some(l) = l.as_dict_mut() {
+                l.set("Dst", Node::UInt64(to));
+            }
+        }
+        None => links.push(entry(vec![
+            ("Dst", Node::UInt64(to)),
+            ("Gyaml", Node::string("Reference")),
+            ("Name", Node::string("Reference")),
+            ("Src", Node::UInt64(actor)),
+        ])),
+    }
+    reach(d, home, there.as_slice());
+    Ok(())
 }
 
 // ---- flags: the root a dictionary of Data (a list of entries for each kind) and MetaData
@@ -722,13 +937,14 @@ mod tests {
             &mut d,
             r#"{"target": "Banc/m.bcett.byml", "placements": [
               {"op": "add", "hash": "0x22", "value": {"Gyaml": "Obj_B", "Translate": [1, 2.5, 3], "SRTHash": 7}},
+              {"op": "add", "hash": "0x23", "value": {"Gyaml": "Obj_C", "Translate": [0, 0, 0], "SRTHash": 3000000000}},
               {"op": "set", "hash": "0x11", "path": "Rotate", "value": [0, 1, 0]},
               {"op": "set", "hash": "0x11", "path": "Links", "value": [2]},
               {"op": "add", "hash": "0x11", "value": {}},
               {"op": "set", "hash": "0x11", "path": "Hash", "value": 1},
               {"op": "remove", "hash": "0x33"}]}"#,
         );
-        assert_eq!(a.applied, 3);
+        assert_eq!(a.applied, 4);
         assert_eq!(
             whys(&a),
             [
@@ -737,6 +953,8 @@ mod tests {
                 "the file has no placement of that hash",
             ]
         );
+        let big = &d.root.as_ref().unwrap().get("Actors").unwrap().as_array().unwrap()[2];
+        assert_eq!(big.get("SRTHash"), Some(&Node::UInt(3_000_000_000)), "a hash past 2^31 is a uint too");
         let r = d.root.unwrap();
         let actors = r.get("Actors").unwrap().as_array().unwrap();
         let first = &actors[0];
@@ -757,6 +975,177 @@ mod tests {
         let mut d = doc(dict(vec![]));
         let a = run(&mut d, r#"{"target": "m", "placements": [{"op": "remove", "hash": "0x1"}]}"#);
         assert_eq!(whys(&a), ["the file has no Actors array"]);
+    }
+
+    fn guide(hash: u64, x: f32) -> Node {
+        let point = |h: u64, x: f32, z: f32| {
+            dict(vec![
+                ("Hash", Node::UInt64(h)),
+                ("Translate", Node::Array(vec![Node::Float(x), Node::Float(0.0), Node::Float(z)])),
+            ])
+        };
+        dict(vec![
+            ("Gyaml", Node::string("Guide")),
+            ("Hash", Node::UInt64(hash)),
+            ("IsClosed", Node::Bool(true)),
+            ("Points", Node::Array(vec![point(hash + 1, x, 0.0), point(hash + 2, x, 4.0)])),
+        ])
+    }
+
+    #[test]
+    fn rails_add_set_remove_with_the_games_types() {
+        let mut d = doc(dict(vec![("Rails", Node::Array(vec![guide(0x10, 1.0)]))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "Banc/m_Static.bcett.byml", "rails": [
+              {"op": "add", "hash": "0x20", "value": {"Gyaml": "Guide", "Name": "Guide", "IsClosed": true, "Points": [
+                {"Gyaml": "Guide", "Hash": "0x21", "Translate": [1, 2, 3], "NextDistance": 5, "PrevDistance": 4.5},
+                {"Gyaml": "Guide", "Hash": 34, "Translate": [6, 2, 3], "Control0": [5, 2, 3], "Control1": [7, 2, 3],
+                 "Dynamic": {"WaitFrame": 60, "WaitASKeyName": "Act_Think_Wait"}}]}},
+              {"op": "set", "hash": "0x10", "path": "IsClosed", "value": false},
+              {"op": "add", "hash": "0x10", "value": {"Points": [{"Hash": 1, "Translate": [0, 0, 0]},
+                {"Hash": 2, "Translate": [1, 0, 0]}]}},
+              {"op": "set", "hash": "0x10", "path": "Hash", "value": 1},
+              {"op": "remove", "hash": "0x30"}]}"#,
+        );
+        assert_eq!(a.applied, 2);
+        assert_eq!(
+            whys(&a),
+            [
+                "the file has a rail of that hash already",
+                "a rail's hash is not set (add one of the new hash)",
+                "the file has no rail of that hash",
+            ]
+        );
+        let r = d.root.unwrap();
+        let rails = r.get("Rails").unwrap().as_array().unwrap();
+        assert_eq!(rails[0].get("IsClosed"), Some(&Node::Bool(false)));
+        let new = &rails[1];
+        assert_eq!(new.get("Hash"), Some(&Node::UInt64(0x20)));
+        let points = new.get("Points").unwrap().as_array().unwrap();
+        assert_eq!(points[0].get("Hash"), Some(&Node::UInt64(0x21)), "a hash written as text");
+        assert_eq!(points[1].get("Hash"), Some(&Node::UInt64(34)), "a hash written as a number");
+        assert_eq!(points[0].get("Translate").unwrap().as_array().unwrap()[0], Node::Float(1.0));
+        assert_eq!(points[0].get("NextDistance"), Some(&Node::Float(5.0)));
+        assert_eq!(points[0].get("PrevDistance"), Some(&Node::Float(4.5)));
+        assert_eq!(points[1].get("Control1").unwrap().as_array().unwrap()[0], Node::Float(7.0));
+        assert_eq!(points[1].get("Dynamic").unwrap().get("WaitFrame"), Some(&Node::Float(60.0)));
+    }
+
+    #[test]
+    fn a_map_without_rails_gets_them() {
+        let mut d = doc(dict(vec![]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "rails": [{"op": "add", "hash": "0x1", "value": {"Points": [
+              {"Hash": 2, "Translate": [0, 0, 0]}, {"Hash": 3, "Translate": [1, 0, 0]}]}}]}"#,
+        );
+        assert_eq!(a.applied, 1);
+        let mut d = doc(dict(vec![]));
+        let a = run(&mut d, r#"{"target": "m", "rails": [{"op": "remove", "hash": "0x1"}]}"#);
+        assert_eq!(whys(&a), ["the file has no Rails array"]);
+    }
+
+    #[test]
+    fn a_placement_follows_a_rail() {
+        let other = dict(vec![("Gyaml", Node::string("SoundControl")), ("Hash", Node::UInt64(0x50))]);
+        let reference = |h: u64| {
+            dict(vec![
+                ("Dst", Node::UInt64(h)),
+                ("Gyaml", Node::string("Reference")),
+                ("Name", Node::string("Reference")),
+            ])
+        };
+        let at = |x: f32| Node::Array(vec![Node::Float(x), Node::Float(0.0), Node::Float(0.0)]);
+        // one that names a rail of another kind and a Guide already, one that names none
+        let walker = dict(vec![
+            ("Hash", Node::UInt64(0x1)),
+            ("MoveRadius", Node::Float(2.0)),
+            ("Rails", Node::Array(vec![reference(0x50), reference(0x10)])),
+            ("Translate", at(0.0)),
+        ]);
+        let stander =
+            dict(vec![("Hash", Node::UInt64(0x2)), ("MoveRadius", Node::Float(50.0)), ("Translate", at(0.0))]);
+        let mut d = doc(dict(vec![
+            ("Actors", Node::Array(vec![walker, stander])),
+            ("Rails", Node::Array(vec![guide(0x10, 1.0), other, guide(0x20, 3.0)])),
+        ]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [
+              {"op": "set", "hash": "0x1", "rail": "0x20"},
+              {"op": "set", "hash": "0x2", "rail": "0x20"},
+              {"op": "set", "hash": "0x2", "rail": "0x99"},
+              {"op": "set", "hash": "0x3", "rail": "0x20"}]}"#,
+        );
+        assert_eq!(a.applied, 2);
+        assert_eq!(whys(&a), ["the file has no rail of that hash", "the file has no placement of that hash"]);
+        let r = d.root.unwrap();
+        let actors = r.get("Actors").unwrap().as_array().unwrap();
+        let refs = actors[0].get("Rails").unwrap().as_array().unwrap();
+        assert_eq!(refs.len(), 2, "the Guide it named is the one replaced");
+        assert_eq!(refs[0].get("Dst"), Some(&Node::UInt64(0x50)));
+        assert_eq!(refs[1].get("Dst"), Some(&Node::UInt64(0x20)));
+        // (the rail's far point is at (3, 0, 4): 5 away)
+        assert_eq!(actors[0].get("MoveRadius"), Some(&Node::Float(5.0)));
+        let refs = actors[1].get("Rails").unwrap().as_array().unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].get("Dst"), Some(&Node::UInt64(0x20)));
+        assert_eq!(refs[0].get("Gyaml"), Some(&Node::string("Reference")));
+        assert_eq!(refs[0].get("Name"), Some(&Node::string("Reference")));
+        assert_eq!(actors[1].get("MoveRadius"), Some(&Node::Float(50.0)), "a radius is never made smaller");
+    }
+
+    #[test]
+    fn a_placement_is_linked_to_another() {
+        let at = |x: f32| Node::Array(vec![Node::Float(x), Node::Float(0.0), Node::Float(0.0)]);
+        let anchor = |h: u64, kind: &str, x: f32| {
+            dict(vec![("Gyaml", Node::string(kind)), ("Hash", Node::UInt64(h)), ("Translate", at(x))])
+        };
+        let old = dict(vec![
+            ("Dst", Node::UInt64(0x10)),
+            ("Gyaml", Node::string("Reference")),
+            ("Name", Node::string("Reference")),
+            ("Src", Node::UInt64(0x1)),
+        ]);
+        let villager = dict(vec![
+            ("Gyaml", Node::string("Npc_Villager")),
+            ("Hash", Node::UInt64(0x1)),
+            ("Links", Node::Array(vec![old])),
+            ("MoveRadius", Node::Float(1.0)),
+            ("Translate", at(0.0)),
+        ]);
+        let mut d = doc(dict(vec![(
+            "Actors",
+            Node::Array(vec![
+                villager,
+                anchor(0x10, "AnchorAction1", 2.0),
+                anchor(0x20, "AnchorAction1", 6.0),
+                anchor(0x30, "AnchorAction2", 3.0),
+            ]),
+        )]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [
+              {"op": "set", "hash": "0x1", "link": "0x20"},
+              {"op": "set", "hash": "0x1", "link": "0x30"},
+              {"op": "set", "hash": "0x1", "link": "0x99"},
+              {"op": "set", "hash": "0x9", "link": "0x20"}]}"#,
+        );
+        assert_eq!(a.applied, 2);
+        assert_eq!(
+            whys(&a),
+            ["the file has no placement of the hash it links to", "the file has no placement of that hash"]
+        );
+        let r = d.root.unwrap();
+        let villager = &r.get("Actors").unwrap().as_array().unwrap()[0];
+        let links = villager.get("Links").unwrap().as_array().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].get("Dst"), Some(&Node::UInt64(0x20)), "its anchor of that kind is the one replaced");
+        assert_eq!(links[1].get("Dst"), Some(&Node::UInt64(0x30)));
+        assert_eq!(links[1].get("Src"), Some(&Node::UInt64(0x1)));
+        assert_eq!(links[1].get("Name"), Some(&Node::string("Reference")));
+        assert_eq!(villager.get("MoveRadius"), Some(&Node::Float(6.0)));
     }
 
     fn flag_list() -> Document {

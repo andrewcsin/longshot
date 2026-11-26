@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use content::merge::Rom;
-use content::plan::{Content, Game, GameFiles, GameModel, OutputFile};
+use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 
 use super::{Loader, RowKind, log, warn};
 use crate::call::ModId;
@@ -156,6 +156,52 @@ impl GameFiles for GameRom<'_> {
 
     fn file(&self, path: &str) -> Option<Vec<u8>> {
         self.0.game(path)
+    }
+
+    fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+        let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
+            return Err(format!("the game has no actor {actor}"));
+        };
+        let Some(file) = content::pack::reference(&pack, actor, "AISchedule") else {
+            return Err(format!("the game's {actor} has no schedule (no AISchedule component)"));
+        };
+        // (its pack's member, or a file of the RomFS: the game keeps its NPCs' schedules there)
+        let bytes = content::pack::member_bytes(&pack, &file).map(<[u8]>::to_vec).or_else(|| self.0.game(&file));
+        let Some(bytes) = bytes else {
+            return Err(format!("the game's {actor} names the schedule {file}, which is no file of the game's"));
+        };
+        let doc = content::byml::Document::read(&bytes)
+            .map_err(|e| format!("the game's schedule {file} cannot be read ({e})"))?;
+        let default = doc.root.as_ref().and_then(|r| r.get("DefaultSchedule"));
+        Ok(GameSchedule {
+            conditional: doc
+                .root
+                .as_ref()
+                .and_then(|r| r.get("ConditionalSchedule"))
+                .and_then(content::byml::Node::as_array)
+                .map(|list| list.iter().map(|c| c.get("ActionSchedule").is_some()).collect())
+                .unwrap_or_default(),
+            default: default.is_some(),
+            actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
+            file,
+        })
+    }
+
+    fn runs(&self, actor: &str) -> Result<bool, String> {
+        let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
+            return Err(format!("the game has no actor {actor}"));
+        };
+        // (an actor with no Animation component has no clips at all)
+        let Ok((doc, _)) = content::pack::component(&pack, actor, "Animation") else { return Ok(false) };
+        let list = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(content::byml::Node::as_array);
+        Ok(list.into_iter().flatten().any(|r| {
+            let project = r.get("ModelProjectName").and_then(content::byml::Node::text).unwrap_or_default();
+            !project.is_empty()
+                && self
+                    .0
+                    .game(&format!("Model/{project}.anim.bfres.zs"))
+                    .is_some_and(|b| content::assets::anim_named(&b, &content::plan::RUN_CLIPS))
+        }))
     }
 }
 

@@ -278,11 +278,14 @@ declare module "longshot/testing" {
   }
 
   /** A file the content stage makes: a pack's component (ops), a table's new rows, a text archive's texts, a map's
-   *  placements, the new flags, or one of the mod's own files (from). Fields by the file's kind (its path says it). */
+   *  placements and rails, the new flags, or one of the mod's own files (from). Fields by the file's kind (its path
+   *  says it). */
   export interface ContentPatch {
     readonly description?: string;
     readonly target?: string;
-    readonly ops?: readonly { readonly op: "set"; readonly path: string; readonly value: Value }[];
+    /** A component's changes; a patrolling actor's schedule (its new keys added, each with the game's type). */
+    readonly ops?: readonly { readonly op: "set" | "add"; readonly path: string; readonly value: Value;
+      readonly type?: string }[];
     readonly rows?: readonly { readonly op: "add"; readonly key: string; readonly from: string;
       readonly set?: { readonly [path: string]: Value } }[];
     /** A text archive's message file ("ActorMsg/PouchContent.msbt") and its labels' texts (with control tags, as
@@ -290,9 +293,24 @@ declare module "longshot/testing" {
     readonly file?: string;
     readonly create?: boolean;
     readonly texts?: readonly { readonly op: "set" | "remove"; readonly label: string; readonly text?: string }[];
-    readonly placements?: readonly { readonly op: "add"; readonly hash: string; readonly value: {
+    /** A new placement (content.place, or a place a schedule goes to: an add, with its value); a walker's
+     *  (content.patrol, content.schedule: a set with `rail`, the rail the placement follows, or `link`, the place it
+     *  is linked to, and no value). */
+    readonly placements?: readonly { readonly op: "add" | "set"; readonly hash: string; readonly rail?: string;
+      readonly link?: string; readonly value: {
       readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
       readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
+    /** A map's new rails (content.path): each the game's Guide rail through the path's points, a point's handles
+     *  (Control0, Control1) left out at a corner and its lengths at an open path's ends. */
+    readonly rails?: readonly { readonly op: "add"; readonly hash: string; readonly value: {
+      readonly Gyaml: string; readonly Name: string; readonly IsClosed: boolean; readonly Points: readonly {
+        readonly Gyaml: string; readonly Hash: string; readonly Translate: readonly number[];
+        readonly Control0?: readonly number[]; readonly Control1?: readonly number[];
+        readonly PrevDistance?: number; readonly NextDistance?: number;
+        /** A stop: the way the walker stands (radians about x, y and z) and its wait in frames, with its animation. */
+        readonly Rotate?: readonly number[];
+        readonly Dynamic?: { readonly WaitFrame: number; readonly WaitASKeyName?: string;
+          readonly IsAdjustPosAndDirToPoint?: boolean } }[] } }[];
     readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string; readonly saved?: true }[];
     readonly from?: string;
   }

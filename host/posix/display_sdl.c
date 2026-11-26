@@ -45,6 +45,9 @@ void hos_vk_note_bridge_key_press(unsigned key);   /* (the same, a press the con
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
 __attribute__((visibility("default"))) volatile int hos_posix_window[4];   /* focused, screen width, screen height, fullscreen */
+/* (longshot) 1 while a key the control bridge pushed is held (keys_update, kBridgeHoldMs): a scripted run's key counts as
+   the game's though its window has no focus (game_host.c hos_input_taken, through win32_posix.c hos_bridge_key_held) */
+__attribute__((visibility("default"))) volatile int hos_posix_bridge_held;
 
 static volatile LONG mouse_dx, mouse_dy, mouse_captured;
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
@@ -166,15 +169,17 @@ static void keys_update(void) {
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
     }
     const DWORD now = GetTickCount();
+    int bridge = 0;
     for (int i = 1; i < 256; i++) {
         LONG until = __atomic_load_n(&bridge_until[i], __ATOMIC_ACQUIRE);
         if (!until) continue;
-        if ((LONG)(until - (LONG)now) > 0) v[i] = 1;
+        if ((LONG)(until - (LONG)now) > 0) v[i] = 1, bridge = 1;
         else __atomic_compare_exchange_n(&bridge_until[i], &until, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);   /* (unless pushed again) */
     }
     v[VK_CONTROL] |= v[VK_LCONTROL] || v[VK_RCONTROL];
     v[VK_SHIFT] |= v[VK_LSHIFT] || v[VK_RSHIFT];
     for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+    __atomic_store_n(&hos_posix_bridge_held, bridge, __ATOMIC_RELEASE);
 }
 /* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
    as Windows' WM_KEYDOWN notes them (host/display.c): not a held key's repeats; Shift and Ctrl as VK_SHIFT and

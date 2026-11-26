@@ -1365,6 +1365,17 @@ int GetSystemMetrics(int index) {
     return 0;
 }
 HWND GetForegroundWindow(void) { return window_state()[0] ? (HWND)(uintptr_t)1 : NULL; }
+/* (longshot) whether a key the control bridge pushed is held now (display_sdl.c's hos_posix_bridge_held): game_host.c's
+   hos_input_taken counts the game's window as in front then, so a scripted run's keys reach what reads held keys */
+int hos_bridge_key_held(void) {
+    static volatile int none;
+    static volatile int *held;
+    if (!held) {
+        volatile int *h = (volatile int *)dlsym(RTLD_DEFAULT, "hos_posix_bridge_held");
+        held = h ? h : &none;
+    }
+    return __atomic_load_n(held, __ATOMIC_ACQUIRE) != 0;
+}
 BOOL PostMessageA(HWND w, UINT msg, WPARAM wp, LPARAM lp) {   /* (to the window's thread: display_sdl.c) */
     (void)w;
     typedef void (*PostFn)(uint32_t, uintptr_t, intptr_t);

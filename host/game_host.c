@@ -64,12 +64,21 @@ int hos_trust_set(const char *id, const char *key, const char *value) {
    the file changed without the menu. On the calling thread, under the menu's lock */
 void hos_options_save(void) { rx_option_set(HOS_OPT_OPTIONS_SAVE, 1); }
 
+#ifndef _WIN32
+int hos_bridge_key_held(void);   /* (posix/win32_posix.c: a key the control bridge pushed is held now) */
+#endif
+
 /* Whether the player's input is not the game's now: the Insert menu is open (its option 1), or another window is in front
-   (as the Debug tools' free camera tested before it read a key) */
+   (as the Debug tools' free camera tested before it read a key). On Linux a key the control bridge holds counts as the
+   game's window in front: a scripted run's window has no focus (headless, or unfocused), and its key (a mod's action
+   key, F8's inspector) must reach hos_key_down as a player's does */
 int hos_input_taken(void) {
     if (rx_option(1, 0)) return 1;
     HWND front = GetForegroundWindow();
     DWORD owner = 0;
+#ifndef _WIN32
+    if (!front && hos_bridge_key_held()) return 0;
+#endif
     if (!front) return 1;
     GetWindowThreadProcessId(front, &owner);
     return owner != GetCurrentProcessId();

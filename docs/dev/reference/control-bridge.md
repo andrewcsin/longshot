@@ -386,7 +386,8 @@ For tests: each key pressed then let go in the game's window, put on SDL's event
 (`MkwVkHost.take_key_press`), a binding's capture, the menu's text fields. A list goes on the queue at once, so its keys
 can land in one frame. Each key is also held for 150 ms in the keyboard's state that `GetAsyncKeyState` reads, focused
 or not, so what polls held keys sees it too: a mod's action key (`longshot/input`, the mod inspector's F8), the bound
-controls. Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
+controls. While it is held the game's window counts as in front for `hos_input_taken` (`host/game_host.c`), so
+`hos_key_down` reads it even when the window has no focus (an unfocused or headless test run). Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
 window has the focus: a test runs the game on a display of its own (for example inside `gamescope --backend headless`),
 never on the desktop.
 

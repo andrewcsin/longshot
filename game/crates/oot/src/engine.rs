@@ -3,16 +3,17 @@
 //!
 //! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
 //! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the
-//! few that sit over a host feature (the mouse look, the zstd decodes, the camera centering, the upscalers' jitter):
+//! few that sit over a host feature (the mouse look, the zstd decodes, the upscalers' jitter):
 //! those read their site's registers here and hand them to the host's C through `host-sys`. The button prompts' three
 //! (`text.boxDraw`, `text.boxLayout`, `font.glyphRender`) read theirs here and run in [`crate::prompts`]. The rendering
 //! sites' (Native HDR's scene format, the dynamic resolution, the fixed scale) are [`crate::render`]'s.
 //!
 //! Outcome sites (a branch, allow, jump, replace or can-return site on a worker thread) can only be
 //! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
-//! `options.voiceWritten`, in its own `sites.toml`) has its engine callback in the mod's crate, installed by
-//! `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists them). The system mods' other sites (text speed,
-//! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
+//! `options.voiceWritten`, Camera centering's `camera.followYaw`, each in its mod's `sites.toml`) has its engine
+//! callback in the mod's crate, installed by `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists
+//! them). The system mods' other sites (text speed, Damage taken, sprint, widescreen, Skip title, shadows) are not
+//! installed here: each mod handles its own through
 //! the API. `camera.lens` is the core's: its callback applies the mods' field-of-view factors (`longshot/camera`'s
 //! `setFovScale`, the Field of view mod's setting among them) and serves the mods' cameras.
 
@@ -55,7 +56,6 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("font.glyphRender", on_font_glyph_render),
         EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
         EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
-        rust("camera.followYaw", on_camera_follow_yaw),
         // (the gameplay angle scaled by the mods' field-of-view factors; the mods' cameras' field of view)
         rust("camera.lens", on_camera_lens),
         // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
@@ -230,26 +230,6 @@ fn on_font_glyph_render(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `camera.followYaw` (a jump before the movement path's first instruction, to the other yaw paths' join): with
-/// Disable camera centering on, x25 is its parameter base again, as the skipped path leaves it, and the path is
-/// skipped. An outcome site: the Controls row is the host's, read here.
-fn on_camera_follow_yaw(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let disabled = host_sys::options::renderer(DISABLE_CAMERA_CENTERING, 0) != 0;
-    follow_yaw(cx.guest(), disabled)
-}
-
-/// The Controls tab's Disable camera centering: the renderer's option 45 (`hos_disable_camera_centering`, mouse_native.c).
-const DISABLE_CAMERA_CENTERING: i32 = 45;
-
-fn follow_yaw(g: &mut GuestCtx<'_>, disabled: bool) -> i32 {
-    if !disabled {
-        return 0;
-    }
-    let base = g.x(layout::FOLLOW_YAW_FROM_REG);
-    g.set_x(layout::FOLLOW_YAW_BASE_REG, base);
-    1
-}
-
 /// The upscalers' camera jitter added to the third lane (bytes 8 to 11) of the registers holding the projection's
 /// rows 0 (x) and 1 (y); a row not loaded at the site is `None`. The view is x28, its projection at +0x1a8.
 fn jitter_rows(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>)) {
@@ -301,17 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn the_follow_yaw_skip_keeps_the_base() {
-        let mut raw = guest::Ctx::zeroed();
-        raw.x[26] = 0x8000_1000;
-        let mut g = GuestCtx::new(&mut raw);
-        assert_eq!(follow_yaw(&mut g, false), 0);
-        assert_eq!(g.x(25), 0, "off: untouched");
-        assert_eq!(follow_yaw(&mut g, true), 1);
-        assert_eq!(g.x(25), 0x8000_1000);
-    }
-
-    #[test]
     fn the_jitter_goes_to_the_third_lane_only() {
         let mut raw = guest::Ctx::zeroed();
         raw.vreg[19] = [0x1111_2222_3333_4444, (0xaaaa_bbbb_u64 << 32) | u64::from(1.0f32.to_bits())];
@@ -328,7 +297,7 @@ mod tests {
 /// The outcome sites a built-in mod owns: their engine callbacks are the mods' (`ENGINE_CALLBACKS` in each mod's
 /// `hooks`), installed by `longshot-game` at start after the core's. `longshot-game`'s tests check that its list
 /// installs exactly these.
-pub const MOD_OUTCOME_SITES: &[&str] = &["options.voiceWritten"];
+pub const MOD_OUTCOME_SITES: &[&str] = &["options.voiceWritten", "camera.followYaw"];
 
 #[cfg(test)]
 mod coverage {

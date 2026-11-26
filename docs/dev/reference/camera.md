@@ -12,7 +12,8 @@ sees is [Camera](../../modding/camera.md) in the modding docs.
 | The fields a rig writes (the player camera's angles and state, the projection's near plane), the lens's links | `game/crates/oot/src/layout/camera.rs` |
 | The pause manager and the 2D layer | `game/crates/oot/src/pause.rs`, `game/crates/oot/src/layout/pause.rs` |
 | The mouse turning the player camera (Mouse camera: Native) | [`game/crates/oot/src/camera/mouse.rs`](../../../game/crates/oot/src/camera/mouse.rs) (its host half: [`host/mouse_native.c`](../../../host/mouse_native.c)) |
-| The sites | `camera.view`, `camera.lens`, `camera.update`, `camera.followYaw` in `game/sites/sites.toml` |
+| The sites | `camera.view`, `camera.lens`, `camera.update` in `game/sites/sites.toml` |
+| Disable camera centering (`camera.followYaw`, an outcome site: the follow camera's movement yaw skipped) | the camera-centering system mod, [`game/mods/camera-centering`](../../../game/mods/camera-centering) |
 | The checks | `cargo test -p api` (the rig's options, its angles, the projection), `cargo test -p oot` (the records, the layouts) |
 
 ## Reading the view

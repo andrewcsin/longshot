@@ -93,8 +93,6 @@ enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 /* (longshot) the HDR setting set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite; the renderer
    answers from the HDR values it is given): whether the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
 enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE };   /* (43 and 44 are the game's: game/options.h) */
-/* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' movement-follow yaw, host/mouse_native.c: 0 stock, 1 disabled) */
-enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 /* (longshot) the Insert menu's Camera speed: the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c
    hos_camera_scale, the hook sites camera.*Speed*). 48: after the HDR and Discord rows' 40 to 43, Skip title's 44 and camera centering's 45 */
 enum { HOS_OPT_CAMERA_SPEED = 48 };

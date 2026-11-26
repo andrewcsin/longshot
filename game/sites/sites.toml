@@ -754,24 +754,6 @@ signature_offset = 0x4c
 signature = "1e201900 1e380016 bd4b8a60"   # (fdiv s0, s8, s0; fcvtzs w22, s0; ldr s0, [x19, #0xb88])
 builds.e0f3ccfa = { fn = "f_80652cb0", offset = 0x50 }
 
-# The Controls row Disable camera centering (host/mouse_native.c hos_disable_camera_centering).
-[[site]]
-name = "camera.followYaw"
-engine = "hos_site_camera_follow_yaw"
-doc = "The follow camera is about to ease its yaw toward Link's movement: an answer of non-zero skips that (x25 the base in x26)"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = ["x25:ptr:params", "x26:ptr:base"]
-# e0f3ccfa: The Controls row Disable camera centering (host/mouse_native.c hos_disable_camera_centering). The player camera's
-# update, f_80644c80, in its state 3: after the authored heading override (b.ne at +0x258c), the block at +0x2590
-# derives a heading from Link's movement and eases the yaw (+0x1a4) toward it. With the row on, only that movement path
-# is skipped: x25 restored to its parameter base (x26) as that path does, and the other yaw paths joined at +0xe58.
-# State 4's stick, state 2's explicit recenter and the authored overrides stay; pitch and collision follow.
-signature_offset = 0x258c
-signature = "54000001/ff00001f aa1703e0 94000000/fc000000 39400008 aa1a03f9"   # (b.ne *; mov x0, x23; bl *; ldrb w8, [x0]; mov x25, x26)
-builds.e0f3ccfa = { fn = "f_80644c80", offset = 0x2590, to = 0xe58 }
-
 # A moving floor's carry above 60 fps (issue 439; oot::fixes::high_fps).
 [[site]]
 name = "physics.floorCarry"

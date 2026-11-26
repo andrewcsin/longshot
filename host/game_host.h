@@ -101,7 +101,6 @@ void hos_mouse_game_menu(void);
 void hos_mouse_game_menu_gone(void);
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel);
 int hos_mouse_wheel_take(void);
-int hos_disable_camera_centering(void);
 /* (host/mouse_native.c) the native mouse look's host half, for game/crates/oot's camera::mouse at each camera update */
 int hos_mouse_cam_on(void);
 int hos_mouse_cam_invert(int axis);

@@ -3045,6 +3045,7 @@ dependencies = [
  "script",
  "serde_json",
  "sysmod-audio",
+ "sysmod-camera-centering",
  "sysmod-cheats",
  "sysmod-controls",
  "sysmod-developer",
@@ -5913,6 +5914,17 @@ name = "sysmod-audio"
 version = "0.1.0"
 dependencies = [
  "api",
+]
+
+[[package]]
+name = "sysmod-camera-centering"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "game-sites",
+ "guest",
+ "host-sys",
+ "oot",
 ]
 
 [[package]]

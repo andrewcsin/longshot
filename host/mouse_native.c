@@ -86,11 +86,6 @@ static int free_look(void) {
     return (state == STATE_FOLLOWS || state == STATE_PLAYER) && camera_left_free != 0;
 }
 
-/* The Controls row "Disable camera centering" (option 45), independent of the mouse mode. The game's state-3 yaw-follow
-   branch asks before it runs (the hook site camera.followYaw); 0 keeps the stock behavior, including without a renderer. (The lifted
-   game calls it: the link fails without it) */
-int hos_disable_camera_centering(void) { return HOS_SETTING(disable_camera_centering, 45, 0); }
-
 /* nn_hid.c, with each read of the controller: 1 while the game leaves the camera to the player, 0 while it takes the
    right stick for its own use (ZR, the bow's aim; L, the item wheel; R) */
 void hos_mouse_native_free(int free) { InterlockedExchange(&camera_left_free, free ? 1 : 0); }

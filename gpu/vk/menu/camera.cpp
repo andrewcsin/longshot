@@ -1,5 +1,5 @@
 // The Insert menu's camera rows (#1633), on the Controls tab: the mouse camera and its sensitivity and inversion, the
-// camera's centering, inversion and speed.
+// camera's inversion and speed (Disable camera centering is the camera-centering system mod's row).
 #include "menu_module.h"
 
 #include <string>
@@ -28,14 +28,6 @@ MENU_MODULE(camera) {
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_mousecam(v)); },
               .hint = hn_mousecam}, menu::before("@Controls").order(110))
-        .row({.key = "disable_camera_centering",
-              .label = "Disable camera centering",
-              .help = "Stops the camera gradually turning toward the direction you move, useful with native mouse look. Off keeps the "
-                      "game's standard behavior. Manual camera controls and recentering still work.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.disable_camera_centering,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("@Controls").order(120))
         .row({.key = "mouse_sensitivity",
               .label = "Mouse sensitivity",
               .help = "How far the camera turns for a mouse movement, with either Mouse camera: at 1.00 native look turns 0.1 degree a "

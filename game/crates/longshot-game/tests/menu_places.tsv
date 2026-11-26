@@ -30,6 +30,7 @@ text_size	system/text	gameplay		330		bug_report
 skip_title_screen	system/skip-title	gameplay		340		bug_report
 area_name_banner	system/area-names	gameplay		510		bug_report
 skip_opening	system/skip-title	gameplay		600		bug_report
+disable_camera_centering	system/camera-centering	controls		120		@Controls
 walk_mode	system/sprint-walk	controls		220		@Controls
 walk_speed	system/sprint-walk	controls		230		@Controls
 sprint	system/sprint-walk	controls		240		@Controls

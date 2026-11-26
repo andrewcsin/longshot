@@ -15,6 +15,9 @@ enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HO
 /* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, the discord script system mod: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
    title screen row, the skip-title system mod: 1 on. 40 to 42 are the renderer's HDR rows: gpu/vk/vk_api.h) */
 enum { HOS_OPT_DISCORD = 43, HOS_OPT_SKIP_TITLE = 44 };
+/* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' Disable camera centering, the camera-centering system mod: 1 the
+   follow camera's movement yaw skipped) */
+enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 /* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
 /* Walk mode and Walk speed use 49 and 50. */
 enum { HOS_OPT_FOV = 51 };

@@ -180,6 +180,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
 # renderer's Debug tab rows until its own drawing went, are the cheats and damage mods' rows now)
 MOVED = {
     "&opts.discord": "game:DISCORD",
+    "&opts.disable_camera_centering": "game:CAMERA_CENTERING",
     "&opts.fov": "game:FOV",
     "&opts.skip_opening": "game:SKIP_TITLE",
     "&opts.skip_title": "game:SKIP_TITLE",

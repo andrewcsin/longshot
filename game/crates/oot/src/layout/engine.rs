@@ -8,12 +8,6 @@ pub const PROMPTS_BOX_REG: usize = 0;
 /// `font.glyphRender` (entry): FreeType's glyph slot is x1.
 pub const PROMPTS_GLYPH_REG: usize = 1;
 
-/// `camera.followYaw` (a jump before the movement path's first instruction): the camera's parameter base the skipped
-/// path leaves in x25 is x26's.
-pub const FOLLOW_YAW_BASE_REG: usize = 25;
-/// ... taken from x26.
-pub const FOLLOW_YAW_FROM_REG: usize = 26;
-
 /// The jitter sites: the view is x28.
 pub const JITTER_VIEW_REG: usize = 28;
 /// ... and its projection is at the view's +0x1a8.

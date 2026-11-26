@@ -60,7 +60,7 @@ frame.wholeScarecrowPlay	core
 frame.wholeScarecrowRecord	core
 frame.wholeScarecrowLast	core
 frame.wholeFloorWeb	core
-camera.followYaw	core
+camera.followYaw	system/camera-centering
 physics.floorCarry	core
 physics.floorCarryOther	core
 physics.floorCarryThird	core

@@ -1276,7 +1276,7 @@ mod tests {
         let mut s = Settings::new(Arc::new(MemOptions::with(&[])), Box::new(|_, _| None));
         let owner = Arc::new(
             parse(
-                br#"{"id":"mooki/a","name":"A","version":"1.0.0","runtime":"js","entry":"main.js","settings":[
+                br#"{"id":"mooki/a","name":"A","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","settings":[
                   {"id":"speed","type":"slider","label":"Speed","min":0,"max":10,"default":5}]}"#,
                 Reader::Player,
             )
@@ -1284,7 +1284,7 @@ mod tests {
         );
         let reader = Arc::new(
             parse(
-                br#"{"id":"mooki/b","name":"B","version":"1.0.0","runtime":"js","entry":"main.js",
+                br#"{"id":"mooki/b","name":"B","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js",
                   "permissions":["settings.read"],"reads":["mooki/a:speed"]}"#,
                 Reader::Player,
             )

@@ -196,7 +196,7 @@ contexts = ["mod"]
 doc = """One of the tab's other edits, by `op`: `move` (`{ id, up }`), `accept` (`{ id }`: its code's warning accepted), \
 `restart` (`{ id }`: Start again), `setting` (`{ id, key, value }`: null its default; the debug page's key is \
 `$debugKey`), `permission` (`{ id, name, on }`), `command` (`{ id, command, args }`: args an object, null each its \
-default), `hud` (`{ id, key, place }`: `own`, a region's name or `hidden`), `answer` (`{ serial, allow }`: the \
+default; anything else is refused), `hud` (`{ id, key, place }`: `own`, a region's name or `hidden`), `answer` (`{ serial, allow }`: the \
 permission prompt), `cheat` (`{ index, on }`), `effect` (`{ id, index, on }`: a screen effect's player switch, the \
 renderer's), `debug` (`{ id }`: the menu closes and the mod's debug page opens in play), `reloadMap` (`{}`). An op it does not know, or an argument that is not \
 one of its, is ModsHostError `bad_edit`."""

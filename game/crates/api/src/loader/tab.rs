@@ -156,7 +156,7 @@ pub struct TabSnapshot {
 }
 
 /// One edit from the menu, by its row's id (and a setting by its id, a permission by its name).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// A row switched.
     Switch {
@@ -208,8 +208,8 @@ pub enum Edit {
         id: String,
         /// The command's id.
         command: String,
-        /// Its arguments, a JSON object's text (null: every one its default).
-        args: String,
+        /// Its arguments, a JSON object (null: every one its default).
+        args: serde_json::Value,
     },
     /// One of a mod's HUD roots moved or hidden (the HUD page).
     Hud {

@@ -314,6 +314,21 @@ fn bool_field(a: &J, name: &str, op: &str) -> ApiResult<bool> {
         .ok_or_else(|| ApiError::mods_host("bad_edit", format!("The edit {op}'s {name} is true or false.")))
 }
 
+/// A command's arguments as an edit gives them: an object, or none (`null`, left out: each its default). A JSON
+/// object's text is read as that object; text that is not one, or a value of another kind, is refused, never run
+/// as if no argument was given.
+fn command_args(v: Option<&J>) -> ApiResult<J> {
+    let bad = |why: String| ApiError::mods_host("bad_edit", format!("The edit command's args {why}."));
+    let v = match v {
+        None | Some(J::Null) => return Ok(J::Null),
+        Some(J::String(text)) => {
+            serde_json::from_str(text).map_err(|e| bad(format!("are text that is not JSON ({e})")))?
+        }
+        Some(v) => v.clone(),
+    };
+    if v.is_object() || v.is_null() { Ok(v) } else { Err(bad("are an object of its arguments, or null".into())) }
+}
+
 /// An edit of `op` with its arguments, checked against the snapshot: the loader's [`Edit`] (`None` for the tab's
 /// own: the reload of the map, a cheat's switch, which the caller makes).
 fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
@@ -342,8 +357,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
         "command" => {
             let id = text_field(a, "id", op)?;
             let command = text_field(a, "command", op)?;
-            let args = a.get("args").filter(|v| v.is_object() || v.is_null()).map_or("null".into(), J::to_string);
-            Edit::Command { id, command, args }
+            Edit::Command { id, command, args: command_args(a.get("args"))? }
         }
         "hud" => {
             let place = text_field(a, "place", op)?;
@@ -681,6 +695,15 @@ mod tests {
         assert_eq!(e.fields[0].as_deref(), Some("unknown_mod"));
         let e = edit_of(&snap, "fly", &json!({})).expect_err("no such op");
         assert_eq!(e.fields[0].as_deref(), Some("bad_edit"));
+        let command = |args: J| edit_of(&snap, "command", &json!({ "id": "local/a", "command": "c", "args": args }));
+        let ran = |args: J| Some(Edit::Command { id: "local/a".into(), command: "c".into(), args });
+        assert_eq!(command(json!({ "n": 2 })).expect("ok"), ran(json!({ "n": 2 })), "an object as it is");
+        assert_eq!(command(json!("{\"n\":2}")).expect("ok"), ran(json!({ "n": 2 })), "an object's text read");
+        assert_eq!(command(J::Null).expect("ok"), ran(J::Null), "null: each its default");
+        for bad in [json!("{n:2"), json!("[1]"), json!(3), json!([1])] {
+            let e = command(bad.clone()).expect_err("refused");
+            assert!(e.to_string().contains("args"), "{bad}: {e}");
+        }
         let e = edit_of(&snap, "setting", &json!({ "id": "local/a", "key": "k", "value": null })).expect("ok");
         assert_eq!(e, Some(Edit::Setting { id: "local/a".into(), key: "k".into(), json: None }));
         assert_eq!(edit_of(&snap, "reloadMap", &json!({})).expect("the tab's own"), None);

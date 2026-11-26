@@ -3411,7 +3411,6 @@ impl Loader {
             Edit::Accept { id } => self.accept(&id),
             Edit::Answer { serial, allow } => services.perms.borrow().answer(serial, allow),
             Edit::Command { id, command, args } => {
-                let args = serde_json::from_str(&args).unwrap_or(serde_json::Value::Null);
                 match services.command_run(&id, &command, &args) {
                     Ok(()) => log(&format!("mods: {id}: the player ran its command {command}")),
                     Err(why) => log(&format!("mods: {id}: the command {command} was not run: {why}")),

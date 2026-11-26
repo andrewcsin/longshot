@@ -3044,7 +3044,13 @@ dependencies = [
  "schema",
  "script",
  "serde_json",
+ "sysmod-audio",
  "sysmod-cheats",
+ "sysmod-controls",
+ "sysmod-developer",
+ "sysmod-gameplay",
+ "sysmod-graphics",
+ "sysmod-interface",
  "sysmod-shadows",
  "sysmod-sprint-walk",
  "sysmod-voice-language",
@@ -5899,6 +5905,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysmod-audio"
+version = "0.1.0"
+dependencies = [
+ "api",
+]
+
+[[package]]
 name = "sysmod-cheats"
 version = "0.1.0"
 dependencies = [
@@ -5907,6 +5920,41 @@ dependencies = [
  "oot",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sysmod-controls"
+version = "0.1.0"
+dependencies = [
+ "api",
+]
+
+[[package]]
+name = "sysmod-developer"
+version = "0.1.0"
+dependencies = [
+ "api",
+]
+
+[[package]]
+name = "sysmod-gameplay"
+version = "0.1.0"
+dependencies = [
+ "api",
+]
+
+[[package]]
+name = "sysmod-graphics"
+version = "0.1.0"
+dependencies = [
+ "api",
+]
+
+[[package]]
+name = "sysmod-interface"
+version = "0.1.0"
+dependencies = [
+ "api",
 ]
 
 [[package]]

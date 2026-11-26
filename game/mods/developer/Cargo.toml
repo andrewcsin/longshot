@@ -1,0 +1,17 @@
+[package]
+name = "sysmod-developer"
+description = "Developer, a system mod: the declarations of the engine's developer settings (the game owns them; the renderer and the host read a snapshot)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_developer"
+
+[dependencies]
+api.workspace = true
+
+[lints]
+workspace = true

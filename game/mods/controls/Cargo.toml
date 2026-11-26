@@ -1,0 +1,17 @@
+[package]
+name = "sysmod-controls"
+description = "Controls, a system mod: the declarations of the engine's controls settings (the game owns them; the renderer and the host read a snapshot)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_controls"
+
+[dependencies]
+api.workspace = true
+
+[lints]
+workspace = true

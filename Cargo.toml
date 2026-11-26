@@ -48,7 +48,13 @@ members = [
     "game/crates/ui",
     "game/tools/schema-gen",
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
+    "game/mods/audio",
     "game/mods/cheats",
+    "game/mods/controls",
+    "game/mods/developer",
+    "game/mods/gameplay",
+    "game/mods/graphics",
+    "game/mods/interface",
     "game/mods/shadows",
     "game/mods/sprint-walk",
     "game/mods/voice-language",
@@ -104,7 +110,13 @@ modtool = { path = "game/crates/modtool" }
 effect-compiler = { path = "game/crates/effect-compiler" }
 game-ui = { path = "game/crates/ui" }
 # (the native system mods, for longshot-game's list)
+sysmod-audio = { path = "game/mods/audio" }
 sysmod-cheats = { path = "game/mods/cheats" }
+sysmod-controls = { path = "game/mods/controls" }
+sysmod-developer = { path = "game/mods/developer" }
+sysmod-gameplay = { path = "game/mods/gameplay" }
+sysmod-graphics = { path = "game/mods/graphics" }
+sysmod-interface = { path = "game/mods/interface" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
 sysmod-voice-language = { path = "game/mods/voice-language" }

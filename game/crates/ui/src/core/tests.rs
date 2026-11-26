@@ -358,3 +358,33 @@ fn a_slider_shows_its_value_and_a_compare_moves_by_the_arrows() {
         "{evs:?}"
     );
 }
+
+#[test]
+fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["create", 1, "Window", {"title": "W"}]),
+        json!(["style", 1, {"size": {"height": 60}}]),
+        json!(["style", 2, {"size": {"height": 130}}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for i in 0..6 {
+        b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 1}]));
+        b.push(json!(["insert", 2, 10 + i, i]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    u.commit(Value::Array(b));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 10)));
+    let past = u.core.hit((1, 13)).unwrap().visible;
+    assert!(past[3] <= past[1], "the fourth row starts wholly past the view");
+    for row in 11..16 {
+        u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+        u.tick(&Input::default());
+        assert_eq!(u.core.focused().1, Some((1, row)), "Down reaches row {row}");
+        let v = u.core.hit((1, row)).unwrap().visible;
+        assert!(v[3] > v[1], "row {row} scrolled into the view");
+    }
+}
+

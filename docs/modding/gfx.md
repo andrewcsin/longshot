@@ -15,7 +15,7 @@ world layer: [World drawing](world.md).
 import gfx from "longshot/gfx";
 
 using tone = gfx.effect({
-  shader: "effects/tone.glsl",          // in the mod's folder, compiled beside it by `Longshot.exe mod shaders`
+  shader: "effects/tone.glsl",          // in the mod's folder: the game compiles it
   at: "afterUpscale",                   // or "beforeUpscale", "beforeHud"
   params: { amount: 0.6, tint: [1.07, 0.74, 0.43] },
 });
@@ -70,16 +70,20 @@ says what broke the template, in words) and again in the renderer before any dri
 
 ## Compiling
 
-`Longshot.exe mod shaders [folder]` compiles every `.glsl` in the mod's folder into a `.glsl.spv` beside it
-([shaders](tools.md#shaders)), with glslang built into the builder: nothing to install. A shader error is reported
-with its file and line, and a shader the effect template refuses is reported with the game's reason. `--check`
-compiles without writing and fails when a `.spv` is not what its `.glsl` compiles to now.
+**The game compiles your shaders.** Ship the `.glsl` alone: when the mod makes the effect, the game compiles the file
+with the shader compiler it has inside (shaderc, glslang inside: nothing to install, on any PC), as a fragment shader
+for Vulkan 1.0, and keeps the result in its shader cache folder (`mod-effects/`), by the source and the compiler. Only
+the first start after a `.glsl` changes, or after an update brings another compiler, pays for the compile. The template
+check runs on what it compiled, every time. A shader that doesn't compile is the mod's error, with its file and line
+(`effects/tone.glsl:3: error: ...`), in the log and the Mods tab: that effect is off, and the game and the mod go on.
+A mod's package carries no `.spv` (`mod pack` leaves them out), and one beside the `.glsl` is not read.
 
-The SPIR-V keeps the GLSL
-inside it, and the game compares it with the `.glsl` beside it: **a `.spv` made from another version of its
-`.glsl` is refused**: compile it again. Ship both files. The game does not compile GLSL itself: the
-player's PC has no shader compiler, and the check of the SPIR-V is what protects it, whoever made the file. The portal
-will compile every shader again from its `.glsl` with the same compiler (spec 15.4).
+`Longshot.exe mod shaders [folder]` ([shaders](tools.md#shaders)) compiles every `.glsl` in the folder with the same
+compiler, so you see an error, or the template's reason for refusing a shader, before you start the game. It writes
+the `.glsl.spv` beside each, for a look at the SPIR-V; `--check` compiles without writing.
+
+Longshot's own mods (the CRT filter, Colour vision) are the exception: their effects are compiled when Longshot is
+built (`scripts/shaders.py`), and the system mods' trust hash covers them ([system mods](system-mods.md)).
 
 ## Where it runs
 
@@ -201,8 +205,8 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 
 ## Testing in the fake game
 
-`gfx.effect()` in the fake game checks what the host checks at the call (the options, the path, the `.spv` beside the
-`.glsl`, the kept source, the params by name and size); the template's other rules are the game's alone. A test reads
+`gfx.effect()` in the fake game checks what the host checks at the call (the options, the path, the `.glsl` compiled
+as the game compiles it, the params by name and size); the template's other rules are the game's alone. A test reads
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
 them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
 (`game.gfx.info(effect.id)` reads it as the mod's handle would). An output effect's (`at: "output"`) also has `passes` (each `{ shader, size,

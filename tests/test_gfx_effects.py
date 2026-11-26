@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--glslang", "{glslang}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "docs/modding/examples/sepia-photo"
@@ -169,7 +169,13 @@ def check_template(cc, glslang, tmp, c):
         r = subprocess.run([str(exe), *map(str, files)], capture_output=True, text=True, timeout=60)
         return dict(line.split(": ", 1) for line in r.stdout.splitlines() if ": " in line)
 
-    spv = EXAMPLE / "effects/sepia.glsl.spv"
+    # (the example ships no .spv: the game compiles its .glsl; compiled here as the game's compiler does, -g kept)
+    if not glslang:
+        print("SKIP: no glslang (--glslang): the example's shader was not compiled, the template's cases did not run")
+        return
+    spv = tmp / "sepia.glsl.spv"
+    subprocess.run([glslang, "-V", "-g", "-S", "frag", "--target-env", "vulkan1.0", "-o", str(spv), "sepia.glsl"],
+                   check=True, capture_output=True, cwd=EXAMPLE / "effects")
     got = run(spv)[str(spv)]
     c.true("template: the example's shader is taken, its params by name and offset",
            got.startswith("ok params 3 push 28 loops 0 cost 1 uv 1 scene 1 amount@0/1 vignette@4/1 tint@16/3"), got)

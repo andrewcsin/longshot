@@ -23,6 +23,7 @@ export const CREDITS: readonly Credit[] = [
   { folder: "renhdrum", name: "RenHDrum", licence: "MIT OR Apache-2.0", url: "https://github.com/trzz1214/RenHDrum" },
   { folder: "reshade_fx", name: "ReShade FX", licence: "BSD-3-Clause", url: "https://github.com/crosire/reshade" },
   { folder: "sdl2", name: "SDL", licence: "zlib", url: "https://www.libsdl.org" },
+  { folder: "shaderc", name: "shaderc, glslang and SPIRV-Tools (mods' screen effects)", licence: "Apache-2.0, BSD-3-Clause and MIT", url: "https://github.com/google/shaderc" },
   { folder: "stb_image", name: "stb_image", licence: "MIT", url: "https://github.com/nothings/stb" },
   { folder: "xess", name: "Intel XeSS SR API headers", licence: "MIT", url: "https://github.com/intel/xess" },
   { folder: "zbic", name: "zbic", licence: "GPL-2.0", url: "https://github.com/kinnay/zbic" },

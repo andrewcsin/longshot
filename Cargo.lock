@@ -1296,6 +1296,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "effect-compiler"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "sha2",
+ "shaderc",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3024,6 +3033,7 @@ version = "0.1.0"
 dependencies = [
  "api",
  "content",
+ "effect-compiler",
  "game-sites",
  "game-ui",
  "guest",
@@ -3226,6 +3236,7 @@ dependencies = [
  "build-core",
  "content",
  "ed25519-dalek",
+ "effect-compiler",
  "game-files",
  "game-sites",
  "game-ui",
@@ -3252,7 +3263,6 @@ dependencies = [
  "script",
  "serde",
  "serde_json",
- "shaderc",
  "site-table",
  "sites",
  "thiserror 2.0.21",

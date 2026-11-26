@@ -43,6 +43,7 @@ members = [
     "game/crates/profile-mods",
     "game/crates/mod-store",
     "game/crates/modtool",
+    "game/crates/effect-compiler",
     "game/crates/longshot-game",
     "game/crates/ui",
     "game/tools/schema-gen",
@@ -100,6 +101,7 @@ mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
 modtool = { path = "game/crates/modtool" }
+effect-compiler = { path = "game/crates/effect-compiler" }
 game-ui = { path = "game/crates/ui" }
 # (the native system mods, for longshot-game's list)
 sysmod-cheats = { path = "game/mods/cheats" }

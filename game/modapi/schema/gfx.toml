@@ -27,7 +27,7 @@ export interface OutputInput {
 export type OutputSize = { readonly scale: number } | { readonly lines: number; readonly maxScale?: number };
 /** One pass of an output effect. */
 export interface OutputPass {
-  /** The GLSL file in the mod's folder, compiled beside it by `Longshot.exe mod shaders`. */
+  /** The GLSL file in the mod's folder, which the game compiles (and keeps compiled until it changes). */
   readonly shader: string;
   /** Its image's size: left out, the output's. The last pass draws the output itself and takes none. */
   readonly size?: OutputSize;
@@ -63,11 +63,11 @@ since = "0.1"
 permission = "gfx.shader"
 contexts = ["mod"]
 doc = """Runs one of the mod's shaders over the picture from the next frame on. `options.shader` is the GLSL file in the \
-mod's folder (`effects/tone.glsl`), compiled beside it by `Longshot.exe mod shaders` (`effects/tone.glsl.spv`) and checked \
+mod's folder (`effects/tone.glsl`), compiled by the game (cached until the file changes) and checked \
 against the effect template (docs/modding/gfx.md); `options.at` is where it runs: `afterUpscale` (the default), \
 `beforeUpscale` or `beforeHud`; `options.params` sets the shader's params block by name (a number for a float, a list \
 of 2 to 4 for a vector; those left out are 0). The shader is refused with ArgumentError, saying why, when it breaks the \
-template or its .spv is older than its .glsl. Effects run in the mods' load order, then the order they were made in. A \
+template or does not compile (its file and line). Effects run in the mods' load order, then the order they were made in. A \
 mod has at most 8 at once."""
 ts = "effect(options: EffectOptions): Effect"
 params = [{ name = "options", type = "value", doc = "`{ shader, at?, params? }`." }]

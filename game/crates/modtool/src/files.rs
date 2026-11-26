@@ -4,7 +4,8 @@
 //! loads it), a library's declarations (`mod.d.ts`), the npm packages it vendored (`vendor/`), and the mod's other
 //! files (its data, assets, README, LICENSE). What stays out: tests (`test/`, `tests/`, and `*.test.ts` files under
 //! `src/`), declaration files under `src/`, `node_modules`, dot files and dot folders (`.git` among them), the npm and
-//! TypeScript project files, the author's tools' files, and packages already made.
+//! TypeScript project files, the author's tools' files, packages already made, and compiled screen effects
+//! (`*.glsl.spv`: the game compiles a mod's `.glsl` itself, docs/modding/gfx.md).
 
 use std::path::{Path, PathBuf};
 
@@ -65,7 +66,11 @@ pub fn ships(rel: &str) -> bool {
         return false;
     }
     let tsconfig = !rel.contains('/') && name.starts_with("tsconfig.") && name.ends_with(".json");
-    !(tsconfig || name.ends_with(".tsbuildinfo") || lower.ends_with(".lsmod") || lower.ends_with(".skeleton.gltf"))
+    !(tsconfig
+        || name.ends_with(".tsbuildinfo")
+        || lower.ends_with(".lsmod")
+        || lower.ends_with(".skeleton.gltf")
+        || lower.ends_with(".glsl.spv"))
 }
 
 /// `*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}`.
@@ -147,6 +152,7 @@ mod tests {
             "x.tsbuildinfo",
             "old.LSMOD",
             "link.skeleton.gltf",
+            "effects/tone.glsl.spv",
             "types/longshot.d.ts",
             "AGENTS.md",
         ] {

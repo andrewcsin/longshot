@@ -720,6 +720,17 @@ pub struct Hosts {
     pub drawn: Drawn,
     /// The Mods tab, for `longshot/mods-host`.
     pub mods_tab: Option<Arc<dyn ModsTabHost>>,
+    /// The screen effects' compiler: a mod's `.glsl` to SPIR-V when the mod asks for the effect (none: a mod's effects
+    /// are refused, the system mods' prebuilt ones aside).
+    pub shaders: Option<Arc<dyn ShaderCompiler>>,
+}
+
+/// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that
+/// keeps its source. Any thread.
+pub trait ShaderCompiler: Send + Sync {
+    /// `source`, the file named `file_name` (its own name, no folder), as SPIR-V words; else the compiler's errors,
+    /// one a line (`line: error: why`, or ` why` with no place).
+    fn compile(&self, source: &str, file_name: &str) -> Result<Vec<u32>, String>;
 }
 
 impl super::Services {

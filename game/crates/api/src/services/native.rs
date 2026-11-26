@@ -259,8 +259,8 @@ impl ModApi<'_> {
 }
 
 /// A built-in mod's screen effects, through `longshot/gfx`'s own code (a script mod's `gfx.outputEffect`,
-/// `Effect.set`, `info` and `release`): the shaders are the ones it carries, its `effects/*.glsl` and the
-/// `.glsl.spv` `Longshot.exe mod shaders` compiled beside each, checked as a script mod's are.
+/// `Effect.set`, `info` and `release`): the shaders are the ones it carries, its `effects/*.glsl`, compiled and
+/// checked as a script mod's are.
 pub struct ModGfx<'m, 'a> {
     api: &'m mut ModApi<'a>,
 }

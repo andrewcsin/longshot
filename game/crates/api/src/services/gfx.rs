@@ -4,7 +4,8 @@
 //! present (Longshot's own CRT filter and colour-vision correction are output effects of their system mods'), is kept
 //! here and published whole to the renderer through [`PostSink`] (`longshot-game::post`) when anything changed, at the
 //! frame's end: by point, then order and load order, then the order made. A shader is a `.glsl` of the mod's folder (or
-//! one a built-in mod carries) and the `.glsl.spv` compiled beside it by `Longshot.exe mod shaders`
+//! one a built-in mod carries), compiled when the mod asks for the effect by the host's shader compiler (the game's
+//! caches each module by source and compiler; a system mod's comes compiled in the build, `.glsl.spv` beside it)
 //! (docs/modding/gfx.md), checked by the renderer's template ([`PostSink::check`]) and held to the source it was
 //! compiled from; its params are set by name into its block.
 //!
@@ -102,7 +103,7 @@ struct Step {
 }
 
 /// Where a mod's shader files are read from: its folder (a script mod's), or the files a built-in mod carries in its
-/// code, by path (its `effects/*.glsl` and their `.glsl.spv`, as `Longshot.exe mod shaders` made them).
+/// code, by path (its `effects/*.glsl`).
 #[derive(Clone, Copy)]
 pub enum ShaderFiles<'f> {
     /// The mod's folder.
@@ -871,9 +872,10 @@ impl Services {
         Ok(())
     }
 
-    /// A shader of the mod's, its `.glsl` and the `.glsl.spv` compiled beside it: its SPIR-V checked against the
-    /// effects' template, what the check found, and its source (the `.spv` keeps the source it was compiled from, which
-    /// is to be the `.glsl` as it is now).
+    /// A shader of the mod's, its `.glsl`, compiled now (the host's [`ShaderCompiler`](super::host::ShaderCompiler),
+    /// cached by the game) or, for a system mod, the `.glsl.spv` the build compiled beside it: its SPIR-V checked
+    /// against the effects' template, what the check found, and its source (the module keeps the source it was
+    /// compiled from, which is to be the `.glsl` as it is now).
     fn shader_load(
         &self,
         id: &ModId,
@@ -887,7 +889,7 @@ impl Services {
         }
         if !rel.ends_with(".glsl") || rel.len() < 5 {
             return Err(ApiError::argument(format!(
-                "{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv by Longshot.exe mod shaders: docs/modding/gfx.md)"
+                "{rel:.200}: a shader is a .glsl file (the game compiles it: docs/modding/gfx.md)"
             )));
         }
         let read = |path: &str, limit: usize| -> Result<Vec<u8>, String> {
@@ -901,32 +903,45 @@ impl Services {
             }
         };
         let glsl = read(rel, GLSL_MAX).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
-        let spv_rel = format!("{rel}.spv");
-        let spv = read(&spv_rel, SPIRV_MAX_WORDS * 4).map_err(|why| {
-            ApiError::argument(format!(
-                "{rel:.200}: not compiled ({why}): compile it with Longshot.exe mod shaders into {spv_rel:.200} beside it (docs/modding/gfx.md)"
-            ))
-        })?;
-        if spv.len() % 4 != 0 {
-            return Err(ApiError::argument(format!("{rel:.200}: its .spv is not SPIR-V")));
-        }
-        let words: Arc<[u32]> =
-            spv.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let source = String::from_utf8_lossy(&glsl).into_owned();
         let Some(post) = self.hosts().post else {
             return Err(ApiError::not_available("gfx effects (no renderer takes effects)"));
+        };
+        // (a system mod's effects come compiled in the build, its trust hash over them; any other mod's are compiled
+        // here, from its .glsl as it is now)
+        let spv_rel = format!("{rel}.spv");
+        let prebuilt = if self.is_system(id) { read(&spv_rel, SPIRV_MAX_WORDS * 4).ok() } else { None };
+        let words: Arc<[u32]> = match prebuilt {
+            Some(spv) => {
+                if spv.len() % 4 != 0 {
+                    return Err(ApiError::argument(format!("{rel:.200}: its .spv is not SPIR-V")));
+                }
+                spv.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            }
+            None => {
+                let Some(compiler) = self.hosts().shaders else {
+                    return Err(ApiError::not_available("a mod's screen effects (no shader compiler here)"));
+                };
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                let words = compiler.compile(&source, name).map_err(|why| {
+                    let lines: Vec<String> = why.lines().take(8).map(|l| format!("{rel:.200}:{l:.300}")).collect();
+                    ApiError::argument(format!("{rel:.200}: did not compile: {}", lines.join(" | ")))
+                })?;
+                if words.len() > SPIRV_MAX_WORDS {
+                    return Err(ApiError::argument(format!("{rel:.200}: compiled, larger than an effect may be")));
+                }
+                words.into()
+            }
         };
         let info = post.check(&words).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
         // (compiled from the .glsl as it is now: the compiler keeps the source in the module)
         let lf = |s: &str| s.replace("\r\n", "\n");
         let Some(kept) = &info.source else {
-            return Err(ApiError::argument(format!(
-                "{rel:.200}: its .spv keeps no source: compile it with Longshot.exe mod shaders (docs/modding/gfx.md)"
-            )));
+            return Err(ApiError::argument(format!("{rel:.200}: its SPIR-V keeps no source (docs/modding/gfx.md)")));
         };
-        let source = String::from_utf8_lossy(&glsl).into_owned();
         if lf(kept) != lf(&source) {
             return Err(ApiError::argument(format!(
-                "{rel:.200}: its .spv was compiled from another version of it: compile it again with Longshot.exe mod shaders (docs/modding/gfx.md)"
+                "{rel:.200}: its compiled effect was made from another version of it: build the game again"
             )));
         }
         Ok((words, info, source))

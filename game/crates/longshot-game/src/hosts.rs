@@ -166,7 +166,17 @@ pub fn hosts() -> Hosts {
         icons: Some(Arc::new(crate::textures::ItemIcons)),
         drawn: drawn(),
         mods_tab: Some(Arc::new(crate::mods_host::Game)),
+        shaders: Some(Arc::new(effect_compiler::Cached::new(mod_effects_cache()))),
     }
+}
+
+/// Where the mods' compiled screen effects are kept (`effect_compiler::Cached`): `mod-effects/` in the shader cache
+/// folder (`LONGSHOT_SHADER_CACHE`, set by the builder's play: shared by every build on this PC), else in the game
+/// folder's `cache/`; none, compiled at every start.
+fn mod_effects_cache() -> Option<std::path::PathBuf> {
+    use host_sys::paths::{self, Dir};
+    let shared = paths::switch("LONGSHOT_SHADER_CACHE").filter(|s| !s.is_empty()).map(std::path::PathBuf::from);
+    shared.or_else(|| paths::dir(Dir::Cache)).map(|d| d.join("mod-effects"))
 }
 
 /// What the renderer draws of the mods' asks: the permission prompt (the Mods tab's page 6, `gpu/vk/vk_menu.cpp`

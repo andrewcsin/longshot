@@ -980,6 +980,10 @@ fn links(
                 cmd.extend(
                     ["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"].map(String::from),
                 );
+            } else {
+                // (the game's Rust carries C++, the mods' shader compiler's (shaderc, glslang): its runtime linked in,
+                // as the Windows game links llvm-mingw's libc++ below; an archive nothing calls into adds nothing)
+                cmd.extend(["-Wl,--push-state,-Bstatic", "-lstdc++", "-Wl,--pop-state"].map(String::from));
             }
             cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
             cmd.extend(host_libs.iter().cloned());

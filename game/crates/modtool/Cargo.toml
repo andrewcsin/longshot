@@ -25,7 +25,7 @@ build-assets.workspace = true
 game-files.workspace = true
 mod-format.workspace = true
 # (mod shaders: a screen effect's GLSL compiled to the SPIR-V the game checks)
-shaderc.workspace = true
+effect-compiler.workspace = true
 mod-store.workspace = true
 mods-stamp.workspace = true
 # (mod installed, resolve, build-state: the profile's code mods' stamp, the game folder its next play builds)

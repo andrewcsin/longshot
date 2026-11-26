@@ -355,19 +355,19 @@ command fails when a site is not found. Result: `{"build", "sites": [{"name", "o
 
 ### Screen effects: glslang
 
-A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file compiled beside it into a `.glsl.spv` with the pinned
-glslang (16.6.0); the builder has no command for it yet:
+A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file, and the game compiles it when the mod makes the effect
+(keeping the result in its cache until the file changes): a mod ships the `.glsl` alone. `shaders` is the same compile
+here, to see the errors before a start:
 
 ```sh
 Longshot.exe mod shaders [folder] [--check]
 ```
 
-A screen effect's shader ([gfx](gfx.md)) is a `.glsl` file compiled beside it into a `.glsl.spv`. `shaders` compiles
-every `.glsl` in the mod's folder (outside dot folders, `node_modules` and `dist`) as a fragment shader into SPIR-V 1.0,
-with glslang built into the builder (nothing to install), and checks each against the effect template as the game
-does. An error names the file and line. The SPIR-V keeps the source: the game refuses a `.spv` made from
-another version of the `.glsl` beside it, so run `shaders` again after each edit. `--check` writes nothing and fails
-when a `.spv` is missing or is not what its `.glsl` compiles to now.
+`shaders` compiles every `.glsl` in the mod's folder (outside dot folders, `node_modules` and `dist`) as a fragment
+shader into SPIR-V 1.0, with the compiler the game has inside (shaderc, glslang inside: nothing to install), and checks
+each against the effect template as the game does. An error names the file and line. It writes the `.glsl.spv` beside
+each (a look at the SPIR-V; `mod pack` leaves them out, and the game does not read them); `--check` writes nothing and
+fails when a `.spv` there is not what its `.glsl` compiles to now.
 
 Result: `{"files", "ok", "failed"}` (the `.glsl` files, `/`-separated, relative to the folder).
 

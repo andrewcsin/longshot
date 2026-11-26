@@ -250,6 +250,8 @@ impl Session {
             reader: Some(Arc::clone(&reader) as Arc<dyn api::services::host::ContentReader>),
             // (the menu's Mods tab, for longshot/mods-host: a test gives it, game.modsTab)
             mods_tab: Some(Arc::new(super::menu::FakeModsTab) as Arc<dyn api::services::host::ModsTabHost>),
+            // (a mod's screen effects compiled from its .glsl, as the game compiles them)
+            shaders: Some(Arc::new(effect_compiler::Plain) as Arc<dyn api::services::host::ShaderCompiler>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
             drawn: api::services::host::Drawn { prompts: true, effects: true, world: true, models: true },
             ..Default::default()

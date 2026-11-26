@@ -1,13 +1,12 @@
 //! `mod shaders [folder] [--check]`: a mod's screen effects compiled, each `.glsl` in the mod's folder (outside
-//! dot folders, `node_modules` and `dist`) into a `.glsl.spv` beside it, with shaderc (glslang inside the builder):
-//! the GLSL as a fragment shader, SPIR-V for Vulkan 1.0, as `glslangValidator -V -g -S frag --target-env vulkan1.0`
-//! made it before. (naga's GLSL reader takes no combined `sampler2D`, the template's picture.)
+//! dot folders, `node_modules` and `dist`) into a `.glsl.spv` beside it, with the game's own compiler (the
+//! `effect-compiler` crate: shaderc, glslang inside): the GLSL as a fragment shader, SPIR-V for Vulkan 1.0, keeping
+//! its source (glslang's `-g`). (naga's GLSL reader takes no combined `sampler2D`, the template's picture.)
 //!
-//! The module keeps its GLSL source (`OpSource`, glslang's `-g`): the game compares it with the `.glsl` the mod ships
-//! and refuses a `.spv` made from another version of it (docs/modding/gfx.md). The game checks the SPIR-V against the
-//! effect template itself (`api::spirv::check`), whoever compiled it; a shader this command compiles but the
-//! template refuses is reported here too, with the game's reason. `--check` compares each `.spv` with a fresh
-//! compile instead of writing it.
+//! The game compiles a mod's `.glsl` itself when the mod asks for the effect, so a mod needs no `.spv` and its package
+//! carries none (docs/modding/gfx.md): this command is the author's quick check that each shader compiles and that the
+//! effect template takes it (`api::spirv::check`, with the game's reason), and a look at the SPIR-V. `--check`
+//! compares each `.spv` with a fresh compile instead of writing it.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -97,31 +96,7 @@ fn shader_files(dir: &Path) -> Result<Vec<String>> {
 /// path), and checked against the effect template. The error is one line per error, each `line: error: why` or
 /// ` why` when it has no place in the source.
 pub(crate) fn compile(source: &str, file_name: &str) -> Result<Vec<u32>, String> {
-    // (shaderc takes C strings: a NUL would stop it short, and its binding panics on one)
-    if source.contains('\0') || file_name.contains('\0') {
-        return Err(" the file has a NUL byte: it is not GLSL".into());
-    }
-    let compiler = shaderc::Compiler::new().map_err(|e| format!(" {e}"))?;
-    let mut options = shaderc::CompileOptions::new().map_err(|e| format!(" {e}"))?;
-    options.set_source_language(shaderc::SourceLanguage::GLSL);
-    options.set_target_env(shaderc::TargetEnv::Vulkan, shaderc::EnvVersion::Vulkan1_0 as u32);
-    // (glslang's -g: the names, the params' member names among them, and the source the game compares)
-    options.set_generate_debug_info();
-    let words =
-        match compiler.compile_into_spirv(source, shaderc::ShaderKind::Fragment, file_name, "main", Some(&options)) {
-            Ok(artifact) => artifact.as_binary().to_vec(),
-            Err(shaderc::Error::CompilationError(_, log)) => {
-                // (each `<file_name>:<line>: error: why`: the caller puts the mod's own path before it)
-                let prefix = format!("{file_name}:");
-                return Err(log
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| l.strip_prefix(&prefix).map_or_else(|| format!(" {l}"), str::to_owned))
-                    .collect::<Vec<_>>()
-                    .join("\n"));
-            }
-            Err(e) => return Err(format!(" {e}")),
-        };
+    let words = effect_compiler::compile(source, file_name)?;
     api::spirv::check(&words).map_err(|why| format!(" the effect template refuses it: {why}"))?;
     Ok(words)
 }
@@ -163,20 +138,6 @@ mod tests {
             }
         }
         assert!(n > 0, "the examples have shaders");
-    }
-
-    #[test]
-    fn the_examples_spv_files_are_up_to_date() {
-        // (what `mod shaders --check` asks of a mod: the examples ship their .spv as this compiles them)
-        for e in std::fs::read_dir(examples()).expect("examples") {
-            let dir = e.expect("entry").path();
-            if !dir.is_dir() || shader_files(&dir).expect("walk").is_empty() {
-                continue;
-            }
-            let d = dir.to_string_lossy().into_owned();
-            let (r, text) = FakeBuilder::new("shaders-examples").run(&["shaders", &d, "--check"]);
-            assert!(r.is_ok(), "{text}(Longshot.exe mod shaders {d})");
-        }
     }
 
     #[test]

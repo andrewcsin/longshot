@@ -50,6 +50,18 @@ volatile uint64_t hos_wide_out = 0;   // (host/hos_main.c: the widescreen pictur
 struct { int handheld, output_res, ultrawide; } opts;
 #include "host/hos_wide_size.h"
 #include "host/shadow_res.h"
+#include <stdlib.h>
+#include <string.h>
+extern "C" {
+/* (the Shadows mod's answers, game/crates/longshot-game's game_shadow_res_*, whose own test checks these sizes) */
+int game_shadow_res_switch(const char *t) { return !t || !*t ? 0 : !strcmp(t, "0") ? -1 : atoi(t); }
+uint32_t game_shadow_res_wide(uint32_t w, uint32_t h) {
+    static const uint32_t k[][3] = {{3440, 1440, 4512}, {5120, 1440, 5120}, {7680, 2160, 5120}, {5120, 2160, 4496},
+                                    {7680, 1440, 5120}, {3840, 1080, 5120}};
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (k[i][0] == w && k[i][1] == h) return k[i][2];
+    return 4096;   /* (16:9 and narrower) */
+}
+}
 // (the main screen tx_output_res shapes its sizes for: none unless a check sets one)
 static uint32_t screen_w = 0, screen_h = 0;
 bool screen_size(uint32_t* w, uint32_t* h) { return screen_w ? (*w = screen_w, *h = screen_h, true) : false; }

@@ -1371,9 +1371,13 @@ primitives are Rust's; the kit (`Button`, `Toggle`, `Row`, `Card` ...) is TypeSc
 | `Window` | `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `onClose`, `onMove`, `onResize` | any |
 | `Tabs` | `titles` (texts), `selected`, `onChange` | its panels, one shown |
 | `World` | `at` (`{x, y, z}` or `{actor: {id, generation}}`), `offset`, `maxDistance`, `fade`, `occlude`, `metres` | any |
+| `Compare` | `value` (0 to 1: the divider), the input props, `onChange` | two: before, after, over each other |
 | `Slot` | `name` (other mods fill it), or `of` (a ModPage: that mod's settings root fills it) | none: its fillers', laid out in its width, as tall as they are |
 
-`Image` and `Icon` take `tint`; `Icon` takes `item` (the game's picture of an item, an image the main thread reads:
+A `Slider` shows its value at its end (`options`, its own text a step, or the number and its `unit`); a `Window` takes
+`fullscreen` (the whole screen, never dragged); a `Scroll` takes `selected` (a child kept in view) and a `List`
+`follow`, as a `Scroll`'s (kept at its end until the player scrolls back from it); a debug page hosted hears `open` and
+`close`. `Image` and `Icon` take `tint`; `Icon` takes `item` (the game's picture of an item, an image the main thread reads:
 its `src` is `item:` and the name). **World roots** are placed by the main thread each frame (its projection of the
 point, the actor followed with `actors.read`, `Msg::World`) and painted centred above it; the frame gives each root's
 batches a group (`MkwUi2Root`) the renderer places: a World root at its point on the renderer's picture, scaled about

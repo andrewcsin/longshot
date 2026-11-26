@@ -194,6 +194,10 @@ pub struct Core {
     slot_size: HashMap<Key, [f32; 2]>,
     /// Each filler root's slot this tick.
     filler_of: HashMap<Key, Key>,
+    /// The Scrolls and Lists that follow their end the player scrolled away from it.
+    unfollowed: std::collections::HashSet<Key>,
+    /// Each Scroll's `selected` child last scrolled into view.
+    revealed: HashMap<Key, u32>,
     /// Layouts and paints done (the metrics).
     pub work: Work,
 }
@@ -272,6 +276,8 @@ impl Core {
             slot_at: HashMap::new(),
             slot_size: HashMap::new(),
             filler_of: HashMap::new(),
+            unfollowed: std::collections::HashSet::new(),
+            revealed: HashMap::new(),
             work: Work::default(),
         }
     }
@@ -452,6 +458,41 @@ impl Core {
         }
     }
 
+    /// A root's Scrolls and Lists that follow their end kept there (unless the player scrolled away from it), and each
+    /// Scroll's `selected` child scrolled into view when it changed. True when one moved.
+    fn keep_in_view(&mut self, k: Key) -> bool {
+        let Some(r) = self.roots.get(&k) else { return false };
+        let Some(d) = self.mods.get(&k.0) else { return false };
+        let mut moves: Vec<(Key, f32)> = Vec::new();
+        for (id, view, content) in &r.painted.extents {
+            let Some(n) = d.nodes.get(id) else { continue };
+            let sk = (k.0, *id);
+            let off = self.widgets.scroll.get(&sk).map_or(0.0, |o| o[1]);
+            let most = (content[1] - view[1]).max(0.0);
+            if n.props.follow_end && !self.unfollowed.contains(&sk) && (off - most).abs() > 0.5 {
+                moves.push((sk, most));
+                continue;
+            }
+            if n.kind == Kind::Scroll
+                && let Some(sel) = n.props.selected_index
+                && self.revealed.get(&sk) != Some(&sel)
+                && let Some(si) = r.layout.index.get(id).copied()
+                && let Some(child) = r.layout.nodes.iter().filter(|c| c.parent == si).nth(sel as usize)
+            {
+                let me = r.layout.nodes[si].rect;
+                let top = child.rect[1] - me[1];
+                let to = (off + nav::reveal_delta(top, child.rect[3], off, view[1])).clamp(0.0, most);
+                moves.push((sk, to));
+                self.revealed.insert(sk, sel);
+            }
+        }
+        let moved = !moves.is_empty();
+        for (sk, to) in moves {
+            self.widgets.scroll.entry(sk).or_insert([0.0; 2])[1] = to;
+        }
+        moved
+    }
+
     /// A World root's group for the renderer (its box as painted).
     fn world_group(&self, k: Key, at: [f32; 2], size: [f32; 2]) -> RootGroup {
         let s = self.scale;
@@ -542,6 +583,20 @@ impl Core {
                 && self.window_focus == Some(w)
             {
                 self.window_focus = None;
+            }
+            // (a debug page opened and closed by its host: the player's, as its onOpen and onClose hear it)
+            let debug = |c: &Self, k: Key| {
+                c.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount) == Some(Surface::Debug)
+            };
+            if let Some(w) = was_hosted
+                && debug(self, w)
+            {
+                self.post_if(w, want::CLOSE, Ev::Close, Payload::None);
+            }
+            if let Some(h) = hosted
+                && debug(self, h)
+            {
+                self.post_if(h, want::OPEN, Ev::Open, Payload::None);
             }
             if let Some(h) = hosted {
                 self.want_focus.push(h);
@@ -731,6 +786,16 @@ impl Core {
                     r.layout.size = [rect[2], rect[3]];
                     r.dirty = true;
                 }
+            } else if was_dirty
+                && matches!(surface, Some(Surface::Window { .. }))
+                && self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.fullscreen)
+            {
+                // (a fullscreen window: the whole screen, where nothing moves it)
+                self.relayout_in(*k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+                if let Some(r) = self.roots.get_mut(k) {
+                    r.at = [0.0, 0.0];
+                    r.layout.size = self.screen;
+                }
             } else if was_dirty {
                 self.relayout(*k, surface, &mut cascade);
             }
@@ -770,6 +835,9 @@ impl Core {
             }
             if self.roots.get(k).is_some_and(|r| r.dirty) {
                 self.repaint(*k);
+                if self.keep_in_view(*k) {
+                    self.repaint(*k); // (a Scroll moved to its end, or to its selected child)
+                }
                 // (its slots where they are now: their fillers follow)
                 let slots = self.roots.get(k).map(|r| r.painted.slots.clone()).unwrap_or_default();
                 for (id, rect, visible, scrollers) in slots {
@@ -1202,6 +1270,12 @@ impl Core {
         let next = (o[1] + dy).clamp(0.0, most);
         if (next - o[1]).abs() > f32::EPSILON {
             o[1] = next;
+            // (a follower scrolled back from its end stays there, until it is scrolled to its end again)
+            if next < most - 0.5 {
+                self.unfollowed.insert(k);
+            } else {
+                self.unfollowed.remove(&k);
+            }
             self.dirty_root_of(k);
         }
     }
@@ -1279,6 +1353,14 @@ impl Core {
                     r.dirty = true;
                 }
             }
+            Some(Drag::Compare(k)) => {
+                if let Some(h) = self.hit(k).cloned() {
+                    let v = f64::from(((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)).clamp(0.0, 1.0));
+                    if (v - h.props.value).abs() > 1e-3 {
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    }
+                }
+            }
             Some(Drag::Slider(k)) => {
                 if let (Some(h), Some(n)) = (
                     self.hit(k).cloned(),
@@ -1311,7 +1393,9 @@ impl Core {
                         self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
                     if inside(close, p) {
                         self.close_window(w);
-                    } else if inside(bar, p) {
+                    } else if inside(bar, p)
+                        && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
+                    {
                         self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
                     } else if resizable && inside(grip, p) {
                         self.widgets.drag = Some(Drag::Resize(w, p));
@@ -1334,6 +1418,7 @@ impl Core {
                             self.set_focus(Some(k));
                             match h.kind {
                                 Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
+                                Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
                                 Kind::TextInput => {
                                     if self.editor.is_none() {
                                         self.begin_edit(k);
@@ -1535,6 +1620,11 @@ impl Core {
                 }
                 Kind::Choice if horiz != 0 => {
                     self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, horiz)));
+                    return;
+                }
+                Kind::Compare if horiz != 0 => {
+                    let v = (p.value + 0.05 * f64::from(horiz)).clamp(0.0, 1.0);
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
                     return;
                 }
                 Kind::Tabs if horiz != 0 => {

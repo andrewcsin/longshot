@@ -9,7 +9,7 @@ modules are `longshot/ui/next`, `longshot/ui/next/jsx-runtime` and `longshot/ui/
 > game today) its commits throw `NotAvailableError` and nothing of it runs. It is built beside `longshot/ui`, which is
 > unchanged and is what to use for a mod you ship. Its surface is not frozen: the mod API has not shipped, and UI2 will
 > replace `longshot/ui` (the plan is [game/DESIGN.md](../../game/DESIGN.md), "The mods' UI in Rust"). Not in it yet:
-> `Compare`.
+> nothing the old one has.
 
 ## A first HUD and window
 
@@ -71,6 +71,11 @@ and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and i
 | `World` | a label over a point of the world: `at` (a point, or an actor the game follows), `offset`, `maxDistance`, `fade`, `occlude` (`"hide"`, `"fade"`, `"none"`, `"depth"`: drawn in the scene), `metres`; display only |
 | `Slot` | a place other mods fill by its `name` (`mount(el, { surface: "slot", mod, name })`), as tall as they are; their controls join its window's focus |
 | `ModPage` | another mod's settings page drawn in its place (`of`: its id), with its own events |
+| `Compare` | a before and after split: its two children over each other, each on its side of a divider the player drags (`value`, 0 to 1, `onChange`; Left and Right while it has the focus) |
+
+A `Slider` shows its value at its end: its own text of the step (`options`: `"Native"`, `"Auto"`) or the number and its
+`unit`. A `Window` with `fullscreen` fills the screen and is never dragged. A `Scroll` keeps its `selected` child (an
+index) in view, and a `Scroll` or a `List` with `follow: "end"` stays at its end until the player scrolls back from it.
 
 The game does the behaviour of each in Rust: hovering and pressing, dragging a slider or a window, typing into a text
 field (with the IME's composition), scrolling, the focus. The mod hears what the player did as events, as with

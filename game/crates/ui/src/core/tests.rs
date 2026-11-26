@@ -274,3 +274,28 @@ fn the_hosted_page_takes_the_menus_input_and_says_back_it_did_not_take() {
     assert!(u.core.output().flags & out::BACK != 0, "no @back control: the menu goes back");
     assert!(u.core.output().flags & out::BACK == 0, "said once");
 }
+
+#[test]
+fn a_slider_shows_its_value_and_a_compare_moves_by_the_arrows() {
+    let mut p = crate::ops::NodeProps { min: 0.0, max: 2.0, step: 1.0, ..Default::default() };
+    p.options = Arc::from([Arc::from("Off"), Arc::from("Low"), Arc::from("High")]);
+    assert_eq!(crate::paint::slider_text(&p, 1.0).as_deref(), Some("Low"));
+    p.options = Arc::from([]);
+    p.unit = Some(Arc::from("%"));
+    assert_eq!(crate::paint::slider_text(&p, 50.0).as_deref(), Some("50 %"));
+    let mut u = Ui::new();
+    u.commit(
+        json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Compare", {"value": 0.5, "onChange": true}],
+        ["create", 3, "Box", null], ["create", 4, "Box", null], ["insert", 2, 3, 0], ["insert", 2, 4, 0],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]),
+    );
+    u.tick(&Input::default());
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 2
+            && e.kind == Ev::Change
+            && matches!(e.payload, Payload::Number(v) if (v - 0.55).abs() < 1e-9)),
+        "{evs:?}"
+    );
+}

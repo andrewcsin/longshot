@@ -27,6 +27,8 @@ pub enum Kind {
     Layout,
     /// A List's items that show (with some to spare) changed.
     Range,
+    /// A debug page opened by the host (the player's).
+    Open,
 }
 
 impl Kind {
@@ -46,6 +48,7 @@ impl Kind {
             Kind::Pointer => "pointer",
             Kind::Layout => "layout",
             Kind::Range => "range",
+            Kind::Open => "open",
         }
     }
 }

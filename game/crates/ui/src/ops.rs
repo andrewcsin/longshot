@@ -45,12 +45,14 @@ pub enum Kind {
     Tabs,
     /// A World root: its children over a point of the world (the main thread places it each frame).
     World,
+    /// Two children over each other, each shown on its side of a divider the player drags (`value`).
+    Compare,
     /// A place other mods' roots (and the mod's own) fill, by its name: its own children first, then theirs.
     Slot,
 }
 
 impl Kind {
-    const ALL: [(&'static str, Kind); 17] = [
+    const ALL: [(&'static str, Kind); 18] = [
         ("Box", Kind::Box),
         ("Text", Kind::Text),
         ("Image", Kind::Image),
@@ -67,6 +69,7 @@ impl Kind {
         ("Window", Kind::Window),
         ("Tabs", Kind::Tabs),
         ("World", Kind::World),
+        ("Compare", Kind::Compare),
         ("Slot", Kind::Slot),
     ];
 
@@ -87,20 +90,45 @@ impl Kind {
     pub fn has_children(self) -> bool {
         matches!(
             self,
-            Kind::Box | Kind::Pressable | Kind::List | Kind::Scroll | Kind::Window | Kind::Tabs | Kind::World
+            Kind::Box
+                | Kind::Pressable
+                | Kind::List
+                | Kind::Scroll
+                | Kind::Window
+                | Kind::Tabs
+                | Kind::World
+                | Kind::Compare
         )
     }
 
     /// The focus reaches it.
     #[must_use]
     pub fn focusable(self) -> bool {
-        matches!(self, Kind::Pressable | Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput | Kind::Tabs)
+        matches!(
+            self,
+            Kind::Pressable
+                | Kind::Slider
+                | Kind::Choice
+                | Kind::Keybind
+                | Kind::TextInput
+                | Kind::Tabs
+                | Kind::Compare
+        )
     }
 
     /// It takes the input props (`disabled`, `help`, `focusKey`, `autoFocus`, `onFocus`, `onBlur`, `onReset`).
     #[must_use]
     pub fn is_input(self) -> bool {
-        matches!(self, Kind::Pressable | Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput | Kind::List)
+        matches!(
+            self,
+            Kind::Pressable
+                | Kind::Slider
+                | Kind::Choice
+                | Kind::Keybind
+                | Kind::TextInput
+                | Kind::List
+                | Kind::Compare
+        )
     }
 }
 
@@ -290,6 +318,10 @@ pub struct NodeProps {
     pub multiline: bool,
     pub axis: Axis,
     pub follow_end: bool,
+    /// A Slider's unit, after its value.
+    pub unit: Option<Arc<str>>,
+    /// A Window over the whole screen (no drag, no resize).
+    pub fullscreen: bool,
     pub action: Action,
     pub key_name: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
@@ -438,11 +470,13 @@ fn vec3(v: &Value, what: &str) -> R<[f64; 3]> {
 /// Each `on*` prop's [`want`] bit and the kinds that take it (`None`: every kind).
 fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
     use Kind as K;
-    const INPUTS: &[Kind] = &[K::Pressable, K::Slider, K::Choice, K::Keybind, K::TextInput, K::List];
+    const INPUTS: &[Kind] = &[K::Pressable, K::Slider, K::Choice, K::Keybind, K::TextInput, K::List, K::Compare];
     Some(match k {
         "onLayout" => (want::LAYOUT, None),
         "onPress" => (want::PRESS, Some(&[K::Pressable, K::List])),
-        "onChange" => (want::CHANGE, Some(&[K::Slider, K::Choice, K::Keybind, K::TextInput, K::List, K::Tabs])),
+        "onChange" => {
+            (want::CHANGE, Some(&[K::Slider, K::Choice, K::Keybind, K::TextInput, K::List, K::Tabs, K::Compare]))
+        }
         "onSubmit" => (want::SUBMIT, Some(&[K::TextInput])),
         "onFocus" => (want::FOCUS, Some(INPUTS)),
         "onBlur" => (want::BLUR, Some(INPUTS)),
@@ -505,7 +539,7 @@ impl NodeProps {
                     self.auto_focus = !off && boolean(v, k)?;
                 }
                 "selected" => {
-                    only(&[K::Pressable, K::List, K::Tabs])?;
+                    only(&[K::Pressable, K::List, K::Tabs, K::Scroll])?;
                     if kind == K::Pressable {
                         self.selected = !off && boolean(v, k)?;
                     } else {
@@ -646,6 +680,7 @@ impl NodeProps {
                 }
                 "value" => match kind {
                     K::Slider => self.value = if off { 0.0 } else { number(v, k, -1e12, 1e12)? },
+                    K::Compare => self.value = if off { 0.5 } else { number(v, k, 0.0, 1.0)? },
                     K::Choice => self.value = if off { 0.0 } else { f64::from(int(v, k, 0, 63)?) },
                     K::Keybind => self.text = if off { None } else { Some(text(v, k, 64)?) },
                     K::TextInput => self.text = if off { None } else { Some(text(v, k, caps::TEXT_BYTES)?) },
@@ -665,7 +700,7 @@ impl NodeProps {
                     self.commit_on_release = !off && boolean(v, k)?;
                 }
                 "options" | "titles" => {
-                    only(if k == "options" { &[K::Choice] } else { &[K::Tabs] })?;
+                    only(if k == "options" { &[K::Choice, K::Slider] } else { &[K::Tabs] })?;
                     self.options = if off { Arc::from([]) } else { texts(v, k)? };
                 }
                 "pad" => {
@@ -698,8 +733,16 @@ impl NodeProps {
                         }
                     };
                 }
+                "unit" => {
+                    only(&[K::Slider])?;
+                    self.unit = if off { None } else { Some(text(v, k, 32)?) };
+                }
+                "fullscreen" => {
+                    only(&[K::Window])?;
+                    self.fullscreen = !off && boolean(v, k)?;
+                }
                 "follow" => {
-                    only(&[K::Scroll])?;
+                    only(&[K::Scroll, K::List])?;
                     self.follow_end = !off && word(v, k, &["none", "end"])? == "end";
                 }
                 "action" => {

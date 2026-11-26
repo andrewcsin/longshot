@@ -34,6 +34,8 @@ pub enum Drag {
     Resize(Key, [f32; 2]),
     /// A Slider's thumb.
     Slider(Key),
+    /// A Compare's divider.
+    Compare(Key),
     /// A Scroll's content by the pointer (touch-like), from its offset then.
     Scroll(Key, f32, f32),
 }

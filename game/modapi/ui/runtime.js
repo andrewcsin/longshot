@@ -1694,7 +1694,7 @@
   // (the next channel's elements are UI2's primitives, its kit TypeScript over them: game/modapi/ui/kit.tsx)
   const E = {};
   for (const name of NEXT ? ["Box", "Text", "Image", "Icon", "Pressable", "Slider", "Choice", "Keybind", "TextInput",
-    "Scroll", "ButtonPrompt", "Window"]
+    "Scroll", "ButtonPrompt", "Window", "Compare"]
     : ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tab", "Section", "Text", "Image",
       "Icon", "Badge", "Progress", "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "Hud",
       "Window", "SettingsPage", "DebugPage", "Compare", "ModPage"])
@@ -2290,7 +2290,7 @@
       useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
       Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
       Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
-      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage,
+      ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,
       hideGameHud, project,
     };
     for (const k of keysOf(next))

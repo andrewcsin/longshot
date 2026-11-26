@@ -203,6 +203,8 @@ enum Placed {
     Hidden,
     /// A List's item: at `top`, `height` high, across the List whole.
     Item(f32, f32),
+    /// A Compare's side: its one grid cell, the other side over it.
+    Cell,
 }
 
 struct Build<'d, 'c, 'x, 'r> {
@@ -296,6 +298,18 @@ impl Build<'_, '_, '_, '_> {
                 let [_, h] = (self.cx.slot)(id).unwrap_or([0.0; 2]);
                 measure = Some(Measure::Fixed(0.0, h));
             }
+            Kind::Window if p.fullscreen => {
+                s.padding.top = top_plus(&s, TITLE_BAR);
+                s.size.width = Dimension::percent(1.0);
+                s.size.height = Dimension::percent(1.0);
+            }
+            Kind::Compare => {
+                // (its two children over each other, each its whole box)
+                if s.size.width.is_auto() {
+                    s.size.width = Dimension::percent(1.0);
+                }
+                s.display = taffy::style::Display::Grid;
+            }
             Kind::Window => {
                 s.padding.top = top_plus(&s, TITLE_BAR);
                 if s.size.width.is_auto() {
@@ -318,6 +332,14 @@ impl Build<'_, '_, '_, '_> {
         match placed {
             Placed::Own => {}
             Placed::Hidden => s.display = Display::None,
+            Placed::Cell => {
+                let one = taffy::geometry::Line {
+                    start: taffy::style::GridPlacement::from_line_index(1),
+                    end: taffy::style::GridPlacement::Auto,
+                };
+                s.grid_row = one.clone();
+                s.grid_column = one;
+            }
             Placed::Item(top, h) => {
                 s.position = Position::Absolute;
                 s.inset = Rect { top: length(top), left: length(0.0), right: length(0.0), bottom: auto() };
@@ -364,6 +386,8 @@ impl Build<'_, '_, '_, '_> {
                     #[allow(clippy::cast_precision_loss)]
                     let top = (p.first as f32 + k as f32) * p.item_size;
                     Placed::Item(top, p.item_size)
+                } else if n.kind == Kind::Compare {
+                    if k < 2 { Placed::Cell } else { Placed::Hidden }
                 } else {
                     Placed::Own
                 };

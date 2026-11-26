@@ -185,11 +185,15 @@ declare module "longshot/ui/next" {
     onChange?: (index: number, item: T) => void;
     /** The rows that show (with some to spare) changed. */
     onRange?: (range: { first: number; last: number }) => void;
+    /** "end": kept at its end while it is there (a log's newest row in view). */
+    follow?: "none" | "end";
   }
   /** A virtualised list: thousands of rows cost the rows that show. Up and Down walk it row by row. */
   export function List<T>(props: ListProps<T>): UiNode;
+  /** A number along a track; its value shown at its end as its own text of the step (options: "Native", "Auto", one
+   *  a step from min) or the number and its unit. */
   export function Slider(props: InputProps & { value: number; min: number; max: number; step?: number;
-    commitOnRelease?: boolean; onChange?: (value: number) => void }): UiNode;
+    unit?: string; options?: readonly string[]; commitOnRelease?: boolean; onChange?: (value: number) => void }): UiNode;
   export function Choice(props: InputProps & { options: readonly string[]; value: number;
     onChange?: (index: number) => void }): UiNode;
   /** A key (or with pad, a controller's button) the player binds: its name. */
@@ -197,8 +201,14 @@ declare module "longshot/ui/next" {
   /** A text field: typed in Rust (IME included); onChange as it is typed, onSubmit on Enter. */
   export function TextInput(props: InputProps & { value: string; placeholder?: string; maxLength?: number;
     multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
+  /** What scrolls. follow "end": kept at its end while it is there (a log); selected: a child kept in view, by its
+   *  index, scrolled to each time it changes. */
   export function Scroll(props: NodeProps & ChildrenProps & { axis?: "block" | "inline" | "both";
-    follow?: "none" | "end" }): UiNode;
+    follow?: "none" | "end"; selected?: number }): UiNode;
+  /** A before and after split: its two children over each other, each shown on its side of a divider the player drags
+   *  (the mouse, or Left and Right while it has the focus): value 0 (all after) to 1 (all before). */
+  export function Compare(props: NodeProps & ChildrenProps & { value: number; onChange?: (value: number) => void;
+    disabled?: boolean; help?: string; label?: string; focusKey?: string }): UiNode;
   /** Free drawing: onDraw(d) as longshot/ui's Canvas (colours "#rrggbb", "#rrggbbaa" or tokens), its size its style's. */
   export function Canvas(props: NodeProps & { onDraw?: (d: Draw) => void; onPointer?: (e: PointerEvent) => void }): UiNode;
   export function ButtonPrompt(props: NodeProps & { action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key";
@@ -207,6 +217,8 @@ declare module "longshot/ui/next" {
    *  passInput leaves the game its keys and controller while it has the focus. */
   export function Window(props: NodeProps & ChildrenProps & {
     title?: string; x?: number; y?: number; width?: number; height?: number; resizable?: boolean;
+    /** The whole screen, between its title bar and the edges: neither dragged nor resized. */
+    fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
     onClose?: () => void; onMove?: (at: { x: number; y: number }) => void;
     onResize?: (size: { width: number; height: number }) => void;

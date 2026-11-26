@@ -291,7 +291,16 @@ impl P<'_, '_> {
                 let th = (h * 0.15).max(2.0);
                 let mid = (r[1] + r[3]) * 0.5;
                 let pad = h * 0.4;
-                let track = rect(r[0] + pad, mid - th * 0.5, r[2] - pad, mid + th * 0.5);
+                // (its value's text at its end: its own text of the step, or the number and its unit)
+                let text = slider_text(&props, value);
+                let room = if text.is_some() { (r[2] - r[0]) * 0.3 } else { 0.0 };
+                let (tr0, tr1) = if rtl { (r[0] + pad + room, r[2] - pad) } else { (r[0] + pad, r[2] - pad - room) };
+                if let Some(t) = &text {
+                    let tb =
+                        if rtl { rect(r[0], r[1], r[0] + room, r[3]) } else { rect(r[2] - room, r[1], r[2], r[3]) };
+                    self.label(t, tb, inh.font_size, 400.0, ink, TextAlign::Center, clip);
+                }
+                let track = rect(tr0, mid - th * 0.5, tr1, mid + th * 0.5);
                 let tw = track[2] - track[0];
                 let at = if rtl { track[2] - tw * share } else { track[0] + tw * share };
                 self.shape(track, col(ColorToken::SurfaceSunken), [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
@@ -491,10 +500,47 @@ impl P<'_, '_> {
             }
         }
         let kids = self.kids.get(i).cloned().unwrap_or_default();
+        if kind == Kind::Compare {
+            // (before on the divider's start side, after on the other: each cut to its side; the divider over both)
+            #[allow(clippy::cast_possible_truncation)]
+            let at = inside[0] + (inside[2] - inside[0]) * (props.value.clamp(0.0, 1.0) as f32);
+            let sides = [rect(inside[0], inside[1], at, inside[3]), rect(at, inside[1], inside[2], inside[3])];
+            for (n, k) in kids.into_iter().take(2).enumerate() {
+                let side = self.out.list.clip(cut, sides[n], [0.0; 4]);
+                self.node(k, shift2, a, side, &inner);
+            }
+            let w = 2.0 * s;
+            self.shape(
+                rect(at - w * 0.5, inside[1], at + w * 0.5, inside[3]),
+                accent,
+                [0.0; 4],
+                ([0.0; 4], [0.0; 4]),
+                cut,
+            );
+            let k = 10.0 * s;
+            let my = (inside[1] + inside[3]) * 0.5;
+            self.shape(rect(at - k, my - k, at + k, my + k), accent, [k; 4], ([0.0; 4], [0.0; 4]), cut);
+            return;
+        }
         for k in kids {
             self.node(k, shift2, a, cut, &inner);
         }
     }
+}
+
+/// A Slider's value as it shows it: its `options`' text of the step it is at, else the number with its `unit`; none
+/// with neither.
+#[must_use]
+pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
+    if !p.options.is_empty() {
+        let step = if p.step > 0.0 { p.step } else { 1.0 };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = (((value - p.min) / step).round().max(0.0)) as usize;
+        return p.options.get(i.min(p.options.len() - 1)).map(|t| t.to_string());
+    }
+    let unit = p.unit.as_deref()?;
+    let n = if (value - value.round()).abs() < 1e-9 { format!("{value:.0}") } else { format!("{value:.2}") };
+    Some(if unit.is_empty() { n } else { format!("{n} {unit}") })
 }
 
 /// What a ButtonPrompt shows for its action and the controller's glyphs (0 keyboard, 1 Xbox, 2 PlayStation, 3

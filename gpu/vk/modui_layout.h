@@ -92,11 +92,12 @@ inline float reveal_delta(float top, float h, float view_top, float view_h) {
 /// Whether the renderer draws a laid out node, and records its controls for the input (vk_modui.cpp draw_node): one laid
 /// out, with a clip, and some of it inside the clip; a Text wholly outside it too (its lines may reach in). reach: a focused
 /// settings page's (the Mods tab's, the Insert menu's body), whose controls past its view the arrow keys must reach
+/// (drawn clipped out of the picture, the mouse never finding them), which nav_focus moves to and the page then scrolls
+/// into view. Not a List's rows: a List walks its own past its view
 inline bool drawn(const Laid& l, bool text, bool reach) {
-    (void)reach;
     if (l.hidden || l.clip.w <= 0 || l.clip.h <= 0) return false;
     const Rect vis = intersect(l.box, l.clip);
-    return text || (vis.w > 0 && vis.h > 0);
+    return text || reach || (vis.w > 0 && vis.h > 0);
 }
 
 /// The text size of a Text (or an Icon's), in virtual px

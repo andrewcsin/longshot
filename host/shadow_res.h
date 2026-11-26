@@ -1,5 +1,6 @@
-/* (issue 2274) The sun's shadow cascades on Highest, shared by the Shadow resolution hook (host/oot_shadow.c), the
-   cascade splits (host/oot_shadow_fit.c) and the render targets' pool (host/nn_applet.c hos_rt_pool_size), so they agree.
+/* (issue 2274) The sun's shadow cascades on Highest, shared by the render targets' pool (host/nn_applet.c
+   hos_rt_pool_size) and the Shadows system mod's Shadow resolution and cascade splits, which keep a copy of it in Rust
+   (game/mods/shadows/src/wide.rs): the two must agree.
 
    The game fits each cascade around its slice of the view, and its view is wider at the sides on a picture wider than
    16:9 (host/hos_main.c): the nearest cascade covers more ground with the same texels, and its shadows come out coarse

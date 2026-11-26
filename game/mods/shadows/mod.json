@@ -8,7 +8,7 @@
   "license": "GPL-3.0-or-later",
   "api": "0.1",
   "permissions": ["hooks.unsafe"],
-  "sites": ["shadow.cascadeSize", "shadow.fitBasis", "shadow.fitBox"],
+  "sites": ["shadow.cascadeSize", "shadow.fitSplits", "shadow.fitBasis", "shadow.fitBox"],
   "system": { "enabled": "always" },
   "settings": [
     {
@@ -21,7 +21,7 @@
         "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or more.",
         "1600 pixels a side, the console's. About 31 MB of video memory.",
         "2200 pixels a side. About 58 MB of video memory.",
-        "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory."
+        "4096 pixels a side at 16:9, past the game's own 3072, and larger on a wider picture (4512 at 21:9, 5120 at 32:9), so the shadows stay as sharp; the shadows near you shimmer less while the camera moves. About 201 MB of video memory at 16:9, 315 MB at 32:9."
       ]
     },
     {

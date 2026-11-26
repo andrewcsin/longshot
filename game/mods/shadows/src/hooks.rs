@@ -37,6 +37,7 @@
 use guest::GuestCtx;
 
 use crate::layout;
+use crate::wide::ResSwitch;
 use oot::mem;
 
 /// The Shadow resolution row.
@@ -73,16 +74,42 @@ impl ShadowRes {
     }
 }
 
-/// `shadow.cascadeSize`'s logic (`hos_oot_shadow`): the sun's shadow object's (x19) rounded size in w23 raised to the
-/// row's.
-pub fn cascade_size(g: &mut GuestCtx<'_>, res: ShadowRes) {
-    let Some(size) = res.size() else { return };
+/// The size `shadow.cascadeSize` gives the sun's cascades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CascadeSize {
+    /// Raised to at least this, never lowered: a frame where the game asks for more keeps the game's.
+    Raise(u32),
+    /// This, whatever the game asks (`HOS_SHADOW_RES=<texels>`).
+    Set(u32),
+}
+
+impl CascadeSize {
+    /// The size for the row's resolution, `HOS_SHADOW_RES` and the size past 3072 the render targets' pool has room
+    /// for (`granted`, 0 for none; host/nn_applet.c), `None` for the game's. Highest takes the room: 4096 at 16:9, more
+    /// on a wider picture ([`crate::wide`]); with none (the pool already near its 900 MB) it stays 3072.
+    #[must_use]
+    pub fn of(res: ShadowRes, switch: ResSwitch, granted: u32) -> Option<Self> {
+        if let ResSwitch::Forced(n) = switch {
+            return Some(CascadeSize::Set(n));
+        }
+        let size = res.size()?;
+        let wide = res == ShadowRes::Highest && switch != ResSwitch::Off && granted > size;
+        Some(CascadeSize::Raise(if wide { granted } else { size }))
+    }
+}
+
+/// `shadow.cascadeSize`'s logic (`hos_oot_shadow`): the sun's shadow object's (x19) rounded size in w23 made the
+/// size's.
+pub fn cascade_size(g: &mut GuestCtx<'_>, size: Option<CascadeSize>) {
+    let Some(size) = size else { return };
     let shadow = g.x(layout::SHADOW_REG);
     if shadow == 0 || mem::read::<u64>(shadow, 0) != Some(layout::SUN_SHADOW_VTABLE) {
         return;
     }
-    if g.w(layout::SIZE_REG) < size {
-        g.set_x(layout::SIZE_REG, u64::from(size));
+    match size {
+        CascadeSize::Set(n) => g.set_x(layout::SIZE_REG, u64::from(n)),
+        CascadeSize::Raise(n) if g.w(layout::SIZE_REG) < n => g.set_x(layout::SIZE_REG, u64::from(n)),
+        CascadeSize::Raise(_) => {}
     }
 }
 
@@ -101,6 +128,21 @@ fn floats<const N: usize>(base: u64, off: u64) -> Option<[f32; N]> {
     Some(out)
 }
 
+/// The sun's shadow object and its view (the one its cascades hang from). Guest memory alone.
+fn sun_and_view() -> Option<(u64, u64)> {
+    let scene = linked(layout::SCENE_SLOT, layout::SCENE_VTABLE)?;
+    let renderer = linked(layout::SCENE_RENDERER.addr(scene)?, layout::RENDERER_VTABLE)?;
+    let sun = linked(layout::RENDERER_SUN.addr(renderer)?, layout::SUN_SHADOW_VTABLE)?;
+    let state = layout::SUN_STATE.read_ptr(sun)?;
+    Some((sun, layout::STATE_VIEW.read_ptr(state)?))
+}
+
+/// The sun's view, `None` when there is none (`split_sun_view`). Guest memory alone.
+#[must_use]
+pub fn sun_view() -> Option<u64> {
+    sun_and_view().map(|(_, view)| view)
+}
+
 /// The map's size (texels a side) when `cascade` is the sun's cascade 0 on the plain orthographic path, else `None`
 /// (`sun_cascade0`). Guest memory alone: no fit's state.
 #[must_use]
@@ -108,11 +150,7 @@ pub fn sun_cascade0(cascade: u64) -> Option<u32> {
     if cascade == 0 {
         return None;
     }
-    let scene = linked(layout::SCENE_SLOT, layout::SCENE_VTABLE)?;
-    let renderer = linked(layout::SCENE_RENDERER.addr(scene)?, layout::RENDERER_VTABLE)?;
-    let sun = linked(layout::RENDERER_SUN.addr(renderer)?, layout::SUN_SHADOW_VTABLE)?;
-    let state = layout::SUN_STATE.read_ptr(sun)?;
-    let view = layout::STATE_VIEW.read_ptr(state)?;
+    let (sun, view) = sun_and_view()?;
     if layout::VIEW_CASCADE0.read(view)? != cascade {
         return None; // (the sun's view, its cascade 0)
     }
@@ -482,14 +520,39 @@ mod tests {
         raw.x[19] = 0x9000_0000;
         raw.x[23] = 1600;
         let mut g = GuestCtx::new(&mut raw);
-        cascade_size(&mut g, ShadowRes::Game);
+        let menu = |r| CascadeSize::of(r, ResSwitch::Menu, 0);
+        cascade_size(&mut g, menu(ShadowRes::Game));
         assert_eq!(g.w(23), 1600);
-        cascade_size(&mut g, ShadowRes::High);
+        cascade_size(&mut g, menu(ShadowRes::High));
         assert_eq!(g.w(23), 2200);
         g.set_x(23, 4000);
-        cascade_size(&mut g, ShadowRes::Highest);
+        cascade_size(&mut g, menu(ShadowRes::Highest));
         assert_eq!(g.w(23), 4000, "the game asked for more");
         assert_eq!(ShadowRes::from_choice(3), ShadowRes::Game);
+        // (HOS_SHADOW_RES=<texels>: that size, whatever the row or the game asks; not on another object)
+        for r in [ShadowRes::Game, ShadowRes::High, ShadowRes::Highest] {
+            for asked in [1600, 3072, 8000] {
+                g.set_x(23, asked);
+                cascade_size(&mut g, CascadeSize::of(r, ResSwitch::Forced(4104), 0));
+                assert_eq!(g.w(23), 4104);
+            }
+        }
+        g.set_x(19, 0x9000_0008);
+        g.set_x(23, 1600);
+        cascade_size(&mut g, CascadeSize::of(ShadowRes::Highest, ResSwitch::Forced(4104), 0));
+        assert_eq!(g.w(23), 1600, "another object");
+    }
+
+    #[test]
+    fn highest_takes_the_pools_room() {
+        let of = CascadeSize::of;
+        for (granted, want) in [(4096, 4096), (4512, 4512), (5120, 5120), (0, 3072)] {
+            assert_eq!(of(ShadowRes::Highest, ResSwitch::Menu, granted), Some(CascadeSize::Raise(want)));
+            assert_eq!(of(ShadowRes::Highest, ResSwitch::Bad, granted), Some(CascadeSize::Raise(want)));
+        }
+        assert_eq!(of(ShadowRes::Highest, ResSwitch::Off, 5120), Some(CascadeSize::Raise(3072)), "HOS_SHADOW_RES=0");
+        assert_eq!(of(ShadowRes::High, ResSwitch::Menu, 5120), Some(CascadeSize::Raise(2200)), "High unchanged");
+        assert_eq!(of(ShadowRes::Game, ResSwitch::Menu, 5120), None, "Game's unchanged");
     }
 
     #[test]

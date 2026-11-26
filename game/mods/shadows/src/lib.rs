@@ -13,12 +13,20 @@
 //! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs. Its three
 //! choices are the old switch `HOS_SHADOW_STABLE`'s (unset: with Highest only; `0`: never; `1`: at every size), which
 //! is gone.
+//!
+//! **Wide pictures** (issue 2274, [`wide`] and [`splits`]): Highest is 4096 at 16:9 and grows with a wider picture
+//! (5120 at 32:9) when the render targets' pool was given room for it at boot (host/nn_applet.c), and the sun's
+//! cascade splits move (cascade 0 ends at 15 m at 16:9, 12 m at 32:9; cascade 1 at 45 m) at a fourth site,
+//! `shadow.fitSplits`. The switches `HOS_SHADOW_RES` and `HOS_SHADOW_SPLITS` (gpu/vk/switches.def), read at start,
+//! keep the game's or force others.
 
 pub mod hooks;
 pub mod layout;
+pub mod splits;
+pub mod wide;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use api::error::ApiResult;
@@ -26,7 +34,9 @@ use api::mods::{Mod, ModCx, ModError};
 use api::settings::SettingValue;
 use game_sites::SiteCx;
 use guest::GuestCtx;
-use hooks::{self as game, FitMode, ShadowRes, SteadyFit};
+use hooks::{self as game, CascadeSize, FitMode, ShadowRes, SteadyFit};
+use splits::SplitFit;
+use wide::ResSwitch;
 
 /// The mod's id.
 pub const ID: &str = "system/shadows";
@@ -42,7 +52,7 @@ pub const STEADY: &str = "shadow_steady_fit";
 pub const LEGACY_RESOLUTION: u16 = 56;
 
 /// The sites the mod's handlers use.
-pub const SITES: [&str; 3] = ["shadow.cascadeSize", "shadow.fitBasis", "shadow.fitBox"];
+pub const SITES: [&str; 4] = ["shadow.cascadeSize", "shadow.fitSplits", "shadow.fitBasis", "shadow.fitBox"];
 
 /// The lines kept for the log between two frames (the fit notes a few a minute; the rest are dropped).
 pub const NOTES_KEPT: usize = 32;
@@ -137,6 +147,12 @@ pub struct Shared {
     mode: AtomicU8,
     fit: Mutex<SteadyFit>,
     notes: Mutex<VecDeque<String>>,
+    /// `HOS_SHADOW_RES`, read at start.
+    res_switch: ResSwitch,
+    /// The wide size last logged (0 none yet).
+    told: AtomicU32,
+    /// The moved splits' state.
+    splits: Mutex<SplitFit>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,14 +160,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// The game's size and fit until the settings are read.
+    /// The game's size, fit and splits until the settings are read.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_switches(ResSwitch::Menu, [0.0, 0.0])
+    }
+
+    /// [`Shared::new`], with `HOS_SHADOW_RES` read and the splits to move to ([`splits::wanted`]).
+    #[must_use]
+    pub fn with_switches(res_switch: ResSwitch, split_want: [f64; 2]) -> Self {
         Self {
             res: AtomicU8::new(res_code(ShadowRes::Game)),
             mode: AtomicU8::new(mode_code(FitMode::Off)),
             fit: Mutex::new(SteadyFit::new()),
             notes: Mutex::new(VecDeque::new()),
+            res_switch,
+            told: AtomicU32::new(0),
+            splits: Mutex::new(SplitFit::new(split_want)),
         }
     }
 
@@ -191,9 +216,31 @@ impl Shared {
         lock(&self.notes).drain(..).collect()
     }
 
-    /// `shadow.cascadeSize`: the sun's cascades raised to the size.
+    /// `shadow.cascadeSize`: the sun's cascades raised to the size (Highest's grown for a wide picture when the
+    /// render targets' pool has room for it).
     pub fn cascade_size(&self, g: &mut GuestCtx<'_>) {
-        game::cascade_size(g, self.res());
+        self.cascade_size_with(g, host_sys::info::shadow_res_granted());
+    }
+
+    /// [`Shared::cascade_size`], with the pool's room `granted` (0 none).
+    pub fn cascade_size_with(&self, g: &mut GuestCtx<'_>, granted: u32) {
+        let size = CascadeSize::of(self.res(), self.res_switch, granted);
+        if let Some(CascadeSize::Raise(n)) = size
+            && n > layout::SIZE_HIGHEST
+            && self.told.swap(n, Ordering::Relaxed) != n
+        {
+            self.note([format!(
+                "shadow: the sun's cascades are {n} texels a side on Highest, for the picture's shape"
+            )]);
+        }
+        game::cascade_size(g, size);
+    }
+
+    /// `shadow.fitSplits`: the sun's cascade splits moved in its view's array, at the cascade fit's start.
+    pub fn fit_splits(&self, g: &mut GuestCtx<'_>) {
+        let view = g.x(layout::FIT_SPLITS_REG);
+        let note = lock(&self.splits).fit(view);
+        self.note(note);
     }
 
     /// `shadow.fitBasis`: the sun's cascade 0's basis rows made the carried ones.
@@ -244,6 +291,18 @@ impl Shadows {
         Self { shared: Arc::new(Shared::new()) }
     }
 
+    /// The switches `HOS_SHADOW_RES` and `HOS_SHADOW_SPLITS`, read at start (the latter with the picture's shape),
+    /// and the lines they log.
+    fn switches() -> (Shared, Vec<String>) {
+        let res_text = host_sys::paths::switch("HOS_SHADOW_RES");
+        let res = ResSwitch::parse(res_text.as_deref());
+        let (want, split_line) =
+            splits::wanted(host_sys::paths::switch("HOS_SHADOW_SPLITS").as_deref(), host_sys::info::wide_out());
+        let lines =
+            res.log_line(res_text.as_deref().unwrap_or("")).into_iter().chain(split_line.lines().map(str::to_owned));
+        (Shared::with_switches(res, want), lines.collect())
+    }
+
     fn read_settings(&self, cx: &mut ModCx<'_>) -> ApiResult<()> {
         let int = |v: SettingValue| match v {
             SettingValue::Int(i) => i,
@@ -278,11 +337,16 @@ impl Mod for Shadows {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         cx.api.require("hooks.unsafe")?;
         // (a fit carried from an earlier run of the mod would start from rows the game no longer holds)
-        self.shared = Arc::new(Shared::new());
+        let (shared, lines) = Self::switches();
+        self.shared = Arc::new(shared);
+        for line in lines {
+            cx.api.log(api::services::LogLevel::Info, &line);
+        }
         self.read_settings(cx)?;
         self.handle(cx, SITES[0], Shared::cascade_size)?;
-        self.handle(cx, SITES[1], Shared::fit_basis)?;
-        self.handle(cx, SITES[2], Shared::fit_box)?;
+        self.handle(cx, SITES[1], Shared::fit_splits)?;
+        self.handle(cx, SITES[2], Shared::fit_basis)?;
+        self.handle(cx, SITES[3], Shared::fit_box)?;
         Ok(())
     }
 
@@ -377,7 +441,17 @@ mod tests {
         assert_eq!(g.w(layout::SIZE_REG), 1600, "Game's: unchanged");
         s.set(ShadowRes::Highest, FitMode::Off);
         s.cascade_size(&mut g);
-        assert_eq!(g.w(layout::SIZE_REG), 3072);
+        assert_eq!(g.w(layout::SIZE_REG), 3072, "no room in the pool: the game's highest");
+        s.cascade_size_with(&mut g, 5120);
+        assert_eq!(g.w(layout::SIZE_REG), 5120, "a 32:9 picture's, with the pool's room");
+        assert_eq!(s.take_notes().len(), 1, "said once");
+        s.cascade_size_with(&mut g, 5120);
+        assert!(s.take_notes().is_empty());
+        let off = Shared::with_switches(ResSwitch::Off, [0.0, 0.0]);
+        off.set(ShadowRes::Highest, FitMode::Off);
+        g.set_x(layout::SIZE_REG, 1600);
+        off.cascade_size_with(&mut g, 5120);
+        assert_eq!(g.w(layout::SIZE_REG), 3072, "HOS_SHADOW_RES=0");
     }
 
     #[test]

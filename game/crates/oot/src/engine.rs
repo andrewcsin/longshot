@@ -333,6 +333,7 @@ mod coverage {
         "menu.buttonWait",
         "menu.buttonWaitNoDecideAnim",
         "shadow.cascadeSize",
+        "shadow.fitSplits",
         "shadow.fitBasis",
         "shadow.fitBox",
         "sprint.link",

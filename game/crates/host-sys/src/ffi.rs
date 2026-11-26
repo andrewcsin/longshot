@@ -311,6 +311,12 @@ unsafe extern "C" {
     /// host/hos_main.c: the picture's shape the host started the game at (its camera aspect), 0 when none; set before
     /// `game_init` and not changed after it.
     pub static hos_aspect_ratio: f32;
+    /// host/hos_main.c: the widescreen picture's size, `h << 32 | w`, set at the start; 0 for none (16:9) (a C
+    /// `volatile uint64_t`).
+    pub static hos_wide_out: core::sync::atomic::AtomicU64;
+    /// host/nn_applet.c: the sun's shadow size past 3072 the render targets' pool was given room for at boot
+    /// (host/shadow_res.h), 0 for none (a C `volatile uint32_t`).
+    pub static hos_shadow_res_granted: core::sync::atomic::AtomicU32;
     /// Main's guest address (the lift's gen/image.c), 0 when the build has no main.
     pub static hos_main_base: u64;
     /// Main's size in bytes.

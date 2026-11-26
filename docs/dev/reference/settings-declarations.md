@@ -198,11 +198,14 @@ The Insert menu hosts `system/menu`'s settings page as its body, on the mods' UI
 asks `vk_ui.cpp` `ui_host`; the page takes the menu's input itself, `ui_tick`): the renderer draws no row of its own.
 `ui_tick` asks for the page too, at the first tick with the menu open (`menu_host_ask`, at the same rects,
 `host_rects`), so it is laid out before the menu is first drawn: a headless run draws the menu only into a shot.
-While `system/menu` or `system/mods-tab` does not run (the script engine or a script did not start), the UI thread hosts
+While `system/menu` or `system/mods-tab` does not run (the script engine or a script did not start, or its faults stopped it), the UI thread hosts
 the fallback's page in `system/menu`'s place (`game_ui::core::Host`'s `fallback`, set by `longshot-game/src/ui.rs`):
 engine code, no mod (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, committed with
-`Services::engine_ui_commit`, never in the mods' list), with Resume, Output resolution, Turn mods off (then Restart
-now) and Quit (asked first). Never the normal path. The menu keeps its frame (the dimmed game, the banner with the logo
+`Services::engine_ui_commit`, never in the mods' list), with what happened (it did not start, or it stopped after N
+faults and the last one's reason, from the loader's row), Resume, Restart the menu (when it stopped: `Edit::Restart`),
+Output resolution, Turn mods off (then Restart now) and Quit (asked first). Never the normal path: a built-in mod the
+runtime stops after its faults starts again by itself once a session, 5 s later (the loader's `SYSTEM_RESTART_NS`),
+so the fallback stays only when it faults out again. The menu keeps its frame (the dimmed game, the banner with the logo
 and the version, the help box, the prompts); the page's top `Tabs` have their titles drawn on the menu's banner; Back
 goes to its `@no` or `@back` control (else the menu closes, after the restart question when a change waits for one),
 and Enter on an `@close` control closes the menu. A permission prompt opens the menu for the Mods tab system mod to show it

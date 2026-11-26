@@ -540,6 +540,10 @@ pub struct Row {
     off_why: String,
     confine_wait: bool,
     restart_asked: bool,
+    /// A built-in mod stopped by its faults starts again by itself at this time (host ns), once a session.
+    auto_restart_at: Option<i64>,
+    /// It was started again by itself once: stopped by its faults again, it stays stopped.
+    auto_restarted: bool,
     gone: bool,
     /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
     reloading: bool,
@@ -583,6 +587,8 @@ impl Row {
             off_why: String::new(),
             confine_wait: false,
             restart_asked: false,
+            auto_restart_at: None,
+            auto_restarted: false,
             gone: false,
             reloading: false,
         }
@@ -759,6 +765,16 @@ fn waits_for_build(r: &Row) -> bool {
 /// Whether two host paths name the same file, as the C compared them (any case on Windows).
 fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) } else { a == b }
+}
+
+/// How long a built-in mod stopped by its faults waits before it starts again by itself (once a session).
+pub const SYSTEM_RESTART_NS: i64 = 5_000_000_000;
+
+/// Whether a stop's reason is the script runtime's stop after its faults ("stopped after 3 faults in a minute; ...").
+fn stopped_by_faults(why: &str) -> bool {
+    why.strip_prefix("stopped after ")
+        .and_then(|r| r.split_once(' '))
+        .is_some_and(|(n, rest)| n.parse::<u32>().is_ok() && rest.starts_with("faults"))
 }
 
 fn log(text: &str) {
@@ -2683,6 +2699,7 @@ impl Loader {
         self.native_frames(main, services);
         // (dev.reloading, order 18, and the reloads, before stopping, 19: stopped here, started next frame)
         self.watch_frame(main, services, scripts);
+        self.auto_restart_frame();
         if std::mem::take(&mut self.switch_dirty) {
             self.switch_frame(main, services, scripts);
             self.tab_dirty = true;
@@ -2850,7 +2867,32 @@ impl Loader {
             }
             return;
         }
+        if r.system && !r.auto_restarted && stopped_by_faults(why) {
+            // (a built-in mod is never lost for the session to one bad moment: started again once, after a pause)
+            r.auto_restarted = true;
+            r.auto_restart_at = Some(host_sys::time::now_ns().saturating_add(SYSTEM_RESTART_NS));
+            warn(&format!(
+                "script runtime: {id}: a built-in mod stopped by its faults: it starts again by itself in {} s, once \
+                 this session ({why})",
+                SYSTEM_RESTART_NS / 1_000_000_000
+            ));
+        }
         r.set(State::Stopped, why);
+    }
+
+    /// The built-in mods whose pause after their faults' stop is over asked to start again (at this frame's switches).
+    fn auto_restart_frame(&mut self) {
+        let now = host_sys::time::now_ns();
+        for r in &mut self.rows {
+            if r.auto_restart_at.is_some_and(|at| now >= at) {
+                r.auto_restart_at = None;
+                if r.state == State::Stopped && r.chosen.is_some() {
+                    r.restart_asked = true;
+                    self.switch_dirty = true;
+                    log(&format!("script runtime: {}: starting again by itself, after its faults' stop", r.id));
+                }
+            }
+        }
     }
 
     fn stop_native(&mut self, main: &MainThread, services: &mut Services, i: usize) {

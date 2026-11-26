@@ -860,7 +860,7 @@ or not ([hot reload](dev.md)); a script mod's switch in the Mods tab applies at 
 | 2 ms of one mod's script in a frame | Warned about in the log, at most every 10 seconds |
 | 8 ms of one mod's script in a frame | A fault: the callback that crosses it is interrupted there, and the mod's callbacks after it wait for the next frame |
 | 4 ms of every mod's script together in a frame | Warned about in the log |
-| 3 faults in a minute | The mod is stopped for the session: its subscriptions end, its interpreter is freed, and the log and the Mods tab say why |
+| 3 faults in a minute | The mod is stopped for the session: its subscriptions end, its interpreter is freed, and the log and the Mods tab say why. A built-in mod (`system/`) starts again by itself once, 5 s later, and stays stopped if its faults stop it again |
 | One call 500 ms past its budget | The mod is stopped at once, as for 3 faults: a built-in or API call that held the game that long, where nothing could interrupt it |
 | 1 s for the entry module, its imports included | The mod does not start |
 | 100 log lines a second | The rest of that second's lines are dropped and counted; the log says how many once the second is over. Nothing is thrown |

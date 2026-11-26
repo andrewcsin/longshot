@@ -1789,3 +1789,91 @@ fn a_folder_named_off_is_left_out_and_said() {
     assert_eq!(skipped, ["-b", "_c"]);
     assert!(l.skipped()[0].1.contains("starts with -"));
 }
+
+/// A built-in script mod (system/menu, `always`) installed in the game folder as the build's table trusts it.
+fn system_menu(disk: &Arc<MemDisk>) -> LoaderConfig {
+    disk.put("/g/system_mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/g/system_mods/menu/main.js", "");
+    disk.make_dirs(Path::new("/p"));
+    let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new("/g/system_mods/menu"), false).unwrap();
+    let mut cfg = config(disk, &[]);
+    cfg.system_table = SystemTable {
+        mods: vec![crate::system::SystemEntry {
+            name: "menu".into(),
+            sha256: sha.into(),
+            on: true,
+            always: true,
+            required: false,
+            legacy_switch: None,
+        }]
+        .into(),
+        ipc: Vec::new().into(),
+    };
+    cfg
+}
+
+#[test]
+fn a_built_in_mod_stopped_by_its_faults_starts_again_once_after_a_pause_then_stays_stopped() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(system_menu(&disk));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let i = l.row("system/menu").expect("its row");
+    assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
+    let fault_out = |s: &mut Scripts| {
+        s.faulted.push("system/menu".into());
+        s.reap.push((
+            ModId::new("system/menu"),
+            "stopped after 3 faults in a minute; the last, in longshot/ui flush: it ran 5.7 ms of CPU".into(),
+        ));
+    };
+    // (its faults stop it: stopped, and started again by itself once the pause is over, not before)
+    fault_out(&mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[i].state, State::Stopped);
+    host_sys::fake::advance(SYSTEM_RESTART_NS - 1_000_000_000);
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[i].state, State::Stopped, "still in its pause");
+    host_sys::fake::advance(1_000_000_000);
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
+    assert_eq!(s.started, ["system/menu", "system/menu"]);
+    let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+    assert!(
+        lines.iter().any(|t| t.contains("system/menu: a built-in mod stopped by its faults: it starts again")),
+        "{lines:?}"
+    );
+    // (stopped by its faults again: it stays stopped for the session, and the menu's fallback shows)
+    fault_out(&mut s);
+    l.frame(&main, &mut services, &mut s);
+    host_sys::fake::advance(10 * SYSTEM_RESTART_NS);
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[i].state, State::Stopped);
+    assert!(l.rows()[i].why.starts_with("stopped after 3 faults"), "{}", l.rows()[i].why);
+    assert_eq!(s.started.len(), 2, "started again once only");
+}
+
+#[test]
+fn a_players_mod_stopped_by_its_faults_stays_stopped() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    s.faulted.push("a/hud".into());
+    s.reap.push((ModId::new("a/hud"), "stopped after 3 faults in a minute; the last, in the frame: x".into()));
+    l.frame(&main, &mut services, &mut s);
+    host_sys::fake::advance(10 * SYSTEM_RESTART_NS);
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(l.rows()[l.row("a/hud").unwrap()].state, State::Stopped);
+    assert_eq!(s.started, ["a/hud"]);
+}

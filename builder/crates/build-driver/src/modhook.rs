@@ -195,12 +195,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/test-scratch")
-            .join(format!("modhook-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::scratch(&format!("modhook-{name}"))
     }
 
     #[test]

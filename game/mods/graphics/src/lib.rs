@@ -6,8 +6,8 @@
 //! `game/settings_abi.h`'s `LsSettings`, made by `schema-gen`). The mod has no code of its own: its settings' effects
 //! are the renderer's and the host's, which read the snapshot.
 //!
-//! Until the renderer's own rows go (#2434 step f), the settings service leaves these declarations out
-//! ([`api::settings::AREA_SETTINGS_LIVE`]): the renderer still keeps the same keys.
+//! The game owns these settings and the options file (#2434 step d, [`api::settings::AREA_SETTINGS_LIVE`]); until the
+//! menu mod lays them out (step e) the renderer's own rows still draw them and hand their lines back to the game.
 
 use api::mods::{Mod, ModCx, ModError};
 

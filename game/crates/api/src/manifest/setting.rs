@@ -324,6 +324,11 @@ pub fn value_ok(s: &SettingSpec, v: &J) -> Result<(), String> {
         SettingType::Toggle => v.as_bool().map(|_| ()).ok_or_else(|| "a toggle is true or false".into()),
         SettingType::Choice { options } => {
             let n = options.len();
+            // (a choice whose options go on with a list only the renderer or the host knows, `choicesFrom`: any index
+            // past its own; the list's end is the codec's to check, api::settings::service options_lines)
+            if s.native.choices_from.is_some() && whole_in(v, 0.0, f64::from(i32::MAX)) {
+                return Ok(());
+            }
             if whole_in(v, 0.0, n as f64 - 1.0) {
                 Ok(())
             } else {

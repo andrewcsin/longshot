@@ -205,10 +205,13 @@ void game_setting_set(const char *key, int value);
 /* (into out, cap bytes; "" none) */
 void game_setting_text(const char *key, int value, char *out, size_t cap);
 void game_setting_hint(const char *key, int value, char *out, size_t cap);
-/* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL while
-   the renderer still owns them. Valid until two more changes: read a field per use (host/game_settings.h). Any thread */
+/* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
+   game_init. Valid until two more changes: read a field per use (host/game_settings.h). Any thread */
 struct LsSettings;
 const struct LsSettings *game_settings(void);
+/* The settings as this run started with them (what applies at the next start is read from it), NULL before game_init:
+   host/rx_backend.c hands both to the renderer when it loads it. Valid for the run */
+const struct LsSettings *game_settings_at_start(void);
 /* The options file read at start: each key and its text as the file holds it (the renderer's ini reader hands over
    every line it does not own; any thread, before game_init too). The game's keys to write back: those the game side
    read or set (index i, NULL past the last; index 0 takes a new list), their text, and whether a key is one of them

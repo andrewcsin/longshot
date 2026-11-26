@@ -308,6 +308,9 @@ unsafe extern "C" {
     /// host/hos_main.c: the screens kept whole, as the renderer's Ultrawide menus row (or `HOS_WIDE_KEEP`) set it at
     /// this present (a C `volatile uint32_t`).
     pub static hos_wide_keep_mask: core::sync::atomic::AtomicU32;
+    /// host/hos_main.c: the picture's shape the host started the game at (its camera aspect), 0 when none; set before
+    /// `game_init` and not changed after it.
+    pub static hos_aspect_ratio: f32;
     /// Main's guest address (the lift's gen/image.c), 0 when the build has no main.
     pub static hos_main_base: u64;
     /// Main's size in bytes.

@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use game_sites::MainThread;
 use serde_json::Value as J;
 
-use super::decl::{self, Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+use super::decl::{self, Codec, Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use super::options::OptionsFile;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
@@ -274,6 +274,121 @@ pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
         SettingType::Button => return None,
     };
     setting::value_ok(s, &v).ok().map(|()| v)
+}
+
+/// The whole number at the start of a line, as C's `atoi` reads it (leading blanks, a sign, digits), `None` with none.
+fn leading_int(text: &str) -> Option<i64> {
+    let t = text.trim_start();
+    let (neg, digits) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let n: i64 = digits[..end].parse().ok()?;
+    Some(if neg { -n } else { n })
+}
+
+/// `WxH` as two numbers, `(0, 0)` for anything else.
+fn size_of_text(text: &str) -> (u32, u32) {
+    let Some((w, h)) = text.trim().split_once(['x', 'X']) else { return (0, 0) };
+    match (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => (w, h),
+        _ => (0, 0),
+    }
+}
+
+/// The lines a device's codec keeps its id and name in.
+fn device_keys(codec: Codec) -> Option<(&'static str, Option<&'static str>)> {
+    match codec {
+        Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),
+        Codec::Monitor => Some(("fullscreen_monitor_id", Some("fullscreen_monitor_name"))),
+        Codec::Mic => Some(("microphone_device", None)),
+        Codec::Gpu => Some(("gpu_device_id", None)),
+        _ => None,
+    }
+}
+
+/// A setting's value as the options file holds it, `None` for no line or not one of its values. The engine's settings
+/// (the area mods', [`super::AREA_MODS`]) keep the lines the renderer wrote, by their declaration's codec
+/// ([`decl::NativeUse`]): a choice's `first` added to its index, `output_res`'s `WxH` (its place among this PC's output
+/// sizes, `host_sys::settings_link::capabilities`), a monitor by its name, a device's choice of none by an empty id.
+/// Every other setting reads as [`line_value`] reads its line.
+fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
+    let n = &s.native;
+    let choice = matches!(s.kind, SettingType::Choice { .. });
+    let v = match n.codec {
+        Codec::Size => {
+            let (w, h) = size_of_text(&options.line(&s.id)?);
+            if (w, h) == (0, 0) {
+                J::from(0)
+            } else {
+                let caps = host_sys::settings_link::capabilities()?;
+                let at = caps.sizes().iter().position(|z| u32::from(z.w) == w && u32::from(z.h) == h)?;
+                J::from(at + 1)
+            }
+        }
+        Codec::Monitor | Codec::Device => {
+            let (id_key, name_key) = device_keys(n.codec)?;
+            let id = options.line(id_key).unwrap_or_default();
+            if id.trim().is_empty() {
+                J::from(0)
+            } else if n.codec == Codec::Monitor {
+                let name = options.line(name_key?)?;
+                let caps = host_sys::settings_link::capabilities()?;
+                J::from(caps.monitors().iter().position(|m| *m == name.trim_end())? + 1)
+            } else {
+                return None; // (the host's list of audio outputs is not the game's yet: #2434 step e)
+            }
+        }
+        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
+            J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
+        }
+        _ => return line_value(s, &options.line(&s.id)?),
+    };
+    setting::value_ok(s, &v).ok().map(|()| v)
+}
+
+/// The lines a value is written as (key, text), by its declaration's codec as [`options_value`] reads them; `Err` for a
+/// value the file cannot hold here (an output size or a device not in the lists the game knows).
+fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String> {
+    let n = &s.native;
+    let choice = matches!(s.kind, SettingType::Choice { .. });
+    let index = || v.as_i64().unwrap_or(0);
+    Ok(match n.codec {
+        Codec::Size => {
+            let i = index();
+            let text = if i <= 0 {
+                "0x0".to_owned()
+            } else {
+                let caps = host_sys::settings_link::capabilities().ok_or("no output sizes known yet")?;
+                let z = usize::try_from(i - 1)
+                    .ok()
+                    .and_then(|i| caps.sizes().get(i).copied())
+                    .ok_or("not one of this PC's output sizes")?;
+                format!("{}x{}", z.w, z.h)
+            };
+            vec![(s.id.clone(), text)]
+        }
+        Codec::Monitor | Codec::Device => {
+            if index() != 0 {
+                return Err("a device is chosen in the menu (its id is the renderer's or the host's)".into());
+            }
+            let (id_key, name_key) = device_keys(n.codec).ok_or("no device lines")?;
+            let mut out = vec![(id_key.to_owned(), String::new())];
+            out.extend(name_key.map(|k| (k.to_owned(), String::new())));
+            out
+        }
+        Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
+            let mut out = vec![(s.id.clone(), index().saturating_add(n.first).to_string())];
+            if n.codec == Codec::Gpu {
+                // (by its place alone: the renderer finds its card again and writes it, gpu_choice.h)
+                out.push(("gpu_device_id".to_owned(), String::new()));
+            }
+            out
+        }
+        _ => vec![(s.id.clone(), options_text(s, v))],
+    })
 }
 
 /// A setting's value published for site handlers on game threads: an atomic copy the service stores on each change.
@@ -585,7 +700,7 @@ impl Settings {
     /// values, else its default.
     fn value_of(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept) -> (J, bool) {
         let stored = match kept {
-            Kept::Options => self.options.line(&s.id).and_then(|t| line_value(s, &t)),
+            Kept::Options => options_value(&*self.options, s),
             Kept::Run => self.run.get(&(id.to_owned(), s.id.clone())).cloned(),
             Kept::Mod => match storage.setting_get(id, ver, s.scope, &s.id) {
                 Ok(Some(text)) => serde_json::from_str::<J>(&text).ok().filter(|v| setting::value_ok(s, v).is_ok()),
@@ -638,7 +753,11 @@ impl Settings {
         };
         if kept == Kept::Options {
             let v = v.unwrap_or_else(|| s.default.clone());
-            self.options.set_line(&s.id, &options_text(s, &v));
+            let lines = options_lines(s, &v)
+                .map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
+            for (key, text) in lines {
+                self.options.set_line(&key, &text);
+            }
             return Ok(setting::json_of(s, &v) != before);
         }
         if kept == Kept::Run {

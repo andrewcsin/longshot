@@ -726,6 +726,10 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
         return NULL;
     }
+    /* (#2434 d: the game owns the options file, read at game_init: the renderer is handed its settings before its start,
+       which reads its rows' lines from the game's and their values from this) */
+    if (r->settings_apply && game_settings() && game_settings_at_start())
+        (void)r->settings_apply(game_settings(), game_settings_at_start());
     return r;
 }
 

@@ -12,11 +12,12 @@ pub mod service;
 pub const AREA_MODS: &[&str] =
     &["system/audio", "system/controls", "system/developer", "system/gameplay", "system/graphics", "system/interface"];
 
-/// Whether the area mods' settings are declared to the settings service. Off until the renderer's own rows and its
-/// options file go (#2434 step f): until then the renderer keeps the same keys, and declaring both would show each
-/// row twice and write each line twice. The loader reads it ([`AREA_MODS`]); the step that removes the renderer's
-/// rows turns it on, and takes this switch away.
-pub const AREA_SETTINGS_LIVE: bool = false;
+/// Whether the area mods' settings are declared to the settings service, and the game owns the options file (#2434
+/// step d). On: the game reads and writes `longshot_options.ini` and hands the renderer and the host a snapshot; the
+/// renderer's own rows still draw the menu (their lines handed back to the game) and the game leaves the area mods'
+/// rows out of the list it gives the renderer, so no row shows twice. The switch goes with the renderer's rows
+/// (#2434 step f).
+pub const AREA_SETTINGS_LIVE: bool = true;
 
 /// Whether the loader declares a native mod's settings now: every mod's but an area mod's while
 /// [`AREA_SETTINGS_LIVE`] is off.

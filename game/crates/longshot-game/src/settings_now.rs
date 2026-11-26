@@ -1,29 +1,41 @@
 //! The game as the owner of `longshot_options.ini` and of the settings the native sides read (#2434 step d).
 //!
-//! With [`api::settings::AREA_SETTINGS_LIVE`] on, the settings service's options lines are [`DocOptions`]: the whole
-//! file as one [`OptionsDoc`], read at `game_init` (its old versions moved, [`options_store::migrate`]) and written
-//! again a moment after a change, by the game alone. Each change of a line rebuilds the snapshot ([`LsSettings`]) from
-//! the area mods' values in the document and hands it on:
+//! The settings service's options lines are [`DocOptions`]: the whole file as one [`OptionsDoc`], read at `game_init`
+//! (its old versions moved, [`options_store::migrate`]) and written again a moment after a change, by the game alone.
+//! Each change rebuilds the snapshot ([`LsSettings`]) from the area mods' values in the document and hands it on:
 //!
 //! - to the renderer, `settings_link::apply(now, at_start)`, the start's snapshot kept for what applies at the next
-//!   start;
+//!   start (the host hands the renderer the first one when it loads it, `host/rx_backend.c`);
 //! - to the host, [`game_settings`]: the latest snapshot behind an atomic pointer, the ones before it kept alive for
 //!   [`KEPT`] more changes, so a reader on another thread that read the pointer just before a change still reads a
 //!   whole snapshot.
 //!
-//! With the switch off the renderer still owns the file ([`crate::options::IniOptions`]) and [`game_settings`] answers
-//! NULL: the host reads the renderer's rows as before (`host/game_settings.h`).
+//! Two kinds of change come in:
+//!
+//! - **The game's** (a mod, the control bridge, the menu through the settings service: [`OptionsFile::set_line`]): what
+//!   the engine's settings do to each other is made here ([`crate::engine_rules`]: the Quality preset's rows, Custom
+//!   once a row a preset sets is changed), then the snapshot goes to the renderer and the host.
+//! - **The renderer's** (its rows, until the menu mod owns the layout, #2434 step e: `game_options_load`,
+//!   [`DocOptions::from_renderer`]): its own lines as its writer made them, the rows' effects already made. They go to
+//!   the host's snapshot only: the renderer has them.
+//!
+//! The run's environment switches over saved settings (`HOS_REALTIME_STEP=1`, `RX_VK_PACE=0`, ...:
+//! [`crate::engine_rules::env_overrides`]) are a layer over the document that is never written: the snapshot and the
+//! service's reads see the switch's value, the file keeps the player's. A change to another value (the player's, a
+//! preset's) takes the layer off that setting for the rest of the run, as the renderer's `env_release` did.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use api::settings::{OptionsFile, SettingDecl};
+use api::settings::{OptionsFile, SettingDecl, Store};
 use host_sys::settings_abi::LsSettings;
 
-use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc};
+use crate::engine_rules::{self, AutoChoice};
+use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
 
 /// How many snapshots before the latest stay allocated.
 const KEPT: usize = 2;
@@ -33,116 +45,307 @@ const WRITE_AFTER: Duration = Duration::from_millis(500);
 /// The options file as the game owns it.
 pub struct DocOptions {
     doc: Mutex<OptionsDoc>,
-    /// Where it is written; `None` (no profile chosen) keeps it in memory.
+    /// Where it is written; `None` (no file for this run) keeps it in memory.
     path: Option<PathBuf>,
     /// The area mods' declarations, read once.
     decls: Vec<SettingDecl>,
+    /// The run's environment switches over saved values, by key: each line's text as the file would hold it.
+    overrides: Mutex<BTreeMap<String, String>>,
     /// A write is owed.
     dirty: AtomicBool,
     generation: AtomicU64,
+    /// The keys as the renderer last listed them (`game_options_key` hands out pointers into it).
+    listed: Mutex<Vec<CString>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl DocOptions {
-    /// The file at `path` read (none or unreadable: an empty one), its old versions moved as the renderer moved them
-    /// (`aspect`: the shape the host started the picture at), and its values held to their declarations.
+    /// The file's `text` (none: empty), its old versions moved as the renderer moved them (`aspect`: the shape the host
+    /// started the picture at), its values held to their declarations, and `overrides` (key, text) over it for the run.
     #[must_use]
-    pub fn open(path: Option<PathBuf>, decls: Vec<SettingDecl>, aspect: Option<f32>) -> Self {
-        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let mut doc = OptionsDoc::parse(&text);
+    pub fn from_text(
+        text: &str,
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        aspect: Option<f32>,
+        overrides: &[(&str, String)],
+    ) -> Self {
+        let mut doc = OptionsDoc::parse(text);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
+        let version = doc.value_text("options_version").map_or(0, options_store::atoi);
         options_store::migrate(&doc, &mut values, aspect);
         options_store::write_values(&mut doc, &decls, &values);
-        let moved = doc.value_text("options_version").map(options_store::atoi) != Some(OPTIONS_VERSION);
-        if had && moved {
+        // (7: Sprint's Toggle on by default; a file from before wrote toggle_sprint=0, the held default then)
+        if had && version < 7 && doc.value_text("toggle_sprint") != Some("1") {
+            doc.set("toggle_sprint", "1");
+        }
+        let moved = had && version != OPTIONS_VERSION;
+        if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        let me =
-            Self { doc: Mutex::new(doc), path, decls, dirty: AtomicBool::new(false), generation: AtomicU64::new(0) };
-        if had && moved {
-            me.dirty.store(true, Ordering::Release);
+        let held = overrides
+            .iter()
+            .filter_map(|(k, t)| {
+                let d = decls.iter().find(|d| d.key == *k)?;
+                Some(((*k).to_owned(), held_text(d, t)?))
+            })
+            .collect();
+        Self {
+            doc: Mutex::new(doc),
+            path,
+            decls,
+            overrides: Mutex::new(held),
+            dirty: AtomicBool::new(moved),
+            generation: AtomicU64::new(0),
+            listed: Mutex::new(Vec::new()),
         }
-        me
+    }
+
+    /// The file at `path` read (none or unreadable: an empty one), as [`Self::from_text`].
+    #[must_use]
+    pub fn open(
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        aspect: Option<f32>,
+        overrides: &[(&str, String)],
+    ) -> Self {
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        Self::from_text(&text, path, decls, aspect, overrides)
     }
 
     fn doc(&self) -> MutexGuard<'_, OptionsDoc> {
-        self.doc.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.doc)
     }
 
-    /// The snapshot of the document's values now, its generation moved on.
+    fn decl(&self, key: &str) -> Option<&SettingDecl> {
+        self.decls.iter().find(|d| d.key == key)
+    }
+
+    /// The snapshot of the values now, the environment's over the file's, its generation moved on.
     #[must_use]
     pub fn snapshot(&self) -> LsSettings {
-        let values = options_store::read_values(&self.doc(), &self.decls);
+        let mut doc = self.doc().clone();
+        for (k, t) in lock(&self.overrides).iter() {
+            doc.set(k, t);
+        }
+        let values = options_store::read_values(&doc, &self.decls);
         options_store::snapshot(&values, self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1))
     }
 
-    /// The file's text as it would be written now.
+    /// The file's text as it would be written now (never the environment's values).
     #[must_use]
     pub fn text(&self) -> String {
         self.doc().render()
     }
 
-    /// Writes the file when a write is owed (a temporary file beside it, then renamed over it). False: not written.
+    /// `key`'s line as the file holds it (the environment's layer left out).
+    #[must_use]
+    pub fn file_line(&self, key: &str) -> Option<String> {
+        self.doc().value_text(key).map(str::to_owned)
+    }
+
+    /// Every key with a line, in the file's order.
+    #[must_use]
+    pub fn keys(&self) -> Vec<String> {
+        self.doc().keys().into_iter().map(str::to_owned).collect()
+    }
+
+    /// Writes the file when a write is owed. False: not written.
     pub fn flush(&self) -> bool {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return false;
         }
         let Some(path) = &self.path else { return false };
-        let text = self.text();
-        let part = path.with_extension("ini.part");
-        let done = std::fs::write(&part, text.as_bytes()).and_then(|()| std::fs::rename(&part, path));
-        if let Err(e) = done {
-            host_sys::log::warn(&format!("game: the options file {} not written: {e}", path.display()));
-            self.dirty.store(true, Ordering::Release);
-            return false;
+        match write_whole(path, &self.text()) {
+            Ok(()) => true,
+            Err(e) => {
+                host_sys::log::warn(&format!("game: the options file {} not written: {e}", path.display()));
+                if e.kind() != std::io::ErrorKind::PermissionDenied {
+                    self.dirty.store(true, Ordering::Release); // (tried again at the next change, or at the end)
+                }
+                false
+            }
         }
-        true
+    }
+
+    /// A line set: `true` when the document or the environment's layer changed. A line the environment holds at the
+    /// same value is left as it is; at another, the layer comes off it and the line is set.
+    fn put(&self, key: &str, text: &str) -> bool {
+        let mut changed = false;
+        {
+            let mut o = lock(&self.overrides);
+            if let Some(forced) = o.get(key) {
+                if same_text(key, forced, text) {
+                    return false;
+                }
+                o.remove(key);
+                changed = true;
+            }
+        }
+        let mut doc = self.doc();
+        if doc.value_text(key) != Some(text) {
+            doc.set(key, text);
+            changed = true;
+        }
+        changed
+    }
+
+    /// A line as the renderer's writer made it (its rows, its own lines: `memory_budget`, `auto_for`, the controls'
+    /// `pad_`, `key_` and `toggle_`): kept, and the host's snapshot made again. Nothing else follows from it: the
+    /// renderer made the rows' effects.
+    pub fn from_renderer(&self, key: &str, text: &str) {
+        let text = text.trim_end_matches(['\r', '\n']);
+        if key.is_empty() || !self.put(key, text) {
+            return;
+        }
+        self.dirty.store(true, Ordering::Release);
+        self.publish_host();
+        writer_wake();
+    }
+
+    /// What follows from the game's change of `key` (the Quality preset's rules), made in the document.
+    fn rules_after(&self, key: &str) {
+        let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+        if key == "quality_preset" {
+            let caps = host_sys::settings_link::capabilities();
+            let has = |n: &str| caps.as_ref().is_some_and(|c| c.has(n));
+            let auto = caps.as_ref().map_or_else(AutoChoice::default, |c| AutoChoice {
+                tier: i64::from(c.auto_tier),
+                upscaler: i64::from(c.auto_upscaler),
+                resolution: i64::from(c.auto_resolution),
+            });
+            let lines = engine_rules::preset_lines(int("quality_preset"), int("dlss"), has, auto);
+            let tier = lines.iter().any(|(k, _)| *k == "resolution");
+            for (k, v) in lines {
+                let text = v.to_string();
+                let held = self.decl(k).and_then(|d| held_text(d, &text)).unwrap_or(text);
+                self.put(k, &held);
+            }
+            if tier {
+                let (k, v) = engine_rules::SHADOW_RESOLUTION;
+                crate::menu::set(k, v);
+            }
+            return;
+        }
+        // (a row a preset sets, changed: Custom, the preset it came from kept in memory_budget)
+        if self.decl(key).is_some_and(|d| d.store == Store::Options && !d.preset_exempt) && int("quality_preset") != 0 {
+            self.put("quality_preset", "0");
+        }
     }
 
     fn changed(&self) {
         self.dirty.store(true, Ordering::Release);
-        publish(self.snapshot());
+        let now = self.snapshot();
+        let at_start = AT_START.get_or_init(|| now.clone());
+        if !host_sys::settings_link::apply(&now, at_start) {
+            host_sys::log::info(
+                "game: the renderer did not take the settings snapshot (none yet, or before version 71)",
+            );
+        }
+        self.publish_host();
         writer_wake();
+    }
+
+    /// The latest snapshot made the host's ([`game_settings`]).
+    fn publish_host(&self) {
+        let mut ring = lock(&RING);
+        let held = Box::new(self.snapshot());
+        NOW.store(core::ptr::from_ref::<LsSettings>(&held).cast_mut(), Ordering::Release);
+        ring.push_back(held);
+        while ring.len() > KEPT + 1 {
+            ring.pop_front();
+        }
     }
 }
 
 impl OptionsFile for DocOptions {
     fn line(&self, key: &str) -> Option<String> {
+        if let Some(t) = lock(&self.overrides).get(key) {
+            return Some(t.clone());
+        }
         self.doc().value_text(key).map(str::to_owned)
     }
 
     fn set_line(&self, key: &str, text: &str) {
-        let changed = {
-            let mut doc = self.doc();
-            let changed = doc.value_text(key) != Some(text);
-            if changed {
-                doc.set(key, text);
-            }
-            changed
-        };
-        if changed {
+        if self.put(key, text) {
+            self.rules_after(key);
             self.changed();
         }
     }
 }
 
+/// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one
+/// the declaration does not keep.
+fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
+    let one = OptionsDoc::parse(&format!("{}={text}\n", d.key));
+    match options_store::read_values(&one, std::slice::from_ref(d)).remove(d.key.as_ref())? {
+        Saved::Int(n) | Saved::Device(n, _) => Some(n.to_string()),
+        Saved::Size(w, h) => Some(format!("{w}x{h}")),
+    }
+}
+
+/// Whether two texts of `key`'s line hold the same value (`output_res`'s sizes by their numbers).
+fn same_text(key: &str, a: &str, b: &str) -> bool {
+    a == b || (key == "output_res" && options_store::parse_size(a) == options_store::parse_size(b))
+}
+
+/// `text` written over the file at `path` whole: through a link to the file it names, beside it as `<name>.part` with
+/// the file's permissions, then moved over it; in place where that cannot be. A read-only file is kept.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let perms = std::fs::metadata(&real).ok().map(|m| m.permissions());
+    if perms.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only: kept"));
+    }
+    let mut part = real.clone().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let beside = std::fs::write(&part, text.as_bytes())
+        .and_then(|()| perms.map_or(Ok(()), |p| std::fs::set_permissions(&part, p)))
+        .and_then(|()| std::fs::rename(&part, &real));
+    if beside.is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&part);
+    std::fs::write(&real, text.as_bytes())
+}
+
 /// The game's options file for the run, once [`open`] made it.
 static DOC: OnceLock<Arc<DocOptions>> = OnceLock::new();
 
-/// Opens the options file as the game's own and hands its first snapshot to the renderer and the host. Once, at
-/// `game_init`, before the settings service starts; later calls give the same.
+/// Opens the options file as the game's own and makes its first snapshot, the start's. Once, at `game_init`, before
+/// the settings service starts and before the renderer loads (the host hands it the snapshot then); later calls give
+/// the same.
 pub fn open() -> Arc<DocOptions> {
     Arc::clone(DOC.get_or_init(|| {
-        let doc = DocOptions::open(host_sys::paths::options_file(), options_store::area_decls(), None);
-        publish(doc.snapshot());
+        let overrides = engine_rules::env_overrides(host_sys::paths::switch);
+        let doc = DocOptions::open(
+            host_sys::paths::options_file(),
+            options_store::area_decls(),
+            host_sys::paths::started_aspect(),
+            &overrides,
+        );
+        let _ = AT_START.set(doc.snapshot());
+        doc.publish_host();
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
+        }
+        if !overrides.is_empty() {
+            let keys: Vec<&str> = overrides.iter().map(|(k, _)| *k).collect();
+            host_sys::log::info(&format!(
+                "game: settings this run from the environment, not saved: {}",
+                keys.join(", ")
+            ));
         }
         Arc::new(doc)
     }))
 }
 
-/// The game's options file, `None` while the renderer still owns it.
+/// The game's options file, `None` before [`open`].
 #[must_use]
 pub fn opened() -> Option<Arc<DocOptions>> {
     DOC.get().cloned()
@@ -194,53 +397,173 @@ static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
 static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
 
-/// `now` made the latest snapshot: the host's [`game_settings`] and the renderer's (with the start's).
-pub fn publish(now: LsSettings) {
-    let at_start = AT_START.get_or_init(|| now.clone());
-    if !host_sys::settings_link::apply(&now, at_start) {
-        host_sys::log::info("game: the renderer did not take the settings snapshot (none, or before version 71)");
-    }
-    let held = Box::new(now);
-    let mut ring = RING.lock().unwrap_or_else(PoisonError::into_inner);
-    NOW.store(core::ptr::from_ref::<LsSettings>(&held).cast_mut(), Ordering::Release);
-    ring.push_back(held);
-    while ring.len() > KEPT + 1 {
-        ring.pop_front();
-    }
-}
-
-/// The game's settings as the host reads them: the latest snapshot, NULL while the renderer still owns them
-/// ([`api::settings::AREA_SETTINGS_LIVE`] off). The snapshot stays valid until [`KEPT`] more changes: read a field
-/// per use, never keep the pointer. Any thread.
+/// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. The snapshot stays valid
+/// until [`KEPT`] more changes: read a field per use, never keep the pointer. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_settings() -> *const LsSettings {
     NOW.load(Ordering::Acquire).cast_const()
+}
+
+/// The settings as this run started with them (a setting that applies at the next start is read from it), NULL before
+/// `game_init`: the host hands it to the renderer with [`game_settings`] when it loads it. Valid for the run.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_settings_at_start() -> *const LsSettings {
+    AT_START.get().map_or(core::ptr::null(), core::ptr::from_ref)
+}
+
+/// The renderer's listing of the document's keys (`game_options_key`): index 0 lists them again; NULL past the last.
+#[must_use]
+pub fn listed_key(doc: &DocOptions, i: usize) -> *const core::ffi::c_char {
+    let mut listed = lock(&doc.listed);
+    if i == 0 {
+        *listed = doc.keys().into_iter().filter_map(|k| CString::new(k).ok()).collect();
+    }
+    listed.get(i).map_or(core::ptr::null(), |k| k.as_ptr())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn doc(text: &str, overrides: &[(&str, String)]) -> DocOptions {
+        DocOptions::from_text(text, None, options_store::area_decls(), None, overrides)
+    }
+
+    fn has_line(d: &DocOptions, line: &str) -> bool {
+        d.text().lines().any(|l| l == line)
+    }
+
     #[test]
     fn a_file_with_no_change_is_not_written_and_keeps_its_bytes() {
-        let doc = DocOptions::open(None, Vec::new(), None);
-        assert!(!doc.flush());
-        assert_eq!(doc.text(), "");
+        let d = doc("", &[]);
+        assert!(!d.flush());
+        assert_eq!(d.text(), "");
     }
 
     #[test]
     fn a_line_set_is_read_back_and_owes_a_write() {
-        let doc = DocOptions::open(None, Vec::new(), None);
-        doc.set_line("walk_speed", "50");
-        assert_eq!(doc.line("walk_speed").as_deref(), Some("50"));
-        assert!(doc.dirty.load(Ordering::Acquire));
+        let d = doc("", &[]);
+        d.set_line("walk_speed", "50");
+        assert_eq!(d.line("walk_speed").as_deref(), Some("50"));
+        assert!(d.dirty.load(Ordering::Acquire));
         assert!(!game_settings().is_null(), "a change publishes a snapshot");
     }
 
     #[test]
     fn the_snapshots_generation_moves_on() {
-        let doc = DocOptions::open(None, Vec::new(), None);
-        let a = doc.snapshot().generation;
-        assert!(doc.snapshot().generation > a);
+        let d = doc("", &[]);
+        let a = d.snapshot().generation;
+        assert!(d.snapshot().generation > a);
+    }
+
+    /// The FROZEN keys of `tests/test_menu_ini_keys.py` (each `"key": ...` line of its FROZEN table).
+    fn frozen() -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/test_menu_ini_keys.py");
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let at = src.find("FROZEN = {").expect("FROZEN");
+        let body = &src[at..at + src[at..].find("\n}").expect("FROZEN's end")];
+        body.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\":").map(|(k, _)| k.to_owned())).collect()
+    }
+
+    #[test]
+    fn a_file_of_every_frozen_key_is_read_and_written_back_byte_identical() {
+        let decls = options_store::area_decls();
+        let frozen = frozen();
+        let mut text = String::new();
+        let mut held = 0;
+        for d in &decls {
+            if d.store != Store::Options || !frozen.iter().any(|k| *k == d.key) {
+                continue;
+            }
+            let saved = &options_store::read_values(&OptionsDoc::default(), std::slice::from_ref(d))[d.key.as_ref()];
+            match saved {
+                Saved::Size(..) => text.push_str(&format!("{}=3840x2160\n", d.key)),
+                Saved::Int(n) => text.push_str(&format!("{}={n}\n", d.key)),
+                Saved::Device(n, _) if d.native.codec.has_line() => text.push_str(&format!("{}={n}\n", d.key)),
+                Saved::Device(..) => continue,
+            }
+            held += 1;
+        }
+        assert!(held > 100, "the area mods hold FROZEN's engine keys ({held})");
+        text.push_str(
+            "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\
+             fullscreen_monitor_name=LG\nmicrophone_device=USB Mic\ngpu_device_id=10de:2204\nmemory_budget=3\n\
+             auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=8\n\
+             pad_a=1,2\ntoggle_a=0\nkey_a=65,0\ntoggle_sprint=1\nsprint_auto_bind=3\nfrom_a_mod=hello\n",
+        );
+        for key in ["autosave:", "amd_anti-lag_2", "write-backs_line", "output_res", "menu_size", "frame_rate_cap"] {
+            assert!(text.lines().any(|l| l.starts_with(&format!("{key}="))), "{key}");
+        }
+        let d = doc(&text, &[]);
+        assert!(!d.dirty.load(Ordering::Acquire), "nothing to move");
+        assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn an_old_version_file_is_moved_and_owes_a_write() {
+        let d = DocOptions::from_text(
+            "options_version=3\nmenu_shortcut=0\nultrawide=0\ndescriptor_reuse=0\ntoggle_sprint=0\nmenu_size=0\n",
+            None,
+            options_store::area_decls(),
+            Some(1.5),
+            &[],
+        );
+        for line in [
+            "options_version=8",
+            "menu_shortcut=2",
+            "ultrawide=1",
+            "descriptor_reuse=1",
+            "toggle_sprint=1",
+            "menu_size=2",
+        ] {
+            assert!(has_line(&d, line), "{line} in {}", d.text());
+        }
+        assert!(d.dirty.load(Ordering::Acquire));
+        let new = doc("", &[]);
+        assert!(!new.text().contains("options_version"), "a first start's file is written by the first change");
+    }
+
+    #[test]
+    fn the_environments_values_reach_the_snapshot_and_are_never_saved() {
+        let env = engine_rules::env_overrides(|k| match k {
+            "HOS_REALTIME_STEP" => Some("0".to_owned()),
+            "HOS_OUTPUT_RES" => Some("1920x1080".to_owned()),
+            "RX_VK_UPSCALE" => Some("9".to_owned()),
+            _ => None,
+        });
+        let file = "game_speed=1\noutput_res=3840x2160\n";
+        let d = doc(file, &env);
+        let s = d.snapshot();
+        assert_eq!((s.game_speed, s.output_res_w, s.output_res_h, s.upscaling), (0, 1920, 1080, 2));
+        assert_eq!(d.line("game_speed").as_deref(), Some("0"), "the service reads the run's value");
+        // (the renderer hands back the value it was given: nothing changes, nothing is written)
+        d.from_renderer("game_speed", "0");
+        d.from_renderer("output_res", "1920x1080");
+        assert_eq!(d.text(), file);
+        assert!(!d.dirty.load(Ordering::Acquire));
+        // (another value, the player's: the switch's layer comes off it, and the player's is saved)
+        d.from_renderer("game_speed", "1");
+        assert_eq!(d.snapshot().game_speed, 1);
+        d.from_renderer("game_speed", "0");
+        assert!(has_line(&d, "game_speed=0"), "now the player's");
+        assert_eq!(d.snapshot().output_res_w, 1920, "the other switches still hold");
+        assert!(has_line(&d, "output_res=3840x2160"));
+    }
+
+    #[test]
+    fn a_preset_chosen_in_the_game_sets_its_rows_and_a_row_changed_makes_it_custom() {
+        let d = doc("quality_preset=0\nresolution=3\nupscaling=0\nsharpness=0\n", &[]);
+        d.set_line("quality_preset", "2");
+        for line in
+            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=1", "memory_budget=2"]
+        {
+            assert!(has_line(&d, line), "{line} in {}", d.text());
+        }
+        d.set_line("sharpness", "50");
+        assert!(has_line(&d, "quality_preset=0"), "Custom");
+        assert!(has_line(&d, "memory_budget=2"), "the preset it came from kept");
+        d.set_line("quality_preset", "4");
+        d.set_line("vsync", "1");
+        assert!(has_line(&d, "quality_preset=4"), "V-Sync is no preset's row");
     }
 }

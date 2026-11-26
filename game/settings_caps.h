@@ -7,7 +7,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 1u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 2u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -53,7 +53,8 @@ typedef struct LsCapabilities {
     uint32_t refresh_mhz;     /* the display's refresh, for Frame generation's Auto */
     uint8_t framegen_most;    /* the most made frames a frame (Frame generation's 8x at most) */
     uint8_t auto_tier;        /* the Quality preset Auto (this PC)'s tier for the card: 1 Minimum ... 5 Ultra, 0 not known */
-    uint8_t reserved[2];
+    uint8_t auto_upscaler;    /* that tier's Upscaler row value (upscaler_rows.h): the game's Quality preset Auto applies it */
+    uint8_t auto_resolution;  /* its Render resolution row value, 0 for the tier's own */
     uint16_t n_sizes;         /* the Output resolution's sizes after the game's own, smallest first */
     uint16_t n_monitors;
     uint16_t n_gpus;

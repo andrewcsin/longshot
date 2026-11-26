@@ -11,6 +11,10 @@
 //!   stays among the renderer's kept lines, as it is.
 //!
 //! Any thread: the menu's thread sets settings too, so the lines are under a lock.
+//!
+//! Once the game owns the file (#2434 step d, `crate::settings_now`), the same four calls are the renderer's way to
+//! it: `game_options_key` and `game_options_value` list the whole file's lines for its reader (`menu_init`), and
+//! `game_options_load` takes each line its writer makes ([`crate::settings_now::DocOptions::from_renderer`]).
 
 use core::ffi::{CStr, c_char};
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,6 +150,10 @@ pub unsafe extern "C" fn game_options_load(key: *const c_char, value: *const c_c
     if key.is_empty() {
         return;
     }
+    if let Some(doc) = crate::settings_now::opened() {
+        doc.from_renderer(key, value.unwrap_or(""));
+        return;
+    }
     options().load(key, value.unwrap_or(""));
 }
 
@@ -153,6 +161,9 @@ pub unsafe extern "C" fn game_options_load(key: *const c_char, value: *const c_c
 /// the one before stay valid until the next index 0).
 #[unsafe(no_mangle)]
 pub extern "C" fn game_options_key(i: core::ffi::c_int) -> *const c_char {
+    if let Some(doc) = crate::settings_now::opened() {
+        return usize::try_from(i).map_or(core::ptr::null(), |i| crate::settings_now::listed_key(&doc, i));
+    }
     let o = options();
     let mut listed = o.listed.lock().unwrap_or_else(PoisonError::into_inner);
     if i == 0 {
@@ -169,7 +180,11 @@ pub extern "C" fn game_options_key(i: core::ffi::c_int) -> *const c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_options_has(key: *const c_char) -> core::ffi::c_int {
     // SAFETY: the caller's contract.
-    unsafe { c_str(key) }.map_or(0, |k| core::ffi::c_int::from(options().has(k)))
+    let Some(k) = (unsafe { c_str(key) }) else { return 0 };
+    if let Some(doc) = crate::settings_now::opened() {
+        return core::ffi::c_int::from(doc.line(k).is_some());
+    }
+    core::ffi::c_int::from(options().has(k))
 }
 
 /// A game key's text to write (`""` for no such line), into `out` of `cap` bytes.
@@ -180,7 +195,13 @@ pub unsafe extern "C" fn game_options_has(key: *const c_char) -> core::ffi::c_in
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_options_value(key: *const c_char, out: *mut c_char, cap: usize) {
     // SAFETY: the caller's contract.
-    let text = unsafe { c_str(key) }.and_then(|k| options().line(k)).unwrap_or_default();
+    let text = unsafe { c_str(key) }
+        .and_then(|k| match crate::settings_now::opened() {
+            // (the file's line, the player's: never the environment's value over it, which the snapshot carries)
+            Some(doc) => doc.file_line(k),
+            None => options().line(k),
+        })
+        .unwrap_or_default();
     // SAFETY: the caller's contract.
     unsafe { put_text(&text, out, cap) };
 }

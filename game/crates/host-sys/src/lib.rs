@@ -904,6 +904,21 @@ pub mod paths {
         }
     }
 
+    /// The picture's shape the host started the game at (`hos_aspect_ratio`, width over height), `None` when it has
+    /// none or `HOS_ASPECT` chose it (a debugging switch: not the screen's shape).
+    #[must_use]
+    pub fn started_aspect() -> Option<f32> {
+        if switch("HOS_ASPECT").is_some() {
+            return None;
+        }
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a float the host sets once before game_init, read after it.
+        let a = unsafe { core::ptr::read_volatile(&raw const crate::ffi::hos_aspect_ratio) };
+        #[cfg(feature = "fake")]
+        let a = switch("LONGSHOT_FAKE_ASPECT").and_then(|t| t.parse::<f32>().ok()).unwrap_or(0.0);
+        (a > 0.0).then_some(a)
+    }
+
     /// An environment switch's value (`gpu/vk/switches.def`), `None` when it is not set.
     #[must_use]
     pub fn switch(name: &str) -> Option<String> {

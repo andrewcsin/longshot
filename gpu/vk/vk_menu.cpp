@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cerrno>
 #include <utility>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -758,6 +759,31 @@ bool env_holds(const int* value) {
 }
 Out player_custom_output{0, 0};   // (the player's own Output resolution size when HOS_OUTPUT_RES names another of its own)
 std::string ini_path() { return options_path(); }   // (the user folder's when --user names one: vk_paths.h)
+/// (#2434 d) The game owns longshot_options.ini: the renderer reads its lines from the game's (menu_init) and hands its
+/// own back (save), and never opens the file. Set by the first snapshot (menu_settings_apply), which the host hands over
+/// when it loads the renderer, before its start
+std::atomic<bool> game_owns_options{false};
+std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the rows from then on)
+LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: its values over the file's lines)
+bool have_first = false;
+/// printf into a string, at its end
+void appendf(std::string& o, const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n < sizeof buf) {
+        o.append(buf, (size_t)n);
+        return;
+    }
+    std::string big((size_t)n + 1, '\0');
+    va_start(ap, fmt);
+    vsnprintf(big.data(), big.size(), fmt, ap);
+    va_end(ap);
+    o.append(big.data(), (size_t)n);
+}
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
 /// Every saved row is a module's, its key its own (Setting.key), as players' files hold it: tests/test_menu_ini_keys.py
 /// keeps them as they are, so renaming a row never moves its setting. A row with none (a check's own rows) gets the key
@@ -801,7 +827,8 @@ void save() {
     // (longshot) the lines that are not the menu's are kept: the controls, pad_ and key_ (host/nn_hid.c), and their toggle_ flags
     // (and every other line the menu does not write, such as discord_app_id=: they were dropped at the next save)
     std::string kept, others;
-    if (FILE* f = fopen(ini_path().c_str(), "r")) {
+    const bool owned = game_owns_options.load(std::memory_order_acquire);   // (#2434 d: the game's file, not read here)
+    if (FILE* f = owned ? nullptr : fopen(ini_path().c_str(), "r")) {
         char line[4096];
         while (fgets(line, sizeof line, f)) {
             if (!strchr(line, '\n') && !feof(f)) {
@@ -839,66 +866,84 @@ void save() {
         }
         fclose(f);
     }
-    const auto write_lines = [&](FILE* f) {
+    const auto write_lines = [&](std::string& o) {
         for (const Row& r : rows) {
             if (r.setting && r.setting->unsaved) continue;
             if (r.value == &opts.output_res) {   // (the size itself: host/nn_applet.c reads it)
                 const int v = saved_value(r.value);
-                const Out o = v == custom_index() && player_custom_output.w && env_holds(r.value) ? player_custom_output : output_at(v);
-                fprintf(f, "%s=%ux%u\n", ini_key(r), o.w, o.h);
+                const Out sz = v == custom_index() && player_custom_output.w && env_holds(r.value) ? player_custom_output : output_at(v);
+                appendf(o, "%s=%ux%u\n", ini_key(r), sz.w, sz.h);
             } else if (r.value == &opts.ultrawide) {   // (the Aspect ratio: 1 the monitor's own shape, else 0; output_res holds the rest)
                 // (a run whose Output resolution HOS_OUTPUT_RES holds took the row from the environment's size: the player's own
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
-                fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
+                appendf(o, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick) { // Device choices are saved by ID below.
-                fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
+                appendf(o, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
-        if (!mic_want.empty()) fprintf(f, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
+        if (!mic_want.empty()) appendf(o, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
         if (!output_want.empty()) {
-            fprintf(f, "audio_output_device_id=%s\n", output_want.c_str());
-            fprintf(f, "audio_output_device_name=%s\n", output_saved_name.c_str());
+            appendf(o, "audio_output_device_id=%s\n", output_want.c_str());
+            appendf(o, "audio_output_device_name=%s\n", output_saved_name.c_str());
         }
         if (!monitor_want.empty()) {
-            fprintf(f, "fullscreen_monitor_id=%s\n", monitor_want.c_str());
-            fprintf(f, "fullscreen_monitor_name=%s\n", monitor_saved_name.c_str());
+            appendf(o, "fullscreen_monitor_id=%s\n", monitor_want.c_str());
+            appendf(o, "fullscreen_monitor_name=%s\n", monitor_saved_name.c_str());
         }
         // (not a row: the preset Custom came from, whose mip trimming it keeps: opts.budget)
-        fprintf(f, "memory_budget=%d\n", opts.budget);
+        appendf(o, "memory_budget=%d\n", opts.budget);
         // (the GPU device row's card itself, not only its place in the list: gpu_choice.h. A saved card not here this run, the
         // row still at the Auto it started on, stays saved for when it is back)
         const std::string card = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
                                  : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
-        if (!card.empty()) fprintf(f, "gpu_device_id=%s\n", card.c_str());
-        if (auto_for) fprintf(f, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
-        if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
+        if (!card.empty()) appendf(o, "gpu_device_id=%s\n", card.c_str());
+        if (auto_for) appendf(o, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
+        if (auto_tuned) appendf(o, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
-        if (auto_for && auto_tuning.steps) fprintf(f, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
+        if (auto_for && auto_tuning.steps) appendf(o, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
         // (2: game_speed below 2 was only ever the old default, see menu_init; 3: the mouse's buttons are bindings, see
         // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
         // screen narrower than 16:9, see menu_init and host/hos_wide_size.h; 7: Sprint's Toggle on by default, see
         // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load)
-        fprintf(f, "options_version=8\n");
-        fputs(others.c_str(), f);
-        for (int i = 0; const char* k = menu_game_options_key(i); i++)   // (longshot) the game side's lines
-            fprintf(f, "%s=%s\n", k, menu_game_options_value(k).c_str());
-        if (!can_bind()) fputs(kept.c_str(), f);
+        appendf(o, "options_version=8\n");
+        o += others;
+        for (int i = 0; !owned && menu_game_options_key(i); i++) {   // (longshot) the game side's lines (its own, once it owns the file)
+            const char* k = menu_game_options_key(i);
+            appendf(o, "%s=%s\n", k, menu_game_options_value(k).c_str());
+        }
+        if (!can_bind()) o += kept;
         else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
-            fprintf(f, "sprint_auto_bind=%d\n", sprint_auto);
+            appendf(o, "sprint_auto_bind=%d\n", sprint_auto);
         for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows, the HUD's and Sprint do)
             if (i < HOS_SW_N || (i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) || i == HOS_KEY_TOGGLE_HUD ||
                 i == HOS_KEY_SPRINT) {
                 const int alternate = host->binding(HOS_BIND_PAD, i, 1);
-                fprintf(f, "pad_%s=%d", bind_names[i], host->binding(HOS_BIND_PAD, i, 0));
-                if (alternate >= 0) fprintf(f, ",%d", alternate);
-                fputc('\n', f);
+                appendf(o, "pad_%s=%d", bind_names[i], host->binding(HOS_BIND_PAD, i, 0));
+                if (alternate >= 0) appendf(o, ",%d", alternate);
+                o += '\n';
             }
-            if (i < HOS_SW_N || i == HOS_KEY_SPRINT) fprintf(f, "toggle_%s=%d\n", bind_names[i], toggle_on(i) ? 1 : 0);
-            fprintf(f, "key_%s=%d,%d\n", bind_names[i], host->binding(HOS_BIND_KEY, i, 0), host->binding(HOS_BIND_KEY, i, 1));
+            if (i < HOS_SW_N || i == HOS_KEY_SPRINT) appendf(o, "toggle_%s=%d\n", bind_names[i], toggle_on(i) ? 1 : 0);
+            appendf(o, "key_%s=%d,%d\n", bind_names[i], host->binding(HOS_BIND_KEY, i, 0), host->binding(HOS_BIND_KEY, i, 1));
         }
     };
+    // (#2434 d: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
+    // and a mod's are the game's, the environment's values are its layer and never a line)
+    if (owned) {
+        std::string o;
+        write_lines(o);
+        for (size_t at = 0; at < o.size();) {
+            size_t end = o.find('\n', at);
+            if (end == std::string::npos) end = o.size();
+            const std::string line = o.substr(at, end - at);
+            const size_t eq = line.find('=');
+            if (eq != std::string::npos && eq > 0 && host && host->game_options_load)
+                host->game_options_load(line.substr(0, eq).c_str(), line.c_str() + eq + 1);
+            at = end + 1;
+        }
+        return;
+    }
     // (written beside its target, a link followed so that a synced file stays linked, as <name>.new, and moved over it once
     // whole: written in place, a full disk or a close mid-write left it cut short, and the next start took the defaults past
     // the cut, or, cut to nothing, chose Auto (this PC) over the player's preset. Where nothing can be made beside it or moved
@@ -946,7 +991,7 @@ void save() {
 #ifndef _WIN32
             if (exists) (void)fchmod(fileno(f), st.st_mode & 07777);   // (its permissions, not the umask's)
 #endif
-            write_lines(f);
+            { std::string o; write_lines(o); fputs(o.c_str(), f); }
             const bool whole = fflush(f) == 0 && !ferror(f);
             std::string failed = whole ? std::string() : why();
             if (fclose(f) != 0 && failed.empty()) failed = why();
@@ -972,7 +1017,7 @@ void save() {
         say_once(4, path + " could not be opened to write (" + e + "): the settings are not saved");
         return;
     }
-    write_lines(f);
+    { std::string o; write_lines(o); fputs(o.c_str(), f); }
     const bool whole = fflush(f) == 0 && !ferror(f);
     std::string failed = whole ? std::string() : why();
     if (fclose(f) != 0 && failed.empty()) failed = why();
@@ -1093,7 +1138,7 @@ static bool request_native_preview(Out target, bool from_field) {
         target.w != 1024 || target.h != 576) return false;
     // The preview needs an atomic save; linked settings keep the regular restart flow which writes through the link.
     const std::string path = ini_path();
-    if (path.empty() || hos_af_is_link(path.c_str())) return false;
+    if (!game_owns_options.load(std::memory_order_acquire) && (path.empty() || hos_af_is_link(path.c_str()))) return false;
     const Out original = shown_output();
     if (original.w != 1280 || original.h != 720 || !output_preview_request(target.w, target.h)) return false;
     output_preview_target = target;
@@ -1103,6 +1148,12 @@ static bool request_native_preview(Out target, bool from_field) {
 
 // Replace only the resolution setting. Decline on a failed write so the old output remains effective.
 static bool save_preview_size(Out target) {
+    if (game_owns_options.load(std::memory_order_acquire)) {   // (#2434 d: the game writes the file, whole)
+        if (!host || !host->game_options_load) return false;
+        const std::string size = std::to_string(target.w) + "x" + std::to_string(target.h);
+        host->game_options_load("output_res", size.c_str());
+        return true;
+    }
     std::lock_guard lk(options_save_mu);
     const std::string path = ini_path();
     if (path.empty() || hos_af_is_link(path.c_str())) return false;
@@ -2835,6 +2886,31 @@ void startup_screen(const StartupView* view) {
 }
 
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
+/// (#2434 d) The snapshot the host handed over before the start, over the lines read: the environment's values the game
+/// holds for this run (HOS_REALTIME_STEP, RX_VK_PACE, HOS_OUTPUT_RES...), set on the rows as a line read sets them (no
+/// effect run: menu_init's own steps follow). A row that takes a restart takes the start's value, the same here
+static void apply_first_snapshot() {
+    struct Field {
+        const char* key;
+        int now, start;
+    };
+    const Field fields[] = {
+#define LS_FIELD(name, key) {key, first_now.name, first_at_start.name},
+        LS_SETTINGS_INTS(LS_FIELD)
+#undef LS_FIELD
+    };
+    for (const Field& f : fields)
+        for (Row& r : rows) {
+            if (!r.value || r.heading || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key))
+                continue;
+            *r.value = std::min(std::max(r.restart ? f.start : f.now, r.lo), r.hi);
+        }
+    if (first_at_start.output_res_w > 0 && first_at_start.output_res_h > 0) {
+        char size[32];
+        snprintf(size, sizeof size, "%dx%d", first_at_start.output_res_w, first_at_start.output_res_h);
+        opts.output_res = parse_output(size);
+    }
+}
 void menu_init() {
     static bool done;
     if (done) return;
@@ -2842,24 +2918,45 @@ void menu_init() {
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
-    if (FILE* f = fopen(ini_path().c_str(), "r")) {
-        char line[4096]; // Endpoint IDs are opaque and must not be cut into multiple settings.
+    // (#2434 d: the game owns the file, read at its start and moved from older versions there: its lines are read here as
+    // they were from the file. Else the file's own, each line whole: a line too long for the buffer is left out)
+    const bool owned = game_owns_options.load(std::memory_order_acquire);
+    std::vector<std::string> file_lines;
+    bool has_file = false;
+    if (owned && host && host->game_options_key && host->game_options_value) {
+        for (int i = 0; const char* k = host->game_options_key(i); i++) {
+            char v[4096];
+            host->game_options_value(k, v, sizeof v);
+            file_lines.push_back(std::string(k) + "=" + v + "\n");
+        }
+        has_file = !file_lines.empty();
+    } else if (FILE* f = owned ? nullptr : fopen(ini_path().c_str(), "r")) {
+        has_file = true;
+        char buf[4096]; // Endpoint IDs are opaque and must not be cut into multiple settings.
+        while (fgets(buf, sizeof buf, f)) {
+            if (!strchr(buf, '\n') && !feof(f)) {
+                if (!strncmp(buf, "audio_output_device_id=", 23)) output_want.clear();
+                int c; while ((c = fgetc(f)) != '\n' && c != EOF) {}
+                continue;
+            }
+            file_lines.push_back(buf);
+        }
+        fclose(f);
+    }
+    if (has_file) {
+        char line[4096];
         bool has_resolution = false;
         bool has_vibration = false;   // (longshot: an options file from before the Vibration row has no vibration= line)
         bool v2 = false;
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
         bool menu_auto = false;   // (menu_size=0, the Menu size Auto there was before: Medium, not the Small the row's clamp gives)
-        while (fgets(line, sizeof line, f)) {
-            if (!strchr(line, '\n') && !feof(f)) {
-                if (!strncmp(line, "audio_output_device_id=", 23)) output_want.clear();
-                int c; while ((c = fgetc(f)) != '\n' && c != EOF) {}
-                continue;
-            }
+        for (const std::string& l : file_lines) {
+            snprintf(line, sizeof line, "%s", l.c_str());
             char* eq = strchr(line, '=');
             if (!eq) continue;
             *eq = 0;
-            menu_game_options_load(line, eq + 1);   // (longshot) the game side keeps what it reads of it (game/game.h)
+            if (!owned) menu_game_options_load(line, eq + 1);   // (longshot) the game side keeps what it reads of it (game/game.h)
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
@@ -2900,7 +2997,6 @@ void menu_init() {
             if (!strcmp(line, "fullscreen_monitor_id")) monitor_want = monitor_choice::id_key(eq + 1);
             if (!strcmp(line, "fullscreen_monitor_name")) monitor_saved_name = output_name_key(eq + 1);
         }
-        fclose(f);
         // (the saved microphone by its name, not its place; the host told the row's choice. Off or the default: no list, no SDL
         // audio at the start)
         refresh_outputs();
@@ -2970,7 +3066,10 @@ void menu_init() {
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
-    // (the environment over the saved rows, for this run only: env_override, save)
+    // (the environment over the saved rows, for this run only: env_override, save. #2434 d: the game's layer, in its
+    // snapshot, over the lines read above: the rows take the snapshot's values, and the renderer keeps no layer of its own)
+    if (owned && have_first) apply_first_snapshot();
+    if (!owned) {
     if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 2), 8));
     if (const char* e = getenv("RX_VK_PACE")) env_override(&opts.pace, !env_value_off(e));
     if (const char* e = getenv("RX_VK_DLSS_PRE_BLOOM"); e && *e) env_override(&opts.dlss_pre_bloom, !env_value_off(e));
@@ -2992,9 +3091,11 @@ void menu_init() {
     // (the FSR 4 model for this run: RX_VK_FSR4_MODEL over the saved row; the engine's live value follows the row)
     const int fsr4_env = fsr4_model_env();
     if (fsr4_env >= 0) env_override(&opts.fsr4_model, fsr4_env);
+    }
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    menu_inited.store(true, std::memory_order_release);
 }
 
 /// (longshot) The Quality preset "Auto (this PC)", once the card is chosen (vk_main.cpp pick_device): the profile auto_settings.h
@@ -4502,6 +4603,9 @@ void apply_from_game(Row& r, int v) {
         temporal_reset_failure();
     prompts_at_once(r);
 }
+/// The rows' lines handed to the game, which owns the options file (#2434 d): save() hands them over, never writing the
+/// file itself once the game owns it
+void hand_back_lines() { save(); }
 /// A snapshot of this layout: the one game/settings_abi.h was made with
 bool snapshot_ok(const LsSettings* s) {
     return s && s->size == sizeof(LsSettings) && s->layout == LS_SETTINGS_LAYOUT;
@@ -4517,6 +4621,14 @@ void put_name(char* out, size_t cap, const std::string& name) {
 
 int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     if (!snapshot_ok(now) || !snapshot_ok(at_start)) return 0;
+    // (#2434 d: the game owns the options file from its first snapshot on. One before menu_init is kept for it: its rows
+    // read their lines from the game's then, with this over them)
+    game_owns_options.store(true, std::memory_order_release);
+    if (!menu_inited.load(std::memory_order_acquire)) {
+        std::lock_guard lk(menu_mu);
+        first_now = *now, first_at_start = *at_start, have_first = true;
+        return 1;
+    }
     struct Field {
         const char* key;
         int now, start;
@@ -4536,7 +4648,42 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
             const int v = r.restart ? f.start : f.now;
             if (*r.value != v && !row_fixed(r.value)) apply_from_game(r, v);
         }
+    // (the devices by their ids, as menu_init chose them from the lines: the monitor, the audio output and the microphone
+    // apply at once; the GPU device and the Output resolution take a restart, at_start's, which is what this run has)
+    {
+        const std::string id = monitor_choice::id_key(now->fullscreen_monitor_id);
+        if (id != monitor_want && can_monitors()) {
+            monitor_want = id;
+            if (id.empty()) monitor_saved_name.clear();
+            host->monitor_select(monitor_want.c_str());
+            refresh_monitors();
+        }
+    }
+    {
+        const std::string id = output_id_key(now->output_device_id);
+        if (id != output_want && can_outputs() && !output_forced()) {
+            output_want = id;
+            if (id.empty()) output_saved_name.clear();
+            host->audio_output_select(output_want.c_str());
+            refresh_outputs();
+        }
+    }
+    {
+        const std::string id = mic_key(now->microphone_id);
+        if (id != mic_want || (id.empty() && opts.mic != now->microphone)) {
+            mic_want = id;
+            opts.mic = now->microphone;
+            if (!mic_want.empty()) refresh_mics();
+            else {
+                if (opts.mic >= 2) opts.mic = 1;
+                mic_tell_host();
+            }
+        }
+    }
     menu_refresh = true;
+    // (what the rows made of it goes back to the game: a value held to what runs here, a layout preset's bindings and
+    // prompts, the host's controls; the game takes only what differs, and writes the file itself)
+    hand_back_lines();
     return 1;
 }
 
@@ -4563,6 +4710,8 @@ int menu_capabilities(LsCapabilities* out) {
     out->vendor = dev.props.vendorID;
     out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)
     out->auto_tier = (uint8_t)std::clamp(auto_choice.tier, 0, 5);
+    out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434 d)
+    out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);
     std::lock_guard lk(menu_mu);
     const std::vector<Out>& sizes = outputs();
     for (size_t i = 1; i < sizes.size() && out->n_sizes < LS_CAPS_SIZES; i++) {   // (after the game's own, outputs()[0])

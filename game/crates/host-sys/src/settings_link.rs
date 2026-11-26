@@ -8,7 +8,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 1;
+pub const CAPS_LAYOUT: u32 = 2;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -68,7 +68,8 @@ pub struct LsCapabilities {
     pub refresh_mhz: u32,
     pub framegen_most: u8,
     pub auto_tier: u8,
-    pub reserved: [u8; 2],
+    pub auto_upscaler: u8,
+    pub auto_resolution: u8,
     pub n_sizes: u16,
     pub n_monitors: u16,
     pub n_gpus: u16,
@@ -90,7 +91,8 @@ impl Default for LsCapabilities {
             refresh_mhz: 0,
             framegen_most: 0,
             auto_tier: 0,
-            reserved: [0; 2],
+            auto_upscaler: 0,
+            auto_resolution: 0,
             n_sizes: 0,
             n_monitors: 0,
             n_gpus: 0,
@@ -294,7 +296,8 @@ mod tests {
                 "refresh_mhz",
                 "framegen_most",
                 "auto_tier",
-                "reserved",
+                "auto_upscaler",
+                "auto_resolution",
                 "n_sizes",
                 "n_monitors",
                 "n_gpus",

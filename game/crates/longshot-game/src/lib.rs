@@ -30,6 +30,7 @@ pub mod builder_link;
 pub mod cheats;
 pub mod control;
 pub mod control_mods;
+pub mod engine_rules;
 pub mod engine_text;
 pub mod host;
 pub mod hosts;
@@ -110,8 +111,8 @@ pub extern "C" fn game_init() -> c_int {
     game_sites::chain::set_clash_handler(Some(hosts::log_clash));
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     let hosts = hosts::hosts();
-    // (the renderer, which hands the options file's lines over, starts after this: its lines are read here first)
-    // (#2434 step d: the game owns the file once the area mods' settings are live; the renderer reads its snapshot)
+    // (#2434 step d: the game owns the options file, read here before the renderer starts: the host hands the renderer
+    // the first snapshot when it loads it, and the renderer reads its lines from the game's)
     if api::settings::AREA_SETTINGS_LIVE {
         settings_now::open();
     } else if let Some(path) = host_sys::paths::options_file() {

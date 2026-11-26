@@ -5,7 +5,7 @@
    Until the game owns them (api::settings::AREA_SETTINGS_LIVE) game_settings() is NULL and HOS_SETTING reads the
    renderer's row by its HOS_OPT_* number, as before; #2434 step f deletes that path with the rows. */
 #pragma once
-#include "../game/settings_abi.h"
+#include "../game/game.h"   /* (LsSettings, game/settings_abi.h, through the game's one header) */
 
 int rx_option(int id, int otherwise);        /* host/rx_backend.c: the renderer's rows, until step f */
 const LsSettings *game_settings(void);       /* game/crates/longshot-game settings_now.rs: NULL until the game owns them */

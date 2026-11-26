@@ -105,7 +105,10 @@ fn snapshot() -> Arc<Vec<MenuRow>> {
 fn startup_rows() -> Arc<Vec<MenuRow>> {
     static ROWS: OnceLock<Arc<Vec<MenuRow>>> = OnceLock::new();
     Arc::clone(ROWS.get_or_init(|| {
-        let options = crate::options::options();
+        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
+            Some(doc) => doc,
+            None => crate::options::options(),
+        };
         let mut rows: Vec<MenuRow> = Vec::new();
         for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
             for d in man.settings.iter() {
@@ -185,7 +188,8 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
         p
     };
     let mut rows = Vec::with_capacity(from.len());
-    for r in from.iter() {
+    // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
+    for r in from.iter().filter(|r| !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
         let (k, lo, hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
             SettingKind::Choice { choices: c, .. } => {

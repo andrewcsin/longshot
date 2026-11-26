@@ -12,9 +12,8 @@
 //!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `menu_init` did.
 //! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
 //!
-//! The renderer still owns the file until its rows go (#2434 step f, [`api::settings::AREA_SETTINGS_LIVE`]): nothing
-//! here writes it yet. Step (d) points the settings service's options lines at a document and the renderer's writer at
-//! [`OptionsDoc::render`].
+//! The game owns the file (#2434 step d): `crate::settings_now` reads it at the start, keeps it as one document and
+//! writes it back; the renderer reads its lines from there and hands its own back.
 
 use std::collections::BTreeMap;
 
@@ -114,6 +113,20 @@ impl OptionsDoc {
             Line::Pair { key: k, text } if k == key => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    /// Every key with a line, in the file's order, each once.
+    #[must_use]
+    pub fn keys(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for l in &self.lines {
+            if let Line::Pair { key, .. } = l
+                && !out.contains(&key.as_str())
+            {
+                out.push(key);
+            }
+        }
+        out
     }
 
     /// Whether the file has a setting's line: any `key=` but the builder's `compile_shaders=` (a folder whose file holds

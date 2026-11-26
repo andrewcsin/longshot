@@ -943,8 +943,9 @@ declare module "longshot/testing" {
     addMod(dir: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
     /**
      * One of Longshot's system mods in this game, from this checkout (game/mods/<name>), as the game runs the one its
-     * build ships: "discord" or "system/discord". A mod naming one in its dependencies gets it at start() anyway; this
-     * reaches its game (its log, its settings). `{ off: true }`: the player switched it off. Before the first frame.
+     * build ships: "discord" or "system/discord". A mod naming one in its dependencies, or one of its settings in
+     * "reads", gets it at start() anyway; this reaches its game (its log, its settings: `setSetting` there is what the
+     * mod's `settings.get("<mod>:<id>")` reads, and its settings.changed tells). `{ off: true }`: the player switched it off. Before the first frame.
      */
     systemMod(name: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
     /** (`Longshot.exe mod test`) A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the

@@ -739,6 +739,19 @@ impl Settings {
         Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::of(s.store))))
     }
 
+    /// Another mod's setting as JSON text, for a mod whose `reads` lists it (`settings.get("<mod>:<id>")`): `m` that
+    /// mod's manifest while it runs. `None` while it does not run, or declares no such setting: a native mod's from
+    /// its registration, a script mod's from its manifest.
+    #[must_use]
+    pub fn other_value(&self, storage: &Storage, id: &str, m: Option<&ModManifest>, key: &str) -> Option<String> {
+        let m = m?;
+        if let Some((i, n)) = self.native_spec(id, key).filter(|(_, n)| !n.script) {
+            let s = &n.specs[i];
+            return Some(setting::json_of(s, &self.run_value(storage, id, n.ver, s, Kept::of(n.decls[i].store))));
+        }
+        self.value(storage, id, m, key).ok()
+    }
+
     /// `settings.set`: a declared setting changed by the mod (`null`: its default); `settings.changed` at the next
     /// settings point.
     pub fn set(
@@ -1094,6 +1107,17 @@ impl Settings {
         }
         let mut out = Vec::new();
         for (id, key, by) in std::mem::take(&mut self.changes) {
+            // (the mods whose "reads" list it hear it too, as "<mod>:<id>")
+            let read = format!("{id}:{key}");
+            for (r, _) in running.iter().filter(|(r, m)| *r != id && m.reads.contains(&read)) {
+                out.push((
+                    r.clone(),
+                    Value::Record(vec![
+                        ("id".into(), Value::String(read.clone())),
+                        ("by".into(), Value::String(by.name().into())),
+                    ]),
+                ));
+            }
             if self.native.get(&id).is_some_and(|n| n.script) {
                 // (a script mod's row: the menu shows its new value; the mod hears it by settings.changed, below)
                 self.menu_dirty = true;

@@ -123,6 +123,8 @@ pub struct LifeRule {
     pub has_damage_max: bool,
     /// Who dealt the hit.
     pub source_kind: SourceKind,
+    /// A last rule (`last`): applied to the hit the other rules made, after them (Damage taken's scale).
+    pub last: bool,
     /// The hit multiplied by this: finite, 0 or more.
     pub scale: f64,
     /// Added to the hit.
@@ -160,6 +162,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<LifeRule>() == 80);
     assert!(offset_of!(LifeRule, source_kind) == 9);
+    assert!(offset_of!(LifeRule, last) == 10);
     assert!(offset_of!(LifeRule, scale) == 16);
     assert!(offset_of!(LifeRule, add) == 24);
     assert!(offset_of!(LifeRule, target_hash) == 36);
@@ -495,30 +498,48 @@ impl Sum {
     }
 }
 
+/// Whether rule `r` applies to the hit `h` (its side, its `where`; the hit's size before any rule).
+fn applies(r: &LifeRule, h: &Hit) -> bool {
+    let side = if h.player { Side::Taken } else { Side::Dealt };
+    let hit = i64::from(h.hit);
+    r.side == side
+        && !(r.has_target && !named(r.target_hash, h.target_type))
+        && !(r.has_source_kind && h.from != Some(r.source_kind))
+        && !(r.has_source_type && !named(r.source_type_hash, h.source.source_type))
+        && !(r.has_source_owner && !named(r.source_owner_hash, h.source.owner_type))
+        && !(r.has_damage_min && hit < i64::from(r.damage_min))
+        && !(r.has_damage_max && hit > i64::from(r.damage_max))
+}
+
 /// Steps 1 to 4 for one hit: the hit the rules make of it (0 or more, in quarter hearts), `None` when no rule
-/// applies (or the hit is 0) (`game_rules_hit`).
+/// applies (or the hit is 0) (`game_rules_hit`). The last rules (`last`) then take the hit the others made (the
+/// game's when none applied) through the same steps: Damage taken's scale after the mods' rules.
 #[must_use]
 pub fn apply_hit(rules: &[LifeRule], h: &Hit) -> Option<i64> {
     if h.hit == 0 || rules.is_empty() {
         return None;
     }
-    let side = if h.player { Side::Taken } else { Side::Dealt };
-    let hit = i64::from(h.hit);
     let mut sum = Sum { x: f64::from(h.hit), ..Sum::default() };
-    for r in rules {
-        if r.side != side
-            || (r.has_target && !named(r.target_hash, h.target_type))
-            || (r.has_source_kind && h.from != Some(r.source_kind))
-            || (r.has_source_type && !named(r.source_type_hash, h.source.source_type))
-            || (r.has_source_owner && !named(r.source_owner_hash, h.source.owner_type))
-            || (r.has_damage_min && hit < i64::from(r.damage_min))
-            || (r.has_damage_max && hit > i64::from(r.damage_max))
-        {
-            continue;
-        }
+    for r in rules.iter().filter(|r| !r.last && applies(r, h)) {
         sum.take(r);
     }
     // (a rule never heals)
+    let first = sum.whole().map(|q| q.max(0));
+    apply_last(rules, h, first.unwrap_or_else(|| i64::from(h.hit))).or(first)
+}
+
+/// The last rules (`last`) that apply to `h`, over `hit` (the hit the other rules made): the hit they make of it, 0
+/// or more, `None` when none applies (or `hit` is 0: a rule never makes a hit of nothing).
+#[must_use]
+pub fn apply_last(rules: &[LifeRule], h: &Hit, hit: i64) -> Option<i64> {
+    if hit <= 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a hit in quarter hearts, held to RULED_MAX by whole()")]
+    let mut sum = Sum { x: hit as f64, ..Sum::default() };
+    for r in rules.iter().filter(|r| r.last && applies(r, h)) {
+        sum.take(r);
+    }
     sum.whole().map(|q| q.max(0))
 }
 
@@ -855,6 +876,35 @@ pub fn life(table: &LifeTable, target: u64, life: u64, old: u32, next: u32, hit:
     out
 }
 
+/// (player.lifeWrite, the game's other write of a life, `add w12, w11, w10`: the core's engine callback) The life to
+/// write there: `next` as the game had it, unless Link's last rules (`last`, Damage taken's scale) apply to the hit
+/// the write takes off (`old - next`). Only a write that lowers Link's own life is changed, as at [`life`]; the other
+/// rules are the damage's write's alone (`rules.lifeHit`), as they always were.
+#[must_use]
+pub fn life_last(table: &LifeTable, target: u64, life: u64, old: u32, next: u32) -> u32 {
+    if next >= old || table.taken == 0 {
+        return next;
+    }
+    let Some(at) = layout::LIFE_CURRENT.read_ptr(target) else { return next };
+    if at.checked_add(layout::PARAM_VALUE_AT) != Some(life) {
+        return next;
+    }
+    let Some(ty) = life_type(target) else { return next };
+    if !is_player(target, &ty.name) {
+        return next;
+    }
+    let hit = old - next;
+    let h = Hit { player: true, target_type: ty.hash, from: None, source: HitSource::default(), hit };
+    let Some(q) = apply_last(&table.rules, &h, i64::from(hit)) else { return next };
+    let cap =
+        layout::LIFE_MAX.read_ptr(target).and_then(|p| layout::PARAM_VALUE.read(p)).and_then(|m| u32::try_from(m).ok());
+    let mut out = (i64::from(old) - q).max(0);
+    if let Some(cap) = cap {
+        out = out.min(i64::from(cap));
+    }
+    u32::try_from(out).unwrap_or(next)
+}
+
 /// The hit Damage taken scales, at the same write after the rule (`hos_rules_hit`): the one the rules made of this
 /// write's hit, when they ran for this component, this life and this hit on this thread just before (and a table is
 /// published), else the game's `hit`. Read once: the record is spent.
@@ -1131,6 +1181,63 @@ mod tests {
         assert_eq!(apply_hit(&r, &taken(0)), None, "a hit of 0 is never ruled");
         let dealt = Hit { player: false, ..taken(4) };
         assert_eq!(apply_hit(&r, &dealt), None, "another side's rule");
+    }
+
+    #[test]
+    fn last_rules_take_the_hit_the_others_made() {
+        let half = LifeRule { has_scale: true, scale: 0.5, last: true, ..rule(Side::Taken) };
+        let plus = LifeRule { has_add: true, add: 1, ..rule(Side::Taken) };
+        assert_eq!(apply_hit(&[half], &taken(3)), Some(2), "alone: the game's hit, halves up");
+        assert_eq!(apply_hit(&[half, plus], &taken(3)), Some(2), "after the others: (3 + 1) / 2, in any order");
+        assert_eq!(apply_hit(&[plus, half], &taken(3)), Some(2));
+        let zero = LifeRule { has_add: true, add: -10, ..rule(Side::Taken) };
+        assert_eq!(apply_hit(&[zero, half], &taken(3)), Some(0), "a hit the others made nothing stays nothing");
+        let dealt = Hit { player: false, ..taken(4) };
+        assert_eq!(apply_hit(&[half], &dealt), None, "Link's side only");
+        assert_eq!(apply_last(&[plus], &taken(4), 4), None, "only last rules");
+    }
+
+    /// The last rule at each scale Damage taken gives (0.5, 2, 4) against the native mod's `scaled_life` it replaces
+    /// (`sysmods::damage`), on the same written hits at both of the game's writes: every life to 20 hearts, every hit
+    /// to 25 hearts, alone and after another mod's rules.
+    #[test]
+    fn the_last_rule_gives_the_native_damage_taken() {
+        use crate::sysmods::damage::{DamageScale, scaled_life};
+        let others: [&[LifeRule]; 3] = [
+            &[],
+            &[LifeRule { has_add: true, add: 1, ..rule(Side::Taken) }],
+            &[
+                LifeRule { has_scale: true, scale: 0.5, ..rule(Side::Taken) },
+                LifeRule { has_max: true, max: 6, ..rule(Side::Taken) },
+            ],
+        ];
+        let mut hits = 0;
+        for (choice, k) in [(DamageScale::Half, 0.5), (DamageScale::Double, 2.0), (DamageScale::Quadruple, 4.0)] {
+            let last = LifeRule { has_scale: true, scale: k, last: true, ..rule(Side::Taken) };
+            for other in others {
+                let mut rules = other.to_vec();
+                rules.push(last);
+                for old in 0..=80u32 {
+                    for hit in 0..=100u32 {
+                        let next = old.saturating_sub(hit);
+                        let h = taken(hit);
+                        // (the damage's write: the other rules made the life first, old less their hit, and the
+                        // native mod scaled the hit they made, rules::hit)
+                        let ruled = apply_hit(other, &h).map_or(hit, |q| u32::try_from(q).unwrap());
+                        let native = scaled_life(old, old.saturating_sub(ruled), ruled, choice, false);
+                        assert_eq!(apply_life(&rules, &h, old, next, None), native, "{choice:?} {old} {hit} {other:?}");
+                        // (the other write: no other rule there, the hit what the write takes off)
+                        let wrote = apply_last(&[last], &h, i64::from(old.saturating_sub(next)))
+                            .map_or(next, |q| u32::try_from((i64::from(old) - q).max(0)).unwrap());
+                        let wrote = if next >= old { next } else { wrote };
+                        let native = scaled_life(old, next, old - next.min(old), choice, false);
+                        assert_eq!(wrote, native, "{choice:?} {old} {hit} at the write");
+                        hits += 2;
+                    }
+                }
+            }
+        }
+        assert_eq!(hits, 3 * 3 * 81 * 101 * 2);
     }
 
     #[test]

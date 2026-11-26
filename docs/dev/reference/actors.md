@@ -182,7 +182,11 @@ pointer and calls the host function for it (`hos_rules_life`, `hos_rules_spawn_m
 
 The damage site `rules.lifeHit` is just before the damage's compare-and-swap of an actor's life (the new life in w12).
 A write that lowers a life reaches the rules with the life component, the life loaded, the life the game is about to
-write and the hit. Who hit is read there, only when a rule names it or the hits are watched:
+write and the hit. The same function's other compare-and-swap (`player.lifeWrite`: `add w12, w11, w10`, the life plus
+a change of the game's own reckoning) is not the damage's write: the mods' rules never ran there, and only Link's last
+rules (`last`, Damage taken's) do, in the core's engine callback (`oot::rules::life_last`, over the published table
+read with its reader count). Which of the two a hit goes through is said in the log, the first 32 at each
+(`damage: Link's life <old> -> <new> at <site>`); not yet seen in a run. Who hit is read there, only when a rule names it or the hits are watched:
 
 - the source: the life component's external damage calculator's last attacker, an actor link at +0x238 (filled before
   the write): a projectile, or the attacker for a blow;

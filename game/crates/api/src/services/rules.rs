@@ -441,6 +441,7 @@ impl DamageRulesApi for Services {
     fn add(&self, cx: &mut CallCx<'_>, binding: DamageRulesBinding, rule: &DamageRule) -> ApiResult<Handle> {
         let mut g = LifeRule {
             side: if binding == DamageRulesBinding::RulesDamageTaken { Side::Taken } else { Side::Dealt },
+            last: rule.last.unwrap_or(false),
             ..LifeRule::default()
         };
         life_amounts(&mut g, rule.scale, rule.add, rule.min, rule.max, 0)?;

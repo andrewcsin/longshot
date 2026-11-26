@@ -94,7 +94,7 @@ pub fn setting_json(r: &SettingRow) -> J {
 
 fn permission_json(p: &PermissionRow) -> J {
     json!({ "name": p.name, "told": p.told, "risk": p.risk, "optional": p.optional, "granted": p.granted,
-        "switchable": p.switchable })
+        "switchable": p.switchable, "names": p.names })
 }
 
 /// A row of the list as the mod reads it.
@@ -200,7 +200,11 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatL
             PromptKind::Update => "update",
             PromptKind::Request => "request",
         };
-        let asked: Vec<J> = p.asked.iter().map(|a| json!({ "name": a.name, "told": a.told, "risk": a.risk })).collect();
+        let asked: Vec<J> = p
+            .asked
+            .iter()
+            .map(|a| json!({ "name": a.name, "told": a.told, "risk": a.risk, "names": a.names }))
+            .collect();
         json!({ "serial": p.serial, "kind": kind, "modId": p.mod_id, "modName": p.mod_name, "version": p.version,
             "asked": asked })
     });

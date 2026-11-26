@@ -194,9 +194,36 @@ impl StorageSavesApi for Services {
     }
 }
 
+impl Services {
+    /// `settings.get("<mod>:<id>")`: another mod's setting the mod's `reads` lists, read only; null while that mod
+    /// does not run (or declares no such setting now).
+    fn setting_of_other(&self, cx: &CallCx<'_>, m: &ModManifest, read: &str) -> ApiResult<Json> {
+        if !m.reads.iter().any(|r| r == read) {
+            return Err(ApiError::new(
+                crate::error::ErrorClass::UnknownName,
+                format!(
+                    "settings.get(\"{read}\"): another mod's setting is read only when mod.json's \"reads\" lists it"
+                ),
+            ));
+        }
+        if !self.perms.borrow().has(cx.mod_id.as_str(), "settings.read") {
+            return Err(ApiError::permission("settings.read"));
+        }
+        let Some((other, key)) = read.split_once(':') else { return Json::parse("null") };
+        let text = match self.manifest(other) {
+            Some(om) => self.settings.borrow().other_value(&self.storage.borrow(), other, Some(&om), key),
+            None => self.settings.borrow().other_value(&self.storage.borrow(), other, None, key),
+        };
+        Json::parse(text.as_deref().unwrap_or("null"))
+    }
+}
+
 impl SettingsApi for Services {
     fn get(&self, cx: &mut CallCx<'_>, id: &str) -> ApiResult<Json> {
         let m = self.manifest_of(cx)?;
+        if id.contains(':') {
+            return self.setting_of_other(cx, &m, id);
+        }
         let text = if cx.context == Context::Content {
             // (the content stage: before the game, no main thread; read only)
             self.settings.borrow().value(&self.storage.borrow(), cx.mod_id.as_str(), &m, id)?

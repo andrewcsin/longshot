@@ -91,6 +91,95 @@
     {
       "if": {
         "properties": {
+          "reads": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "reads"
+        ]
+      },
+      "then": {
+        "allOf": [
+          {
+            "required": [
+              "runtime"
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "permissions": {
+                    "contains": {
+                      "const": "settings.read"
+                    }
+                  }
+                },
+                "required": [
+                  "permissions"
+                ]
+              },
+              {
+                "properties": {
+                  "optionalPermissions": {
+                    "contains": {
+                      "const": "settings.read"
+                    }
+                  }
+                },
+                "required": [
+                  "optionalPermissions"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "settings.read"
+                }
+              }
+            },
+            "required": [
+              "permissions"
+            ]
+          },
+          {
+            "properties": {
+              "optionalPermissions": {
+                "contains": {
+                  "const": "settings.read"
+                }
+              }
+            },
+            "required": [
+              "optionalPermissions"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "reads": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "reads"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
           "saveFlags": {
             "minItems": 1
           }
@@ -515,6 +604,10 @@
             "description": "Can see what happens in your game"
           },
           {
+            "const": "settings.read",
+            "description": "Can see the settings of other mods it names"
+          },
+          {
             "const": "storage",
             "description": "Can keep its own data on this PC"
           },
@@ -693,6 +786,10 @@
             "description": "Can see what happens in your game"
           },
           {
+            "const": "settings.read",
+            "description": "Can see the settings of other mods it names"
+          },
+          {
             "const": "storage",
             "description": "Can keep its own data on this PC"
           },
@@ -859,6 +956,17 @@
           }
         ]
       },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "reads": {
+      "description": "Other mods' settings the mod reads, read only: \"<mod id>:<setting id>\", at most 32 (settings.get and settings.changed with that id). Needs the permission settings.read, which needs it; the prompt and the Mods tab name each. Only with runtime",
+      "items": {
+        "maxLength": 160,
+        "pattern": "^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:[a-z][a-z0-9_-]*$",
+        "type": "string"
+      },
+      "maxItems": 32,
       "type": "array",
       "uniqueItems": true
     },

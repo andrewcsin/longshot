@@ -22,7 +22,7 @@ settings.
 
 | | Its hits | Where the game applies it |
 |---|---|---|
-| `rules.damageTaken` | Link's: every hit that lowers his life | where the game writes his life, as the Debug tab's Damage taken, which scales the hit the mods' rules made (Half of a hit a rule halved is a quarter), and its heart protection last |
+| `rules.damageTaken` | Link's: every hit that lowers his life | where the game writes his life; a `last` rule (the Debug tab's Damage taken is one) after the others, and heart protection after them all |
 | `rules.damageDealt` | every other actor's: an enemy, a boss, a character with health | the same place, for that actor |
 
 Each has one function, `add(rule)`, which returns a `Rule`. A `Rule` is a handle: `remove()` takes it out (it returns
@@ -39,6 +39,7 @@ false when it was already removed), and so does the end of a `using` block. A mo
 | `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/dev/reference/actors.md](../dev/reference/actors.md)) |
 | `where.source` | `{ type?, owner? }` | only hits from that source, by type: `type` what hit (a projectile, or the attacker itself for a blow), `owner` who threw or shot it ([below](#who-dealt-a-hit-wheresource)) |
 | `where.damage` | `{ min?, max? }` | only hits of that size, the game's own, before any rule changed them |
+| `last` | `true` | a last rule: it takes the hit the other rules made ([below](#how-rules-combine)) |
 
 Every field may be left out, and every field of `where` given must hold for a hit to be changed. A rule is checked when
 it is added: a value out of range is an `ArgumentError`, and so is a field the API does not have. Rules are data only:
@@ -74,6 +75,13 @@ The rules of every running mod that match a hit apply together, always the same 
 3. **Clamp**: the hit is at least the largest `min` and at most the smallest `max`; when the two cross, the `max`
    wins. A hit is never below 0: a rule never heals.
 4. The life written is the life before minus that hit, at least 0 and at most the actor's maximum.
+
+Then the **last rules** (`last: true`) that match take the hit steps 1 to 3 made (the game's, when no other rule
+matched) through the same steps among themselves, and step 4 writes it. Damage taken is one: a last rule of
+`rules.damageTaken` with its `scale` (0.5 rounds up: Half of a hit another rule halved is a quarter), so the other mods'
+rules always come first. Link's last rules also apply at the game's other write of his life (where the game takes off a
+hit of its own reckoning, not the damage's write: [docs/dev/reference/actors.md](../dev/reference/actors.md)), the hit
+there being what that write takes off; the other rules are the damage's write's alone.
 
 A write that does not lower a life (a heal) is never changed, nor a hit of 0 (the game lowering a life that is above its
 maximum to it). A rule that matches nothing changes nothing.

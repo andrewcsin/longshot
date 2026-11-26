@@ -45,6 +45,8 @@ export interface ModsHostPermission {
   readonly told: string;
   /** `low`, `medium`, `high` or `unsafe`. */
   readonly risk: string;
+  /** What it names, to show under it: `settings.read`'s other mods' settings (`"<mod>:<id>"`); empty for the others. */
+  readonly names: readonly string[];
   readonly optional: boolean;
   readonly granted: boolean;
   /** The player may switch it. */
@@ -120,7 +122,8 @@ export interface ModsHostPrompt {
   readonly modId: string;
   readonly modName: string;
   readonly version: string;
-  readonly asked: readonly { readonly name: string; readonly told: string; readonly risk: string }[];
+  readonly asked: readonly { readonly name: string; readonly told: string; readonly risk: string;
+    readonly names: readonly string[] }[];
 }
 /** The Mods tab, whole. */
 export interface ModsHostTab {

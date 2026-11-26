@@ -518,6 +518,10 @@ fields = [
   { name = "min", type = "QuarterHearts", doc = "The hit is at least this, 0 to 1000." },
   { name = "max", type = "QuarterHearts", doc = "The hit is at most this, 0 to 1000." },
   { name = "where", type = "DamageWhere", doc = "Which hits it applies to; left out, every hit of its side." },
+  { name = "last", type = "bool", doc = """A last rule: applied to the hit every other rule made (the game's when none \
+applied), after them, the last rules combining the same way among themselves (scales multiplied and rounded to a quarter \
+heart, halves up, then adds, then min and max). On Link's side it applies at both of the game's writes of his life. \
+Left out, false.""" },
 ]
 
 [[record]]

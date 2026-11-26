@@ -2229,6 +2229,10 @@
     ]
    }
   },
+  { "name": "another mod's setting read", "valid": true, "manifest": { "id": "mooki/hard-mode", "name": "Hard Mode", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js", "permissions": ["settings.read"], "reads": ["system/cheats:debug_tools"] } },
+  { "name": "reads without settings.read", "valid": false, "field": "reads", "manifest": { "id": "mooki/hard-mode", "name": "Hard Mode", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js", "reads": ["system/cheats:debug_tools"] } },
+  { "name": "settings.read without reads", "valid": false, "field": "permissions", "manifest": { "id": "mooki/hard-mode", "name": "Hard Mode", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js", "permissions": ["settings.read"] } },
+  { "name": "a read that names no mod", "valid": false, "field": "reads", "manifest": { "id": "mooki/hard-mode", "name": "Hard Mode", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js", "permissions": ["settings.read"], "reads": ["debug_tools"] } },
   {
    "name": "an export named default",
    "valid": false,

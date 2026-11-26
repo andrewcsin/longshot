@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `0d6fa2a9336611eb`).
+This guide describes API **0.1** (schema sha256 `e527374fe9888e02`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -557,6 +557,7 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | Permission | The player is told | Risk |
 |---|---|---|
 | `state.read` | Can see what happens in your game | low |
+| `settings.read` | Can see the settings of other mods it names | low |
 | `storage` | Can keep its own data on this PC | low |
 | `state.write` | Can change your game and what gets saved | medium |
 | `actors.read` | Can see the characters and enemies around you | low |

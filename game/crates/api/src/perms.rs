@@ -221,6 +221,18 @@ pub struct Asked {
     pub told: &'static str,
     /// Its risk's name (`"low"`, `"medium"`, `"high"`, `"unsafe"`).
     pub risk: &'static str,
+    /// What it names, shown under it ([`named`]: `settings.read`'s settings).
+    pub names: Vec<String>,
+}
+
+/// What a permission of `m` names, for its prompt and its page: the other mods' settings `settings.read` reads (its
+/// `"reads"`); nothing for the others.
+#[must_use]
+pub fn named(m: Option<&ModManifest>, permission: &str) -> Vec<String> {
+    match m {
+        Some(m) if permission == "settings.read" => m.reads.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// The prompt waiting, as the menu draws it.
@@ -255,6 +267,8 @@ pub struct PermissionRow {
     pub granted: bool,
     /// The player may switch it (optional, and not a system mod's).
     pub switchable: bool,
+    /// What it names ([`named`]).
+    pub names: Vec<String>,
 }
 
 /// What [`Perms::frame`] hands the loader: grants to write, mods to turn on, mods that may start now.
@@ -546,7 +560,14 @@ impl Perms {
         let m = manifest(&id);
         let asked = ask
             .iter()
-            .filter_map(|n| permission::info(n).map(|i| Asked { name: n.clone(), told: i.told, risk: risk_name(&i) }))
+            .filter_map(|n| {
+                permission::info(n).map(|i| Asked {
+                    name: n.clone(),
+                    told: i.told,
+                    risk: risk_name(&i),
+                    names: named(m.as_deref(), n),
+                })
+            })
             .collect();
         Some(PromptView {
             serial,
@@ -572,6 +593,7 @@ impl Perms {
                     risk: info.as_ref().map_or("high", risk_name),
                     granted: system || (info.is_some() && have.has(name)),
                     switchable: optional && !system,
+                    names: named(Some(m), name),
                 }
             })
             .collect()

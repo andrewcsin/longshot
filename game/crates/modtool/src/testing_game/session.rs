@@ -140,18 +140,23 @@ fn system_dir(name: &str) -> Option<PathBuf> {
     [beside, Some(checkout)].into_iter().flatten().find(|d| d.join("mod.json").is_file())
 }
 
-/// The system mods `manifest` depends on that this build has.
+/// The system mods `manifest` depends on, or reads a setting of (`"reads"`), that this build has.
 fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
-    let mut out = Vec::new();
-    for d in &manifest.dependencies {
-        let Some(name) = d.id.strip_prefix("system/") else { continue };
+    let mut out: Vec<SystemMod> = Vec::new();
+    let deps = manifest.dependencies.iter().map(|d| d.id.as_str());
+    let reads = manifest.reads.iter().filter_map(|r| r.split_once(':').map(|(m, _)| m));
+    for id in deps.chain(reads) {
+        if out.iter().any(|m| m.id == id) {
+            continue;
+        }
+        let Some(name) = id.strip_prefix("system/") else { continue };
         let Some(root) = system_dir(name) else { continue };
         let Ok(text) = std::fs::read(root.join("mod.json")) else { continue };
         let Ok(m) = api::manifest::parse(&text, api::manifest::Reader::System) else { continue };
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         out.push(SystemMod {
             name: name.to_owned(),
-            id: d.id.clone(),
+            id: id.to_owned(),
             root,
             manifest: Arc::new(m),
             off: false,

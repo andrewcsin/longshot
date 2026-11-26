@@ -115,6 +115,22 @@ fn retire_old(i: usize, old: *mut c_void) {
     retire::reclaim();
 }
 
+/// The table published for a rule now, lent to `f` (`None`: the rule off), read as a rule's C reads it, on any
+/// thread: its reader count entered (a sequentially consistent add, then a sequentially consistent load of the
+/// pointer), and left after `f` (a release add), so a table replaced meanwhile is not freed under `f`. For an engine
+/// callback at another site that applies the same rules (`player.lifeWrite`'s, over "rules.life"). `T` must be the
+/// type the table was published as.
+pub fn with_live<T: RuleTable, R>(id: TableId, f: impl FnOnce(Option<&T>) -> R) -> R {
+    let t = &TABLES[id.0];
+    t.readers.fetch_add(1, Ordering::SeqCst);
+    let p = t.at.load(Ordering::SeqCst);
+    // SAFETY: the table was published as a `T` (the caller's contract) and is not freed while the count holds this
+    // reader: a replaced table is retired until its readers have left (retire::retire).
+    let r = f(unsafe { p.cast::<T>().as_ref() });
+    t.readers.fetch_sub(1, Ordering::Release);
+    r
+}
+
 /// The table published for a rule now, as the hooks read it, lent to `f` (`None`: the rule off). For a fake game
 /// (the feature `fake`: `Longshot.exe mod test`), which plays the hooks; `T` must be the type it was published as.
 #[cfg(feature = "fake")]

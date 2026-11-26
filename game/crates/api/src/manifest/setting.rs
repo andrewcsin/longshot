@@ -433,6 +433,12 @@ fn id_ok(s: &str, line: bool) -> bool {
         && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || (line && c == b'-'))
 }
 
+/// One of `"reads"`: another mod's id and one of its settings' (`system/cheats:debug_tools`).
+#[must_use]
+pub fn read_ok(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(m, k)| super::id_valid(m) && id_ok(k, true))
+}
+
 /// A `"shownIf"`: a setting's id, or a mod's id and a setting's (`system/crt:crt_filter`).
 fn shown_if_ok(s: &str) -> bool {
     match s.split_once(':') {

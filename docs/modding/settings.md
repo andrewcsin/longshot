@@ -134,7 +134,26 @@ settings.set("note", null);       // null puts back its default
   works out from a setting is best kept with the value it was worked out for (rupee-alarm keeps the amount it told the
   player about), not reset from `changed`, or `update` acts on the new value twice.
 
-Settings need no permission: they are the mod's own. In a UI, `useSetting(id)` of `longshot/ui` is the same `get`, `set`
+Settings need no permission: they are the mod's own.
+
+### Another mod's setting: `reads`
+
+A mod may read, never change, a setting of another mod it names in `mod.json`'s `reads`, with the permission
+`settings.read` (low risk; the permission prompt and the Mods tab list each setting named, and `Longshot.exe mod check`
+prints them):
+
+```json
+"permissions": ["state.write", "settings.read"],
+"reads": ["system/cheats:debug_tools"]
+```
+
+`settings.get("system/cheats:debug_tools")` is its value now, or `null` while that mod does not run (it is off, or not
+installed); `changed` tells its changes with that `id`. An id `reads` does not list is `UnknownNameError`. Damage taken
+(`game/mods/damage`) reads the Cheats mod's Debug tools this way. In the fake game, `game.systemMod("cheats")` is that
+mod's game (a system mod named in `reads` is in the game, as one named in `dependencies` is), and its `setSetting` is
+what the mod reads.
+
+In a UI, `useSetting(id)` of `longshot/ui` is the same `get`, `set`
 and `changed` as a hook ([Mods' UI](ui.md#hooks)).
 
 ### Types

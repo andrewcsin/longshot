@@ -46,11 +46,16 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
         Ok(man) => (Some(man.id.clone()), Some(man.version.to_string())),
         Err(_) => (m.raw_str("id").map(str::to_owned), m.raw_str("version").map(str::to_owned)),
     };
+    // (settings.read's list, as the player's prompt names it)
+    let reads = m.manifest.as_ref().map(|man| man.reads.clone()).unwrap_or_default();
     out.result(json!({
         "id": id, "version": version, "problems": report.json(), "errors": errors, "warnings": warnings,
-        "types": types.map(|t| if t { "checked" } else { "not installed" }),
+        "types": types.map(|t| if t { "checked" } else { "not installed" }), "reads": reads,
     }));
     let name = id.as_deref().unwrap_or("the mod");
+    if !reads.is_empty() {
+        out.line(format!("check: {name} reads other mods' settings (settings.read): {}", reads.join(", ")));
+    }
     let plural = if errors == 1 { "" } else { "s" };
     if errors > 0 {
         out.line(format!("check: {name}: {errors} problem{plural}"));

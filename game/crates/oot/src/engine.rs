@@ -150,20 +150,55 @@ fn on_camera_lens(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `player.lifeHit`: heart protection keeps Link's life (the game's damage otherwise; Damage taken scales it in its
-/// own handler, before this one).
-fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if crate::debug::hearts_protected() {
-        crate::sysmods::damage::life_hit(cx.guest(), crate::sysmods::damage::DamageScale::Normal, true);
+/// Lines a site of Link's life writes says, at most, each (`player.lifeHit`, `player.lifeWrite`).
+const LIFE_LINES: u32 = 32;
+static LIFE_HIT_LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static LIFE_WRITE_LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The first [`LIFE_LINES`] writes at `site` that lower Link's own life, said in the log (old, as the game wrote it,
+/// as written): which of the two writes a hit goes through.
+fn say_life(site: &str, lines: &core::sync::atomic::AtomicU32, g: &GuestCtx<'_>, game: u32) {
+    use crate::layout::sysmods::damage as at;
+    let (old, now) = (g.w(at::OLD_REG), g.w(at::NEW_REG));
+    if game >= old || !crate::sysmods::damage::is_player(g.x(at::ACTOR_REG)) {
+        return;
     }
+    if lines.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < LIFE_LINES {
+        host_sys::log::info(&format!("damage: Link's life {old} -> {game} at {site}, written {now}"));
+    }
+}
+
+/// `player.lifeHit`: heart protection keeps Link's life (the mods' damage rules, and their last rules, Damage taken's,
+/// made the life at `rules.lifeHit` before this one).
+fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let g = cx.guest();
+    let game = g.w(crate::layout::sysmods::damage::NEW_REG);
+    if crate::debug::hearts_protected() {
+        crate::sysmods::damage::life_hit(g, crate::sysmods::damage::DamageScale::Normal, true);
+    }
+    say_life("player.lifeHit", &LIFE_HIT_LINES, g, game);
     0
 }
 
-/// `player.lifeWrite`: as [`on_life_hit`], at the game's other life write.
+/// `player.lifeWrite`, the game's other write of a life: Link's last rules (`last`: Damage taken's scale) over the hit
+/// it takes off, then heart protection.
 fn on_life_write(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if crate::debug::hearts_protected() {
-        crate::sysmods::damage::life_written(cx.guest(), crate::sysmods::damage::DamageScale::Normal, true);
+    use crate::layout::sysmods::damage as at;
+    let g = cx.guest();
+    let game = g.w(at::NEW_REG);
+    if let Some(id) = game_sites::rules::TableId::by_name("rules.life") {
+        let (target, life, old) = (g.x(at::ACTOR_REG), g.x(at::FIELD_REG), g.w(at::OLD_REG));
+        let next = game_sites::rules::with_live::<crate::rules::LifeTable, _>(id, |t| {
+            t.map_or(game, |t| crate::rules::life_last(t, target, life, old, game))
+        });
+        if next != game {
+            g.set_w(at::NEW_REG, next);
+        }
     }
+    if crate::debug::hearts_protected() {
+        crate::sysmods::damage::life_written(g, crate::sysmods::damage::DamageScale::Normal, true);
+    }
+    say_life("player.lifeWrite", &LIFE_WRITE_LINES, g, game);
     0
 }
 

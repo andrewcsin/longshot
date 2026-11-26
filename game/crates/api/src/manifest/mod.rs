@@ -31,6 +31,8 @@ pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 pub const EXPORTS_MAX: usize = 256;
 /// Origins in `"net"` (and `net:` permissions together), at most.
 pub const NET_MAX: usize = 64;
+/// Other mods' settings in `"reads"`, at most.
+pub const READS_MAX: usize = 32;
 /// Patterns in `"ipc"`, at most.
 pub const IPC_MAX: usize = 32;
 /// Flags in `"saveFlags"`, at most.
@@ -185,6 +187,8 @@ pub struct ModManifest {
     pub net: Vec<String>,
     /// (system mods) the local endpoints it may connect to.
     pub ipc: Vec<String>,
+    /// Other mods' settings it reads (`"<mod>:<id>"`), with the permission `settings.read`.
+    pub reads: Vec<String>,
     /// Whose game its changes are in a room.
     pub multiplayer: Multiplayer,
     /// Whether its saves are the game's.
@@ -549,7 +553,24 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("ipc", "\"ipc\" needs the permission \"ipc\"");
         }
     }
+    // reads: other mods' settings, read only, each named (the prompt and the Mods tab list them)
+    let mut reads = Vec::new();
+    if let Some(v) = root.get("reads") {
+        reads = strings("reads", v, setting::read_ok, "another mod's setting, as \"<mod>:<id>\"")?;
+        if reads.len() > READS_MAX {
+            return bad("reads", format!("more than {READS_MAX} settings"));
+        }
+        if !reads.is_empty() && runtime.is_none() {
+            return bad("reads", "reads without a runtime (only a script reads settings)");
+        }
+    }
     let asks = |p: &str| permissions.iter().chain(&optional_permissions).any(|x| x == p);
+    if !reads.is_empty() && !asks("settings.read") {
+        return bad("reads", "\"reads\" needs the permission \"settings.read\"");
+    }
+    if asks("settings.read") && reads.is_empty() {
+        return bad("permissions", "the permission \"settings.read\" needs the settings it reads in \"reads\"");
+    }
     if asks("ipc") && ipc.is_empty() {
         return bad("permissions", "the permission \"ipc\" needs the endpoints in \"ipc\"");
     }
@@ -694,6 +715,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         exports,
         net,
         ipc,
+        reads,
         multiplayer,
         saves,
         settings,

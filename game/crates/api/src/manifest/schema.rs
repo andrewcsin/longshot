@@ -15,7 +15,7 @@ use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
     HELP_MAX, ID_MAX, KEY_MAX, KEY_NAMES, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX,
 };
-use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
+use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
 use crate::bindings::Permission;
 
 /// Where the schema is served, what a `mod.json`'s `"$schema"` names: the website's copy of [`text`],
@@ -355,6 +355,8 @@ fn rules() -> J {
         {"if": not_empty("exports"), "then": {"required": ["runtime"]}},
         {"if": not_empty("net"), "then": {"required": ["runtime"]}},
         {"if": lists_hold(json!({"const": "ipc"})), "then": {"required": ["ipc"]}},
+        {"if": not_empty("reads"), "then": {"allOf": [{"required": ["runtime"]}, lists_hold(json!({"const": "settings.read"}))]}},
+        {"if": lists_hold(json!({"const": "settings.read"})), "then": not_empty("reads")},
         {"if": not_empty("saveFlags"), "then": lists_hold(json!({"const": "storage"}))},
         // (no multiplayer is local)
         {"if": {"properties": {"multiplayer": {"const": "local"}}},
@@ -486,6 +488,15 @@ fn properties() -> J {
                    "description": "The servers the mod may reach: \"wss://host[:port]\", \"https://host[:port]\" \
                                    (lower case, no path), or \"*\" for any. Each is also the permission net:<origin>, \
                                    required unless optionalPermissions lists it. At most 64. Only with runtime"}),
+        ),
+        (
+            "reads",
+            json!({"type": "array", "uniqueItems": true, "maxItems": READS_MAX,
+                   "items": {"type": "string", "maxLength": 160, "pattern": "^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:[a-z][a-z0-9_-]*$"},
+                   "description": "Other mods' settings the mod reads, read only: \"<mod id>:<setting id>\", at \
+                                   most 32 (settings.get and settings.changed with that id). Needs the permission \
+                                   settings.read, which needs it; the prompt and the Mods tab name each. Only with \
+                                   runtime"}),
         ),
         (
             "ipc",

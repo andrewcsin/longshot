@@ -1,7 +1,8 @@
 """The colour vision correction: the Insert menu palette's (gpu/vk/colour_vision.h, the renderer's CPU copy) by reference
 colours, luminance and gamut, and the Colour vision mod's output effect (game/mods/colour-vision/effects/correct.glsl): the
 same coefficients and axis as the CPU copy, its SDR branch decoding, correcting in Rec. 709 and encoding again, its nits
-branch correcting in Rec. 2020 up to 10,000 nits, and its .glsl.spv compiled from it as it is (glslang's -g source).
+branch correcting in Rec. 2020 up to 10,000 nits, and the .glsl.spv the build compiles (gen/shaders, scripts/shaders.py
+mods) made from it as it is (glslang's -g source).
 tests/test_output_fx_parity.py runs it on a GPU against the renderer's old passes."""
 import argparse
 from pathlib import Path
@@ -91,9 +92,13 @@ def check_shader():
                  "const vec3 corrected = cv_correct(cv_decode_srgb(encoded), mode, false, 1.0);",
                  "colour = vec4(cv_encode_srgb(corrected), pixel.a);"):
         assert line in text, f"correct.glsl: {line}"
-    kept = spirv_source((MOD / "effects" / "correct.glsl.spv").read_bytes())
+    # (compiled by scripts/shaders.py mods into gen/shaders: nothing compiled is checked in)
+    compiled = ROOT / "gen/shaders/mods/colour-vision/effects/correct.glsl.spv"
+    assert not (MOD / "effects" / "correct.glsl.spv").exists(), "correct.glsl.spv is checked in: the build compiles it"
+    assert compiled.is_file(), "gen/shaders has no correct.glsl.spv: mise run shaders (python -I -B scripts/shaders.py all)"
+    kept = spirv_source(compiled.read_bytes())
     assert kept is not None and kept.replace("\r\n", "\n") == text.replace("\r\n", "\n"), \
-        "correct.glsl.spv was not compiled from correct.glsl as it is: run Longshot.exe mod shaders game/mods/colour-vision"
+        "gen/shaders' correct.glsl.spv was not compiled from correct.glsl as it is: mise run shaders"
     assert not (SHADERS / "colour_vision.frag").exists() and not (SHADERS / "colour_vision.glsl").exists(), \
         "the renderer's own colour vision pass is back"
     assert "colour_vision" not in (SHADERS / "hdr_encode.comp").read_text(encoding="utf-8"), "the HDR pass corrects again"

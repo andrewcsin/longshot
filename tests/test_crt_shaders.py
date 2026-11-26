@@ -3,9 +3,9 @@
 Checks every imported byte against its pinned SHA-256, the complete adapted filter
 math against the upstream sections, defaults and the output effect's fragment ABI (the
 template's binding 0, the renderer's SourceSize and OutputSize, the mod's style), the
-area-box formula and its rational reference cases, and that each .glsl.spv keeps its .glsl
-as the source it was compiled from (glslang's -g, as the game compares them). No shader
-compiler is needed: `Longshot.exe mod shaders game/mods/crt --check` compiles them again.
+area-box formula and its rational reference cases, and that each .glsl.spv the build compiles
+(gen/shaders, scripts/shaders.py mods) keeps its .glsl as the source it was compiled from
+(glslang's -g, as the game compares them).
 These are source checks, not GPU execution: tests/test_output_fx_parity.py runs them.
 
     python -I -B tests/test_crt_shaders.py
@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IMPORTS = ROOT / "third_party/crt_shaders"
 SHADERS = ROOT / "game/mods/crt/effects"
+COMPILED = ROOT / "gen/shaders/mods/crt/effects"
 COMMIT = "2345ee91602a7404d3a1a6a5df6108d7305fdad4"
 PINNED = {
     "crt/shaders/crt-lottes.slang": "e382eec413c2acf5d03cce65d447347553032acf2e550826d0142a9c51d559ef",
@@ -260,14 +261,17 @@ def spirv_source(data):
 
 
 def check_spirv():
+    # (nothing compiled is checked in: scripts/shaders.py mods compiles each into gen/shaders at every build, with the
+    # pinned glslang; the build installs it beside the .glsl)
     for name in NAMES:
         glsl = SHADERS / (name + ".glsl")
-        spv = SHADERS / (name + ".glsl.spv")
-        require(spv.is_file(), f"{spv.name}: missing; run Longshot.exe mod shaders game/mods/crt")
+        require(not (SHADERS / (name + ".glsl.spv")).exists(), f"{name}.glsl.spv is checked in: the build compiles it")
+        spv = COMPILED / (name + ".glsl.spv")
+        require(spv.is_file(), f"gen/shaders has no {spv.name}: mise run shaders (python -I -B scripts/shaders.py all)")
         kept = spirv_source(spv.read_bytes())
         require(kept is not None and kept.replace("\r\n", "\n") == glsl.read_text(encoding="utf-8").replace("\r\n", "\n"),
-                f"{spv.name}: not compiled from {glsl.name} as it is; run Longshot.exe mod shaders game/mods/crt")
-    # (the TypeScript mod names each shader in its effect's passes; the game reads the .glsl.spv beside it)
+                f"gen/shaders' {spv.name}: not compiled from {glsl.name} as it is; mise run shaders")
+    # (the TypeScript mod names each shader in its effect's passes; the game reads the .glsl.spv the build put beside it)
     passes = (ROOT / "game/mods/crt/src/crt.ts").read_text(encoding="utf-8")
     for name in NAMES:
         require(f'"effects/{name}.glsl"' in passes, f"the CRT mod's effect does not use effects/{name}.glsl")
@@ -288,7 +292,7 @@ def main():
     check_box(ports["downsample"])
     check_spirv()
     print("PASS: four byte-identical CRT imports, provenance, defaults, complete filter math, fragment ABI and area-box contracts")
-    print("PASS: the CRT mod's four .glsl.spv keep their .glsl as their source, and the mod uses them")
+    print("PASS: the CRT mod's four compiled effects keep their .glsl as their source, and the mod uses them")
 
 
 if __name__ == "__main__":

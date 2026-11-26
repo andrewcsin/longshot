@@ -1,8 +1,9 @@
 //! The script system mods the build ships: their folders, the hash of their shipped files, and their manifests'
 //! `"system"` defaults, checked as generate.py's `emit_system_mods` checked them.
 //!
-//! The files and the hash are `nx2/system_mods.py`'s (`shipped_files`, `tree_hash`): the game trusts an installed
-//! system mod only when its files hash to what the build compiled in, so these must agree with the installer's.
+//! The files and the hash (`shipped`, `tree_hash`): the game trusts an installed system mod only when its files hash to
+//! what the build compiled in, so the build installs exactly [`shipped`]'s files, the compiled screen effects
+//! (`gen/shaders/mods`, `scripts/shaders.py`) among them.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,17 @@ pub struct Folder {
     pub rel: String,
     /// The folder on the disk.
     pub path: PathBuf,
+    /// Its compiled screen effects' folder ([`compiled_dir`]): each `.glsl` of the folder's `.glsl.spv`, made by
+    /// `scripts/shaders.py` (nothing compiled is checked in).
+    pub compiled: PathBuf,
+}
+
+/// The generated shaders' folder of the built-in mods, in the repository (`scripts/shaders.py mods`).
+pub const COMPILED_DIR: &str = "gen/shaders/mods";
+
+/// Where `scripts/shaders.py` compiles the screen effects of the system mod `name` of the repository at `root`.
+pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
+    COMPILED_DIR.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(name)
 }
 
 /// The built-in Rust mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
@@ -54,7 +66,8 @@ pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
         let Ok(name) = entry.file_name().into_string() else { continue };
         let path = dir.join(&name);
         if path.is_dir() && path.join("mod.json").is_file() && path.join("Cargo.toml").is_file() {
-            out.push(Folder { rel: format!("{base}/{name}"), name, path });
+            let compiled = compiled_dir(root, &name);
+            out.push(Folder { rel: format!("{base}/{name}"), name, path, compiled });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -80,7 +93,8 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
         if !id_name(&name) {
             return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
         }
-        out.push(Folder { rel: format!("{base}/{name}"), name, path });
+        let compiled = compiled_dir(root, &name);
+        out.push(Folder { rel: format!("{base}/{name}"), name, path, compiled });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -170,14 +184,59 @@ fn file_sha256(path: &Path) -> Result<String, SchemaError> {
     Ok(crate::sha256::hex(&data))
 }
 
-/// `nx2/system_mods.py`'s `tree_hash`: SHA-256 over `"<rel>\n<sha256 of the file>\n"` for each shipped file in order.
+/// The tree hash: SHA-256 over `"<rel>\n<sha256 of the file>\n"` for each shipped file of `folder` in order, as the
+/// game hashes an installed system mod's folder (`api::system::tree_hash`).
 pub fn tree_hash(folder: &Path) -> Result<String, SchemaError> {
+    let files: Vec<(String, PathBuf)> =
+        shipped_files(folder)?.into_iter().map(|rel| (rel.clone(), join(folder, &rel))).collect();
+    hash_files(&files)
+}
+
+fn join(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |p, part| p.join(part))
+}
+
+fn hash_files(files: &[(String, PathBuf)]) -> Result<String, SchemaError> {
     let mut h = Sha256::new();
-    for rel in shipped_files(folder)? {
-        let file = rel.split('/').fold(folder.to_path_buf(), |p, part| p.join(part));
-        h.update(format!("{rel}\n{}\n", file_sha256(&file)?).as_bytes());
+    for (rel, file) in files {
+        h.update(format!("{rel}\n{}\n", file_sha256(file)?).as_bytes());
     }
     Ok(h.hex())
+}
+
+/// The files the build installs for the system mod `f`, as (path in its installed folder, file), sorted by path: its
+/// folder's [`shipped_files`] (bar any `.glsl.spv`, which is never a source) and, for each `.glsl`, its `.glsl.spv` from
+/// [`Folder::compiled`]. A `.glsl` with none there (the generated shaders not made, or out of date) is refused with the
+/// command that makes it, so the trust hash always covers the compiled effects the game loads.
+pub fn shipped(f: &Folder) -> Result<Vec<(String, PathBuf)>, SchemaError> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for rel in shipped_files(&f.path)? {
+        if rel.ends_with(".glsl.spv") {
+            continue;
+        }
+        if rel.ends_with(".glsl") {
+            let spv = join(&f.compiled, &format!("{rel}.spv"));
+            if !spv.is_file() {
+                return fail(
+                    format!("{}/{rel}", f.rel),
+                    format!(
+                        "its compiled effect {} is missing: make the generated shaders with `mise run shaders` \
+                         (python -I -B scripts/shaders.py all)",
+                        spv.display()
+                    ),
+                );
+            }
+            out.push((format!("{rel}.spv"), spv));
+        }
+        out.push((rel.clone(), join(&f.path, &rel)));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// [`tree_hash`] of the folder the build installs for `f` ([`shipped`]).
+pub fn shipped_hash(f: &Folder) -> Result<String, SchemaError> {
+    hash_files(&shipped(f)?)
 }
 
 /// One system mod as the game's table holds it.
@@ -269,7 +328,7 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
                 }
             }
         }
-        let digest = tree_hash(&folder.path)?;
+        let digest = shipped_hash(&folder)?;
         let bits = SYSTEM_ENABLED.iter().find(|(n, _)| *n == enabled).map_or(0, |(_, b)| *b)
             | if required { SYSTEM_REQUIRED } else { 0 };
         out.mods.push(SystemMod {

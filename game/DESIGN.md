@@ -385,7 +385,8 @@ const GamePassList *game_post_passes(void);
 
 The CRT and colour-vision system mods (`game/mods/crt`, `game/mods/colour-vision`) are output effects through the public
 `longshot/gfx` (`ModApi::gfx`, the code a script mod's `gfx.outputEffect` reaches), their shaders in their folders
-(`effects/*.glsl`, compiled by `Longshot.exe mod shaders` and carried in their code). They stay Rust mods only because
+(`effects/*.glsl`; their `.glsl.spv` compiled when Longshot is built, `scripts/shaders.py mods`, into `gen/shaders/mods`,
+and installed beside them under the system mods' trust hash). They stay Rust mods only because
 their settings are Insert-menu rows with options-file lines (`crt_filter`, `crt_lines`, `colour_vision`, frozen in
 `tests/test_menu_ini_keys.py`), which a script mod's settings have not. The renderer has no CRT or colour-vision pass,
 and no fixed pass kind of a system mod's.

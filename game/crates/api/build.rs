@@ -12,6 +12,8 @@ fn main() {
     println!("cargo::rerun-if-changed={}", dir.display());
     // (a system mod's files are in its tree hash: any change makes the table again)
     println!("cargo::rerun-if-changed={}", root.join("game/mods").display());
+    // (and their compiled screen effects, scripts/shaders.py's: in the hash too)
+    println!("cargo::rerun-if-changed={}", root.join(schema::system_mods::COMPILED_DIR).display());
     let schema = match schema::Schema::load(&root) {
         Ok(s) => s,
         Err(e) => panic!("the mod API's schema: {e}"),

@@ -44,10 +44,12 @@ The game never takes a mod's word that it is a system mod. A folder of `system_m
 1. **Its name is in the build's table.** The `api` crate's build script makes the table
    (`api::system::built`, by the `schema` crate's `system_mods_rust`) from the checkout's script system mods in
    `game/mods/`. The table holds each system mod's name, the hash of its shipped files, and its `system` defaults. That table is compiled into
-   the game.
+   the game. The shipped files are the folder's and, for each screen effect's `.glsl`, the `.glsl.spv` the build
+   compiled from it (`scripts/shaders.py mods`, into `gen/shaders/mods/<name>/`: nothing compiled is checked in), which
+   the builder installs beside it (`system_mods::shipped`).
 2. **Its files hash to the table's entry.** The hash is sha256 over `<path>\n<sha256 of the file>\n` for each file,
-   with the paths sorted bytewise (the schema crate's `system_mods::tree_hash` makes the table's;
-   `api::system::tree_hash` computes the same in the game). Any of these fails the check: a file that
+   with the paths sorted bytewise (the schema crate's `system_mods::shipped_hash` makes the table's;
+   `api::system::tree_hash` computes the same in the game over the installed folder). Any of these fails the check: a file that
    was added, changed or removed, a link, or a hidden file.
 
 The same table is in the game folder's `longshot_version.txt`, as a line
@@ -393,7 +395,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 | `sites.toml` | The hook sites the mod alone handles, in the one format of every owner's sites ([hooks](../dev/reference/hooks.md#the-format)), read with the core's by the same reader: each site's definition and where it is in each supported game build (its `builds.<id>` entry; `Longshot.exe mod sites port` writes a new build's). A build with no place for one of its required sites leaves the mod out, and the game holds it back, "not available for your game version", saying which. A mod uses only the core's sites and its own (a test reads its `mod.json` and sources). A mod that handles only the core's sites has none. Text speed and size (`game/mods/text`, TypeScript) is the whole example: its site's row and its `rules.toml` over it, named nowhere else |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
 | `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
-| `effects/*.glsl` | Its screen effects' shaders, each with the `.glsl.spv` `Longshot.exe mod shaders` compiled beside it, carried in its code (`include_bytes!`) and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`; [Output effects](gfx.md#output-effects)) |
+| `effects/*.glsl` | Its screen effects' shaders, carried in its code (`include_bytes!`) and compiled when it makes the effect and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`; [Output effects](gfx.md#output-effects)) |
 | `Cargo.toml` | Its crate, `sysmod-<name>` |
 
 The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something

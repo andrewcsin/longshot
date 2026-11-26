@@ -279,8 +279,12 @@ fn finished_files(
     }
     files.push((p.work.image.join("image.bin"), p.out.join("image.bin")));
     files.extend(system_mod_files(&p.root, &p.out)?);
-    for (vendor, licence) in [("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")] {
-        for name in [licence, "PROVENANCE.md"] {
+    // (shaderc's: linked into the game's Rust, for the mods' screen effects)
+    let shaderc = ["LICENSE.shaderc", "LICENSE.glslang", "LICENSE.spirv-tools", "LICENSE.spirv-headers"];
+    for (vendor, licences) in
+        [("reshade_fx", &["LICENSE.md"][..]), ("stb_image", &["LICENSE"][..]), ("shaderc", &shaderc[..])]
+    {
+        for name in licences.iter().copied().chain(["PROVENANCE.md"]) {
             let src = p.root.join("third_party").join(vendor).join(name);
             if src.is_file() {
                 files.push((src, p.out.join("licenses").join(vendor).join(name)));
@@ -304,15 +308,16 @@ impl Drop for StopEarly {
 
 /// The script system mods' files, each to `system_mods/<name>/` in the game folder `out`: every folder of `game/mods`
 /// with a `mod.json` and no crate (Discord status, the mod inspector), its shipped files alone (the schema crate's
-/// `system_mods::folders` and `shipped_files`), the files the game's table of them was hashed from. The game trusts
+/// `system_mods::folders` and `shipped`: their compiled screen effects from `gen/shaders/mods`), the files the game's
+/// table of them was hashed from. The game trusts
 /// such a folder only when its files hash to that table's entry, so the files are exactly these.
 fn system_mod_files(root: &Path, out: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let err = |e: schema::SchemaError| Error::format("the system mods (game/mods)", e.to_string());
     let mut files = Vec::new();
     for f in schema::system_mods::folders(root).map_err(err)? {
-        for rel in schema::system_mods::shipped_files(&f.path).map_err(err)? {
-            let place = |base: PathBuf| rel.split('/').fold(base, |p, part| p.join(part));
-            files.push((place(f.path.clone()), place(out.join(SYSTEM_MODS).join(&f.name))));
+        for (rel, from) in schema::system_mods::shipped(&f).map_err(err)? {
+            let to = rel.split('/').fold(out.join(SYSTEM_MODS).join(&f.name), |p, part| p.join(part));
+            files.push((from, to));
         }
     }
     Ok(files)
@@ -987,6 +992,33 @@ mod tests {
         folder::install(&out, &files, &[], &[]).unwrap();
         let want = schema::system_mods::tree_hash(&disc).unwrap();
         assert_eq!(schema::system_mods::tree_hash(&out.join("system_mods/discord")).unwrap(), want);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_system_mods_compiled_effects_come_from_the_generated_shaders_and_are_in_its_hash() {
+        let d = scratch("system-mod-effects");
+        let (root, out) = (d.join("root"), d.join("out"));
+        let crt = root.join("game/mods/crt");
+        for (rel, text) in [("mod.json", "{}"), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")] {
+            let p = crt.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        assert!(system_mod_files(&root, &out).is_err(), "a .glsl with no compiled effect");
+        let spv = root.join("gen/shaders/mods/crt/effects/a.glsl.spv");
+        std::fs::create_dir_all(spv.parent().unwrap()).unwrap();
+        std::fs::write(&spv, "compiled").unwrap();
+        let files = system_mod_files(&root, &out).unwrap();
+        folder::install(&out, &files, &[], &[]).unwrap();
+        let installed = out.join("system_mods/crt");
+        assert_eq!(
+            std::fs::read_to_string(installed.join("effects/a.glsl.spv")).unwrap(),
+            "compiled",
+            "not the stale one"
+        );
+        let f = schema::system_mods::folders(&root).unwrap().remove(0);
+        assert_eq!(schema::system_mods::tree_hash(&installed).unwrap(), schema::system_mods::shipped_hash(&f).unwrap());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

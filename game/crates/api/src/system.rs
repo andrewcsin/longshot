@@ -328,13 +328,15 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let out = Path::new(env!("OUT_DIR")).join("system-mods-installed");
         let _ = std::fs::remove_dir_all(&out);
+        let folders = schema::system_mods::folders(&root).unwrap();
         for m in built::SYSTEM_MODS.iter() {
-            let src = root.join("game/mods").join(m.name);
+            let f = folders.iter().find(|f| f.name == m.name).expect("a folder of the table's");
             let dst = out.join(m.name);
-            for rel in schema::system_mods::shipped_files(&src).unwrap() {
+            // (the files the builder installs: the folder's and its compiled effects, gen/shaders/mods)
+            for (rel, from) in schema::system_mods::shipped(f).unwrap() {
                 let to = rel.split('/').fold(dst.clone(), |p, part| p.join(part));
                 std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                std::fs::copy(rel.split('/').fold(src.clone(), |p, part| p.join(part)), &to).unwrap();
+                std::fs::copy(from, &to).unwrap();
             }
             let (got, _) = tree_hash(&crate::disk::OsDisk, &dst, false).unwrap();
             assert_eq!(got, m.sha256, "system_mods/{}: the game's hash of the installed files", m.name);

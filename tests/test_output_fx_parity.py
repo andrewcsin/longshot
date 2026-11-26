@@ -2,8 +2,8 @@
 without the game.
 
 The old passes are tests/fixtures/output_fx_parity (the renderer's crt_*.comp, colour_vision.frag and hdr_encode.comp with
-the correction fused in, as they were); the new ones are what ships: game/mods/crt/effects/*.glsl.spv,
-game/mods/colour-vision/effects/correct.glsl.spv, gpu/vk/shaders/fx.vert, hdr_encode.comp's HDR_NITS variant and
+the correction fused in, as they were); the new ones are what ships: gen/shaders/mods/crt/effects/*.glsl.spv,
+gen/shaders/mods/colour-vision/effects/correct.glsl.spv (scripts/shaders.py mods), gpu/vk/shaders/fx.vert, hdr_encode.comp's HDR_NITS variant and
 hdr_pq.comp, hdr_encode.comp's HDR_NITS32 variant. tests/output_fx_parity_gpu.cpp draws each case both ways, as the renderer records them, over synthetic
 pictures: every CRT filter at each lines setting at 720p and 1080p, a picture larger and one smaller than the window;
 each colour vision mode on the SDR picture (the same size, and scaled), in Expanded HDR at 100% and 150% contrast and in
@@ -50,10 +50,10 @@ def main():
                            check=True, capture_output=True)
         for name in ("downsample", "lottes", "hyllian", "zfast"):
             glslang(OLD / f"old_crt_{name}.comp", f"old_crt_{name}.spv")
-            shutil.copy(ROOT / f"game/mods/crt/effects/{name}.glsl.spv", t / f"new_{name}.spv")
+            shutil.copy(ROOT / f"gen/shaders/mods/crt/effects/{name}.glsl.spv", t / f"new_{name}.spv")
         glslang(OLD / "old_colour_vision.frag", "old_cv.spv")
         glslang(OLD / "old_hdr_encode.comp", "old_hdr.spv")
-        shutil.copy(ROOT / "game/mods/colour-vision/effects/correct.glsl.spv", t / "new_cv.spv")
+        shutil.copy(ROOT / "gen/shaders/mods/colour-vision/effects/correct.glsl.spv", t / "new_cv.spv")
         glslang(SHADERS / "clear.vert", "clear_vert.spv")
         glslang(SHADERS / "fx.vert", "fx_vert.spv")
         glslang(SHADERS / "hdr_encode.comp", "hdr_nits32.spv", "-DHDR_NITS", "-DHDR_NITS32")

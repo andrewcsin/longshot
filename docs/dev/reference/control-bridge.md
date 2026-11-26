@@ -273,8 +273,8 @@ slider or a choice, listed once after the menu's rows. `option_set` sets it as t
 frame (`value` cut to its range; `option` holds the value asked for) and kept where the setting keeps it (its line of
 `longshot_options.ini` for `"store": "options"`).
 
-For a Grass distance farm run, leave `RX_VK_GRASS_DISTANCE` unset so it does not override the row. With `CTL` and
-`HOS_CONTROL` set as in the client example below, use `$CTL option set grass_distance 1` for 2x or
+For a Grass distance farm run (the grass system mod's setting), leave `LONGSHOT_SET` without `system/grass:grass_distance`
+so it does not hold the row. With `CTL` and `HOS_CONTROL` set as in the client example below, use `$CTL option set grass_distance 1` for 2x or
 `$CTL option set grass_distance 0` for Game's, then `$CTL option get grass_distance` and check both `value` and `text`.
 Values 2 and 3 select 3x and 4x. The row is saved, so restore the previous value after the run.
 

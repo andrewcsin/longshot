@@ -177,7 +177,7 @@ def calls(src, name):
 
 
 def menu_sources():
-    paths = [VK / "vk_menu.cpp"] + sorted((VK / "menu").glob("*.cpp")) + [VK / "menu" / "sim_turf_settings.h"]
+    paths = [VK / "vk_menu.cpp"] + sorted((VK / "menu").glob("*.cpp"))
     return re.sub(r"//[^\n]*", "", "".join(p.read_text(encoding="utf-8") for p in paths))
 
 

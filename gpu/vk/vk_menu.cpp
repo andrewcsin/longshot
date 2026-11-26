@@ -71,7 +71,6 @@
 #include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
 #include "menu/bindings.h"   // (the Controls page's module, still used here: the grid, the options file, menu_tick)
 #include "menu/sprint.h"   // (the Sprint module's, still used here: the Controls page's Reset lays Sprint out again)
-#include "menu/sim_turf.h"   // (the Simulated turf page's area observation, persistence and live resource edits)
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
@@ -582,7 +581,6 @@ struct RowTable {
 RowTable rows;
 // ---- end of the rows as drawn ----
 std::atomic<bool> transition_autosave_enabled{true};
-std::atomic<int> grass_distance_now{0};
 void sync_transition_autosave() {
     transition_autosave_enabled.store(opts.transition_autosave != 0, std::memory_order_relaxed);
 }
@@ -1116,7 +1114,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     }
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    if (r.value == &opts.grass_distance) grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     // (longshot: the samplers made again, at once: their anisotropy, and the upscalers' LOD bias, vk_draw.cpp upscale_lod_bias)
     if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset ||
         opts.dlss != prev_dlss || opts.resolution != prev_res)
@@ -2741,7 +2738,6 @@ void menu_row_top(const int* value, int hi) {
         if (r.value == value) r.hi = hi;
 }
 void menu_save_options() {
-    sim_turf_settings_flush();
     save();
 }
 void menu_redraw() { menu_refresh = true; }
@@ -3040,9 +3036,7 @@ void menu_init() {
     }
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
-    sim_turf_settings_init();
     sync_transition_autosave();
-    grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
         // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
@@ -3213,7 +3207,6 @@ void menu_set_gpu_count(int count) {
 }
 
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
-int menu_grass_distance() { return grass_distance_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_rgba16f() { return host && host->version >= 73 && host->scene_rgba16f && host->scene_rgba16f() != 0; }
@@ -4188,7 +4181,6 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    sim_turf_settings_tick(prof_now());
     if (const uint64_t size = output_preview_take_rebuilt_size())
         menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
     if (output_preview_target.w) {
@@ -4494,7 +4486,6 @@ void menu_tick() {
         const bool now_open = open_now.load();
         const bool free_mouse = now_open || ui_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
-            sim_turf_settings_flush();
             mouse_read = false;
             edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
@@ -4594,7 +4585,6 @@ void apply_from_game(Row& r, int v) {
     *r.value = std::min(std::max(v, r.lo), r.hi);
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    if (r.value == &opts.grass_distance) grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset ||
         opts.dlss != prev_dlss || opts.resolution != prev_res)
         samplers_changed();

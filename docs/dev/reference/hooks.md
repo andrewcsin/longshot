@@ -748,6 +748,10 @@ list): `thread.wrapperEntry`, `thread.coreTlsKey` and `thread.coreTlsOwner` (`ho
 game's thread wrapper and its core cache). No game
 address of a build is written in the host's C for these; a build that names none leaves that code inert.
 
+The grass system mod finds each area's simulated turf from `turf.sceneManager` and knows it by `turf.resourceVtable`
+(`game/mods/grass/src/turf.rs`, beside the resource's offsets); the renderer's turf page had both written in its C++. A
+build that names neither leaves the turf as the game has it.
+
 ## Adding a site
 
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each

@@ -224,6 +224,9 @@ helper asks you to.
   density, Minimum blades and Far power directly; turn it on to scale every area's installed values instead. **Reset
   current area** removes only the current area's edits. Setting Fade start and Minimum blades to 0 disables its simulated
   turf for lower-end systems; flowers, shrubs and the short decorative blades controlled by **Grass distance** can remain.
+  The rows show the numbers the page saves: the multipliers in tenths (10 is 1.0x), Fade start in tenths of a metre and
+  Far power in hundredths. Until an area's turf has loaded, a value row goes back to what it showed. The page is the
+  grass system mod's (`game/mods/grass`), so turning that mod off gives every area the game's own turf again.
   The renderer measures the resulting turf-list demand and grows its record capacity with headroom when an area needs
   more than the game's own lists hold; sustained lower demand releases that extra capacity, down to the game's own size.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
@@ -270,7 +273,7 @@ helper asks you to.
   picks patches within 22 m of Link and thins blades by distance from the camera, from 12 m to about 20 m. 2x, 3x and 4x
   extend their radius and fades by that factor. Game's, the default, keeps the console's reach. The change applies at once.
   This row does not change the large-scale simulated turf controlled by **Simulated turf**. Saved as `grass_distance`;
-  `RX_VK_GRASS_DISTANCE=<n>` (1 to 8) overrides the row for one run.
+  `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` sets it for one run (the grass system mod's setting).
 - **GPU device** matters on a PC with more than one graphics card: Auto prefers a dedicated one. The card you choose is
   remembered as that card, not its place in the list.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the

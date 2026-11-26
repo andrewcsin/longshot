@@ -1,0 +1,63 @@
+// Grass's test, on the fake game (Longshot.exe mod test game/mods/grass): Grass distance's factor follows the
+// setting on the five scaled words, none at Game's; the turf's rows are its, kept in the options file. The turf's guest
+// edits are the Rust crate's tests (src/turf/tests.rs).
+
+import type { Tests } from "longshot/testing";
+
+const WORDS = [
+  ["383a566958350efe", 75, false],
+  ["43ec86f35fd937b9", 46, true],
+  ["43ec86f35fd937b9", 47, true],
+  ["8a8304edb7bdf4bf", 46, true],
+  ["8a8304edb7bdf4bf", 47, true],
+];
+
+export default {
+  "Grass distance's factor follows the setting": async (game, assert) => {
+    await game.frames(2);
+    assert.deepEqual(game.faults, [], "no fault");
+    assert.ok(game.menuRow("grass_distance"), "its row in the Insert menu");
+    assert.equal(game.setting("grass_distance"), 0);
+    assert.deepEqual(game.gfx.constants, [], "Game's: no hook, nothing copied");
+    for (const [choice, factor] of [[3, 4], [1, 2], [2, 3]]) {
+      game.setSetting("grass_distance", choice);
+      await game.frames(2);
+      const mine = game.gfx.constants.filter((c) => c.owner === "system/grass");
+      assert.deepEqual(
+        mine.map((c) => [c.program, c.word, c.reciprocal]).sort(),
+        [...WORDS].sort(),
+        `${factor}x: the radius and both programs' fades`,
+      );
+      assert.ok(mine.every((c) => c.buffer === 3 && c.factor === factor), `${factor}x: each word's factor`);
+    }
+    assert.equal(game.optionsLine("grass_distance"), "2", "kept in longshot_options.ini");
+    game.setSetting("grass_distance", 0);
+    await game.frames(2);
+    assert.deepEqual(game.gfx.constants, [], "Game's again: the hooks released");
+    assert.deepEqual(game.faults, [], "still no fault");
+  },
+
+  "the simulated turf's rows are the mod's": async (game, assert) => {
+    await game.frames(2);
+    for (const key of [
+      "sim_turf_global_multipliers",
+      "sim_turf_fade_start_multiplier",
+      "sim_turf_density_multiplier",
+      "sim_turf_minimum_blades_multiplier",
+      "sim_turf_far_power_multiplier",
+      "sim_turf_fade_start",
+      "sim_turf_density",
+      "sim_turf_minimum_blades",
+      "sim_turf_far_power",
+      "sim_turf_reset_area",
+    ]) {
+      assert.ok(game.menuRow(key), `${key}: a row`);
+    }
+    assert.equal(game.setting("sim_turf_density_multiplier"), 10, "1.0x");
+    game.setSetting("sim_turf_global_multipliers", true);
+    game.setSetting("sim_turf_density_multiplier", 20);
+    await game.frames(1);
+    assert.equal(game.optionsLine("sim_turf_density_multiplier"), "20", "kept in longshot_options.ini");
+    assert.deepEqual(game.faults, [], "no fault with no turf in the fake game");
+  },
+} satisfies Tests;

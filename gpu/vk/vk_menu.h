@@ -50,7 +50,6 @@ struct Options {
     int sharpness = 0;    // 0 to 100
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
-    int grass_distance = 0;   // short blades: 0 the game's, 1 2x, 2 3x, 3 4x (RX_VK_GRASS_DISTANCE over it)
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own
@@ -182,7 +181,6 @@ bool menu_is_open();
 void menu_host_ask(uint32_t w, uint32_t h);
 /// (longshot) MkwVkRenderer.control_state (version 69): what is up, a JSON object into out, its length
 int menu_control_state(char* out, size_t cap);
-int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) The scene buffer is RGBA16F now, not the game's R11G11B10F: a mod asked for it with Native HDR (the host's
 /// hos_scene_rgba16f, the hook site render.sceneFormat; MkwVkHost.scene_rgba16f, version 73). The upscalers take it then
 bool scene_rgba16f();

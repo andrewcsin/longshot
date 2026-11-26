@@ -220,6 +220,12 @@ locations! {
     // ---- the present and the output preview (host/nvn_native.c reads it, by its name) ----
     /// The slot of the game's framework object (its graphics at +0xd8), whose flag the preview's window swap sets.
     present_framework = "present.framework",
+
+    // ---- the simulated turf (the grass system mod, game/mods/grass) ----
+    /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.
+    turf_sceneManager = "turf.sceneManager",
+    /// The turf resource's class: a resource is the turf when its first word is this.
+    turf_resourceVtable = "turf.resourceVtable",
 }
 
 /// How many named locations there are.

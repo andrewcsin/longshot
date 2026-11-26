@@ -3050,6 +3050,7 @@ dependencies = [
  "sysmod-developer",
  "sysmod-gameplay",
  "sysmod-graphics",
+ "sysmod-grass",
  "sysmod-hdr",
  "sysmod-interface",
  "sysmod-prompts",
@@ -5950,6 +5951,16 @@ name = "sysmod-graphics"
 version = "0.1.0"
 dependencies = [
  "api",
+]
+
+[[package]]
+name = "sysmod-grass"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "host-sys",
+ "oot",
+ "serde_json",
 ]
 
 [[package]]

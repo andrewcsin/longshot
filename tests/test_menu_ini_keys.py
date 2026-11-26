@@ -210,6 +210,17 @@ MOVED = {
     "&opts.hdr_peak": "game:HDR",
     "&opts.hdr_tonemap": "game:HDR",
     "&opts.debug_tools": "game:CHEATS",
+    # (the grass system mod: Grass distance, and the Simulated turf page's rows, which were gpu/vk/menu/sim_turf.cpp's)
+    "&opts.grass_distance": "game:GRASS",
+    "&global": "game:GRASS",
+    "&multipliers[0]": "game:GRASS",
+    "&multipliers[1]": "game:GRASS",
+    "&multipliers[2]": "game:GRASS",
+    "&multipliers[3]": "game:GRASS",
+    "&values[0]": "game:GRASS",
+    "&values[1]": "game:GRASS",
+    "&values[2]": "game:GRASS",
+    "&values[3]": "game:GRASS",
 }
 # (keys players' files may hold that nothing reads since the clean break (the mod API's: the system mods' old lines are not
 # carried over): their old owner's, so no row takes one again and reads a stale line)
@@ -220,7 +231,9 @@ GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement
                   # (the Debug tools' actions and inventory, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs)
                   "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
                   "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
-                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_amount"}
+                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_amount",
+                  # (the grass system mod's Reset current area button)
+                  "sim_turf_reset_area"}
 
 
 def fail(message):

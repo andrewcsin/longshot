@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x1d0d372525e6c8f9ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xd6781813fbcb426cull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -73,7 +73,6 @@ typedef struct LsSettings {
     int32_t game_speed;                      /* game_speed (gameplay: renderer, host) */
     int32_t nfc_tag;                         /* nfc_tag (gameplay: renderer, host) */
     int32_t anisotropic_filtering;           /* anisotropic_filtering (graphics: renderer) */
-    int32_t grass_distance;                  /* grass_distance (graphics: renderer) */
     int32_t fullscreen;                      /* fullscreen (graphics: renderer) */
     int32_t fullscreen_monitor;              /* fullscreen_monitor (graphics: renderer) */
     char fullscreen_monitor_id[LS_SETTINGS_ID_BYTES]; /* fullscreen_monitor (graphics: renderer) */
@@ -93,15 +92,6 @@ typedef struct LsSettings {
     int32_t quality_preset;                  /* quality_preset (graphics: renderer) */
     int32_t reshade_preset;                  /* reshade_preset (graphics: renderer) */
     int32_t reshade_user_pick;               /* reshade_user_pick (graphics: renderer) */
-    int32_t sim_turf_global_multipliers;     /* sim_turf_global_multipliers (graphics: renderer) */
-    int32_t sim_turf_fade_start_multiplier;  /* sim_turf_fade_start_multiplier (graphics: renderer) */
-    int32_t sim_turf_density_multiplier;     /* sim_turf_density_multiplier (graphics: renderer) */
-    int32_t sim_turf_minimum_blades_multiplier; /* sim_turf_minimum_blades_multiplier (graphics: renderer) */
-    int32_t sim_turf_far_power_multiplier;   /* sim_turf_far_power_multiplier (graphics: renderer) */
-    int32_t sim_turf_fade_start;             /* sim_turf_fade_start (graphics: renderer) */
-    int32_t sim_turf_density;                /* sim_turf_density (graphics: renderer) */
-    int32_t sim_turf_minimum_blades;         /* sim_turf_minimum_blades (graphics: renderer) */
-    int32_t sim_turf_far_power;              /* sim_turf_far_power (graphics: renderer) */
     int32_t dlss;                            /* dlss (graphics: renderer) */
     int32_t dlss_model;                      /* dlss_model (graphics: renderer) */
     int32_t fsr4_model;                      /* fsr4_model (graphics: renderer) */
@@ -192,7 +182,6 @@ typedef struct LsSettings {
     X(game_speed, "game_speed") \
     X(nfc_tag, "nfc_tag") \
     X(anisotropic_filtering, "anisotropic_filtering") \
-    X(grass_distance, "grass_distance") \
     X(fullscreen, "fullscreen") \
     X(vsync, "vsync") \
     X(upscaling, "upscaling") \
@@ -206,15 +195,6 @@ typedef struct LsSettings {
     X(quality_preset, "quality_preset") \
     X(reshade_preset, "reshade_preset") \
     X(reshade_user_pick, "reshade_user_pick") \
-    X(sim_turf_global_multipliers, "sim_turf_global_multipliers") \
-    X(sim_turf_fade_start_multiplier, "sim_turf_fade_start_multiplier") \
-    X(sim_turf_density_multiplier, "sim_turf_density_multiplier") \
-    X(sim_turf_minimum_blades_multiplier, "sim_turf_minimum_blades_multiplier") \
-    X(sim_turf_far_power_multiplier, "sim_turf_far_power_multiplier") \
-    X(sim_turf_fade_start, "sim_turf_fade_start") \
-    X(sim_turf_density, "sim_turf_density") \
-    X(sim_turf_minimum_blades, "sim_turf_minimum_blades") \
-    X(sim_turf_far_power, "sim_turf_far_power") \
     X(dlss, "dlss") \
     X(dlss_model, "dlss_model") \
     X(fsr4_model, "fsr4_model") \

@@ -2352,6 +2352,13 @@ builds.e0f3ccfa = { data = 0x84e9f7ac }
 [[location]]
 name = "thread.coreTlsOwner"      # (the slot of the object whose +0x48 is the core cache's TLS slot)
 builds.e0f3ccfa = { data = 0x84e9f668 }
+# the simulated turf (the grass system mod reads them, by their names: game/mods/grass src/turf.rs)
+[[location]]
+name = "turf.sceneManager"        # (the slot of the scene manager: its +0xf0 native scene, +0x2a90 the turf holder, +0x150 the resource)
+builds.e0f3ccfa = { data = 0x84e42540 }
+[[location]]
+name = "turf.resourceVtable"      # (the turf resource's class: the first word of the area's turf resource)
+builds.e0f3ccfa = { data = 0x84b43228 }
 # the game's state and flags (oot::state, oot::flags)
 [[location]]
 name = "state.eventMgr"           # (the event manager's holder)

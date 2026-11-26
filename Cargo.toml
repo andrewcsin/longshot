@@ -55,6 +55,7 @@ members = [
     "game/mods/gameplay",
     "game/mods/graphics",
     "game/mods/hdr",
+    "game/mods/grass",
     "game/mods/interface",
     "game/mods/shadows",
     "game/mods/prompts",
@@ -119,6 +120,7 @@ sysmod-developer = { path = "game/mods/developer" }
 sysmod-gameplay = { path = "game/mods/gameplay" }
 sysmod-graphics = { path = "game/mods/graphics" }
 sysmod-hdr = { path = "game/mods/hdr" }
+sysmod-grass = { path = "game/mods/grass" }
 sysmod-interface = { path = "game/mods/interface" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-prompts = { path = "game/mods/prompts" }

@@ -196,6 +196,33 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
 }
 
 #[test]
+fn the_debug_key_opens_and_closes_the_debug_page() {
+    let s = a_mod(
+        "debug-key",
+        r#"import { Text, Window, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+mount(jsx(Window, { title: "Dbg", children: jsx(Text, { children: "inside" }) }), { surface: "debug" });"#,
+        r#"export default {
+  "its key toggles the page": async (game, assert) => {
+    await game.frames(1);
+    assert.throws(() => game.ui2.pressDebugKey(), /unset until the player sets one/);
+    assert.throws(() => game.ui2.setDebugKey(""), /a key's name/);
+    game.ui2.setDebugKey("F9");
+    assert.equal(game.ui2.debugPage().open, false);
+    game.ui2.pressDebugKey();
+    await game.frames(2);
+    assert.equal(game.ui2.debugPage().open, true);
+    game.ui2.pressDebugKey();
+    await game.frames(2);
+    assert.equal(game.ui2.debugPage().open, false);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "its key toggles the page").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn a_test_file_that_does_not_load_is_one_error() {
     let s = a_mod("no-load", "", "export default { oops: () => {} ");
     let r = run_dir(&s, None);

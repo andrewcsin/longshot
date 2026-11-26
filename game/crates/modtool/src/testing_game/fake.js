@@ -470,6 +470,7 @@
       }
       return out;
     };
+    let debugKey = null;   // (the Open debug page key the test set, game.ui2.setDebugKey)
     const ui2Debug = (mod) => {
       const r = call("ui2.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.mod === mod));
       if (!r)
@@ -552,6 +553,22 @@
       /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. */
       openDebug: (mod) => { call("ui2.host", { mod: mod ?? info.id, surface: "debug" }); },
       closeDebug: () => { call("ui2.host", null); },
+      /** The player sets the mod's Open debug page key in the Mods tab (a key's name, such as "F9"; null unsets it);
+       *  pressDebugKey() is a press of it: as in the game, it opens the mod's debug page, or closes it when open. */
+      setDebugKey: (key) => {
+        if (key !== null && (typeof key !== "string" || !key))
+          throw new TypeError("game.ui2.setDebugKey(key): a key's name, such as \"F9\", or null");
+        debugKey = key;
+      },
+      pressDebugKey: () => {
+        if (debugKey === null)
+          throw new Error("no key opens the debug page: its Open debug page key is unset until the player sets one "
+            + "(game.ui2.setDebugKey)");
+        if (ui2Debug(info.id)?.open)
+          call("ui2.host", null);
+        else
+          call("ui2.host", { mod: info.id, surface: "debug" });
+      },
       /** The batches the mod's UI committed so far. */
       get commits() { return call("ui2.batches", info.id).count; },
       /** The last one's changes: [op, id] each (["text", id, text] a Text's). */

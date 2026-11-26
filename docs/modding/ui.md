@@ -188,7 +188,7 @@ order, which is the layout's.
 | `worlds()` | each World root and where the game placed it this frame (`visible`, `x`, `y`, `depth`, `alpha`, `point`), through the fake camera |
 | `canvas(target?)` | a Canvas's draw list as the game keeps it, a command an object (`{ op: "circle", x, y, r, fill, ... }`), its colours as `color()` gives them |
 | `image(target?)` | an image as the game has it: `{ src, state, width, height, bytes, why }` (`"ready"`, `"failed"` with the game's reason, `"loading"`) |
-| `host(mod, surface?)`, `openDebug(mod?)`, `closeDebug()`, `debugPage()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
+| `host(mod, surface?)`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner), the player opening and closing the debug page, and the debug page mounted (`{ root, title, open }`) |
 | `commits`, `lastBatch` | the batches the mod's UI sent, and the last one's changes (`["text", id, text]`, `["draw", id]`, ...): an idle frame sends none |
 | `snapshot()` | the screen drawn by the reference renderer, as PNG bytes: compare against a file of the mod's |
 

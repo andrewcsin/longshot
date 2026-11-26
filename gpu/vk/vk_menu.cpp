@@ -1878,15 +1878,39 @@ std::atomic<bool> close_for_debug{false};
 // or "@back" control (else the menu closes), Enter on its "@close" control closes the menu.
 // docs/dev/reference/settings-declarations.md ----
 constexpr const char* kHostedMod = "system/menu";
-void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
-    const float s = c.s, bar_top = ui::prompt_bar_top(c);
+/// The hosted page's rects for c's window: its body in the menu's column, between the banner and the prompt bar, and its
+/// bar, the banner (the page's top Tabs' titles, as the menu's own tabs). Worked out from c's size, unit and margin alone
+/// (no draw list, no font), so UI can be asked for the page before the menu is first drawn (menu_host_ask)
+void host_rects(const ui::Ctx& c, float body[4], float bar[4]) {
+    const float s = c.s, hh = banner_h(c), bar_top = ui::prompt_bar_top(c);
+    float cx0, cx1, hx0, hx1;
+    bool narrow;
+    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
     if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
-    const float top = hh + 24 * s;
+    body[0] = cx0 + 24 * s, body[1] = hh + 24 * s, body[2] = cx1 - 24 * s, body[3] = bottom;
+    bar[0] = 0, bar[1] = 0, bar[2] = c.w, bar[3] = hh;
+}
+/// (longshot) system/menu's page asked of UI for a target w x h while the menu is open and its draw has not asked yet
+/// (vk_ui.cpp ui_tick): laid out from the menu's first tick, not after its first draw. Headless the menu is drawn only
+/// into a shot (RX_VK_SHOT_MENU), and asked for by the draw alone its first shots said "The menu is starting."
+} // namespace   // (vk_ui.cpp asks for it)
+void menu_host_ask(uint32_t w, uint32_t h) {
+    ui::Ctx c{};
+    c.w = (float)w, c.h = (float)h;
+    c.s = ui::unit(c.h, opts.menu_size, &c.safe);   // (as ui_ctx)
+    float body[4], bar[4];
+    host_rects(c, body, bar);
+    ui_host(body, bar, kHostedMod, 1);
+}
+namespace {   // (the anonymous namespace again)
+void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
+    const float s = c.s, bar_top = ui::prompt_bar_top(c);
     // ((longshot) UI: system/menu's settings page laid out by the game side into the body's rect, from the next present;
     // once it shows, the page is UI's and so is the menu's input: vk_ui.cpp ui_tick)
-    const float body[4] = {cx0 + 24 * s, top, cx1 - 24 * s, bottom};
-    const float bar[4] = {0, 0, c.w, hh};   // (the banner: the page's top Tabs' titles, as the menu's own tabs)
+    float body[4], bar[4];
+    host_rects(c, body, bar);
+    const float top = body[1], bottom = body[3];
     ui_host(body, bar, kHostedMod, 1);
     if (ui_hosted()) {
         c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
@@ -1961,9 +1985,9 @@ void draw_options(ui::Ctx& c) {
         menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
-    {   // ((longshot) UI's page asked for before it first shows)
-        const float body[4] = {cx0 + 24 * s, hh + 24 * s, cx1 - 24 * s, c.h - c.safe};
-        const float bar[4] = {0, 0, c.w, hh};
+    {   // ((longshot) UI's page asked for before it first shows, at the rects it shows in)
+        float body[4], bar[4];
+        host_rects(c, body, bar);
         ui_host(body, bar, kHostedMod, 1);
     }
     // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)

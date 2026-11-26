@@ -185,6 +185,8 @@ Not on it yet: a mod's debug page opened from the tab (its key in play opens it)
 
 The Insert menu hosts `system/menu`'s settings page as its body, on the mods' UI (UI: `vk_menu.cpp` `menu_host_draw`
 asks `vk_ui.cpp` `ui_host`; the page takes the menu's input itself, `ui_tick`): the renderer draws no row of its own.
+`ui_tick` asks for the page too, at the first tick with the menu open (`menu_host_ask`, at the same rects,
+`host_rects`), so it is laid out before the menu is first drawn: a headless run draws the menu only into a shot.
 While `system/menu` or `system/mods-tab` does not run (the script engine or a script did not start), the UI thread hosts
 the fallback's page in `system/menu`'s place (`game_ui::core::Host`'s `fallback`, set by `longshot-game/src/ui.rs`):
 engine code, no mod (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, committed with

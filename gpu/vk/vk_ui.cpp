@@ -504,6 +504,10 @@ void ui_tick() {
         std::lock_guard lk(debug_mu);
         debug_now = debug_mod;
     }
+    const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
+    // (the menu open and its draw not asked yet: its page asked for here, at the rects the draw asks, so it is laid out from
+    // this tick; headless the menu is drawn only into a shot, and a page asked by the draw alone came after the first one)
+    if (menu_is_open() && host_ask.mod.empty()) menu_host_ask(tw, th);
     const bool asked_host = (menu_is_open() && host_ask.surface && !host_ask.mod.empty()) || !debug_now.empty();
     const bool hosting = asked_host && ui_hosted();
     if (asked_host && !debug_now.empty()) {
@@ -518,7 +522,7 @@ void ui_tick() {
         in.host_mod = (const uint8_t*)host_ask.mod.data(), in.nhost_mod = (uint32_t)host_ask.mod.size();
         in.host_surface = host_ask.surface;
     }
-    if (!menu_is_open()) host_ask = HostAsk{};   // (asked again by the menu's next draw)
+    if (!menu_is_open()) host_ask = HostAsk{};   // (asked again at the menu's next open: menu_host_ask, then its draws)
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
         if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
@@ -626,7 +630,6 @@ void ui_tick() {
     in.compose = ncompose > 0 ? (const uint8_t*)compose : nullptr, in.ncompose = (uint32_t)std::max(ncompose, 0);
     in.compose_caret = ncompose > 0 ? compose_caret : -1;
     MkwUiOutput out{};
-    const uint32_t tw = dev.offscreen ? shot_size[0] : dev.swap_extent.width, th = dev.offscreen ? shot_size[1] : dev.swap_extent.height;
     // (the host hands a frame's texture changes over until told they were taken: a present with no draw loses none)
     if (took_any) in.flags |= MKW_UI_IN_TAKEN, in.taken = serial_taken;
     frame = host->ui_present(&in, tw, th, &out);

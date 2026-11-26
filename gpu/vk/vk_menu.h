@@ -179,6 +179,9 @@ bool output_preview_answer(bool keep);
 uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
+/// (longshot) The Insert menu's page (system/menu's) asked of UI for a target w x h, at the rects the menu's draw lays it in:
+/// UI's tick asks it while the menu is open and its draw has not (headless the menu is drawn only into a shot)
+void menu_host_ask(uint32_t w, uint32_t h);
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();

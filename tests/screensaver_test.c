@@ -153,12 +153,13 @@ static int gm_cursor_shown(void) { return cursor_shown; }
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
-/* (the script mods' windows: none on the screen here, so a click is never one of theirs) */
-typedef struct HosUiRects { int n; } HosUiRects;
-static HosUiRects ui_rects;
-static void hos_ui_rects_set(HosUiRects *u, uintptr_t wp, intptr_t lp) { (void)u; (void)wp; (void)lp; }
-static int mod_window_at(HWND w, LPARAM lp) { (void)w; (void)lp; return 0; }
-static void mod_window_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
+/* (UI's text fields: their caret's place for the input method, their copy, the composition; none of it runs here) */
+enum { WM_IME_SETCONTEXT = 0x281, WM_IME_COMPOSITION = 0x10f, WM_IME_ENDCOMPOSITION = 0x10e };
+#define ISC_SHOWUICOMPOSITIONWINDOW 0x80000000
+static void ime_place(HWND w) { (void)w; unexpected(); }
+static void clipboard_write(HWND w) { (void)w; unexpected(); }
+static int ime_composition(HWND w, LPARAM lp) { (void)w; (void)lp; unexpected(); return 0; }
+static void hos_text_compose(const char *utf8, int caret_chars) { (void)utf8; (void)caret_chars; unexpected(); }
 
 /* ACTUAL_WNDPROC */
 

@@ -218,7 +218,7 @@ static int page, ask_sel, listening;
 namespace reshade_menu { static bool comparing() { return false; } }
 [[maybe_unused]] static int cur_tab;
 [[maybe_unused]] static int warp_warning_action;
-static bool changed, host_listening;
+static bool changed;
 static std::mutex options_save_mu;
 struct { unsigned w; } output_preview_target{};
 int output_preview_countdown;

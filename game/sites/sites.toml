@@ -1524,7 +1524,7 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:receiver"]
 signature_offset = 0x4
-signature = "a9be7bfd f9000bf3 910003fd aa0003f3 9107e000 94000000/fc000000 39493e68 52800069 6a28013f"   # (stp x29, x30, [sp, #-0x20]!; str x19, [sp, #0x10]; mov x29, sp; mov x19, x0; add x0, x0, #0x1f8; bl *; ldrb w8, [x19, #0x24f]; mov w9, #3; bics wzr, w9, w8)
+signature = "a9be7bfd f9000bf3 910003fd aa0003f3 9107e000 94000000/fc000000 39493e68 52800069"   # (stp x29, x30, [sp, #-0x20]!; str x19, [sp, #0x10]; mov x29, sp; mov x19, x0; add x0, x0, #0x1f8; bl *; ldrb w8, [x19, #0x24f]; mov w9, #3)
 builds.e0f3ccfa = { fn = "f_81207a50", offset = 0x1c }
 
 # e0f3ccfa: f_8114e4f0 makes the game's window: nvnWindowInitialize (blr x8) of its owner's window (x0 = [x19, #0x70]).

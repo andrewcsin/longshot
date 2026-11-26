@@ -2,7 +2,7 @@
 //! (host/oot_wide_sites.c), and the HUD's layouts (host/hos_wide_ui.c).
 //!
 //! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout::sysmods`'s: the core names no mod).
+//! `oot::layout`'s: the core names no mod).
 
 use guest::GameFn;
 use oot::mem::Field;

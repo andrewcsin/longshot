@@ -398,7 +398,7 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 
 The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something
 other than that mod uses them too: a public API, the core's own features, or several mods. Its handler then goes on the
-core's site through its manifest's `sites`, and the shared game access stays in `oot::sysmods`:
+core's site through its manifest's `sites`, and the shared game access stays in the core (`oot::heart_protection`, `oot::state`):
 
 | Site | Used by | Why it stays the core's |
 |---|---|---|

@@ -158,9 +158,9 @@ static LIFE_WRITE_LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::Ato
 /// The first [`LIFE_LINES`] writes at `site` that lower Link's own life, said in the log (old, as the game wrote it,
 /// as written): which of the two writes a hit goes through.
 fn say_life(site: &str, lines: &core::sync::atomic::AtomicU32, g: &GuestCtx<'_>, game: u32) {
-    use crate::layout::sysmods::damage as at;
+    use crate::layout::heart_protection as at;
     let (old, now) = (g.w(at::OLD_REG), g.w(at::NEW_REG));
-    if game >= old || !crate::sysmods::damage::is_player(g.x(at::ACTOR_REG)) {
+    if game >= old || !crate::session::is_player(g.x(at::ACTOR_REG)) {
         return;
     }
     if lines.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < LIFE_LINES {
@@ -172,9 +172,9 @@ fn say_life(site: &str, lines: &core::sync::atomic::AtomicU32, g: &GuestCtx<'_>,
 /// made the life at `rules.lifeHit` before this one).
 fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
-    let game = g.w(crate::layout::sysmods::damage::NEW_REG);
+    let game = g.w(crate::layout::heart_protection::NEW_REG);
     if crate::debug::hearts_protected() {
-        crate::sysmods::damage::life_hit(g, crate::sysmods::damage::DamageScale::Normal, true);
+        crate::heart_protection::life_hit(g);
     }
     say_life("player.lifeHit", &LIFE_HIT_LINES, g, game);
     0
@@ -183,7 +183,7 @@ fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// `player.lifeWrite`, the game's other write of a life: Link's last rules (`last`: Damage taken's scale) over the hit
 /// it takes off, then heart protection.
 fn on_life_write(cx: &mut SiteCx<'_, '_>) -> i32 {
-    use crate::layout::sysmods::damage as at;
+    use crate::layout::heart_protection as at;
     let g = cx.guest();
     let game = g.w(at::NEW_REG);
     if let Some(id) = game_sites::rules::TableId::by_name("rules.life") {
@@ -196,7 +196,7 @@ fn on_life_write(cx: &mut SiteCx<'_, '_>) -> i32 {
         }
     }
     if crate::debug::hearts_protected() {
-        crate::sysmods::damage::life_written(g, crate::sysmods::damage::DamageScale::Normal, true);
+        crate::heart_protection::life_written(g);
     }
     say_life("player.lifeWrite", &LIFE_WRITE_LINES, g, game);
     0

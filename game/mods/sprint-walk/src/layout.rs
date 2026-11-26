@@ -3,7 +3,7 @@
 //! f_80c225d0 at 0x80c27f3c, after its load of the same flags' low byte into x8). Link is x19 at both.
 //!
 //! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout::sysmods`'s: the core names no mod).
+//! `oot::layout`'s: the core names no mod).
 
 use oot::mem::Field;
 

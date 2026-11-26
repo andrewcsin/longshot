@@ -150,6 +150,13 @@ pub fn event() -> Option<bool> {
     layout::EVENTMGR_EVENT.read(events).map(|e| e != 0)
 }
 
+/// Whether an event (a conversation, a cutscene) is running: the event manager has an active event, the field the
+/// game's `SeqQueryIsEventRunning` reads. No event manager reads as none (Sprint and walk's walk holds still then).
+#[must_use]
+pub fn event_running() -> bool {
+    event() == Some(true)
+}
+
 /// The mode by the host's rules, in this order: the title (no map, Link never updated or not for [`IN_MAP_NS`]), a
 /// load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a movie, else paused.
 fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool) -> Mode {
@@ -268,5 +275,6 @@ mod tests {
         assert_eq!(event(), Some(false));
         fake::write_u64(SLOT + 0x200 + 104, 0x1234_5678);
         assert_eq!(event(), Some(true));
+        assert!(event_running());
     }
 }

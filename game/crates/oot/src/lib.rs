@@ -8,10 +8,8 @@
 //! - [`flags`] and the game services the API reads through: [`actors`], [`attach`], [`camera`], [`items`], [`pad`],
 //!   [`pause`], [`player`], [`queries`], [`rays`], [`rewards`], [`rules`], [`skips`], [`songs`], [`spawn`],
 //!   [`state`], [`texts`], [`watch`], [`travel`].
-//! - The core, always on: [`fixes`], [`state_tap`], [`menus`], [`session`], and [`engine::install`], which installs
-//!   every engine callback of `game/sites.def` that belongs to the core.
-//! - [`sysmods`]: the typed game access the system mods are written with, and the published values their outcome
-//!   sites read.
+//! - The core, always on: [`fixes`], [`state_tap`], [`menus`], [`session`], [`heart_protection`], and
+//!   [`engine::install`], which installs every engine callback of `game/sites.def` that belongs to the core.
 //!
 //! There is no `unsafe` here and nothing exported: guest memory is the `guest` crate's, the host is `host-sys`'s.
 
@@ -27,6 +25,7 @@ pub mod attach;
 pub mod bridge;
 pub mod camera;
 pub mod debug;
+pub mod heart_protection;
 pub mod items;
 pub mod menus;
 pub mod pad;
@@ -49,4 +48,3 @@ pub mod watch;
 
 pub mod engine;
 pub mod fixes;
-pub mod sysmods;

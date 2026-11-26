@@ -1198,11 +1198,29 @@ mod tests {
     }
 
     /// The last rule at each scale Damage taken gives (0.5, 2, 4) against the native mod's `scaled_life` it replaces
-    /// (`sysmods::damage`), on the same written hits at both of the game's writes: every life to 20 hearts, every hit
+    /// (its `scaled_life`, kept below), on the same written hits at both of the game's writes: every life to 20 hearts, every hit
     /// to 25 hearts, alone and after another mod's rules.
     #[test]
     fn the_last_rule_gives_the_native_damage_taken() {
-        use crate::sysmods::damage::{DamageScale, scaled_life};
+        // (the native mod's scale, kept here as the reference: host/oot_damage.c's hos_oot_damage, unprotected)
+        #[derive(Debug, Clone, Copy)]
+        enum DamageScale {
+            Half,
+            Double,
+            Quadruple,
+        }
+        fn scaled_life(old: u32, next: u32, hit: u32, scale: DamageScale, _protect: bool) -> u32 {
+            if next >= old || hit == 0 {
+                return next;
+            }
+            let hit = u64::from(hit);
+            let damage = match scale {
+                DamageScale::Half => hit.div_ceil(2),
+                DamageScale::Double => hit * 2,
+                DamageScale::Quadruple => hit * 4,
+            };
+            u32::try_from(damage).ok().filter(|&d| d < old).map_or(0, |d| old - d)
+        }
         let others: [&[LifeRule]; 3] = [
             &[],
             &[LifeRule { has_add: true, add: 1, ..rule(Side::Taken) }],

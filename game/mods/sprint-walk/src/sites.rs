@@ -61,7 +61,7 @@ pub fn input(read: InputRead) -> u64 {
     if !RUNNING.load(Ordering::Acquire) {
         return read.buttons;
     }
-    let (buttons, said) = SPRINT.input(read, oot::sysmods::event_running);
+    let (buttons, said) = SPRINT.input(read, oot::state::event_running);
     if let Some(said) = said {
         log::say(said.line());
     }

@@ -13,7 +13,7 @@
  "100% (original)": "100% (원본)",
  "1600 pixels a side, the console's. About 31 MB of video memory.": "한 변 1600픽셀, 콘솔과 같습니다. 비디오 메모리 약 31MB.",
  "2200 pixels a side. About 58 MB of video memory.": "한 변 2200픽셀. 비디오 메모리 약 58MB.",
- "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory.": "한 변 3072픽셀, 게임 자체의 최고값이며, 카메라가 움직일 때 가까운 그림자의 깜박임이 줄어듭니다. 비디오 메모리 약 113MB.",
+ "4096 pixels a side at 16:9, past the game's own 3072, and larger on a wider picture (4512 at 21:9, 5120 at 32:9), so the shadows stay as sharp; the shadows near you shimmer less while the camera moves. About 201 MB of video memory at 16:9, 315 MB at 32:9.": "16:9에서 한 변 4096픽셀로 게임 자체의 3072보다 크고, 더 넓은 화면에서는 더 커져(21:9에서 4512, 32:9에서 5120) 그림자가 똑같이 선명합니다. 카메라가 움직일 때 가까운 그림자의 깜박임이 줄어듭니다. 비디오 메모리 16:9에서 약 201MB, 32:9에서 315MB.",
  "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.": "시작 시 선택한 출력 또는 기본 출력의 스피커가 5.1 이상이면 5.1, 아니면 스테레오입니다.",
  "5.1, whatever the device has. Mixed down on stereo speakers.": "장치와 관계없이 5.1입니다. 스테레오 스피커에서는 다운믹스됩니다.",
  "60 (the console's)": "60 (콘솔 기본)",

@@ -12,7 +12,7 @@
  "100% (original)": "100% (original)",
  "1600 pixels a side, the console's. About 31 MB of video memory.": "1600 píxeles por lado, la de la consola. Unos 31 MB de memoria de video.",
  "2200 pixels a side. About 58 MB of video memory.": "2200 píxeles por lado. Unos 58 MB de memoria de video.",
- "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory.": "3072 píxeles por lado, la más alta del propio juego, y las sombras cerca de ti parpadean menos cuando la cámara se mueve. Unos 113 MB de memoria de video.",
+ "4096 pixels a side at 16:9, past the game's own 3072, and larger on a wider picture (4512 at 21:9, 5120 at 32:9), so the shadows stay as sharp; the shadows near you shimmer less while the camera moves. About 201 MB of video memory at 16:9, 315 MB at 32:9.": "4096 píxeles por lado en 16:9, más que los 3072 del propio juego, y más en una imagen más ancha (4512 en 21:9, 5120 en 32:9), para que las sombras sigan igual de nítidas; las sombras cerca de ti parpadean menos cuando la cámara se mueve. Unos 201 MB de memoria de video en 16:9, 315 MB en 32:9.",
  "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.": "5.1 si la salida seleccionada/predeterminada tiene 5.1 altavoces o más al iniciar; si no, estéreo.",
  "5.1, whatever the device has. Mixed down on stereo speakers.": "5.1, tenga lo que tenga el dispositivo. Se mezcla a estéreo en altavoces estéreo.",
  "60 (the console's)": "60 (de la consola)",

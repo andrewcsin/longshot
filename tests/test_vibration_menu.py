@@ -237,7 +237,7 @@ def option_ids():
     for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):
             text = path.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"\brx_option(_set)?\(\s*HOS_OPT_VIBRATION", text):
+            if re.search(r"\b(?:rx_option(?:_set)?\(\s*|HOS_SETTING\(\w+,\s*)HOS_OPT_VIBRATION", text):
                 users.append(path.relative_to(ROOT).as_posix())
     check(users == ["host/pad_sdl.c"], "the Vibration options are read outside host/pad_sdl.c: %s" % users)
 
@@ -247,10 +247,10 @@ def host():
     host/nn_hid.c hands RenHDrum the game's own values, and the game's end lets it go"""
     pads = read("host", "pad_sdl.c")
     poll = definition(pads, "static void pads_poll")
-    for need, why in (("rx_option(HOS_OPT_VIBRATION, VIB_MODE_AUTO)", "the Vibration row does not reach the pads"),
+    for need, why in (("HOS_SETTING(vibration, HOS_OPT_VIBRATION, VIB_MODE_AUTO)", "the Vibration row does not reach the pads"),
                       ("if (strength <= 0) mode = VIB_MODE_OFF", "an options file's Rumble strength Off is not Off"),
                       ("rh_tick(now, testing, strength, strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,\n"
-                       "                rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);",
+                       "                HOS_SETTING(dualsense_hd_haptics, HOS_OPT_DS_HD_HAPTICS, 1) != 0);",
                        "RenHDrum's backends do not get the test, the strength and DualSense HD Haptics"),
                       ("vib_choose(i, mode, now);", "the pads' backends are not chosen each poll"),
                       ("if (pads[i].vib == VIB_NONE) continue;", "Off still plays"),

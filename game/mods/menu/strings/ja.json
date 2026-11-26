@@ -12,7 +12,7 @@
  "100% (original)": "100% (オリジナル)",
  "1600 pixels a side, the console's. About 31 MB of video memory.": "一辺1600ピクセル、本体と同じです。ビデオメモリーは約31 MB。",
  "2200 pixels a side. About 58 MB of video memory.": "一辺2200ピクセル。ビデオメモリーは約58 MB。",
- "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory.": "一辺3072ピクセル、ゲーム自体の最高値で、カメラが動いても近くの影のちらつきが減ります。ビデオメモリーは約113 MB。",
+ "4096 pixels a side at 16:9, past the game's own 3072, and larger on a wider picture (4512 at 21:9, 5120 at 32:9), so the shadows stay as sharp; the shadows near you shimmer less while the camera moves. About 201 MB of video memory at 16:9, 315 MB at 32:9.": "16:9で一辺4096ピクセル、ゲーム自体の3072を超え、より横長の画面ではさらに大きく（21:9で4512、32:9で5120）、影の鮮明さを保ちます。カメラが動いても近くの影のちらつきが減ります。ビデオメモリーは16:9で約201 MB、32:9で315 MB。",
  "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.": "起動時に選択した出力または既定の出力のスピーカーが5.1ch以上なら5.1、それ以外はステレオです。",
  "5.1, whatever the device has. Mixed down on stereo speakers.": "デバイスにかかわらず5.1です。ステレオスピーカーではダウンミックスされます。",
  "60 (the console's)": "60（本体と同じ）",

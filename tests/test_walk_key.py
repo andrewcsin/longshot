@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 from test_sprint import compiler_command  # noqa: E402
+from area_settings import HOS_SETTING_C  # noqa: E402
 
 
 def block(text, marker):
@@ -373,7 +374,7 @@ class WalkKeyTests(unittest.TestCase):
                 block(hid, "static uint64_t hud_pad_mask("), block(hid, "static uint64_t bound_pad_buttons("),
                 block(hid, "static void hud_shortcut("), block(hid, "static void oc_notes("),
                 block(hid, "static int pads_in_background(")]
-        source = PRELUDE + "\n".join(code) + STUBS + block(hid, "static void read_input(") + MAIN
+        source = PRELUDE + HOS_SETTING_C + "\n".join(code) + STUBS + block(hid, "static void read_input(") + MAIN
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_INPUT_", "HOS_MOUSE_"))}
         with tempfile.TemporaryDirectory(prefix="longshot-walk-key-") as tmp:
             tmp = Path(tmp)

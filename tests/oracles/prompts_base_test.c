@@ -1,3 +1,6 @@
+/* (test oracle) tests/prompts_base_test.c as it was in C, before the prompts' base and patch moved to the game side's Rust
+   (game/mods/prompts/src/base.rs, #2434). Frozen: the mod's tests and build-assets' check the Rust and the builder's
+   .base files against it. */
 /* host/prompts_base.c, what host/prompts.c serves the prompts' game files with: a .base the builder made
    (builder/crates/build-assets, prompts::base) read back, its bytes found where any run is, and the game's file patched as it
    streams in pieces of an odd size, every run of a textures.bin written over it (a later one over an earlier), out as a
@@ -6,7 +9,7 @@
    base's (another game version) is refused.
 
        prompts_base_test <base> <the game's file> <textures.bin> <out>     exit 0: written; 1: refused (not the base's file); 2: the base wrong; 3: the base refused */
-#include "../host/prompts_base.h"
+#include "prompts_base.h"
 #include <stdlib.h>
 #include <string.h>
 

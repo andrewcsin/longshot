@@ -167,6 +167,42 @@ int hos_mods_file(const char *rel, char *out, size_t cap);    /* a mod's own fil
 int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap);   /* a damaged texture of an incomplete dump: its stand-in */
 
+/* ---- the button prompts (host/prompts.c, host/nvn_native.c; longshot-game prompts.rs). Any thread; each takes its file's
+   lock. A base is what the build kept of a game file (prompts/<file>.base): parsed (the bytes copied), NULL when they are
+   not one; freed with game_prompts_base_free. A run's bytes are the caller's, read during the call */
+typedef struct { uint32_t off, len, idx; const uint8_t *data; } GamePromptsRun;   /* (idx: its place: a later over an earlier) */
+#define GAME_PROMPTS_BINDS 36   /* (each Switch button's pad input, then its first key, then the movement keys' first keys) */
+const void *game_prompts_base_parse(const uint8_t *bytes, size_t n);
+void game_prompts_base_free(const void *base);
+uint64_t game_prompts_base_size(const void *base);   /* the game's file's size, unpacked */
+int game_prompts_base_at(const void *base, uint64_t off, void *dst, uint64_t n);   /* 1 when one run holds them all */
+/* the game's file rel as it streams from the RomFS, checked against base, the runs over it, into out as a zstd frame of raw
+   blocks: 1 when the whole file came and was written */
+int game_prompts_patch(const char *rel, const void *base, const GamePromptsRun *runs, size_t n, const char *out);
+/* The Button prompts system mod: the textures as served (1: a texture file known, its pool looked for), the host's events
+   as the game makes and finalizes a memory pool (its storage), and a change's runs written over the pool (0: not there) */
+int game_prompts_textures_served(const void *base, const GamePromptsRun *runs, size_t n);
+void game_prompts_pool(uint64_t mem, uint64_t size);
+void game_prompts_pool_gone(uint64_t mem);
+int game_prompts_textures_found(uint32_t *found);   /* 1 found now; *found: how many times it was */
+int game_prompts_textures_write(const GamePromptsRun *runs, size_t n, size_t *written, size_t *put_back, size_t *outside);
+/* the layouts where the host found them (the ranges of the runs served still as served), and a change written there, each run
+   only where the game's bytes are still the file's (0: not found) */
+void game_prompts_layouts_found(const void *base, uint64_t at, uint64_t n, const uint32_t (*kept)[2], size_t nkept);
+uint64_t game_prompts_layouts_at(void);
+void game_prompts_layouts_gone(void);
+int game_prompts_layouts_write(const GamePromptsRun *runs, size_t n, size_t *written, size_t *put_back, size_t *outside);
+/* the texts (the engine callbacks on text.boxDraw, text.boxLayout and font.glyphRender): the face (HOS_PROMPT_*) and the
+   controls now, the keyboard face built, the font served (its length with the header, its first 64 bytes decrypted), where
+   the game keeps it (0 not found), a new font written there (1, 0 no longer there, -1 nothing to write over), and a font's
+   cmap bound to a face and controls (how many buttons) */
+void game_prompts_now(int face, const int *bind);
+void game_prompts_keyboard_built(int on);
+void game_prompts_font_served(uint32_t n, const uint8_t *head);
+uint64_t game_prompts_font_at(void);
+int game_prompts_font_write(uint8_t *otf, size_t n);
+int game_prompts_font_bind(uint8_t *otf, size_t n, int face, const int *bind);
+
 /* ---- audio: the mods' own sounds mixed into the game's output (host/nn_audio.c) */
 /* frames frames of channels interleaved 16-bit samples at 48 kHz (the mods' bus goes to the first two), after the
    game's frame and before the player's volume. The audio thread; nothing is done with no mod sound playing */

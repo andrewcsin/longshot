@@ -3051,6 +3051,7 @@ dependencies = [
  "sysmod-gameplay",
  "sysmod-graphics",
  "sysmod-interface",
+ "sysmod-prompts",
  "sysmod-shadows",
  "sysmod-sprint-walk",
  "sysmod-voice-language",
@@ -5955,6 +5956,15 @@ name = "sysmod-interface"
 version = "0.1.0"
 dependencies = [
  "api",
+]
+
+[[package]]
+name = "sysmod-prompts"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "guest",
+ "host-sys",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 """Game-free: the button prompts' cache files (host/prompts.c write_patched: cache/prompts/Common.bntx.zs and Common.blarc.zs, each
 with its key file) when a write fails part way (the disk full). The game's file streams in (here from a file, as zs.c's
-hos_zs_romfs_stream gives it from the RomFS), patched by host/prompts_base.c against what the build kept of it (a .base). The last good file and its key stay as they were, so going
+hos_zs_romfs_stream gives it from the RomFS), patched against what the build kept of it (a .base): the game side's
+game_prompts_patch (game/mods/prompts/src/base.rs) stood in for by the C it was ported from, tests/oracles/prompts_base.c. The last good file and its key stay as they were, so going
 back to that setting serves the same bytes again; nothing is left beside them; a later write that succeeds replaces the file and
 the key. write_patched is compiled from host/prompts.c with its zstd helpers; the Windows file calls are stand-ins on POSIX
 calls; a write fails at a file size limit (RLIMIT_FSIZE, SIGXFSZ ignored).
@@ -57,11 +58,11 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
-    run_type = re.search(r"typedef HosPatchRun Run;", src)
+    run_type = re.search(r"typedef GamePromptsRun Run;", src)
     check(run_type is not None, "host/prompts.c has no Run")
     harness = "\n".join([
         "#include <signal.h>", "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
-        "#include <sys/resource.h>", "#include <sys/stat.h>", "#include <unistd.h>", '#include "prompts_base.h"',
+        "#include <sys/resource.h>", "#include <sys/stat.h>", "#include <unistd.h>", '#include "prompts_base.h"', "typedef HosPatchRun GamePromptsRun;",
         "#define MAX_PATH 260", "#define INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu", "#define MOVEFILE_REPLACE_EXISTING 1u",
         "static unsigned GetFileAttributesA(const char *p) { struct stat st; return stat(p, &st) ? INVALID_FILE_ATTRIBUTES : 0; }",
         "static int DeleteFileA(const char *p) { return unlink(p) == 0; }",
@@ -77,6 +78,15 @@ def main():
         "    int ok = f != NULL;",
         "    while (ok && (n = fread(piece, 1, sizeof piece, f)) > 0) ok = fn(arg, piece, n);",
         "    if (f) fclose(f);",
+        "    return ok;",
+        "}",
+        # (game.h's game_prompts_patch, as the oracle writes it: the stream patched into out)
+        "static int game_prompts_patch(const char *rel, const void *base, const GamePromptsRun *runs, size_t n, const char *out) {",
+        "    FILE *o = fopen(out, \"wb\");",
+        "    HosPatch *patch = o ? hos_patch_begin(o, (const HosPromptsBase *)base, runs, n) : NULL;",
+        "    int ok = patch && hos_zs_romfs_stream(rel, hos_patch_feed, patch);",
+        "    if (patch) ok &= hos_patch_end(patch);",
+        "    if (o) ok &= fclose(o) == 0;",
         "    return ok;",
         "}",
         run_type.group(0),
@@ -111,7 +121,8 @@ def main():
         c, exe = tmp / "cache.c", tmp / "cache"
         c.write_text(harness, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-I", str(ROOT / "host"), str(c), str(ROOT / "host" / "prompts_base.c"), "-o", str(exe)], check=True)
+                        "-I", str(ROOT / "tests" / "oracles"), str(c), str(ROOT / "tests" / "oracles" / "prompts_base.c"), "-o",
+                        str(exe)], check=True)
         game, out, key = tmp / "Common.bntx", tmp / "Common.bntx.zs", tmp / "Common.key"
         game.write_bytes(bytes(i * 7 & 0xFF for i in range(GAME)))
         base = tmp / "Common.bntx.base"   # (the game's bytes under the run: "HPBS", 1, size, no samples, one run)

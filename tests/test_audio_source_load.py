@@ -235,15 +235,14 @@ def main():
         inc = tmp / "host"
         inc.mkdir()
         (inc / "hos.h").write_text(HOS_H, encoding="utf-8")
-        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c",
-                     "prompts_base.h", "prompts_base.c"):
+        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c"):
             shutil.copy(ROOT / "host" / name, inc / name)
         (tmp / "gpu/vk/compat").mkdir(parents=True)
         shutil.copy(ROOT / "gpu/vk/compat/longshot_env.h", tmp / "gpu/vk/compat/longshot_env.h")
         (tmp / "main.c").write_text(MAIN, encoding="utf-8")
         exe = tmp / ("audio_source_load.exe" if os.name == "nt" else "audio_source_load")
         command = [args.cc, "-std=gnu11", "-O1", "-w", "-I", str(inc), "-I", str(ZSTD), "-DZSTD_DISABLE_ASM"]
-        sources = ([str(tmp / "main.c")] + [str(inc / n) for n in ("audio_source.c", "romfs.c", "romfs_index.c", "zs.c", "prompts_base.c")]
+        sources = ([str(tmp / "main.c")] + [str(inc / n) for n in ("audio_source.c", "romfs.c", "romfs_index.c", "zs.c")]
                    + [str(ZSTD / s) for s in ZSTD_SOURCES])
         if os.name != "nt":
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]

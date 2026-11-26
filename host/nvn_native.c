@@ -22,6 +22,7 @@
 #include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_RENDER_THREAD: the present poll, nvnEventGetValue) */
+#include "../game/game.h"   /* (game_prompts_pool, game_prompts_pool_gone: the Button prompts system mod's events) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -339,8 +340,7 @@ NV(nvnMemoryPoolInitialize) {
     if (u_ == &detached_descriptor_only) { RET(1); return; }
     hos_gpu_track(o->gpu, o->size, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
     rx_nvn_pool_created(o->gpu, o->size);
-    void hos_prompts_pool(uint64_t mem, uint64_t size);   /* (longshot, prompts.c: the button prompts' textures, changed in place) */
-    hos_prompts_pool(o->mem, o->size);
+    game_prompts_pool(o->mem, o->size);   /* (longshot: the button prompts' textures, changed in place: system/prompts) */
     OLOG("pool %#llx size %#llx flags %#x", (unsigned long long)o->gpu, (unsigned long long)o->size, o->flags);
     RET(1);
 }
@@ -378,8 +378,7 @@ NV(nvnMemoryPoolFinalize) {
         ReleaseSRWLockExclusive(&vmap_lock);
     } else if (o->mem) {
         hos_gpu_track(o->gpu, o->size, 0);
-        void hos_prompts_pool_gone(uint64_t mem);   /* (longshot, prompts.c: the prompts' textures no longer written there) */
-        hos_prompts_pool_gone(o->mem);
+        game_prompts_pool_gone(o->mem);   /* (longshot: the prompts' textures no longer written there: system/prompts) */
     }
     o->magic = 0;
 }

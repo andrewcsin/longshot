@@ -853,5 +853,12 @@ ABI, but not as a site of the table:
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
   goes through `game_call` (`host/game_call.h`, which `guest::call` and `oot::call` reach through `host-sys`), or
   `game_call_more` where it needs x8, its own LR or s0 and s1 back.
+- **The button prompts' textures** changed while the game runs (the Button prompts system mod, `game/mods/prompts`):
+  they are GPU data in a memory pool the game makes over its texture file, and no guest code reads them where a site
+  could sit. The host's NVN memory-pool HLE (`host/nvn_native.c`'s `nvnMemoryPoolInitialize` and
+  `nvnMemoryPoolFinalize`) tells the mod of each pool as the game makes and finalizes it (`game.h`'s
+  `game_prompts_pool`, `game_prompts_pool_gone`), and the mod knows the textures' pool by bytes no run writes. The
+  texts' icons are sites: the core's callbacks on `text.boxDraw`, `text.boxLayout` and `font.glyphRender`
+  (`oot::prompts`) rewrite a text box's button codes and find the prompts' font where FreeType reads it.
 - **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
   the table: they are found by name in every build.

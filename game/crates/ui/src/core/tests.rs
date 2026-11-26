@@ -388,3 +388,40 @@ fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them(
     }
 }
 
+#[test]
+fn a_canvas_is_told_the_pointers_moves_over_it_and_its_leaving() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 1, {"size": {"width": 200, "height": 100}}],
+        ["create", 2, "Canvas", {"style": 1, "onPointer": true}], ["insert", 1, 2, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.core.take_events();
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let at = |dx: f32| Input { pointer: [r[0] + dx, r[1] + 10.0], flags: flag::POINTER_IN, ..Input::default() };
+    let kinds = |u: &mut Ui| -> Vec<&'static str> {
+        u.core
+            .take_events()
+            .into_iter()
+            .filter(|e| e.node == 2)
+            .filter_map(|e| match e.payload {
+                Payload::Pointer(_, _, k) => Some(k),
+                _ => None,
+            })
+            .collect()
+    };
+    u.tick(&at(10.0));
+    assert_eq!(kinds(&mut u), ["move"]);
+    u.tick(&at(10.0));
+    assert!(kinds(&mut u).is_empty(), "no move while the pointer stays");
+    u.tick(&at(30.0));
+    assert_eq!(kinds(&mut u), ["move"]);
+    u.tick(&Input { released: button::LEFT, ..at(30.0) });
+    assert_eq!(kinds(&mut u), ["up"]);
+    u.tick(&Input { pointer: [1900.0, 1000.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(kinds(&mut u), ["leave"]);
+    u.tick(&at(30.0));
+    assert_eq!(kinds(&mut u), ["move"]);
+    u.tick(&Input { pointer: [r[0] + 30.0, r[1] + 10.0], ..Input::default() });
+    assert_eq!(kinds(&mut u), ["leave"], "the pointer out of the picture");
+}
+

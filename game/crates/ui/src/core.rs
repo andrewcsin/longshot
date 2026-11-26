@@ -162,6 +162,8 @@ pub struct Core {
     focus: Option<Key>,
     ring: bool,
     hover: Option<Key>,
+    /// The Canvas with `onPointer` the pointer is over: told "move" as the pointer moves over it, "leave" as it goes.
+    canvas_over: Option<Key>,
     press: Option<Key>,
     editor: Option<(Key, Editor, Arc<str>)>,
     widgets: Widgets,
@@ -255,6 +257,7 @@ impl Core {
             focus: None,
             ring: false,
             hover: None,
+            canvas_over: None,
             press: None,
             editor: None,
             widgets: Widgets::default(),
@@ -1405,6 +1408,41 @@ impl Core {
         self.dirty_root_of(k);
     }
 
+    /// A Canvas with `onPointer` told the pointer's moves over it, the left button let go over it, and its leaving
+    /// (moved off it, onto a window or a control above it, or out of the picture).
+    fn canvas_pointer(&mut self, inp: &Input, over_window: Option<Key>) {
+        let p = inp.pointer;
+        let s = self.scale;
+        let now = over_window.filter(|_| inp.has(flag::POINTER_IN)).and_then(|w| {
+            self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
+                .filter(|h| h.kind == Kind::Canvas && h.props.want & want::POINTER != 0)
+        });
+        let key = now.as_ref().map(|h| (h.serial, h.id));
+        if let Some(was) = self.canvas_over.filter(|w| Some(*w) != key) {
+            let at = self.hit(was).map_or([0.0; 2], |h| [(p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s]);
+            self.post(was.0, was.1, Ev::Pointer, Payload::Pointer(at[0], at[1], "leave"));
+        }
+        if let Some(h) = &now
+            && (p != self.last.pointer || self.canvas_over != key)
+        {
+            self.post(
+                h.serial,
+                h.id,
+                Ev::Pointer,
+                Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "move"),
+            );
+        }
+        if let Some(h) = now.filter(|_| inp.released & button::LEFT != 0) {
+            self.post(
+                h.serial,
+                h.id,
+                Ev::Pointer,
+                Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "up"),
+            );
+        }
+        self.canvas_over = key;
+    }
+
     #[allow(clippy::too_many_lines)]
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
@@ -1421,6 +1459,7 @@ impl Core {
             .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled))
             .map(|h| (h.serial, h.id));
         self.hover = hover;
+        self.canvas_pointer(inp, over_window);
         match self.widgets.drag {
             Some(Drag::Move(k, grab)) => {
                 let pl = self.widgets.places.entry(k).or_default();

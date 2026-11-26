@@ -1,6 +1,10 @@
 #define _Static_assert static_assert
 #include "host/display_pointer.h"
 #include "host/hos_sdl.h"
+#include "game/settings_abi.h"
+// (#2434: host/game_settings.h's HOS_SETTING as the cut code reads it: the field must be the game's snapshot's, the value
+// the fixture's rx_option stub's for the row's number)
+#define HOS_SETTING(field, id, otherwise) ((void)sizeof(((const LsSettings *)0)->field), rx_option((id), (otherwise)))
 static int toggle_clears;
 static void hos_input_clear_toggles(void) { ++toggle_clears; }
 #include <atomic>

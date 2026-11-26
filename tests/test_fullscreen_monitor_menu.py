@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from srccut import block
 from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -104,7 +105,7 @@ def main():
              "std::string output_name_key(const char* text)", "void refresh_monitors()", "void monitor_chosen()"]
     source = PREFIX + "\n".join(block(menu, name) for name in funcs) + FIXTURE
     save = block(menu, "void save()")
-    assert 'fprintf(f, "fullscreen_monitor_id=%s\\n", monitor_want.c_str())' in save
+    assert 'appendf(o, "fullscreen_monitor_id=%s\\n", monitor_want.c_str())' in save
     assert "r.value != &monitor_pick" in save
     assert 'key == "fullscreen_monitor_id"' in save
     assert 'key == "fullscreen_monitor_name"' in save
@@ -115,6 +116,15 @@ def main():
     follow = block(menu, "void outputs_follow_screen()")
     assert "previous_monitor == current_monitor" in follow  # equal-sized different monitors refresh modes
     assert '"Fullscreen monitor", &monitor_pick' in menu
+    # (#2434: the game owns the row: system/graphics declares it, Auto then the monitors, saved as the monitor's id and name
+    # lines; a change the game makes is selected once in menu_settings_apply)
+    monitor = setting("fullscreen_monitor")
+    assert monitor and monitor.get("codec") == "monitor" and monitor.get("choicesFrom") == "monitors", monitor
+    assert monitor.get("options") == ["Auto"] and "renderer" in monitor.get("abi", []), monitor
+    store = (ROOT / "game/crates/longshot-game/src/options_store.rs").read_text(encoding="utf-8")
+    assert 'Codec::Monitor => Some(("fullscreen_monitor_id", Some("fullscreen_monitor_name"))),' in store
+    apply = block(menu, "int menu_settings_apply(")
+    assert "monitor_choice::id_key(now->fullscreen_monitor_id)" in apply and "host->monitor_select(monitor_want.c_str());" in apply
     with tempfile.TemporaryDirectory(prefix="fullscreen-monitor-menu-") as tmp:
         src = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")

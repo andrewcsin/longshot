@@ -17,6 +17,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import between, block  # noqa: E402
+from area_settings import HOS_SETTING_C  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -291,7 +292,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
-    fixture = "\n".join((STUBS, source_cuts(), CHECKS))
+    fixture = "\n".join((STUBS, HOS_SETTING_C, source_cuts(), CHECKS))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_VK_"))}
     with tempfile.TemporaryDirectory(prefix="pacing-policy-") as tmp:
         source = Path(tmp) / "fixture.cpp"

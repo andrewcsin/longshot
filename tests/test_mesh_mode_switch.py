@@ -124,9 +124,14 @@ def check_source():
     if '"mesh_shaders"' in block(menu, "const char* ini_key("):
         raise SystemExit("FAIL: ini_key still names mesh_shaders: the game would write it")
     save = block(menu, "void save() {")
-    kept = save[:save.index('const auto write_lines = [&](FILE* f) {')]
+    kept = save[:save.index('const auto write_lines = [&](std::string& o) {')]
     if 'mine |= key == "mesh_shaders";' not in kept:
         raise SystemExit("FAIL: save() keeps an old mesh_shaders= line among the lines it does not write")
+    # (#2434: the game owns the settings: no area mod declares a Mesh shaders row, so nothing reads or writes the line;
+    # an old one is kept as any line the game does not know)
+    for mod in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
+        if '"mesh_shaders"' in mod.read_text(encoding="utf-8") or '"mesh_mode"' in mod.read_text(encoding="utf-8"):
+            raise SystemExit("FAIL: %s declares a Mesh shaders setting" % mod.relative_to(ROOT).as_posix())
     if "mesh_mode" in (vk / "vk_menu.h").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: the options still have a mesh_mode field")
 

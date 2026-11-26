@@ -3,7 +3,7 @@
 Every RX_, HOS_ and LONGSHOT_ name the source reads from the environment has a row, every row is read somewhere, and a removed name (GONE)
 is read nowhere: a switch added without a row, a row left behind by a deleted read and a removal that left a read all
 fail here. A read is a whole string literal "RX_...", "HOS_..." or "LONGSHOT_..." in code under gpu/, host/ or game/ (not in a comment, not part of a
-longer string), the like in the game's Rust (game/**/*.rs, outside its tests), and a system mod's mod.json
+longer string), the like in the game's Rust (game/**/*.rs, outside its tests and host-sys's fake host), and a system mod's mod.json
 switches: the reads go through getenv, env_on and helpers that are handed the name, so the literal is what they
 share. A name the builder (builder/crates/build-compile) hands a C file as a macro (-DNAME="RX_...") is a read too. PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the
 environment holds.
@@ -97,6 +97,10 @@ def literals():
             if line.startswith("#[cfg(test)]") and n < len(lines) and lines[n].startswith("mod "):
                 break
             if line.lstrip().startswith("//"):
+                continue
+            # (a line host-sys's fake feature alone compiles, the tests' stand-in for the host: LONGSHOT_FAKE_ASPECT, the
+            #  shape a test's host started at, is the tests', no switch of a run)
+            if n >= 2 and lines[n - 2].strip() == '#[cfg(feature = "fake")]':
                 continue
             for m in LITERAL.finditer(code_of(line)):
                 found.setdefault(m.group(1), []).append("%s:%d" % (rel.as_posix(), n))

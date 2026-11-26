@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 
 def preset_exempt(menu, value):
@@ -57,10 +58,19 @@ def main():
     save = menu[menu.index("void save() {"):]
     save = save[:save.index("\n}\n")]
     if 'key == "gpu_device_id"' not in save or "gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)" not in save or \
-            'fprintf(f, "gpu_device_id=%s\\n"' not in save or "gpu_card_missing ? gpu_saved_card" not in save:
+            'appendf(o, "gpu_device_id=%s\\n"' not in save or "gpu_card_missing ? gpu_saved_card" not in save:
         raise SystemExit("save: the GPU row's card is not written (gpu_device_id=), its old line kept, or a missing card dropped")
     if 'if (!strcmp(line, "gpu_device_id")) gpu_saved_card' not in menu:
         raise SystemExit("menu_init: gpu_device_id= is not read")
+    # (#2434: the game owns the row and the file: system/graphics declares it, Auto then the renderer's GPUs, applied at the
+    # next start, outside the quality preset; the game saves the card as gpu_device_id= beside its place, options_store.rs)
+    decl = setting("gpu_device")
+    if not decl or decl.get("codec") != "gpu" or decl.get("choicesFrom") != "gpus" or decl.get("options") != ["Auto"] or \
+            decl.get("restart") is not True or decl.get("presetExempt") is not True or "renderer" not in decl.get("abi", []):
+        raise SystemExit("system/graphics: gpu_device is not Auto then the GPUs, a restart's, outside the quality preset")
+    store = (ROOT / "game" / "crates" / "longshot-game" / "src" / "options_store.rs").read_text(encoding="utf-8")
+    if 'Codec::Gpu => Some(("gpu_device_id", None)),' not in store:
+        raise SystemExit("options_store.rs: the game does not keep the GPU row's card in gpu_device_id=")
     with tempfile.TemporaryDirectory(prefix="gpu-choice-") as tmp:
         exe = Path(tmp) / "gpu-choice"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",

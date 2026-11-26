@@ -66,6 +66,7 @@ typedef struct {
 } HosSdlEvent;
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */
 int hos_sdl_poll_event(HosSdlEvent *e);
+int hos_sdl_push_key(int scancode, int down);   /* (longshot: the control bridge's key command) 1 when queued */
 
 /* Playback tokens are process-local, never saved or reused for another endpoint. UINT32_MAX means Default.
    Saved identities are backend-qualified names; ambiguous duplicate names are not offered. Discovery opens no stream. */

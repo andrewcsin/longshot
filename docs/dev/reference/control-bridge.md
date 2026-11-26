@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/oot/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/oot/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -159,6 +159,7 @@ listed.
 | `saves` | none | `path`, `account`, `option`, `slots` |
 | `quit` | none | `quitting` |
 | `relaunch` | none | `relaunching` |
+| `key` | `scancode`, or `scancodes` (a list of up to 16, in order): SDL's scancodes (USB HID usages: 4 is A, 40 Enter, 41 Esc, 73 Insert, 79 to 82 the arrows) | `keys`; `unavailable` on Windows and without a window. See [key](#key) |
 | `record` | `action` (`start` default, or `stop`); `path` (default: the player's `recordings/` folder), `route` (`false`: a [route](input.md#routes) holds no guest words) | `path`; with `stop`, `written` (`false`: it had not started yet, or the file could not be written) |
 | `play` | `action` (`start` default, or `stop`); `path` (default: the last recording made), `sync` (1: updates between corrections, 0 none), `sync_max` (1 m) | none; errors `busy`, `not_found`, `wrong_map` (it starts on a map no teleport goes to). Link is taken to the recording's age and map first, so a start can take a load: wait on `status`'s `recorder` |
 | `mods`, `mod_*` | see [mods](#mods) | see [mods](#mods) |
@@ -375,6 +376,16 @@ passes the request on from its own thread and replies with the game's answer's f
 `mod_eval` runs only with dev mode (`--mod-dev`), `HOS_CONTROL_EVAL=1` in the game's environment, a folder mod of the
 mods folder, no system mod, and nothing of the unsafe tier granted; `mod_test` only in dev mode. Each refusal names the
 gate. Nothing here answers a mod's question, grants a permission or accepts code: those are the player's, in the game.
+
+### key
+
+For tests: each key pressed then let go in the game's window, put on SDL's event queue as the keyboard's own
+(`host/posix/display_sdl.c` `hos_display_push_key`), so it goes where a real key goes: the Insert menu's key presses
+(`MkwVkHost.take_key_press`), a binding's capture, the menu's text fields. A list goes on the queue at once, so its keys
+can land in one frame. It does not change the keyboard's state that `GetAsyncKeyState` reads, so a key the game polls
+(the bound controls) sees nothing. Linux only, with a window (not `HOS_HEADLESS`), and the menu reads keys only while the
+window has the focus: a test runs the game on a display of its own (for example inside `gamescope --backend headless`),
+never on the desktop.
 
 ### Guest memory
 

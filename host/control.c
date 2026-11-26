@@ -16,7 +16,8 @@
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
    Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
-   subscribe, unsubscribe, quit, relaunch, the mods' (mods, mod_*: the game's game_control_mods), and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
+   subscribe, unsubscribe, quit, relaunch, key (Linux: SDL key events, for tests), the mods' (mods, mod_*: the
+   game's game_control_mods), and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
    play) is a guess from the draws a frame, as test scripts made it from the log: ~2 draws at the intro, 15-70 in menus,
    ~5 while loading, hundreds in play.
@@ -1612,6 +1613,30 @@ static void cmd_relaunch(int ci, const char *id) {
     G.game->relaunch();
 }
 
+/* (longshot, tests) keys on the window's own event queue, in order, in one go (key: scancode, or scancodes, a list of up to
+   16): what a test types when the controller's presses are not enough (a binding's capture, the Insert menu's keys) */
+static void cmd_key(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->key) return reply_error(c, id, "unavailable", "no keys from the bridge here (Linux's window only)");
+    int codes[16], n = 0, bad = 0;
+    const JNode *list = j_get(d, req, "scancodes");
+    if (list && list->type == J_ARR) {
+        for (int k = list->first; k >= 0 && !bad; k = d->n[k].next) {
+            if (n == 16 || d->n[k].type != J_NUM) bad = 1;
+            else codes[n++] = (int)whole(d->n[k].num);
+        }
+    } else if (list) bad = 1;
+    else codes[n++] = (int)whole(num_arg(d, req, "scancode", 0, &bad));
+    for (int i = 0; i < n && !bad; i++) bad = codes[i] < 1 || codes[i] > 255;
+    if (bad || !n) return reply_error(c, id, "bad_request", "key: scancode, or scancodes (up to 16), each 1 to 255");
+    for (int i = 0; i < n; i++)
+        if (!G.game->key(codes[i])) return reply_error(c, id, "unavailable", "no window to type into (headless)");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_printf(&b, ",\"keys\":%d", n);
+    reply_end(c, &b);
+}
+
 /* ---- guest memory (host/control.c's HOS_CONTROL_MEM, docs/dev/reference/control-bridge.md): mem_read, mem_read_many, mem_write ---- */
 static void buf_hex(Buf *b, const uint8_t *p, uint64_t n) {
     static const char hex[] = "0123456789abcdef";
@@ -2056,6 +2081,7 @@ static void request(int ci, const char *line, size_t len) {
         reply_ok(c, id);
     } else if (!strcmp(cmd, "quit")) cmd_quit(ci, id);
     else if (!strcmp(cmd, "relaunch")) cmd_relaunch(ci, id);
+    else if (!strcmp(cmd, "key")) cmd_key(ci, &d, req, id);
     else if (!strcmp(cmd, "record")) cmd_record(ci, &d, req, id);
     else if (!strcmp(cmd, "play")) cmd_play(ci, &d, req, id);
     else if (!strncmp(cmd, "mem_", 4) || !strcmp(cmd, "symbols")) cmd_mem(ci, &d, req, id, cmd);
@@ -2674,6 +2700,9 @@ static void game_relaunch(void) {   /* (as quit, then started again with the com
     hos_window_closed_exit();
 }
 static const char *game_renderer(void) { return rx_describe(); }
+#ifndef _WIN32
+int hos_display_push_key(int scancode);   /* (posix/display_sdl.c: the bridge's key command) */
+#endif
 /* (longshot, issue 1113) input recordings: host/input_movie.c's start, stop and status */
 #include "input_movie.h"
 int hos_input_record_start(const char *path, int route);
@@ -2701,7 +2730,11 @@ static HosControlGame game = {
     .game_sample = game_sample, .game_watch = game_watch, .game_poll = game_poll,
     .relaunch = game_relaunch, .picture = rx_control_picture,
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
-    .play_stop = hos_input_play_stop, .recorder = game_recorder, .mods = game_control_mods, .mods_free = game_free};
+    .play_stop = hos_input_play_stop, .recorder = game_recorder, .mods = game_control_mods, .mods_free = game_free,
+#ifndef _WIN32
+    .key = hos_display_push_key,
+#endif
+};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");

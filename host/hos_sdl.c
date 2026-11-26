@@ -32,6 +32,7 @@ static struct {
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
     void *StartTextInput, *StopTextInput, *GetClipboardText;   /* (longshot: the menu's text fields; optional) */
     void *SetTextInputArea, *SetClipboardText;   /* (longshot: UI2's input method and copy; optional) */
+    void *PushEvent;   /* (longshot: the control bridge's keys, hos_sdl_push_key; optional) */
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
@@ -116,6 +117,7 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.GetClipboardText = GetProcAddress(m, "SDL_GetClipboardText");
     *(FARPROC *)&f.SetTextInputArea = GetProcAddress(m, three ? "SDL_SetTextInputArea" : "SDL_SetTextInputRect");
     *(FARPROC *)&f.SetClipboardText = GetProcAddress(m, "SDL_SetClipboardText");
+    *(FARPROC *)&f.PushEvent = GetProcAddress(m, "SDL_PushEvent");   /* (longshot: the control bridge's keys) */
     GET(GetDisplayName,"SDL_GetDisplayName");
     GET(GetCurrentVideoDriver,"SDL_GetCurrentVideoDriver");
     GET(GetWindowPosition,"SDL_GetWindowPosition");
@@ -544,6 +546,21 @@ int hos_sdl_poll_event(HosSdlEvent *e) {
     const int got = version == 3 ? CALL(_Bool (*)(void *), PollEvent)(raw) : CALL(int (*)(void *), PollEvent)(raw) != 0;
     if (got) read_event(raw, e);
     return got;
+}
+/* (longshot) a key pressed or let go, put on SDL's event queue as the keyboard's own (the control bridge's key command,
+   from its thread: SDL_PushEvent is safe from any). The event's keycode and modifiers are 0, its window the focused one */
+int hos_sdl_push_key(int scancode, int down) {
+    if (!f.PushEvent) return 0;
+    _Alignas(8) uint8_t raw[128];
+    memset(raw, 0, sizeof raw);
+    const uint32_t type = down ? 0x300 : 0x301;   /* (KEY_DOWN, KEY_UP: both's numbers) */
+    memcpy(raw, &type, 4);
+    if (version == 3) {   /* (SDL_KeyboardEvent: scancode at 24, down at 36) */
+        memcpy(raw + 24, &scancode, 4), raw[36] = (uint8_t)(down != 0);
+        return CALL(_Bool (*)(void *), PushEvent)(raw);
+    }
+    memcpy(raw + 16, &scancode, 4), raw[12] = (uint8_t)(down != 0);   /* (SDL2: keysym.scancode at 16, state at 12) */
+    return CALL(int (*)(void *), PushEvent)(raw) == 1;
 }
 
 /* ---- sound ---- */

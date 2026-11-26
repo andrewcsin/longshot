@@ -133,6 +133,10 @@ typedef struct HosControlGame {
        Called on the bridge's thread. NULL: no mod commands here */
     char *(*mods)(const char *request_json);
     void (*mods_free)(void *answer);
+    /* (longshot, tests) a key pressed and let go in the game's window as the keyboard's own, by SDL's scancode (USB HID
+       usage): on the window's event queue, so it goes where a real key goes (host/posix/display_sdl.c
+       hos_display_push_key). 0 with no window (headless). NULL: none here (Windows) */
+    int (*key)(int scancode);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

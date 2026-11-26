@@ -216,6 +216,12 @@ static volatile int renderer;   /* the renderer presents into the window */
 int rx_start_failure_claim(void);   /* rx_backend.c: coordinate with every close path */
 static HANDLE renderer_up;   /* (set once rx_start has returned, ready or not: hos_renderer_wait) */
 static int fullscreen;
+/* (longshot) the control bridge's key command (host/control.c, a test's keyboard): the key pressed then let go, on SDL's
+   event queue as the keyboard's own, so it comes through the window's loop below; 0 with no window (HOS_HEADLESS) */
+int hos_display_push_key(int scancode) {
+    if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || scancode <= 0 || scancode > 255) return 0;
+    return hos_sdl_push_key(scancode, 1) && hos_sdl_push_key(scancode, 0);
+}
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
 static uint32_t window_monitor_tokens[HOS_MONITOR_MAX];
 static int window_monitor_count;

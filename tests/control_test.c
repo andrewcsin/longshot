@@ -187,6 +187,12 @@ static void fake_relaunch(void) {   /* (relaunch_case's child: its own exit code
 #endif
 }
 static const char *fake_renderer(void) { return "fake"; }
+static int keys_typed[32], keys_n, keys_windowless;   /* (the key command's keys, as the window would have them) */
+static int fake_key(int scancode) {
+    if (keys_windowless) return 0;
+    if (keys_n < 32) keys_typed[keys_n++] = scancode;
+    return 1;
+}
 static char save_root[1100];   /* (a fake save folder, made by the saves case; empty: not opened yet) */
 static int fake_save_root(char *out, size_t cap) {
     if (!save_root[0]) return 0;
@@ -275,7 +281,7 @@ static HosControlGame game = {
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
     .age = fake_age, .game_state = fake_state, .game_sample_ask = fake_sample_ask,
-    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture};
+    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture, .key = fake_key};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -798,6 +804,21 @@ int main(int argc, char **argv) {
     /* (a game that cannot start again: relaunch refused, and the connection goes on) */
     ask(c, "{\"id\":\"r\",\"cmd\":\"relaunch\"}\n", "\"r\"", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"unavailable\""));
+    /* (keys: one, or a list in order; a scancode out of range or a list too long refused; no window, unavailable) */
+    ask(c, "{\"id\":\"k1\",\"cmd\":\"key\",\"scancode\":73}\n", "\"k1\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"keys\":1") && keys_n == 1 && keys_typed[0] == 73);
+    ask(c, "{\"id\":\"k2\",\"cmd\":\"key\",\"scancodes\":[81,40]}\n", "\"k2\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"keys\":2") && keys_n == 3 && keys_typed[1] == 81 && keys_typed[2] == 40);
+    ask(c, "{\"id\":\"k3\",\"cmd\":\"key\",\"scancode\":256}\n", "\"k3\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && keys_n == 3);
+    ask(c, "{\"id\":\"k4\",\"cmd\":\"key\",\"scancodes\":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}\n", "\"k4\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && keys_n == 3);
+    ask(c, "{\"id\":\"k5\",\"cmd\":\"key\"}\n", "\"k5\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && keys_n == 3);
+    keys_windowless = 1;
+    ask(c, "{\"id\":\"k6\",\"cmd\":\"key\",\"scancode\":4}\n", "\"k6\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"unavailable\""));
+    keys_windowless = 0;
     say(c, "[1,2]\n");
     CHECK(hear(c, line, sizeof line, 2000) && strstr(line, "\"error\":\"bad_request\""));
     ask(c, "{\"id\":{\"a\":[1,true]}}\n", "{\"a\":[1,true]}", line, sizeof line, 2000);

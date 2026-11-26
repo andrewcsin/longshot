@@ -2,8 +2,13 @@
 // with a root dictionary {Actors: [ {Gyaml, Hash} ]}, one actor of the kind `gyaml` and the 64-bit id `id` (16 hex
 // digits); `hash: "u32"` gives it a 32-bit Hash instead (the low 8 digits). Nothing in it is the game's.
 
-export function mapFile(gyaml: string, id: string, { be = false, hash = "u64" }: { be?: boolean; hash?: "u64" | "u32" } = {}):
-  Uint8Array {
+/** How a fixture is written: its byte order, and its Hash's width. */
+export interface MapFileOptions {
+  be?: boolean;
+  hash?: "u64" | "u32";
+}
+
+export function mapFile(gyaml: string, id: string, { be = false, hash = "u64" }: MapFileOptions = {}): Uint8Array {
   const d = new Uint8Array(0x100);
   const put = (o: number, v: number) => {
     for (let i = 0; i < 4; i++)

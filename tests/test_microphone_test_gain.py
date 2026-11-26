@@ -46,7 +46,10 @@ def main():
     assert '.slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); })' in menu
     assert '.shown = MENU_HOOK([] { return mic_testing; })' in menu
     assert 'r.setting->kind == menu::Kind::Line && r.setting->slider_current' in block(menu, 'int decl_state_locked(')
-    assert 'mic_tick{mine}' in menu and '~MicTick() { mic_test_tick(focused); }' in menu
+    # the test runs only with the focus (the player's window in front), and a scripted run (RX_VK_MENU_SCRIPT,
+    # headless or unfocused) counts as focused, so its Enter on Test microphone starts the test as a player's does
+    assert 'static const bool menu_scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;' in menu
+    assert '~MicTick() { mic_test_tick(focused); }' in menu and 'mic_tick{mine || menu_scripted}' in menu
     assert 'mic_testing = !mic_testing;' in menu
     assert 'mic_testing' not in block(menu, 'void save()')
     assert 'mic_testing' not in block(menu, 'void menu_init()')

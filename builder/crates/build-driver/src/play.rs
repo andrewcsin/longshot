@@ -1007,4 +1007,38 @@ mod tests {
         assert_eq!((r, h.starts.len()), (Played::UpdateFailed("stopped".into()), 0));
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    #[test]
+    fn patches_stamp_follows_the_enabled_mods_patch_files() {
+        let d = scratch("patches-stamp");
+        assert_eq!(patches_stamp(&d), "", "no mods: empty");
+        let m = |n: &str| {
+            let e = mods(&d).join(n).join("exefs");
+            std::fs::create_dir_all(&e).unwrap();
+            std::fs::write(e.parent().unwrap().join("mod.json"), b"{}").unwrap();
+            e
+        };
+        let (a, b) = (m("a"), m("b"));
+        std::fs::write(a.join("notes.txt"), b"x").unwrap();
+        assert_eq!(patches_stamp(&d), "", "mods without patches: empty");
+        std::fs::write(a.join("p.pchtxt"), b"one").unwrap();
+        std::fs::write(b.join("q.ips"), b"two").unwrap();
+        let s1 = patches_stamp(&d);
+        assert_eq!(s1.len(), 64);
+        std::fs::write(a.join("other.bin"), b"y").unwrap();
+        std::fs::write(a.join("readme.md"), b"y").unwrap();
+        assert_eq!(patches_stamp(&d), s1, "files that aren't .ips or .pchtxt ignored");
+        std::fs::write(a.join("p.pchtxt"), b"One").unwrap();
+        let s2 = patches_stamp(&d);
+        assert_ne!(s2, s1, "a patch's bytes changed");
+        std::fs::write(d.join("mods.json"), r#"{"mods":[{"id":"local/b"},{"id":"local/a"}]}"#).unwrap();
+        let s3 = patches_stamp(&d);
+        assert_ne!(s3, s2, "the order changed");
+        std::fs::write(d.join("mods.json"), r#"{"mods":[{"id":"local/b"},{"id":"local/a","enabled":false}]}"#).unwrap();
+        let s4 = patches_stamp(&d);
+        assert_ne!(s4, s3, "a mod switched off");
+        std::fs::remove_file(b.join("q.ips")).unwrap();
+        assert_eq!(patches_stamp(&d), "", "only a switched-off mod's patches: empty");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

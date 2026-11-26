@@ -321,4 +321,44 @@ mod tests {
         assert!(crate::folder::romfs_made_here(&out));
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    /// A manifest mod at `path` under `profile`'s mods folder.
+    fn manifest_mod(profile: &Path, path: &str) {
+        let d = crate::play::mods(profile).join(path);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mod.json"), b"{}").unwrap();
+    }
+
+    fn names(profile: &Path) -> Vec<(String, bool)> {
+        manifest_mods(Some(profile)).into_iter().map(|(n, _, on)| (n, on)).collect()
+    }
+
+    #[test]
+    fn manifest_mods_are_found_and_ordered_as_the_game_does() {
+        assert!(manifest_mods(None).is_empty(), "no profile: none");
+        let d = crate::scratch("manifest-mods");
+        assert!(names(&d).is_empty(), "no mods folder: none");
+        for m in ["b", "A", "c", "x/y", "1/2/3/4", "1/2/3/4b/5", "-off/z", "_off", ".hid", "s/-o", "a/inner"] {
+            manifest_mod(&d, m);
+        }
+        let on = |n: &str| (n.to_string(), true);
+        // (no mods.json: all on, by path ignoring case; four levels down found, five not; -, _ and . folders skipped)
+        assert_eq!(names(&d), [on("1/2/3/4"), on("A"), on("a/inner"), on("b"), on("c"), on("x/y")]);
+        // (nothing below a mod)
+        manifest_mod(&d, "b/below");
+        assert!(!names(&d).iter().any(|(n, _)| n == "b/below"));
+        // (mods.json's order first, its switches kept, unknown or non-local ids ignored; the rest on, after)
+        std::fs::write(
+            d.join("mods.json"),
+            r#"{"mods":[{"id":"local/x/y","enabled":true},{"id":"local/b","enabled":false},{"id":"local/gone"},{"id":"c"},{"id":"local/A"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(names(&d), [on("x/y"), ("b".into(), false), on("A"), on("1/2/3/4"), on("a/inner"), on("c")]);
+        // (a mods.json that isn't such a list: every mod on, in path order)
+        for bad in [&b"{not json"[..], br#"{"mods": 3}"#] {
+            std::fs::write(d.join("mods.json"), bad).unwrap();
+            assert_eq!(names(&d), [on("1/2/3/4"), on("A"), on("a/inner"), on("b"), on("c"), on("x/y")]);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

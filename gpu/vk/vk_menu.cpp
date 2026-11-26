@@ -106,7 +106,7 @@ const char* mkwvk_version();   // (vk_version.cpp: the one renderer file builder
 namespace mkwvk {
 namespace i18n {
 const char* engine(const char* english) {
-    if (!english || !host || !host->engine_text) return english;
+    if (!english || !host || host->version < 65 || !host->engine_text) return english;   // (version 65's member)
     const char* t = host->engine_text(lang_code(), english);
     return t ? t : english;
 }

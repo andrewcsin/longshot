@@ -54,7 +54,7 @@ int hos_pointer_held(void);   /* (pad_mods.h: a mod's pointer capture has the mo
 
 static volatile LONG64 last_hook_ns;
 static volatile LONG last_state = -1;   /* (the last camera's state at +0x204) */
-static volatile LONG game_free = 1;     /* (nn_hid.c: the game leaves the camera to the player this frame) */
+static volatile LONG camera_left_free = 1;     /* (nn_hid.c: the game leaves the camera to the player this frame) */
 static volatile LONG stick_held;        /* (nn_hid.c: the camera's keys or a pad turn the camera this frame) */
 
 /* the menu's Mouse camera (option 6), or HOS_MOUSE_NATIVE */
@@ -83,7 +83,7 @@ static int invert_x(void) {
 static int free_look(void) {
     if (hos_now_ns() - InterlockedCompareExchange64(&last_hook_ns, 0, 0) >= LIVE_NS) return 0;
     const int state = last_state;
-    return (state == STATE_FOLLOWS || state == STATE_PLAYER) && game_free != 0;
+    return (state == STATE_FOLLOWS || state == STATE_PLAYER) && camera_left_free != 0;
 }
 
 /* The Controls row "Disable camera centering" (option 45), independent of the mouse mode. The game's state-3 yaw-follow
@@ -93,7 +93,7 @@ int hos_disable_camera_centering(void) { return HOS_SETTING(disable_camera_cente
 
 /* nn_hid.c, with each read of the controller: 1 while the game leaves the camera to the player, 0 while it takes the
    right stick for its own use (ZR, the bow's aim; L, the item wheel; R) */
-void hos_mouse_native_free(int free) { InterlockedExchange(&game_free, free ? 1 : 0); }
+void hos_mouse_native_free(int free) { InterlockedExchange(&camera_left_free, free ? 1 : 0); }
 
 /* nn_hid.c, with each read of the controller: 1 while the player's own right stick (the camera's keys, a pad) turns the
    camera this frame. The game has then moved the angles itself, so they are the mouse's new start: the stick and the

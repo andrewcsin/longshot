@@ -1279,10 +1279,16 @@ impl Settings {
             // (a script mod's settings with a place: a native mod's every one)
             for (d, s) in n.decls.iter().zip(&n.specs).filter(|(_, s)| !n.script || s.place.is_some()) {
                 let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
-                // (`key`: the mod's own setting; `system/<mod>:key`: another system mod's)
+                // (`key`: the mod's own setting; `system/<mod>:key`: another system mod's; shown while it is on, or
+                // while its value is one of `shownIn`'s)
                 let shown = d.shown_if.as_deref().is_none_or(|other| {
                     let (owner, key) = other.split_once(':').unwrap_or((id.as_str(), other));
-                    self.native_get_any(storage, owner, key).map(|v| bool::of_value(&v)).unwrap_or(true)
+                    self.native_get_any(storage, owner, key)
+                        .map(|v| match d.native.shown_in.as_slice() {
+                            [] => bool::of_value(&v),
+                            values => values.contains(&i64::of_value(&v)),
+                        })
+                        .unwrap_or(true)
                 });
                 // (hints its mod set now, in place of the declaration's)
                 let kind = match (&d.kind, self.hints_now.get(&(id.clone(), d.key.to_string()))) {

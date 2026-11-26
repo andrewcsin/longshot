@@ -98,7 +98,7 @@ def main():
     if "reflex_available()" in fixed or "antilag_available()" in fixed:
         raise SystemExit("row_fixed: Reflex or Anti-Lag 2 is fixed where it does not run, when row_shown hides it")
     # a hidden row is not declared shown: the menu system mod, which walks the rows, leaves it out (menu_decl_state)
-    if "out->shown = row_shown(to.index);" not in function(menu, "int menu_decl_state("):
+    if "out->shown = row_shown(to.index);" not in function(menu, "int decl_state_locked("):
         raise SystemExit("menu_decl_state: a row's shown is not row_shown's")
     # the help: a row's own, then a line for the value chosen (Row::hint). The Upscaler's says why DLSS is not offered, and
     # DLSS's values ask for more Sharpness (it looks softer than the game's own)

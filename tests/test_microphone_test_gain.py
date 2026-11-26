@@ -45,7 +45,7 @@ def main():
     assert '{TAB_AUDIO, "Microphone level", nullptr,' in menu and '.lo = 0, .hi = 1000,' in menu
     assert '.slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); })' in menu
     assert '.shown = MENU_HOOK([] { return mic_testing; })' in menu
-    assert 'r.setting->kind == menu::Kind::Line && r.setting->slider_current' in block(menu, 'int menu_decl_state(')
+    assert 'r.setting->kind == menu::Kind::Line && r.setting->slider_current' in block(menu, 'int decl_state_locked(')
     assert 'mic_tick{mine}' in menu and '~MicTick() { mic_test_tick(focused); }' in menu
     assert 'mic_testing = !mic_testing;' in menu
     assert 'mic_testing' not in block(menu, 'void save()')

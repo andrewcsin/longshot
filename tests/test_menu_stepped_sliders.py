@@ -239,7 +239,7 @@ def main():
     if "fit(" not in slider_cell_fn:
         raise SystemExit("FAIL: slider_cell() does not call fit() (long Render resolution labels would overflow)")
     # (the rows' drawing and dragging are the menu system mod's now: what the renderer gives it must be in sync)
-    for fn_sig in ("void bridge_fill(", "int menu_setting_set(", "int menu_decl_state("):
+    for fn_sig in ("void bridge_fill(", "int menu_setting_set(", "int decl_state_locked("):
         if "row_sync(" not in block(vk_menu, fn_sig, where="gpu/vk/vk_menu.cpp"):
             raise SystemExit("FAIL: %s does not call row_sync() (UI mirror rows would be stale)" % fn_sig)
 

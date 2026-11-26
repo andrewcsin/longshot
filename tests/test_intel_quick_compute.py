@@ -118,7 +118,7 @@ def main():
     tick = block(menu, "void settings_decl_tick(")
     # (#1633: a module's button: its press (the menu system mod's, by key) its on_activate, its text sent with its state)
     need("st->on_activate();" in tick, "a press of the weak laptop button does nothing")
-    rows = block(menu, "int menu_decl_state(")   # (the button's text reaches the menu system mod with its state)
+    rows = block(menu, "int decl_state_locked(")   # (menu_decl_state's row read: the button's text reaches the menu system mod with its state)
     need("r.setting->kind == menu::Kind::Action && r.setting->text" in rows and
          '.text = MENU_HOOK([](int) { return std::string(laptop_applied ? "Applied" : "Apply"); })' in laptop,
          "the weak laptop button is drawn without its value")

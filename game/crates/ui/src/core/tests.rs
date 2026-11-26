@@ -260,7 +260,9 @@ fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
         ["create", 2, "Pressable", {"onPress": true}], ["create", 3, "Slot", {"name": "body"}],
-        ["style", 1, {"size": {"height": 40}}], ["set", 2, {"style": 1}],
+        // (a width of its own: a window is as wide as what it holds, and a slot as wide as its window, so with no width
+        //  the filler's control would be laid out 0 wide, never shown to the focus)
+        ["style", 1, {"size": {"width": 120, "height": 40}}], ["set", 2, {"style": 1}],
         ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
     let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
     let mut other = Shadow::default();

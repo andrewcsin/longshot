@@ -257,15 +257,21 @@ export class Machine {
     }
     // (one of the skip's presses tapped just before this wait began may be the one this screen took: it is this
     // screen's own press, and the screen is pressed again only as its repeat)
+    if (this.explicit && screen === 2 && this.movesLeft !== 0) {
+      // (the check opened before the list's cursor reached the chosen slot: the list took an A on the newest save,
+      // not the launcher's: the check is left for the player, who can go back)
+      env.log(`skip title: the check opened at frame ${frame} before the file list's cursor reached the chosen `
+        + "slot: the list took an A on the newest save: no more presses");
+      this.finish();
+      return false;
+    }
     const p = this.lastPressMs;
     if (p !== null && w.begunMs >= p && w.begunMs - p <= TAKEN_MS) {
       if (this.explicit && screen === 1 && this.movesLeft !== 0) {
-        // (an A the list took as it opened chose the newest save, not the launcher's: its check is left for the
-        // player, who can go back)
-        env.log(`skip title: the file list opened at frame ${frame} as an A was pressed: it may have taken the `
-          + "newest save, not the chosen slot: no more presses");
-        this.finish();
-        return false;
+        // (the title's A opened the list: that press is the title's, so the list's cursor is moved first; were the
+        // list to take it too, its check would open before the moves are made, above)
+        env.log(`skip title: the file list opened at frame ${frame} after the title's A: moving its cursor first`);
+        return true;
       }
       this.waitPresses = 1;
       this.nextOwn = this.ownMs + AGAIN_MS;

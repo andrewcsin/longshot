@@ -1473,10 +1473,14 @@ fn tables(o: &mut String, s: &Schema) {
     }
     let _ = writeln!(o, "/// Every event, by `EventId`.\npub static EVENTS: [EventSpec; {}] = [", evs.len());
     for e in &evs {
+        // (the namespace that declares it: "longshot"'s own events, such as `stopping`, have no dot in their path)
         let ns = if e.handle.is_some() {
             None
         } else {
-            e.path.rsplit_once('.').map(|(n, _)| format!("Namespace::{}", camel(n)))
+            s.namespaces
+                .iter()
+                .find(|n| n.events.iter().any(|x| std::ptr::eq(x, *e)))
+                .map(|n| format!("Namespace::{}", camel(&n.name)))
         };
         let filter = e.filter.as_ref().map(|filt| {
             let fields: Vec<String> = e.filter_fields.iter().map(|x| lit(x)).collect();

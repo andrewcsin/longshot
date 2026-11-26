@@ -117,9 +117,11 @@ and played are required:
 | `system/menu` | the Insert menu itself: without it there is no menu, so no way back to switch anything on again in the game |
 | `system/mods-tab` | the Mods tab, where the player switches mods and answers permission prompts: without it a mod switched off could only come back through the launcher |
 
-Every other system mod is optional (Widescreen UI, Shadows, Sprint and walk, Cheats, Area names, the text mods, the
-Discord status, the mod inspector and the rest): off, it does not start, and its settings' rows leave the menu (their
-values are kept for when it is on again). The player switches a system mod
+Every other system mod is optional (Widescreen UI, Shadows, Grass, HDR, Scene, Camera centering, Controller speaker,
+Sprint and walk, Cheats, Area names, the text mods, the Discord status, the mod inspector and the rest): off, it does
+not start, and its settings' rows leave the menu (their values are kept for when it is on again). Scene is optional
+though Widescreen UI reads it: with Scene off the world counts as drawn, so the output effects run as in play and the
+Ultrawide menus row's sides do not show; the picture, the HUD and the game play as before. The player switches a system mod
 in the Mods tab's **Built in** group, which comes before their own mods (under **Your mods**). The switch takes effect
 at once, as for any script mod with nothing a start makes ([lifecycle](scripting.md#when-the-player-turns-your-mod-off)). The profile's `profile.json` gets the
 mod's entry (`{ "id": "system/mod-inspector", "on": false }`) only once the player changes the switch. Until then the manifest's
@@ -368,7 +370,7 @@ read. (They were carried over once before the mod API's clean break.)
 
 ## Built-in Rust mods
 
-Some of Longshot's built-in mods are Rust: cheats, Scene, Settings, shadows, Grass,
+Some of Longshot's built-in mods are Rust: cheats, Camera centering, Scene, Settings, shadows, Grass, HDR,
 Sprint and walk, Voice language and Widescreen UI. Each is Rust because it
 needs what the public API does not give a script yet, or native code on the same hit (each one's reason:
 [game/DESIGN.md](../../game/DESIGN.md#the-mod-trait)); the rest are TypeScript. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the

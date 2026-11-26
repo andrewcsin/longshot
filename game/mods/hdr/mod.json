@@ -9,8 +9,7 @@
   "api": "0.1",
   "permissions": ["gfx.curve"],
   "system": {
-    "enabled": "always",
-    "required": true
+    "enabled": "always"
   },
   "settings": [
     {"id": "hdr", "type": "choice", "options": ["Off", "Expanded", "Native (the game's)"], "label": "HDR", "help": "HDR10 out on an HDR display (Windows: Use HDR on in the display settings). Expanded: the game's SDR picture, its white at the paper white and its highlights up to the peak. Native: the game's own HDR, told the display's peak and paper white.", "store": "options", "presetExempt": true, "abi": ["renderer"], "place": {"tab": "graphics", "section": "hdr", "order": 10}},

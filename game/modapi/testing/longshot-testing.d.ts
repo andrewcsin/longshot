@@ -452,6 +452,8 @@ declare module "longshot/testing" {
     setRenderer(state: { tier?: number | null; hdr?: boolean; nativeHdr?: boolean; menuOpen?: boolean }): this;
     /** The ReShade before/after line the renderer was last given by gfx.setReShadeSplit (null: none). */
     readonly reshadeSplit: number | null;
+    /** The program hooks' scaled words (gfx.programs.scaleConstant) as the renderer was last given them, every mod's. */
+    readonly constants: { owner: string; program: string; buffer: number; word: number; factor: number; reciprocal: boolean }[];
     /** What the effect's handle's info() answers now. */
     info(id: number): { at: string; enabled: boolean; state: FakeEffect["state"]; reason: string | null; gpuMs: number | null };
     readonly world: {

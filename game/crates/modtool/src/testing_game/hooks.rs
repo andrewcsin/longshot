@@ -943,6 +943,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "gfxRenderer" => g.post.set_renderer(a).map(|()| J::Null),
         "gfxReshadeSplit" => Ok(json!(g.post.reshade_split_now())),
+        "gfxConstants" => Ok(g.programs.constants()),
         "gfxReport" => {
             let id = a["id"].as_u64().ok_or("gfx.report(effect): an effect of game.gfx.effects")?;
             g.post.set_report(id, &a["report"]);

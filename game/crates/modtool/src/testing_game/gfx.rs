@@ -124,8 +124,8 @@ impl PostSink for FakePost {
     }
 }
 
-/// The fake game's renderer side of `gfx.programs`: the hooks last published kept, no program ever drawn (a test API
-/// over them comes with the first mod that needs one).
+/// The fake game's renderer side of `gfx.programs`: the hooks last published kept, no program ever drawn; a test reads
+/// the constant hooks (`game.gfx.constants`).
 #[derive(Default)]
 pub struct FakePrograms {
     hooks: Mutex<Vec<api::services::host::ProgramHook>>,
@@ -139,6 +139,26 @@ impl api::services::host::ProgramSink for FakePrograms {
 
     fn seen(&self, program: u64) -> Option<u64> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).get(&program).copied()
+    }
+}
+
+impl FakePrograms {
+    /// The constant hooks last published, in their order: `{ owner, program, buffer, word, factor, reciprocal }`, the
+    /// program as its 16 hex digits.
+    pub fn constants(&self) -> J {
+        let hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = hooks.iter().filter_map(|h| match h.kind {
+            api::services::host::ProgramHookKind::Constant { program, buffer, word, factor, power } => Some(json!({
+                "owner": h.owner,
+                "program": format!("{program:016x}"),
+                "buffer": buffer,
+                "word": word,
+                "factor": factor,
+                "reciprocal": power < 0,
+            })),
+            _ => None,
+        });
+        J::Array(list.collect())
     }
 }
 

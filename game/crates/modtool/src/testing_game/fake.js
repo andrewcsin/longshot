@@ -1077,6 +1077,8 @@
             return this;
           },
           get reshadeSplit() { return call("gfxReshadeSplit"); },
+          /** the program hooks' constants as the renderer was last given them (gfx.programs.scaleConstant) */
+          get constants() { return call("gfxConstants"); },
           info(id) {
             const e = effects().find((x) => x.id === id);
             return e ? { at: e.at, enabled: e.enabled, state: e.state, reason: e.reason, gpuMs: e.gpuMs } : null;

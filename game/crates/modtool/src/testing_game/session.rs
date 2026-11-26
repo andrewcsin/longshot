@@ -103,6 +103,8 @@ pub struct Game {
     pub drawn: Arc<super::gfx::FakeWorld>,
     /// The fake renderer's passes.
     pub post: Arc<super::gfx::FakePost>,
+    /// The fake renderer's program hooks (`game.gfx.constants`).
+    pub programs: Arc<super::gfx::FakePrograms>,
     /// The game's memory as the host maps it (`game.memory`).
     pub memory: Arc<super::memory::FakeMemory>,
     /// Every voice the mod started (`game.audio.plays`), and the voices seen so far.
@@ -262,6 +264,7 @@ impl Session {
         let ui = super::ui::new();
         let drawn = Arc::new(super::gfx::FakeWorld::default());
         let post = Arc::new(super::gfx::FakePost::default());
+        let programs = Arc::new(super::gfx::FakePrograms::default());
         let memory = Arc::new(super::memory::FakeMemory::default());
         let reader = Arc::new(super::reader::FakeReader::default());
         services.set_hosts(api::services::host::Hosts {
@@ -269,7 +272,7 @@ impl Session {
             world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
             post: Some(Arc::clone(&post) as Arc<dyn api::services::host::PostSink>),
             // (the renderer's side of gfx.programs: the hooks kept, nothing drawn)
-            programs: Some(Arc::new(super::gfx::FakePrograms::default()) as Arc<dyn api::services::host::ProgramSink>),
+            programs: Some(Arc::clone(&programs) as Arc<dyn api::services::host::ProgramSink>),
             memory: Some(Arc::clone(&memory) as Arc<dyn api::services::host::GameMemory>),
             decode: Some(Arc::new(api::services::ogg::Ogg)),
             streams: Some(Arc::new(api::services::ogg::Ogg)),
@@ -345,6 +348,7 @@ impl Session {
             net: super::net::Net::default(),
             drawn,
             post,
+            programs,
             memory,
             plays: Vec::new(),
             voices_seen: BTreeSet::new(),

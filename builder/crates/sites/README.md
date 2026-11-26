@@ -25,7 +25,7 @@ turns into mid IR.
 ## Used by / uses
 
 Used by `edits`, `lift`, `build-driver` (its `clashes.rs` refuses the mods' ExeFS patches where they would stop a
-site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, `site-table`, thiserror and toml.
+site) `modtool` and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, `site-table`, thiserror and toml.
 
 ## Rules it keeps
 

@@ -17,7 +17,7 @@ all of them read a table one way.
 
 ## Used by / uses
 
-Used by `sites` (which re-exports it), game-sites' `build.rs` and `modtool`. Uses toml only, so a build script can
+Used by `sites` (which re-exports it), `game-sites` (and its `build.rs`), `api` and `modtool`. Uses toml only, so a build script can
 take it.
 
 ## Tests

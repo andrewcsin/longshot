@@ -23,7 +23,7 @@ exactly its inputs.
 
 ## Used by / uses
 
-Used by `build-driver` and `longshot-builder` (`share`). Uses `build-core`, `game-files`, ab_glyph_rasterizer, crc32fast, flate2,
+Used by `build-driver`, `modtool` and `longshot-builder` (`share`). Uses `build-core`, `game-files`, ab_glyph_rasterizer, crc32fast, flate2,
 lzma-rs, png, ruzstd, serde, serde_json, sha1_smol, ttf-parser and zune-jpeg (all pure Rust).
 
 ## Rules it keeps

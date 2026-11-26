@@ -34,7 +34,8 @@ folder; `longshot-builder` is a thin command over it.
 ## Used by / uses
 
 Used by `longshot-builder` (and `synthetic-game`'s test). Uses `build-assets`, `build-compile`, `build-core`,
-`game-files`, `image`, `lift`, `sites`, serde, serde_json, sha2, ruzstd and sha1_smol.
+`game-files`, `image`, `lift`, `sites`, `modtool`, `mod-store`, `mods-stamp`, `profile-mods`,
+`launcher-profile`, `schema`, serde, serde_json, sha2, ruzstd and sha1_smol.
 
 ## Rules it keeps
 

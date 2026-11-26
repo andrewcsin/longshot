@@ -10,7 +10,8 @@
 
 ## Used by / uses
 
-Used by `build-driver` (and so `longshot-builder`). Uses `api`, `script`, `content`, `mod-format`, `mod-store`, `effect-compiler`, `game-ui`, `game-sites`, `oot`, `sites`, `site-table` and the builder's crates.
+Used by `build-driver` (and so `longshot-builder`). Uses `api`, `script`, `content`, `mod-format`, `mod-store`, `effect-compiler`, `game-ui`, `game-sites`, `oot`, `host-sys`, `sites`, `site-table`, `mods-stamp`, `profile-mods`, `launcher-profile` and the builder's
+`build-core`, `build-assets`, `game-files` and `image`.
 
 ## Tests
 

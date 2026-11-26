@@ -22,7 +22,7 @@
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
   useFrame, useMemo, useState } from "longshot/ui";
-import type { Mounted, UiNode } from "longshot/ui";
+import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
@@ -40,6 +40,8 @@ const st = styles({
   fill: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
   /** A panel's rows, down. */
   rows: { flexDirection: "column", gap: "$space.2", padding: { left: "$space.4", right: "$space.4", bottom: "$space.4" } },
+  /** A row's Field beside a button: the room the button leaves, and no wider than that (its control gives way). */
+  beside: { flexGrow: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },
@@ -180,6 +182,8 @@ interface RowProps {
   readonly s: SettingsHostRow;
   readonly ask: (a: Asking) => void;
   readonly open: (id: string, label: string) => void;
+  /** Its Field's style (`st.beside` beside a button). */
+  readonly style?: StyleRef;
 }
 
 /** The texts of a row's values: its own choices, else the renderer's. */
@@ -197,14 +201,14 @@ function press(d: SettingsHostDecl, ask: (a: Asking) => void) {
     settle(d.key, host.press(d.key));
 }
 
-function ChoiceRow({ d, s }: RowProps) {
+function ChoiceRow({ d, s, style }: RowProps) {
   const values = valuesOf(d, CHOICES);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
   if (!values) {
     // (more values than a Choice holds: a plain slider)
     return (
-      <Field label={d.label}>
+      <Field label={d.label} style={style}>
         <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
           step={Math.max(d.step, 1)} onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
       </Field>
@@ -212,7 +216,7 @@ function ChoiceRow({ d, s }: RowProps) {
   }
   const index = Math.max(values.indexOf(s.value), 0);
   return (
-    <Field label={d.label}>
+    <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
         onReset={() => settle(d.key, host.set(d.key, d.default))}
         onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />
@@ -314,7 +318,7 @@ function SettingLineOf(props: RowProps): UiNode {
         // (a choice a press acts on: the button beside it)
         return (
           <Row>
-            <ChoiceRow {...props} />
+            <ChoiceRow {...props} style={st.beside} />
             <Button label={d.label} focusKey={`${d.key}:press`} onPress={() => press(d, ask)}>{d.verb}</Button>
           </Row>
         );
@@ -328,7 +332,7 @@ function SettingLineOf(props: RowProps): UiNode {
         return <ChoiceRow {...props} />;
       return (
         <Row>
-          <Field label={d.label} style={st.fill}>
+          <Field label={d.label} style={st.beside}>
             <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
               step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
               commitOnRelease={d.flags.commitOnRelease || undefined}

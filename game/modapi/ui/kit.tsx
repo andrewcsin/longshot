@@ -62,7 +62,8 @@ const s = styles({
   switchKnob: { size: { width: 24, height: 24 }, borderRadius: 12, background: "$inkBright" },
   field: { flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" } },
   fieldLabel: { flexGrow: 1, color: "$ink" },
-  fieldControl: { size: { width: 540 } },
+  // (540 wide when there is room; narrower, its control across it all, when its Field is given less)
+  fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 } },
 });
 
 /** A style ref given after the kit's own, as an array the host takes: the kit's first, the mod's winning */

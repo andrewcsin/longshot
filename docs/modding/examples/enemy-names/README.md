@@ -21,8 +21,8 @@ What it shows:
   beside the game's own `mods: world:` line, which says how many labels are drawn and why the others are not. It is
   `log.info`, so it shows outside dev mode too, and said only when it changes, so it never fills the log: a mod of your
   own would say it with `log.debug` once it works;
-- a debug page, `<DebugPage>` ([A debug page](../../ui.md#a-debug-page)): **Mods > Enemy Names > Debug**
-  (or its **Open debug page** key on that page, once you set one) shows a table of the enemies the mod sees, nearest
+- a debug page, a `Window` mounted on `"debug"` ([A debug page](../../ui.md#a-debug-page)): **Mods > Enemy Names >
+  Open debug page** (or its key on that page, once you set one), in play shows a table of the enemies the mod sees, nearest
   first, with their distance, health and whether they have a label, and a toggle for those without one (too far from
   Link, or defeated). Its table is rendered only between `onOpen` and `onClose`, so it costs nothing while closed.
 
@@ -31,7 +31,8 @@ for the labels (a World is drawn in the scene, hidden behind walls with `occlude
 page.
 
 Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
-and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a Longshot
+and read each label's place with `game.ui2.worlds()` (the fake camera's projection), and open and close the debug page
+as the player would (`game.ui2.openDebug()`, `closeDebug()`). Run them from the root of a Longshot
 checkout (no game needed: they run headless on the game's own engine over a fake game; or `Longshot.exe mod test` in
 this folder):
 

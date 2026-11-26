@@ -272,6 +272,8 @@ declare module "longshot/ui" {
     fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
     onClose?: () => void; onMove?: (at: { x: number; y: number }) => void;
+    /** A debug page's: the player opened it (the Mods tab's line, its key); onClose hears it closed. */
+    onOpen?: () => void;
     onResize?: (size: { width: number; height: number }) => void;
   }): UiNode;
   /** A label over a point of the world (gfx.world): mounted on the "world" surface (at most 64 a mod), centred above
@@ -396,7 +398,8 @@ declare module "longshot/ui/kit" {
   export function Section(props: FlexProps & { title: string }): UiNode;
   export function Card(props: FlexProps): UiNode;
   export function Badge(props: { tone?: "plain" | "accent" | "danger"; style?: StyleRef; children?: UiNode }): UiNode;
-  export function Progress(props: { value: number; max?: number; style?: StyleRef }): UiNode;
+  /** A bar filled value / max of the way, in the accent (or tone "danger"). */
+  export function Progress(props: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode;
   /** label: its name for the help box (the Insert menu's title over its help). */
   export function Button(props: {
     onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;

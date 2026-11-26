@@ -245,9 +245,11 @@ the module, a handler or an effect, not while a component renders.
 
 ### A debug page
 
-A `Window` mounted on `"debug"` is a page of the mod's own for what it shows while you test it. The host opens it (the
-Mods tab's Debug line), lays it over the whole screen with the input, and the Window hears `onOpen` and `onClose`.
-Render its contents only while it is open (a state set in `onOpen`), so a closed page costs nothing a frame.
+A `Window` mounted on `"debug"` is a page of the mod's own for what it shows while you test it. The player opens it:
+the Mods tab's **Open debug page** line (the menu closes) or its key (the mod's Open debug page key, once set), in
+play. The game lays it in the middle of the picture with the input, and the Window hears `onOpen` and `onClose`; Esc,
+its close box or its key again closes it. Render its contents only while it is open (a state set in `onOpen`), so a
+closed page costs nothing a frame.
 
 ### The HUD with the game's
 

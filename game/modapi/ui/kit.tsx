@@ -36,6 +36,7 @@ const s = styles({
   badgeText: { fontSize: "$text.small", textWrapMode: "noWrap" },
   track: { size: { width: 240, height: 12 }, background: "$surfaceSunken", borderRadius: 6, overflow: "clip" },
   fill: { size: { height: "100%" }, background: "$accent", borderRadius: 6 },
+  fillDanger: { background: "$danger" },
   button: {
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: "$space.2", minSize: { height: "$row" },
     padding: { left: "$space.5", right: "$space.5", top: "$space.2", bottom: "$space.2" }, borderRadius: "$radius",
@@ -159,10 +160,11 @@ export function Badge(p: { tone?: "plain" | "accent" | "danger"; style?: StyleRe
 }
 
 /** A track and its fill: value of max (default 1). The fill's share is a whole percent, so at most 101 styles */
-export function Progress(p: { value: number; max?: number; style?: StyleRef }): UiNode {
+export function Progress(p: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode {
   const max = p.max ?? 1;
   const share = max > 0 ? Math.round(Math.min(1, Math.max(0, p.value / max)) * 100) : 0;
-  return <Box style={withStyle(s.track, p.style)}><Box style={[s.fill, { size: { width: share + "%", height: "100%" } }]} /></Box>;
+  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, { size: { width: share + "%", height: "100%" } }];
+  return <Box style={withStyle(s.track, p.style)}><Box style={fill} /></Box>;
 }
 
 /** A button: its label (children) on the theme's raised cell, gold or blue when focused, filled while pressed; label

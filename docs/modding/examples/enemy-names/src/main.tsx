@@ -2,7 +2,7 @@
 // Built on <World>, longshot/ui's labels over the world: a World follows an actor itself, every frame, with no script
 // running, so this mod only says which enemies have a label. TSX, compiled by the game as it loads it.
 //
-// And a debug page (<DebugPage>): Mods > Enemy Names > Debug, or its key once the player sets one, shows a table of the
+// And a debug page (a Window mounted on "debug"): Mods > Enemy Names > Open debug page, or its key once the player sets one, shows a table of the
 // enemies the mod sees, and with a toggle those it gives no label (too far from Link, or defeated). It renders only while
 // it is open: closed, it costs nothing.
 
@@ -11,10 +11,20 @@ import { list } from "longshot/actors";
 import game from "longshot/game";
 import log from "longshot/log";
 import player from "longshot/player";
-import { Column, DebugPage, Grid, Row, Text, Toggle, World, Progress, mount, useGame, useState } from "longshot/ui";
+import { Text, Window, World, mount, styles, useGame, useState } from "longshot/ui";
+import { Column, Grid, Progress, Row, Toggle } from "longshot/ui/kit";
 import type { Mounted } from "longshot/ui";
 
-const ENEMY = /^Enemy_/;   // (the game names its enemies' actors Enemy_<name>)
+const ENEMY = /^Enemy_/;
+
+const s = styles({
+  // (a label over the world: small, bold, on a dark plate so it reads over any ground)
+  name: { fontSize: 18, fontWeight: "bold", color: "$inkBright", background: "#00000099", borderRadius: 4,
+    padding: { left: 6, right: 6, top: 1, bottom: 1 } },
+  bar: { size: { width: 120, height: 8 } },
+  head: { fontWeight: "bold" },
+  muted: { color: "$muted" },
+});   // (the game names its enemies' actors Enemy_<name>)
 const RANGE = 25;          // metres from Link
 const MOST = 32;           // labels at once (a mod may have 64 World roots)
 const HEAD = { x: 0, y: 1.5, z: 0 };   // (over an enemy's feet, where its position is)
@@ -47,14 +57,14 @@ function nearby() {
 
 function Label({ enemy }: { enemy: ActorInfo }) {
   const life = enemy.life !== null && enemy.maxLife
-    ? <Progress value={enemy.life} max={enemy.maxLife} width={120} color={enemy.life * 4 <= enemy.maxLife ? "danger" : "accent"} />
+    ? <Progress value={enemy.life} max={enemy.maxLife} style={s.bar} tone={enemy.life * 4 <= enemy.maxLife ? "danger" : "accent"} />
     : null;
   return (
     // (occlude "depth": drawn in the scene, so a tree or a pillar in front of the enemy cuts its label at the edge, and a
     // label over an enemy behind a low wall shows above the wall)
     <World at={enemy.actor} offset={HEAD} maxDistance={40} fade={8} occlude="depth">
       <Column gap={4} align="center">
-        <Text size="small" weight="bold" outline>{nameOf(enemy.type)}</Text>
+        <Text style={s.name}>{nameOf(enemy.type)}</Text>
         {life}
       </Column>
     </World>
@@ -91,11 +101,11 @@ function rowsNow(withHidden: boolean): string[] {
 function Table({ withHidden }: { withHidden: boolean }) {
   const rows = useGame(() => rowsNow(withHidden));
   const noLink = useGame(() => !player.state());
-  const cells = ["Enemy", "Metres", "Health", "Label"].map((h) => <Text key={"h" + h} weight="bold">{h}</Text>);
+  const cells = ["Enemy", "Metres", "Health", "Label"].map((h) => <Text key={"h" + h} style={s.head}>{h}</Text>);
   rows.forEach((r, i) => r.split("\t").forEach((c, k) => cells.push(<Text key={i + ":" + k}>{c}</Text>)));
   return (
     <Column gap={12}>
-      <Text color="muted">{(rows.length ? `${rows.length} shown` : "None to show.") + (noLink ? " Link is not in play (paused, or a map loading): distances unknown, no labels." : "")}</Text>
+      <Text style={s.muted}>{(rows.length ? `${rows.length} shown` : "None to show.") + (noLink ? " Link is not in play (paused, or a map loading): distances unknown, no labels." : "")}</Text>
       <Grid columns={4} gap={8}>{cells}</Grid>
     </Column>
   );
@@ -105,7 +115,7 @@ function Debug() {
   const [open, setOpen] = useState(false);
   const [withHidden, setWithHidden] = useState(false);
   return (
-    <DebugPage title="Enemies" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+    <Window title="Enemies" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? (
         <Column gap={16}>
           <Row>
@@ -115,10 +125,10 @@ function Debug() {
           <Table withHidden={withHidden} />
         </Column>
       ) : null}
-    </DebugPage>
+    </Window>
   );
 }
-mount(<Debug />);
+mount(<Debug />, { surface: "debug" });
 
 // What the mod sees, in the log when it changes (looked at once a second): the enemies listed, those near Link, the labels
 // mounted (the host's "mods: world:" line says which of those are drawn, and why the others are not). log.info, so it

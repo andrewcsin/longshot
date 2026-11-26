@@ -109,7 +109,9 @@ flowchart TD
    preparation in `cache/longshot_prepared_key.txt`. Instances using the same pipeline cache can reuse a completed preparation
    for the same key. The builder checks the cached artifacts and, for programs backed by a shared SPIR-V pack, checks its
    generation against the pack and index. Moving that pack preserves its generation. Older compatible cache folders can
-   be reused in place. A completion record from an older builder applies only to its original game folder. The first
+   be reused in place. If a custom store was moved before upgrading, set `LONGSHOT_PREVIOUS_SHADER_STORE` to its original
+   path for the first preparation and `LONGSHOT_SHADER_STORE` to its current path. The old path need no longer exist.
+   Once preparation succeeds, the builder remembers it. A completion record from an older builder applies only to its original game folder. The first
    matching preparation completed by this builder can then serve other instances. A new renderer binary or driver can require another pipeline pass even when translated shaders are available.
    When the game folder's caches are made from nothing (a first build, or its caches deleted; Linux), the
    preparation starts beside the compile instead (`shaders::Early`): the renderer's units and the preparation's

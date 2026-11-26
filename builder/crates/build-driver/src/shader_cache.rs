@@ -80,26 +80,40 @@ fn old_driver(cache: &Path, driver: &str, store: &str) -> Option<String> {
     (cache.file_name()?.to_str()? == &build_core::key::sha1_hex(legacy.as_bytes())[..16]).then_some(legacy)
 }
 
-pub(super) fn legacy_driver(cache: &Path, driver: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
-    if let Some(store) = get("LONGSHOT_SHADER_STORE")
-        && let Some(legacy) = old_driver(cache, driver, &store)
-    {
-        return Some(legacy);
-    }
+fn recorded_store(cache: &Path) -> Option<String> {
     let marker = cache.join(LEGACY_STORE);
     let meta = marker.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 32768 {
         return None;
     }
     let mut old = String::new();
-    let file = File::open(marker).ok()?;
-    file.take(32769).read_to_string(&mut old).ok()?;
-    (old.len() <= 32768).then(|| old_driver(cache, driver, &old)).flatten()
+    File::open(marker).ok()?.take(32769).read_to_string(&mut old).ok()?;
+    (old.len() <= 32768).then_some(old)
+}
+
+fn legacy_store(cache: &Path, driver: &str, get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let matches = |s: &String| s != "0" && !s.is_empty() && old_driver(cache, driver, s).is_some();
+    get("LONGSHOT_SHADER_STORE")
+        .filter(matches)
+        .or_else(|| recorded_store(cache).filter(matches))
+        // Older builders only kept a hash of the original path and driver. Hash candidate
+        // locations; never open the old path or accept a matching SPIR-V generation alone.
+        .or_else(|| get("LONGSHOT_PREVIOUS_SHADER_STORE").filter(matches))
+        .or_else(|| {
+            store_dir(&|k| (k != "LONGSHOT_SHADER_STORE").then(|| get(k)).flatten())?
+                .to_str()
+                .map(str::to_owned)
+                .filter(matches)
+        })
+}
+
+pub(super) fn legacy_driver(cache: &Path, driver: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let store = legacy_store(cache, driver, &get)?;
+    old_driver(cache, driver, &store)
 }
 
 pub(super) fn remember_legacy(cache: &Path, driver: &str, get: impl Fn(&str) -> Option<String>) {
-    if let Some(store) = get("LONGSHOT_SHADER_STORE")
-        && old_driver(cache, driver, &store).is_some()
+    if let Some(store) = legacy_store(cache, driver, &get)
         && store_matches(cache, &get)
     {
         let _ = build_core::fsx::write_if_changed(&cache.join(LEGACY_STORE), store.as_bytes());

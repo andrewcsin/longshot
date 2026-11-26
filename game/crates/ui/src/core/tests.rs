@@ -241,7 +241,9 @@ fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
         ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
     let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
     let mut other = Shadow::default();
-    let b = json!([["style", 1, {"size": {"height": 30}}], ["create", 5, "Box", null],
+    // (the filler's page runs down, as a page does: a Box's row would leave its Pressable no width to be reached)
+    let b = json!([["style", 1, {"size": {"height": 30}}], ["style", 2, {"flexDirection": "column"}],
+        ["create", 5, "Box", {"style": 2}],
         ["create", 6, "Pressable", {"onPress": true, "style": 1}], ["insert", 5, 6, 0],
         ["mount", 5, "slot", {"hash": hash}]]);
     let changes = other.commit(&b, ALL, &|_| Ok(())).unwrap();

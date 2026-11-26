@@ -457,6 +457,14 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                 }
                 if bind.specifier == "longshot/ui" {
                     if let Some((_, perm)) = UI_SURFACES.iter().find(|(n, _)| *n == name) {
+                        // (a Window is also a debug page's root, mounted on "debug" with ui.settings: the source's
+                        //  mount options are not read here, so a mod that asks ui.settings alone has its Window so)
+                        let perm: &str =
+                            if name == "Window" && !declared.contains(perm) && declared.contains("ui.settings") {
+                                "ui.settings"
+                            } else {
+                                perm
+                            };
                         uses_perm(&format!("ui.mount({name})"), perm, &mut used);
                     }
                     if name == "useFrame" {

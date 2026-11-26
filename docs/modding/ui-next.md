@@ -94,10 +94,11 @@ const s = styles({
   over the base, while the node is in that state: a `Pressable`'s own, or for anything inside one, its nearest
   `Pressable`'s (a `Text` in a button turns the button's pressed colour). Nothing runs in the mod for them: the game
   resolves them as the player moves.
-- **Interned.** Each distinct definition is one id, sent to the game once with the first node that names it. A mod has
-  4,096 at most, never let go: make them with `styles()` at the top of a module, and give widgets their changing
-  numbers as props (`value`), not as a new style each frame. (A `Progress`'s fill is a whole percent: 101 styles at
-  most.)
+- **Interned.** Each distinct definition is one id, sent to the game once with the first node that names it. Those of
+  `styles()` are kept for the run; a plain object given as a `style` is counted by the nodes that name it, and let go
+  (the game told, at the end of the frame's batch) once none does. A mod holds 4,096 at a time: make the lasting ones
+  with `styles()` at the top of a module, and give widgets their changing numbers as props (`value`) rather than a new
+  style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
   `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`,
   `$selected`. A length is virtual px of the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`,

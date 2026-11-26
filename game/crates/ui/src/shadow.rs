@@ -177,6 +177,18 @@ impl Shadow {
                 self.styles.insert(sid);
                 out.push(Change::Style(sid, Arc::new(d)));
             }
+            Op::Unstyle(sid) => {
+                if !self.styles.contains(&sid) {
+                    return Err(format!("there is no style {sid}"));
+                }
+                if let Some((id, _)) =
+                    self.nodes.iter().find(|(_, n)| n.props.style.as_ref().is_some_and(|s| s.contains(&sid)))
+                {
+                    return Err(format!("style {sid} is named by node {id}: a style is let go once no node names it"));
+                }
+                self.styles.remove(&sid);
+                out.push(Change::Unstyle(sid));
+            }
             Op::Create(id, kind, props) => {
                 if self.nodes.contains_key(&id) {
                     return Err(format!("node {id} is there already"));
@@ -390,6 +402,19 @@ mod tests {
         s.commit(&json!([["remove", 1]]), ALL, &ok).unwrap();
         s.commit(&json!([["create", 1, "Box", null]]), ALL, &ok).unwrap();
         assert!(s.commit(&json!([["style", 7, {"padding": 8}]]), ALL, &ok).unwrap_err().why.contains("never changes"));
+    }
+
+    #[test]
+    fn a_style_is_let_go_only_once_no_node_names_it() {
+        let mut s = Shadow::default();
+        s.commit(&json!([["style", 3, {"padding": 4}], ["create", 1, "Box", {"style": 3}]]), ALL, &ok).unwrap();
+        let e = s.commit(&json!([["unstyle", 3]]), ALL, &ok).unwrap_err();
+        assert!(e.why.contains("named by node 1"), "{e}");
+        let c = s.commit(&json!([["set", 1, {"style": null}], ["unstyle", 3]]), ALL, &ok).unwrap();
+        assert!(matches!(c.last(), Some(Change::Unstyle(3))));
+        assert!(s.commit(&json!([["unstyle", 3]]), ALL, &ok).unwrap_err().why.contains("no style 3"));
+        // (its count freed: defined again under the same id, a new definition)
+        s.commit(&json!([["style", 3, {"padding": 8}]]), ALL, &ok).unwrap();
     }
 
     #[test]

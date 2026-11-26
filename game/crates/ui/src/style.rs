@@ -1163,6 +1163,19 @@ impl Resolver {
         self.defs.insert(sid, def);
     }
 
+    /// Whether style `sid` is defined.
+    #[must_use]
+    pub fn has(&self, sid: u32) -> bool {
+        self.defs.contains_key(&sid)
+    }
+
+    /// A style let go, and the resolutions that named it.
+    pub fn undefine(&mut self, sid: u32) {
+        if self.defs.remove(&sid).is_some() {
+            self.cache.retain(|(ids, _), _| !ids.contains(&sid));
+        }
+    }
+
     /// Every style and every resolution gone (a reset).
     pub fn clear(&mut self) {
         self.defs.clear();

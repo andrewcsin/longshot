@@ -164,10 +164,11 @@ impl Services {
             match u.shadow.commit(&batch, grants, &|s| images::path_ok(s)) {
                 Ok(c) => {
                     for ch in &c {
-                        if let game_ui::ops::Change::Style(sid, def) = ch {
-                            u.styles.define(*sid, Arc::clone(def));
-                        } else if let game_ui::ops::Change::Reset = ch {
-                            u.styles.clear();
+                        match ch {
+                            game_ui::ops::Change::Style(sid, def) => u.styles.define(*sid, Arc::clone(def)),
+                            game_ui::ops::Change::Unstyle(sid) => u.styles.undefine(*sid),
+                            game_ui::ops::Change::Reset => u.styles.clear(),
+                            _ => {}
                         }
                     }
                     (u.serial, c)
@@ -250,9 +251,15 @@ impl Services {
         Ok(())
     }
 
-    /// `measure(text, style)`: the text's size as UI2 lays it out, in virtual px, on one line unless its style wraps
-    /// it at its `size`'s width.
-    pub fn ui2_measure(&self, cx: &mut CallCx<'_>, text: &str, style: Option<u32>) -> ApiResult<(f64, f64)> {
+    /// `measure(text, style, def)`: the text's size as UI2 lays it out, in virtual px, on one line unless its style
+    /// wraps it at its `size`'s width. `def` (JSON) is the style's definition when no batch has sent it yet.
+    pub fn ui2_measure(
+        &self,
+        cx: &mut CallCx<'_>,
+        text: &str,
+        style: Option<u32>,
+        def: Option<&str>,
+    ) -> ApiResult<(f64, f64)> {
         let _ = cx.main()?;
         if text.len() > game_ui::caps::TEXT_BYTES {
             return Err(ApiError::argument(format!("a text is at most {} bytes", game_ui::caps::TEXT_BYTES)));
@@ -260,8 +267,17 @@ impl Services {
         let id = cx.mod_id.clone();
         let theme = Theme::default();
         let mut g = self.ui2.borrow_mut();
+        let unsent = |s: u32| {
+            let d = def.filter(|d| d.len() <= game_ui::caps::STYLE_BYTES)?;
+            let v = serde_json::from_str::<serde_json::Value>(d).ok()?;
+            let d = game_ui::style::parse_def(&v).ok()?;
+            let mut r = Resolver::default();
+            r.define(s, Arc::new(d));
+            Some(r.resolve(&Arc::from([s]), 0, &theme))
+        };
         let computed: Rc<Computed> = match (style, g.mods.get_mut(&id)) {
-            (Some(s), Some(u)) => u.styles.resolve(&Arc::from([s]), 0, &theme),
+            (Some(s), Some(u)) if u.styles.has(s) => u.styles.resolve(&Arc::from([s]), 0, &theme),
+            (Some(s), _) => unsent(s).unwrap_or_default(),
             _ => Rc::new(Computed::default()),
         };
         let inh = Inherited::root(&theme).child(&computed);

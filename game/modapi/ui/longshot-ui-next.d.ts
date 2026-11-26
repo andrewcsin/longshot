@@ -121,11 +121,11 @@ declare module "longshot/ui/next" {
   }
   /** An interned style's id (from styles()). */
   export type StyleId = number & { readonly __style: unique symbol };
-  /** A node's style: an id, a definition (interned as it is first seen), or a list of them, later ones winning; null,
-   *  undefined and false are holes (`[base, on && lit]`). */
+  /** A node's style: an id, a definition (interned as it is first seen, and let go once no node names it), or a list
+   *  of them, later ones winning; null, undefined and false are holes (`[base, on && lit]`). */
   export type StyleRef = StyleId | StyleDef | null | undefined | false | readonly StyleRef[];
-  /** Each definition interned once (sent to the game with the first node that names it): its id by its name. A mod
-   *  has 4,096 styles at most, never let go: make them once, at the top of a module. */
+  /** Each definition interned once (sent to the game with the first node that names it) and kept for the run: its id
+   *  by its name. A mod holds 4,096 styles at a time: make these once, at the top of a module. */
   export function styles<T extends Record<string, StyleDef>>(defs: T): { readonly [K in keyof T]: StyleId };
   /** A text's size as the game lays it out (its fonts, shaping and line height), in a style, one line a line. */
   export function measure(text: string | number, style?: StyleRef): Size;

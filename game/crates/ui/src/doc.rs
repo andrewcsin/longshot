@@ -103,6 +103,8 @@ impl ModDoc {
                 self.styles.define(sid, def);
                 self.all_dirty = true;
             }
+            // (no node names it: nothing to lay out again)
+            Change::Unstyle(sid) => self.styles.undefine(sid),
             Change::Create(id, kind, props) => {
                 let n =
                     Node { kind, props, text: Arc::from(""), parent: 0, children: Vec::new(), draw: None, mount: None };

@@ -220,8 +220,8 @@ fn ui2_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiRe
 }
 
 /// UI2's `measure(text, style, def)`: `{ width, height }` of a text as UI2 lays it out (virtual px), in the mod's style
-/// `style` (an id, or null: the default text). (`def`, the style's definition as JSON text, is the reconciler's for a
-/// style no batch has sent yet; the service reads the ids it was committed.)
+/// `style` (an id, or null: the default text). `def`, the style's definition as JSON text, is the reconciler's for a
+/// style no batch has sent yet: the service measures with it when it has no style of that id.
 fn ui2_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let text = text_arg(args, 0, "longshot/ui/next measure: the text")?;
     let style = match args.get(1) {
@@ -229,7 +229,11 @@ fn ui2_measure(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<V
         Some(Value::Int(n)) if *n >= 1 => u32::try_from(*n).ok(),
         _ => return Err(ApiError::argument("longshot/ui/next measure: a style is an id of styles() (or null)")),
     };
-    let (width, height) = s.ui2_measure(cx, text, style)?;
+    let def = match args.get(2) {
+        Some(Value::String(t)) if style.is_some() => Some(t.as_str()),
+        _ => None,
+    };
+    let (width, height) = s.ui2_measure(cx, text, style, def)?;
     Ok(Value::Record(vec![("width".into(), Value::Number(width)), ("height".into(), Value::Number(height))]))
 }
 

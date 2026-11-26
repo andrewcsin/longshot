@@ -1339,6 +1339,7 @@ reconciler sends its trees again. Ids are 1 to 2^31 - 1, the mod's.
 | Op | Does |
 |---|---|
 | `["style", sid, def]` | style `sid` defined, once (a style is never changed; a second definition is refused) |
+| `["unstyle", sid]` | style `sid` let go: refused while a node names it (the reconciler counts the nodes that name a style given inline, and lets it go once none does; `styles()`'s are kept) |
 | `["create", id, kind, props]` | a node (`props` an object or null) |
 | `["set", id, props]` | the props given replace the node's; `null` takes one off |
 | `["text", id, string]` | a Text's text |
@@ -1467,8 +1468,6 @@ Not in the spike; in this order, each a step of the same track:
 
 ### Open questions of the spike
 
-- Styles are interned for the run (4,096 a mod): a style made anew for each value of a number fills the table. A
-  release op (`["unstyle", sid]`) once a mod's reconciler knows none uses it.
 - The UI is one present behind its input (the thread runs beside the present); a synchronous tick on the presenting
   thread would remove that frame at the present's cost.
 - The controller's focus model is the old UI's nav ported; bevy_input_focus scores by edge distance with an alignment

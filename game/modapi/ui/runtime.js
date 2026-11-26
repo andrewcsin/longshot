@@ -121,6 +121,7 @@
       alive: true, dirty: false,
       // host: the node's id, its element's name, the props sent, its handlers, its text, its slot, its children's ids
       id: 0, host: null, sent: null, handlers: null, text: null, slot: null, hostKids: [], drawn: null,
+      styles: null,   // (the style ids it names, counted: holdStyles)
       // component: its hooks
       hooks: null,
     };
@@ -150,7 +151,9 @@
   // A definition is interned once, by its canonical JSON (its keys sorted), as one id of the mod's: styles() returns the
   // ids, and a node's style prop names them (or gives a plain object, interned the same way on the fly). Each is sent as
   // ["style", sid, def] before the first op of a batch that names it, and again after a reset (the host forgets them all
-  // with it). A style is never changed and never let go: 4096 a mod at most, the host's cap.
+  // with it). A style is never changed. Those of styles() are kept for the run; one interned from a plain object on the
+  // fly is counted by the nodes that name it, and let go (["unstyle", sid], at the end of the flush) once none does, so
+  // a style made anew for each value of a number does not fill the 4096 a mod may hold (the host's cap).
 
   // (the keys are the fields' own names, camelCase, of what UI2 resolves a style into (game/DESIGN.md, "Styles"): taffy's
   //  Style for the layout, parley's text properties, and its visual's; the sides are taffy's physical ones)
@@ -194,6 +197,10 @@
   const styleDefs = new MapC();  // sid -> its definition (canonical)
   const styleSent = new SetC();  // the sids the host has, since the last reset
   const styleAt = new MapC();    // sid -> the index of its "style" op in this flush's ops (a torn-down root drops it)
+  const styleText = new MapC();  // sid -> its canonical JSON (its key in styleIds)
+  const styleKept = new SetC();  // the sids of styles(): never let go
+  const styleUsers = new MapC(); // sid -> how many host nodes name it (the others' only)
+  const styleIdle = new SetC();  // sids whose count fell to 0 (or never rose): let go at the flush's end if still so
   let nextStyle = 1;
 
   /** v as a style's value: plain JSON (finite numbers, text, booleans, null, arrays and plain objects of them), an
@@ -329,7 +336,51 @@
     const sid = nextStyle++;
     styleIds.set(text, sid);
     styleDefs.set(sid, c);
+    styleText.set(sid, text);
+    styleIdle.add(sid);   // (until a node names it: measure()'s own, or one interned by a render that threw)
     return sid;
+  }
+
+  /** The style ids a host fiber names now: each newly named counted, each no longer named let go of */
+  function holdStyles(f, ref) {
+    const now = ref === null || ref === undefined ? [] : isArray(ref) ? ref : [ref];
+    const had = f.styles || [];
+    for (const sid of now)
+      if (!had.includes(sid) && !styleKept.has(sid)) {
+        styleUsers.set(sid, (styleUsers.get(sid) || 0) + 1);
+        styleIdle.delete(sid);
+      }
+    for (const sid of had)
+      if (!now.includes(sid))
+        unholdStyle(sid);
+    f.styles = now.length ? now : null;
+  }
+
+  function unholdStyle(sid) {
+    if (styleKept.has(sid))
+      return;
+    const n = (styleUsers.get(sid) || 0) - 1;
+    if (n > 0) {
+      styleUsers.set(sid, n);
+      return;
+    }
+    styleUsers.delete(sid);
+    styleIdle.add(sid);
+  }
+
+  /** At a flush's end, before its batch: each interned style no node names let go of, the host told when it has it */
+  function dropIdleStyles() {
+    for (const sid of styleIdle) {
+      if (styleKept.has(sid) || styleUsers.has(sid))
+        continue;
+      if (styleSent.has(sid))
+        ops.push(["unstyle", sid]);
+      styleSent.delete(sid);
+      styleIds.delete(styleText.get(sid));
+      styleText.delete(sid);
+      styleDefs.delete(sid);
+    }
+    styleIdle.clear();
   }
 
   /** styles({ name: def, ... }): each definition interned, its id by its name (frozen). A def is an object of the
@@ -338,8 +389,13 @@
     if (defs === null || typeof defs !== "object" || isArray(defs))
       throw new TypeErrorC("styles() takes an object of named styles: styles({ card: { padding: 16 }, title: { ... } })");
     const out = {};
-    for (const k of keysOf(defs))
-      out[k] = intern(defs[k], "styles()'s " + k);
+    for (const k of keysOf(defs)) {
+      const sid = intern(defs[k], "styles()'s " + k);
+      styleKept.add(sid);
+      styleUsers.delete(sid);
+      styleIdle.delete(sid);
+      out[k] = sid;
+    }
     return freezeOne(out);
   }
 
@@ -480,6 +536,7 @@
       const v = props[k];
       if (NEXT && k === "style") {   // (ids, interned here and sent before the op that names them)
         const ref = styleRef(v, "<" + f.host + ">'s style");
+        holdStyles(f, ref);
         if (ref !== null) {
           sendStyles(ref);
           out.style = ref;
@@ -870,6 +927,7 @@
       if (removeHost && f.id)
         ops.push(["remove", f.id]);
       removeHost = false;
+      holdStyles(f, null);
     }
     if (f.hooks)
       for (const hk of f.hooks) {
@@ -1281,6 +1339,7 @@
       }
     for (const [nid, f] of [...nodes])   // (made by what was dropped: the host never had them)
       if (nid >= idMark) {
+        holdStyles(f, null);
         f.alive = false;
         nodes.delete(nid);
       }
@@ -1554,6 +1613,8 @@
         if (!r.dead)
           syncMount(r);
       mountDirty.clear();
+      if (NEXT && styleIdle.size)
+        dropIdleStyles();
       if (ops.length) {
         const batch = ops;
         ops = [];

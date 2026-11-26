@@ -604,6 +604,8 @@ impl NodeProps {
 pub enum Op<'a> {
     /// `["style", sid, def]`.
     Style(u32, &'a Value),
+    /// `["unstyle", sid]`: a style no node names any more, let go.
+    Unstyle(u32),
     /// `["create", id, kind, props]`.
     Create(u32, Kind, Option<&'a Map<String, Value>>),
     /// `["set", id, props]`.
@@ -637,6 +639,7 @@ impl Op<'_> {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Style(..) => "style",
+            Op::Unstyle(_) => "unstyle",
             Op::Create(..) => "create",
             Op::Set(..) => "set",
             Op::Text(..) => "text",
@@ -716,6 +719,10 @@ fn one(a: &[Value]) -> R<Op<'_>> {
             }
             Op::Style(id(a.get(1), "style id")?, &a[2])
         }
+        "unstyle" => {
+            want(2)?;
+            Op::Unstyle(id(a.get(1), "style id")?)
+        }
         "create" => {
             want(4)?;
             let kind = a[2]
@@ -794,14 +801,16 @@ pub fn parse(batch: &Value) -> Result<Vec<Op<'_>>, Refused> {
     Ok(out)
 }
 
-const OP_NAMES: [&str; 10] =
-    ["style", "create", "set", "text", "insert", "remove", "reset", "mount", "unmount", "draw"];
+const OP_NAMES: [&str; 11] =
+    ["style", "unstyle", "create", "set", "text", "insert", "remove", "reset", "mount", "unmount", "draw"];
 
 /// What the UI thread is told of a batch kept: the same, typed and whole.
 #[derive(Debug, Clone)]
 pub enum Change {
     /// A style defined.
     Style(u32, Arc<StyleDef>),
+    /// A style let go (no node names it).
+    Unstyle(u32),
     /// A node made.
     Create(u32, Kind, Arc<NodeProps>),
     /// A node's props, whole.

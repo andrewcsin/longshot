@@ -78,6 +78,25 @@ fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     assert_eq!(r.counts(), (2, 1, 0));
 }
 
+/// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
+#[test]
+fn the_fake_games_time_is_its_frames_dt() {
+    let s = a_mod(
+        "time",
+        "",
+        r#"export default {
+  "time": async (game, assert) => {
+    await game.frames(1);
+    const t0 = game.time;
+    assert.ok(Math.abs(t0 - 1 / 60) < 1e-6, String(t0));
+    await game.frames(10, { dt: 1 });
+    assert.ok(Math.abs(game.time - t0 - 10) < 1e-6, String(game.time));
+  },
+};"#,
+    );
+    assert_eq!(status_of(&run_dir(&s, None), "time").status, Status::Passed);
+}
+
 #[test]
 fn the_filter_keeps_the_tests_whose_name_holds_it() {
     let s = a_mod(

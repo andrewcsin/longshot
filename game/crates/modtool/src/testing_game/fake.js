@@ -718,6 +718,8 @@
       get modDir() { return info.modDir; },
       get manifest() { return info.manifest; },
       get frame() { return call("frame"); },
+      /** The game's seconds since its start, each frame's dt added (not the wall clock: a frame of dt 1 is 1 s) */
+      get time() { return call("time"); },
       get started() { return status().started; },
       get stopped() { return stoppedByTest || status().stopped !== null; },
       /** UI2 (longshot/ui), laid out and drawn headless as the game does (game/crates/modtool/src/testing_game/ui2.rs). */

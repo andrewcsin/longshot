@@ -263,6 +263,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
     let started = matches!(g.started, Some(Ok(())));
     match op {
         "frame" => Ok(json!(g.world.frame)),
+        "time" => Ok(json!(g.world.seconds)),
         "info" => {
             let manifest = std::fs::read(g.root.join("mod.json"))
                 .ok()

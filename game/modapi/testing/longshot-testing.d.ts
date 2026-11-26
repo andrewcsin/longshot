@@ -647,6 +647,8 @@ declare module "longshot/testing" {
     readonly modDir: string;
     readonly manifest: Manifest;
     readonly frame: number;
+    /** The game's seconds since its start: each frame's dt added in the fake game (1/60 a frame unless frames() gives a
+     *  dt), the wall clock in the real game. */
     readonly time: number;
     readonly logs: LogLine[];
     readonly faults: Fault[];

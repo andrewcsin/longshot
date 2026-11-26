@@ -17,6 +17,24 @@ const NAME_FILES: [&str; 3] = ["ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msb
 /// The place names' message file.
 const LOCATION_FILE: &str = "LocationMsg/Location.msbt";
 
+/// A map's name without its tails (`_MQ`, `_Alternative`, then `_Child` or `_Adult`): its place name's label, as
+/// `longshot-game::reader::place_stem` takes it (`SunkenPeak_Adult` is labelled `SunkenPeak`).
+fn place_stem(map: &str) -> &str {
+    let strip = |m: &str, tail: &str| -> Option<usize> {
+        (m.len() > tail.len() && m.ends_with(tail)).then(|| m.len() - tail.len())
+    };
+    let mut s = map;
+    for tail in ["_MQ", "_Alternative"] {
+        if let Some(n) = strip(s, tail) {
+            s = &s[..n];
+        }
+    }
+    match strip(s, "_Child").or_else(|| strip(s, "_Adult")) {
+        Some(n) => &s[..n],
+        None => s,
+    }
+}
+
 /// The texts of one archive: by message file, then label, each written as `content.text` takes a text.
 type Archive = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -159,7 +177,7 @@ impl ContentReader for FakeReader {
                 let code = self.code(language.as_deref())?;
                 let folder = self.lock().maps.get(map).cloned();
                 Ok(json_text(
-                    self.text_in(&code, LOCATION_FILE, map, *tags)
+                    self.text_in(&code, LOCATION_FILE, place_stem(map), *tags)
                         .or_else(|| folder.and_then(|b| self.text_in(&code, LOCATION_FILE, &b, *tags))),
                 ))
             }
@@ -168,5 +186,20 @@ impl ContentReader for FakeReader {
             }
             ReadJob::Placements { .. } => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_stem;
+
+    #[test]
+    fn a_maps_place_label_is_its_name_without_its_tails() {
+        assert_eq!(place_stem("SunkenPeak_Adult"), "SunkenPeak");
+        assert_eq!(place_stem("CopperFord_Child"), "CopperFord");
+        assert_eq!(place_stem("Deku_MQ_Child"), "Deku_MQ", "_MQ before the age only");
+        assert_eq!(place_stem("Deku_Child_MQ"), "Deku");
+        assert_eq!(place_stem("GiantStage"), "GiantStage");
+        assert_eq!(place_stem("_Child"), "_Child", "never the whole name");
     }
 }

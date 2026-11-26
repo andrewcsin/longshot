@@ -13,6 +13,7 @@ here has not: their lines are checked to be the system mods' (their labels in ga
     python -I -B tests/test_settings_table.py [--cxx g++]
 """
 import argparse
+import json
 from functools import lru_cache
 from pathlib import Path
 import sys
@@ -104,8 +105,14 @@ class SettingsTableTests(unittest.TestCase):
             if "Damage taken" in cells[1]:
                 found.append((tab, cells[1], cells[3]))
         self.assertEqual(found, [("Debug", "Player: Damage taken", "Normal")])
-        self.assertIn(("DEBUG", "Damage taken"), menu_rows("DEBUG"))
-        self.assertNotIn(("GAMEPLAY", "Damage taken"), menu_rows("GAMEPLAY"))
+        # (the damage system mod's setting, drawn from the game side: its declaration places it on the Debug tab, under
+        # Heart protection, and the renderer describes no row of it)
+        mod = json.loads((ROOT / "game" / "mods" / "damage" / "mod.json").read_text(encoding="utf-8"))
+        setting = next(s for s in mod["settings"] if s["label"] == "Damage taken")
+        self.assertEqual((setting["place"]["tab"], setting["place"].get("after")), ("debug", "heart_protection"))
+        self.assertEqual(setting["options"][setting["default"]], "Normal")
+        for tab in ("DEBUG", "GAMEPLAY"):
+            self.assertNotIn((tab, "Damage taken"), menu_rows(tab))
 
     def test_every_line_has_its_four_cells_and_a_default(self):
         for cells in table_lines():

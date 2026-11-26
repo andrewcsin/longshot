@@ -75,6 +75,12 @@ async function started(game: Game, decls: Decl[]) {
   await game.frames(2);
 }
 
+/** The game seconds after which the menu reads the shown rows again by itself (main.tsx's REREAD_S). */
+const REREAD_S = 0.25;
+
+/** Frames enough for the menu to read its rows again by itself (a change it did not make: the renderer's own). */
+const reread = (game: Game) => game.frames(2, { dt: REREAD_S });
+
 async function showTab(game: Game, index: number) {
   game.ui2.change(game.ui2.find({ kind: "Tabs" }), index);
   await game.frames(2);
@@ -204,7 +210,7 @@ export default {
     game.menu.setRow("output_res", { value: 1, hint: "Neustart nötig.", locked: "" });
     game.menu.setRow("vsync", { value: 1, locked: "Nicht auf diesem PC." });
     game.menu.setRow("fov", { value: 90 });
-    await game.frames(2);
+    await reread(game);
     assert.ok(shows(game, "Auflösung"), "the heading's section");
     const res = input(game, "output_res");
     assert.deepEqual(res.props.options, ["Nativ", "1080p", "4K"]);
@@ -257,7 +263,7 @@ export default {
       { page: "audio", kind: "line", key: "microphone_level", label: "Microphone level", opens: "", lo: 0, hi: 1000 },
     ]);
     game.menu.setRow("microphone_level", { value: 240, text: "Testing: 12% -> 24%" });
-    await game.frames(2);
+    await reread(game);
     assert.ok(shows(game, "Testing: 12% -> 24%"), "its text");
     // (the kit's Progress: a track and its fill, the fill 24% of it)
     const label = game.ui2.find("Testing: 12% -> 24%");
@@ -319,7 +325,7 @@ export default {
       game.menu.setText("bind_jump", bindValue(BIND.pad[0], code), name);
     game.menu.setText("bind_jump", bindValue(BIND.toggle, 1), "On");
     game.menu.setText("bind_jump", bindValue(BIND.keys[1], 0x76) | ASK, "F7 is used by Crouch.");
-    await game.frames(2);
+    await reread(game);
     assert.deepEqual(drawnKeys(game), ["bind_jump:pad0", "bind_jump:pad1", "bind_jump:key2", "bind_jump:key3",
       "bind_jump:toggle", "bind_jump:reset"]);
     assert.deepEqual(input(game, "bind_jump:pad1").props.options, ["A", "B", "X"]);
@@ -334,7 +340,7 @@ export default {
     assert.equal(input(game, "@yes").props.autoFocus, true, "Swap is chosen first");
     await press(game, "@yes");
     game.menu.setRow("bind_jump", { value: 0, text: "C\tB\tSpace\tF7\tOff" });   // (no longer its defaults)
-    await game.frames(2);
+    await reread(game);
     await press(game, "bind_jump:reset");
     assert.deepEqual(game.menu.asked, [`set bind_jump ${bindValue(BIND.pad[0], 2)}`,
       `set bind_jump ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_jump"]);
@@ -349,14 +355,14 @@ export default {
       { page: "graphics", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Debug tools can change your progress." },
     ]);
     game.menu.setRow("@ask", { shown: false });
-    await game.frames(2);
+    await reread(game);
     await press(game, "debug_tools");
     assert.ok(shows(game, "Enable Debug Tools?"), "the question's title");
     assert.ok(shows(game, "Enable Debug Tools"));
     await press(game, "@no");
     game.menu.setText("@ask", DIALOG.title, "Keep changes?").setText("@ask", 0, "No").setText("@ask", 1, "Yes");
     game.menu.setRow("@ask", { shown: true, value: 9, text: "Restoring in 9 seconds." });
-    await game.frames(2);
+    await reread(game);
     assert.ok(shows(game, "Keep changes?"));
     assert.ok(shows(game, "Restoring in 9 seconds."));
     assert.equal(input(game, "@no").props.autoFocus, true, "Back's answer is chosen first");
@@ -412,15 +418,88 @@ export default {
     const steady = game.menu.reads;
     assert.equal(steady.decls, open.decls, "the declarations once a generation");
     assert.equal(steady.texts, open.texts, "no row drawn again while nothing changed");
-    assert.ok(steady.rows - open.rows <= 10 * 2, "a frame reads the shown rows once");
+    assert.equal(steady.rows, open.rows, "an idle frame reads no row (REREAD_S not passed)");
     game.menu.setRow("sharp", { value: 1, shown: true });
-    await game.frames(2);
+    await reread(game);
     const after = game.menu.reads;
     assert.ok(after.texts > steady.texts, "the changed row drawn again");
     const one = after.texts - steady.texts;
     game.menu.setRow("scale", { value: 1, shown: true }).setRow("sharp", { value: 2, shown: true });
-    await game.frames(2);
+    await reread(game);
     assert.equal(game.menu.reads.texts - after.texts, 2 * one, "two rows changed: those two drawn again, no more");
+  },
+
+  "an open menu nothing changes makes no read and no UI op a frame; a re-read that finds the rows as they were neither": async (
+    game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "", kind: "question", key: "@ask", label: "Restart Needed", opens: "", lo: 0, hi: 1 },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
+      { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 2, step: 1 },
+    ]);
+    await game.frames(2, { dt: 0 });
+    const reads = game.menu.reads;
+    const commits = game.ui2.commits;
+    await game.frames(30, { dt: 0 });
+    assert.deepEqual(game.menu.reads, reads, "idle: no read of the renderer");
+    assert.equal(game.ui2.commits, commits, "idle: no UI batch");
+    await reread(game);
+    assert.ok(game.menu.reads.rows > reads.rows, "REREAD_S passed: the rows read again");
+    assert.equal(game.menu.reads.decls, reads.decls, "the declarations once a generation");
+    assert.equal(game.ui2.commits, commits, "the rows as they were: nothing drawn again");
+    const calls = game.menu.reads.rows - reads.rows;
+    await reread(game);
+    assert.equal(game.menu.reads.rows - reads.rows, 2 * calls, "each re-read reads the page's rows and the question once");
+  },
+
+  "a value the renderer changed draws its row's line again, and only it": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
+      { page: "graphics", kind: "toggle", key: "hdr", label: "HDR", opens: "" },
+      { page: "graphics", kind: "slider", key: "scale", label: "Scale", opens: "", lo: 0, hi: 2, step: 1 },
+    ]);
+    await game.frames(2, { dt: 0 });
+    const commits = game.ui2.commits;
+    game.menu.setRow("hdr", { value: 1 });
+    await reread(game);
+    assert.equal(game.ui2.commits, commits + 1, "one UI batch");
+    assert.equal(input(game, "hdr").props.selected, true, "the row drawn with its value");
+    // (every op of the batch is on the changed row's input or under it)
+    const row = input(game, "hdr");
+    const under = new Set<number>();
+    const walk = (n: Node) => { under.add(n.id); for (const c of n.children ?? []) walk(c); };
+    walk(row);
+    const ops = game.ui2.lastBatch ?? [];
+    assert.ok(ops.length > 0, "the batch changes something");
+    for (const op of ops)
+      assert.ok(typeof op[1] !== "number" || under.has(op[1]), `${JSON.stringify(op)}: on the changed row alone`);
+  },
+
+  "a tab switched to keeps the page before whole for a frame, then is drawn whole": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
+      { page: "graphics", kind: "toggle", key: "hdr", label: "HDR", opens: "" },
+      { page: "", kind: "tab", key: "audio", label: "Audio", opens: "" },
+      { page: "audio", kind: "slider", key: "volume", label: "Volume", opens: "", lo: 0, hi: 2, step: 1 },
+      { page: "audio", kind: "toggle", key: "mute_bg", label: "Mute in background", opens: "" },
+    ]);
+    const before = drawnKeys(game);
+    assert.deepEqual(before, ["vsync", "hdr"]);
+    const after = ["volume", "@close:volume", "mute_bg"];
+    game.ui2.change(game.ui2.find({ kind: "Tabs" }), 1);
+    const seen: string[][] = [];
+    for (let f = 0; f < 3; f++) {
+      await game.frames(1, { dt: 0 });
+      seen.push(drawnKeys(game));
+    }
+    for (const [f, keys] of seen.entries())
+      assert.ok(JSON.stringify(keys) === JSON.stringify(before) || JSON.stringify(keys) === JSON.stringify(after),
+        `frame ${f + 1}: one page whole, the one before or the new one: ${JSON.stringify(keys)}`);
+    const first = seen.findIndex((k) => JSON.stringify(k) === JSON.stringify(after));
+    assert.ok(first >= 0 && first <= 1, `the new page whole by the second frame (frames: ${JSON.stringify(seen)})`);
+    assert.ok(seen.slice(first).every((k) => JSON.stringify(k) === JSON.stringify(after)), "and the page before never again");
   },
 
   "the declarations never make the menu wait: Loading until the renderer has them, then the page": async (game: Game,

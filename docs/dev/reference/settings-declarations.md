@@ -129,9 +129,13 @@ events reach only the permission's holders.
 ## The menu system mod
 
 `system/menu` (`game/mods/menu`, a TypeScript folder as `Longshot.exe mod init` makes one) reads the declarations
-when their generation moves on, and the shown page's rows while the menu is open: pass after pass, a few `rows` calls
-a frame (16 rows a call, about 1 ms a frame), so a long page's read never runs past a script's CPU budget; a tab or
-page switched to is drawn once its rows are all read. It draws one
+once a generation, in a frame of its own, and the shown page's rows and the questions in one `rows` call (one hold of
+the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the
+generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, the
+mic meter). An open menu nothing changes costs nothing a frame: no call, no render, no UI op. A read that finds a row as
+it was keeps its object, so only a changed row's line is drawn again (memo); its texts are translated once a language.
+A tab or page switched to keeps the page before whole for a frame, then is drawn whole, never with rows missing. It
+draws one
 `SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,
 `Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or `Text`, each input's
 `focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with
@@ -162,6 +166,11 @@ old C++ Mods tab's and the loader's. Its pages:
   Back denies).
 
 Each page but the list has a Back button (`@back`, focused first); Back up a page focuses the line that opened it.
+
+The tab is mounted at the start, so the list's first drawing, spread a part a frame, is done before the menu shows it.
+A change heard (`profileChanged`, `stateChanged`) is read once at the next frame and shared with the tab before: what
+did not change keeps its objects, so a read that changed nothing draws nothing and a mod's line (memo) is drawn again
+only when its own row changed. Its words are looked up once a language.
 
 - **A mod's page** also shows, when the mod draws its own settings page, that page in place (`ModPage`), and its
   **screen effects**, each a `Toggle` of the player's switch: the renderer's `@fx:<mod id>` row, read-only but for that

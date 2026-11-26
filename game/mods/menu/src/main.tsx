@@ -9,12 +9,14 @@
 // (Swap, chosen first, or Cancel). The Mods tab's body is a slot the Mods tab system mod (system/mods-tab) fills. Back
 // presses the page's "@back" (or "@no") control, else the menu goes back itself; "@close:" controls close the menu.
 //
-// Cheap while the menu is closed: nothing is read. While it is open, the shown page's rows are read again and again, a
-// few calls a frame (ROWS_A_CALL rows a call, READ_MS of the wall clock a frame: each row takes the renderer's menu lock,
-// and a whole page read at once ran past a script's CPU budget in the game), and the page drawn again only when a pass
-// over its rows found one changed. The first page, and a tab or page switched to, are read whole in one frame (a page's
-// rows, a frame now and then: within the budget), so each is drawn whole from its first frame. Its questions (Restart
-// Needed, Keep changes?) are read every frame.
+// Cheap while the menu is closed: nothing is read. While it is open and idle, a frame costs nothing either: the shown
+// page's rows and the questions (Restart Needed, Keep changes?) are read in one call (settingsHost.rows, one hold of the
+// renderer's menu lock) only when something may have changed them: a change the menu made settled, the menu opened, the
+// declarations' generation moved on (settingsHost.changed), or REREAD_S of game time passed (a change the menu did not
+// make: a key, the mic meter, an effect's GPU time). The declarations are read once a generation, in a frame of their
+// own. A read that finds every row as it was changes nothing (no render, no UI op); a row that changed is a new object
+// alone, so only its line is drawn again (SettingLine is memo's). A tab or page switched to keeps the page before whole
+// for one more frame, then is drawn whole, its rows read in one call: never a page with rows missing.
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
@@ -27,7 +29,7 @@ import log from "longshot/log";
 import { BIND, CHOICES, DIALOG, MODS_SLOT, MODS_TAB, START, askingOf, bindValue, helpOf, pageKeys, pageLines,
   questionsOf, swapOf, tabsOf, unitOf, valuesOf } from "./view.js";
 import type { Asking, View } from "./view.js";
-import { tr } from "./tr.js";
+import { tr, trRefresh } from "./tr.js";
 import { CREDITS, MARKS, vendorOf } from "./credits.js";
 
 const st = styles({
@@ -45,37 +47,31 @@ const st = styles({
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
   readonly generation: number;
-  /** The declarations read: false while the renderer is still reading them (decls answered not ready). */
+  /** The declarations and the page's rows read: false until both are (the page says Loading). */
   readonly ready: boolean;
   readonly decls: readonly SettingsHostDecl[];
   /** The page whose rows these are (its id, null for none): a tab or page switched to has none read yet. */
   readonly page: string | null;
+  /** The page's rows and the questions: a row unchanged since the read before keeps its object (memo skips its line). */
   readonly rows: ReadonlyMap<string, SettingsHostRow | null>;
-  /** The rows' text, to tell a change (a line is drawn again only when its own row changed: SettingLine is memo's). */
-  readonly seen: string;
   /** The view these rows are of: the page drawn (a tab or page switched to shows once its rows are read). */
   readonly view: View;
 }
 
-const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), seen: "", view: START };
+const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), view: START };
 
-/** Rows a settingsHost.rows call reads. */
-const ROWS_A_CALL = 16;
-/** The wall clock a frame's reading may take, ms: past it the pass goes on next frame (one call at least a frame). */
-const READ_MS = 1;
+/** Game seconds between reads of the shown page's rows while nothing asks for one sooner. */
+const REREAD_S = 0.25;
 
-/** A pass over a page's rows, under way: its page and generation, its keys, and the rows read so far, in their order. */
-interface Pass {
-  readonly page: string | null;
-  readonly generation: number;
-  readonly keys: readonly string[];
-  readonly got: (SettingsHostRow | null)[];
-}
-let pass: Pass | null = null;
+/** The declarations of the generation read last (host.decls is called once a generation). */
+let declsRead: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
+let stale = true;
+/** Game seconds since the rows were read. */
+let since = 0;
 
 /** A row's value texts asked of the renderer (host.texts), by key and values: read again once the generation moves on. */
 const texts = new Map<string, string[]>();
-let textsGeneration = -1;
 function textsCached(key: string, values: readonly number[], raw = false): string[] {
   const k = `${raw ? "r" : "t"}${key}\u0000${values.join(",")}`;
   let t = texts.get(k);
@@ -97,7 +93,8 @@ function refused(what: string, e: unknown) {
 }
 
 function settle(what: string, p: Promise<boolean>) {
-  p.catch((e: unknown) => refused(what, e));
+  // (settled: the renderer has it, so its rows are read again next frame)
+  p.then(() => { stale = true; }, (e: unknown) => { stale = true; refused(what, e); });
 }
 
 /** The page shown's id: the page a link opened, else the tab's. */
@@ -108,53 +105,56 @@ function shownPage(decls: readonly SettingsHostDecl[], view: View): string | nul
   return tabs[Math.min(view.tab, tabs.length - 1)]?.key ?? null;
 }
 
-/** The data read again: the declarations when their generation moved on, the questions, and a frame's share of the
- *  shown page's rows (a pass over them; the data changes once a pass found a row changed, or the page is read whole). */
-function read(before: Data, view: View): Data {
-  let { generation, decls } = before;
-  const now = host.state();
-  if (now.generation !== generation || !before.ready) {
+/** Whether a row reads as it did: field by field (a row's state is flat). */
+function sameRow(a: SettingsHostRow | null, b: SettingsHostRow | null): boolean {
+  if (a === null || b === null)
+    return a === b;
+  const ka = Object.keys(a) as (keyof SettingsHostRow)[];
+  return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+}
+
+/** The data read again, when it is due (stale, REREAD_S passed, or another page shown): the declarations when their
+ *  generation moved on (alone that frame), else the shown page's rows and the questions in one call. `before` itself
+ *  when nothing changed, so an idle frame renders nothing. */
+function read(before: Data, view: View, dt: number): Data {
+  since += Number.isFinite(dt) && dt > 0 ? dt : 0;
+  const same = (): Data => view === before.view ? before : { ...before, view };
+  const due = stale || since >= REREAD_S || !before.ready;
+  if (due)
+    trRefresh();   // (the menu's language once a read, not once a text)
+  if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
     const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
     if (!d.ready)
       return before;
-    generation = d.generation;
-    decls = d.decls;
-  }
-  if (generation !== textsGeneration) {
+    declsRead = { generation: d.generation, decls: d.decls };
     texts.clear();
-    textsGeneration = generation;
-  }
-  const page = shownPage(decls, view);
-  if (!pass || pass.page !== page || pass.generation !== generation)
-    pass = { page, generation, keys: page === null || page === MODS_TAB ? [] : pageKeys(decls, page), got: [] };
-  const p = pass;
-  // (the first page, and a tab or page switched to, are read whole this frame: drawn from their first frame, never the
-  //  page before for frames on end nor a page with rows missing; only the re-reads of the page shown go in passes)
-  const switched = !before.ready || page !== before.page || generation !== before.generation;
-  const t0 = Date.now();
-  do {
-    const at = p.got.length;
-    if (at >= p.keys.length)
-      break;
-    p.got.push(...host.rows(p.keys.slice(at, at + ROWS_A_CALL)));
-  } while (switched || Date.now() - t0 < READ_MS);
-  const qs = questionsOf(decls).map((q) => q.key);
-  const asked = qs.length ? host.rows(qs) : [];
-  const whole = p.got.length >= p.keys.length;
-  // (a pass done: the page's rows as it read them; else the rows drawn now, the page before's while one is switched to)
-  const rows = new Map<string, SettingsHostRow | null>(whole ? [] : before.rows);
-  if (whole) {
-    p.keys.forEach((k, i) => rows.set(k, p.got[i] ?? null));
-    pass = null;   // (the next frame begins the next pass)
-  }
-  qs.forEach((k, i) => rows.set(k, asked[i] ?? null));
-  // (between passes the view drawn follows the view: the same page, its rows those read before)
-  const at = whole ? { page, generation, decls, view } : { page: before.page, generation: before.generation,
-    decls: before.decls, view };
-  const seen = JSON.stringify([at.page, [...rows]]);   // (the page too: another page's rows in the same states are not these)
-  if (before.ready && at.generation === before.generation && seen === before.seen && at.view === before.view)
+    stale = true;   // (the rows next frame: the declarations' read is a frame's work of its own)
     return before;
-  return { ...at, ready: true, rows, seen };
+  }
+  const decls = declsRead?.decls ?? [];
+  const generation = declsRead?.generation ?? -1;
+  const page = shownPage(decls, view);
+  const switched = !before.ready || page !== before.page || generation !== before.generation;
+  if (!due && !switched)
+    return same();
+  stale = false;
+  since = 0;
+  // (the page's rows and the questions in one call; a page switched to is read whole, drawn whole from its first frame)
+  const keys = [...new Set([...(page === null || page === MODS_TAB ? [] : pageKeys(decls, page)),
+    ...questionsOf(decls).map((q) => q.key)])];
+  const got = keys.length ? host.rows(keys) : [];
+  const rows = new Map<string, SettingsHostRow | null>();
+  let changed = switched || keys.length !== before.rows.size;
+  keys.forEach((k, i) => {
+    const now = got[i] ?? null;
+    const was = before.rows.get(k);
+    const kept = was !== undefined && sameRow(was, now);
+    rows.set(k, kept ? was : now);
+    changed ||= !kept;
+  });
+  if (!changed)
+    return same();
+  return { generation, ready: true, decls, page, rows, view };
 }
 
 interface RowProps {
@@ -424,15 +424,18 @@ function Menu() {
   const [view, setView] = useState<View>(START);
   const [held, setData] = useState<Data>(EMPTY);
   const [menuOpen, setMenuOpen] = useState(() => host.state().menuOpen);
-  useEvent(host.changed, (c) => setMenuOpen(c.menuOpen));
+  useEvent(host.changed, (c) => {
+    stale = true;   // (the generation moved on, or the menu opened or closed: read again)
+    setMenuOpen(c.menuOpen);
+  });
   // (read only while the menu is open: closed, the script costs nothing a frame)
   // (a tab or page just switched to is drawn once read() has read it whole, its next frame, the page before till then:
   //  drawn with the rows of the page before, it would show a frame of only its buttons and lines)
   const data = held;
-  useFrame(() => {
+  useFrame((f) => {
     if (!menuOpen)
       return;
-    const next = read(data, view);
+    const next = read(data, view, f.dt);
     if (next !== held)
       setData(next);
   });

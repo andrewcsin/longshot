@@ -29,19 +29,43 @@ export function fillFormat(format: string, parts: readonly string[]): string {
 
 let patterns: readonly [string, RegExp][] | null = null;
 
-/** Whether the menu's language is English: nothing to look up. */
-function english(): boolean {
+/** The menu's language as last read (trRefresh), and the texts translated in it: each looked up once, not once a read
+ *  (a lookup and the language are a call each to the game, and a page's rows are hundreds of texts). */
+let langAt: string | null = null;
+const done = new Map<string, string>();
+/** Texts kept at most: past it they are looked up again. */
+const DONE_MAX = 8192;
+
+/** The menu's language read again (once a read of the renderer's rows, not once a text): another clears the texts kept. */
+export function trRefresh(): void {
   const l = lang();
-  return l === "en" || l.startsWith("en-");
+  if (l !== langAt) {
+    langAt = l;
+    done.clear();
+  }
 }
 
 /** `text` in the menu's language (itself in English, or when no table has it). */
 export function tr(text: string): string {
-  if (!text || english())
+  if (!text)
     return text;
+  if (langAt === null)
+    trRefresh();
+  const kept = done.get(text);
+  if (kept !== undefined)
+    return kept;
+  const l = langAt ?? "en";
+  const out = l === "en" || l.startsWith("en-") ? text : lookUp(text);
+  if (done.size >= DONE_MAX)
+    done.clear();
+  done.set(text, out);
+  return out;
+}
+
+function lookUp(text: string): string {
   // (a text of paragraphs the renderer joined, a hint and its After restart tag: each looked up alone)
   if (text.includes("\n\n") && t(text) === text)
-    return text.split("\n\n").map(tr).join("\n\n");
+    return text.split("\n\n").map((p) => (p ? lookUp(p) : p)).join("\n\n");
   const own = t(text);
   if (own !== text)
     return own;

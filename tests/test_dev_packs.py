@@ -876,6 +876,27 @@ def test_builder_target_per_checkout(d):
             os.environ["LONGSHOT_DEV_HOME"] = saved
 
 
+def test_head_copy_leaves_rust_target(d):
+    """`packs head --into`'s copy: every file of the build's work folder but its rust-target/ (the game's Rust, whose
+    freshness cargo would judge against another tree), links kept as links, and the copy the run's own to write"""
+    work = d / "headwork"
+    (work / "rust-target" / "x86_64-unknown-linux-gnu").mkdir(parents=True)
+    (work / "rust-target" / "x86_64-unknown-linux-gnu" / "liblongshot_rs.a").write_text("old rust")
+    (work / "build" / "rust-target").mkdir(parents=True)   # (only the top-level one is left out)
+    (work / "build" / "a.o").write_text("object")
+    if os.name != "nt":
+        os.symlink("a.o", work / "build" / "link.o")
+    out = d / "headinto" / "work"
+    n = packs.copy_build(str(work), str(out), packs.HEAD_SKIP)
+    check("no rust-target/ in the copy", not (out / "rust-target").exists())
+    check("a deeper folder of that name is copied", (out / "build" / "rust-target").is_dir())
+    check("the files copied (%d)" % n, (out / "build" / "a.o").read_text() == "object")
+    if os.name != "nt":
+        check("a link stays a link", os.readlink(out / "build" / "link.o") == "a.o")
+    (out / "build" / "a.o").write_text("changed")
+    check("the build's own file is untouched", (work / "build" / "a.o").read_text() == "object")
+
+
 def test_run_other_commands_get_the_dev_folders(d):
     """`dev.py packs run -- <a command that is no build>` (stamps, check, prepare...) runs longshot-builder with the
     development folder's builder-cache/ too, never the player's cache"""
@@ -916,7 +937,7 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue), ("cargo-target", test_builder_target_per_checkout),
+                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue), ("cargo-target", test_builder_target_per_checkout), ("head-copy", test_head_copy_leaves_rust_target),
                         ("run-env", test_run_other_commands_get_the_dev_folders)):
             (d / name).mkdir()
             t(d / name)

@@ -1036,6 +1036,84 @@ def cmd_warm(a):
     say("the base's caches warmed by %d runs: %s" % (len(a.run), ", ".join(copied) or "nothing grew"))
 
 
+# (a build's work folder holds the game's Rust in its cargo target folder: never carried into another folder, where its
+# freshness would be judged against another tree's files)
+HEAD_SKIP = ("rust-target",)
+HEAD_DONE = "head.json"
+
+
+def heads_dir():
+    """Where `packs head` keeps one build per commit: LONGSHOT_HEADS, else the development folder's heads/"""
+    return os.environ.get("LONGSHOT_HEADS") or common.dev_path("heads")
+
+
+def copy_build(src, dst, skip=()):
+    """src's tree copied into dst (a new folder): copy-on-write clones of its files, its links as links, the top-level
+    names in skip left out. The number of files"""
+    n = 0
+    for top, dirs, files in os.walk(src):
+        rel = os.path.relpath(top, src)
+        if rel == ".":
+            dirs[:] = [x for x in dirs if x not in skip]
+            files = [f for f in files if f not in skip]
+        out = os.path.join(dst, rel) if rel != "." else dst
+        os.makedirs(out, exist_ok=True)
+        for x in list(dirs):
+            p = os.path.join(top, x)
+            if os.path.islink(p):   # (a link to a folder: a link, never walked)
+                os.symlink(os.readlink(p), os.path.join(out, x))
+                dirs.remove(x)
+        for f in files:
+            p, t = os.path.join(top, f), os.path.join(out, f)
+            if os.path.islink(p):
+                os.symlink(os.readlink(p), t)
+            else:
+                clone(p, t)
+            n += 1
+    return n
+
+
+def cmd_head(a):
+    """A checkout's commit built once for the PC, in heads/<commit>/ (game/, work/, head.json once whole), under that
+    folder's lock: a second job for the same commit waits and takes the first one's build. --into copies it out for one
+    run, so every game run of a pushed head starts from the same build instead of building its own"""
+    tree = os.path.abspath(a.tree)
+    commit = head(tree)
+    dirty = [p for p in changed_files(tree, commit) if route([p])]
+    if dirty:
+        sys.exit("%s has uncommitted or untracked sources (%s): a head is a commit" % (tree, ", ".join(sorted(dirty)[:5])))
+    d = os.path.join(heads_dir(), "%s-%s" % (commit[:16], TARGET_WINDOWS and "windows" or "linux"))
+    os.makedirs(os.path.dirname(d), exist_ok=True)
+    with common.Lock(d + ".lock", waiting="dev.py: %s is being built by another job: waiting for it" % commit[:12]):
+        done = os.path.join(d, HEAD_DONE)
+        if not os.path.isfile(done):
+            for part in ("game", "work"):   # (a stopped build's leftovers: built again whole)
+                shutil.rmtree(os.path.join(d, part), ignore_errors=True)
+            game, work = os.path.join(d, "game"), os.path.join(d, "work")
+            os.makedirs(game, exist_ok=True)
+            t = time.time()
+            b = {"commit": commit, "game_source": os.path.abspath(a.game), "upscalers": [
+                u for u in a.upscaler.lower().split(",") if u and u != "none"]}
+            program = builder(tree, os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
+            longshot_builder(program, tree, b, work, game)
+            with open(done + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"commit": commit, "tree": tree, "build_s": round(time.time() - t),
+                           "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f, indent=1)
+            os.replace(done + ".tmp", done)
+            say("head %s built in %s (%d s)" % (commit[:12], d, round(time.time() - t)), flush=True)
+        else:
+            say("head %s: already built in %s" % (commit[:12], d), flush=True)
+        if a.into:
+            into = os.path.abspath(a.into)
+            if os.path.exists(into) and os.listdir(into):
+                sys.exit("%s is not empty: --into makes a new folder" % into)
+            n = copy_build(os.path.join(d, "game"), os.path.join(into, "game"))
+            n += copy_build(os.path.join(d, "work"), os.path.join(into, "work"), HEAD_SKIP)
+            say("%s: the head's game/ and work/ (%d files, no work/rust-target)" % (into, n), flush=True)
+    print(os.path.join(os.path.abspath(a.into), "game") if a.into else os.path.join(d, "game"))
+    return 0
+
+
 class Busy:
     """dev_packs.busy in a base's folder while a job builds, warms or copies from it: a second job on the same base is refused
     (game packs share one work folder; a warm-up writes the base's caches). A marker left by a stopped job is deleted by hand"""
@@ -1101,6 +1179,13 @@ def add_commands(sub):
     s = ps.add_parser("builder", help=argparse.SUPPRESS)   # (builder()'s queued job: the compile under the target's lock)
     s.add_argument("--tree", required=True)
     s.add_argument("--keep", required=True)
+    s = ps.add_parser("head", help="a checkout's commit built once for the PC (its game folder and work folder), "
+                      "copied into --into for a run")
+    s.add_argument("--game", required=True, help="the game: a .nup, or a dump folder with romfs/ and exefs/")
+    s.add_argument("--tree", default=ROOT)
+    s.add_argument("--into", help="a new folder that gets the build's game/ and work/ (copy-on-write clones; work/ without "
+                   "rust-target/)")
+    s.add_argument("--upscaler", default="none", help="longshot-builder's --upscaler (default none)")
     s = ps.add_parser("warm", help="play a runtime with no pack and keep the caches it grew in the base")
     s.add_argument("dir")
     s.add_argument("--run", action="append", required=True, help="a command that plays the runtime once; {runtime} is its folder")
@@ -1160,5 +1245,7 @@ def command(a):
     if a.what == "builder":
         compile_builder(os.path.abspath(a.tree), os.path.abspath(a.keep))
         return 0
+    if a.what == "head":
+        return cmd_head(a)
     with Busy(os.path.abspath(a.dir), a.what):
         {"base": cmd_base, "pack": cmd_pack, "rt": cmd_rt, "warm": cmd_warm}[a.what](a)

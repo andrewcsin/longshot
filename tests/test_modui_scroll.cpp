@@ -1,6 +1,7 @@
 // The mods' UI's scrolling, game-free (tests/test_modui_scroll.py): gpu/vk/modui_layout.cpp lays out a Scroll of 30 rows
 // whose view shows a few, and modui::reveal_delta, which the renderer keeps a Scroll's selected child and the focused
-// control in view with (vk_modui.cpp), brings a row below the view's end into it.
+// control in view with (vk_modui.cpp), brings a row below the view's end into it; and a settings page's Down reaches a row
+// past its view (modui::drawn: the page's controls there are drawn and so reachable).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -67,6 +68,53 @@ int main() {
         CHECK(std::fabs(row.y + row.h - (s.view.y + s.view.h)) < 0.01f);   // (at the view's end: the least scroll)
         const modui::Rect first = lay.out[1].box;
         CHECK(first.y + first.h <= s.view.y);   // (the first rows scrolled out above)
+    }
+    // a settings page (the Mods tab): a Column of 20 rows 40 high on a page 300 high, laid out as vk_modui.cpp's
+    // modui_draw_settings lays it (its place the page's height, its clip the view), unscrolled. Down from the last row that
+    // shows reaches the row after it, which lies wholly past the view: drawn (and so a control of the input) because the
+    // page reaches its controls past its view, then scrolled into view. Before, Down stopped there for good (lead4-win:
+    // the Mods tab's list stuck on its "Mods tab" row)
+    {
+        const int kPage = 20;
+        std::vector<MkwVkUiNode> pn(1 + kPage);
+        for (auto& n : pn) n = MkwVkUiNode{}, n.parent = n.first = n.next = -1, n.image = -1;
+        pn[0].type = MKWVK_UI_COLUMN, pn[0].first = 1;
+        for (int i = 1; i <= kPage; i++) {
+            pn[i].type = MKWVK_UI_ROW, pn[i].flags = MKWVK_UI_FLAG_HAS_HEIGHT, pn[i].height = 40;
+            pn[i].parent = 0, pn[i].next = i < kPage ? i + 1 : -1;
+        }
+        MkwVkUiSnapshot ps{};
+        ps.version = MKWVK_UI_SNAPSHOT_VERSION, ps.nnodes = (uint32_t)pn.size(), ps.nodes = pn.data();
+        std::vector<float> none(pn.size(), 0.0f);
+        modui::Layout lay(ps, tm, modui::Inputs{none.data(), nullptr, -1});
+        float w = 0, ch = 0;
+        lay.measure(0, 800, 1080, &w, &ch);
+        const float h = 300;
+        CHECK(ch > h);
+        lay.place(0, modui::Rect{0, 0, 800, std::max(ch, h)}, modui::Rect{0, 0, 800, h});
+        int last_shown = -1;
+        for (int i = 1; i <= kPage; i++)
+            if (modui::drawn(lay.out[(size_t)i], false, false)) last_shown = i;
+        CHECK(last_shown > 1 && last_shown < kPage);
+        const int next = last_shown + 1;
+        CHECK(lay.out[(size_t)next].box.y >= h);   // (wholly past the view)
+        CHECK(!modui::drawn(lay.out[(size_t)next], false, false));   // (a window's: not drawn)
+        CHECK(modui::drawn(lay.out[(size_t)next], false, true));     // (the page's: drawn, clipped out)
+        const auto down_from = [&](bool reach) {
+            std::vector<modui::NavItem> items;
+            std::vector<int> node;
+            int cur = -1;
+            for (int i = 1; i <= kPage; i++)
+                if (modui::drawn(lay.out[(size_t)i], false, reach)) {
+                    if (i == last_shown) cur = (int)items.size();
+                    items.push_back(modui::NavItem{lay.out[(size_t)i].box, true, 0, -1}), node.push_back(i);
+                }
+            const int to = modui::nav_focus(items, cur, 1);
+            return to < 0 ? -1 : node[(size_t)to];
+        };
+        CHECK(down_from(true) == next);
+        const modui::Rect r = lay.out[(size_t)next].box;
+        CHECK(modui::reveal_delta(r.y, r.h, 0, h) > 0);   // (and the page scrolls it into view)
     }
     if (failures) return 1;
     std::printf("ok\n");

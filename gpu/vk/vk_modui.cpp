@@ -759,9 +759,9 @@ void draw_children(Draw& d, int node, ImU32 ink, bool bare) {
 
 void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
     const modui::Laid& L = d.lay->out[(size_t)node];
-    if (L.hidden || L.clip.w <= 0 || L.clip.h <= 0) return;
-    const Rect vis = modui::intersect(L.box, L.clip);
-    if ((vis.w <= 0 || vis.h <= 0) && snap->nodes[node].type != MKWVK_UI_TEXT) return;
+    // (a settings page's controls past its view too, clipped out of the picture: the arrow keys reach them, and the page
+    // then scrolls the one reached into view)
+    if (!modui::drawn(L, snap->nodes[node].type == MKWVK_UI_TEXT, d.page && d.collect)) return;
     const MkwVkUiNode& n = snap->nodes[node];
     const uint64_t key = key_of(node);
     const Rect r = px_rect(d, L.box), clip = px_rect(d, L.clip);

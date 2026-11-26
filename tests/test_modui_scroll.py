@@ -1,7 +1,8 @@
 """The mods' UI's scrolling: gpu/vk/modui_layout.cpp compiled with tests/test_modui_scroll.cpp, which lays out a Scroll of 30
 rows and checks modui::reveal_delta brings a row past the view's end into it (a Scroll's `selected` child, the focused
 control), and the sources checked for the rest: the renderer keeps a Scroll's selected child in view, and a settings page
-(the Mods tab's, the Insert menu's body) keeps its focused control in view and lets its Scrolls scroll.
+(the Mods tab's, the Insert menu's body) keeps its focused control in view and lets its Scrolls scroll; and Down on a
+settings page reaches a row wholly past its view (modui::drawn with reach, the page's controls drawn clipped out).
 
     python -I -B tests/test_modui_scroll.py [--cxx g++]
 """
@@ -22,6 +23,8 @@ def sources():
     page = modui[modui.index("void modui_draw_settings("):]
     if "modui::Inputs{scrolled.data(), tabs.data()}" not in page:
         raise SystemExit("vk_modui.cpp: a settings page's Scrolls do not scroll")
+    if "modui::drawn(L, snap->nodes[node].type == MKWVK_UI_TEXT, d.page && d.collect)" not in modui:
+        raise SystemExit("vk_modui.cpp: a settings page's controls past its view are not drawn: the arrow keys cannot reach them")
     if "*scroll = std::clamp(sc + delta" not in page:
         raise SystemExit("vk_modui.cpp: a settings page does not keep its focused control in view")
     props = (ROOT / "game" / "crates" / "api" / "src" / "services" / "ui" / "props.rs").read_text(encoding="utf-8")

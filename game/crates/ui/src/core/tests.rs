@@ -387,7 +387,8 @@ fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them(
     let mut u = Ui::new();
     let mut b = vec![
         json!(["create", 1, "Window", {"title": "W"}]),
-        json!(["style", 1, {"size": {"height": 60}}]),
+        // (rows that keep their height: an empty control has no content to stop flex shrinking it into the view)
+        json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
         json!(["style", 2, {"size": {"height": 130}}]),
         json!(["create", 2, "Scroll", {"style": 2}]),
         json!(["insert", 1, 2, 0]),

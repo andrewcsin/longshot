@@ -3808,28 +3808,6 @@ static bool fx_key(const char* key, std::string* mod) {
     *mod = key + 4;
     return true;
 }
-int decl_state_locked(const char* key, MkwVkSettingState* out);
-int menu_decl_state(const char* key, MkwVkSettingState* out) {
-    if (std::string mod; out && fx_key(key, &mod)) {
-        *out = MkwVkSettingState{};
-        const std::vector<FxSummary> all = fx_effects_of(mod.c_str());
-        std::string lines, whys;
-        for (const FxSummary& f : all) {
-            char line[96];
-            snprintf(line, sizeof line, "%d\t%d\t%d\t%d\t%lld\n", f.point, f.on ? 1 : 0, f.player_on ? 1 : 0, f.state,
-                     (long long)std::llround(f.gpu_ms * 1000.0));
-            lines += line;
-            whys += f.why + "\n";
-        }
-        out->value = (int)all.size(), out->shown = !all.empty();
-        copy_text(out->text, sizeof out->text, lines.c_str());
-        copy_text(out->hint, sizeof out->hint, whys.c_str());
-        return 1;
-    }
-    bridge_probe_first();
-    std::lock_guard lk(menu_mu);
-    return decl_state_locked(key, out);
-}
 /// menu_decl_state's row read, menu_mu held (an effect's line, fx_key, is not one of these)
 int decl_state_locked(const char* key, MkwVkSettingState* out) {
     note_page_read(key);
@@ -3884,6 +3862,27 @@ int decl_state_locked(const char* key, MkwVkSettingState* out) {
     if (r.setting && r.setting->locked)
         if (const char* why = r.setting->locked()) copy_text(out->locked, sizeof out->locked, i18n::tr(why));
     return 1;
+}
+int menu_decl_state(const char* key, MkwVkSettingState* out) {
+    if (std::string mod; out && fx_key(key, &mod)) {
+        *out = MkwVkSettingState{};
+        const std::vector<FxSummary> all = fx_effects_of(mod.c_str());
+        std::string lines, whys;
+        for (const FxSummary& f : all) {
+            char line[96];
+            snprintf(line, sizeof line, "%d\t%d\t%d\t%d\t%lld\n", f.point, f.on ? 1 : 0, f.player_on ? 1 : 0, f.state,
+                     (long long)std::llround(f.gpu_ms * 1000.0));
+            lines += line;
+            whys += f.why + "\n";
+        }
+        out->value = (int)all.size(), out->shown = !all.empty();
+        copy_text(out->text, sizeof out->text, lines.c_str());
+        copy_text(out->hint, sizeof out->hint, whys.c_str());
+        return 1;
+    }
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    return decl_state_locked(key, out);
 }
 /// A dialog's words as the old drawing's (draw_confirmation, draw_control_confirmation, draw_ask): its title or its yes
 const char* decl_dialog_word(const DeclTarget& to, int which) {

@@ -11,9 +11,18 @@ import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow, SettingsHo
 export { raw };
 export const { state, set, press, putText, bind, changed } = raw;
 
+/** A key in the menu's language; the key itself when the lookup throws (one bad text never stops the menu). */
+function look(key: string, vars?: SettingsHostText["vars"]): string {
+  try {
+    return t(key, vars);
+  } catch {
+    return key;
+  }
+}
+
 /** A renderer's text in the menu's language (key `""`: nothing). */
 export function say(text: SettingsHostText): string {
-  return text.key === "" ? "" : t(text.key, text.vars);
+  return text.key === "" ? "" : look(text.key, text.vars);
 }
 
 /** A declaration, its texts in the menu's language. */
@@ -45,7 +54,7 @@ function row(key: string, s: SettingsHostRow | null): Row | null {
     return null;
   // (a binding's inputs, tab-separated: each a key of its own)
   const text = typed.has(key) ? s.text.key
-    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? t(p) : p)).join("\t") : say(s.text);
+    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? look(p) : p)).join("\t") : say(s.text);
   return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 

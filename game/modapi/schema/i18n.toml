@@ -34,7 +34,7 @@ mod's `en.json` lacks it too: a mod may key its texts by their English and have 
 changes."""
 ts = "t(key: string, vars?: readonly I18nVar[] | Readonly<Record<string, I18nVar>>): string"
 params = [
-  { name = "key", type = "string", doc = "The text's key in `strings/<lang>.json`, 1 to 256 bytes." },
+  { name = "key", type = "string", doc = "The text's key in `strings/<lang>.json`, 1 to 4096 bytes." },
   { name = "vars", type = "value", variadic = true, doc = "At most one: an object of the values for the text's `{name}`s, or a list of them for its printf conversions in order; each a string, a number or a text `{ key, vars }`." },
 ]
 returns = { type = "string", doc = "The text." }

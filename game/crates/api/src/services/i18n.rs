@@ -26,8 +26,9 @@ use super::Services;
 pub const STRINGS_DIR: &str = "strings";
 /// The largest strings file read, in bytes.
 pub const FILE_MAX: usize = 4 << 20;
-/// The longest key, in bytes.
-pub const KEY_MAX: usize = 256;
+/// The longest key, in bytes: a mod keyed by its English texts has keys as long as its longest help (the Insert menu's
+/// run to a thousand bytes and more).
+pub const KEY_MAX: usize = 4096;
 /// The language every lookup falls back to.
 pub const FALLBACK: &str = "en";
 /// The texts kept at most, every mod's (past it they are looked up again).
@@ -645,6 +646,16 @@ mod tests {
         assert_eq!(fill_vars("%s: %s (%d)", Some(&vars), &mut look), "Fechar: F7 (2)");
         let named = serde_json::json!({ "name": { "key": "menu.close" } });
         assert_eq!(fill_vars("{name}!", Some(&named), &mut look), "Fechar!");
+    }
+
+    #[test]
+    fn a_long_english_key_is_looked_up() {
+        // (the Insert menu's help texts are keys of a thousand bytes and more: system/menu faulted on 256)
+        let long = "a".repeat(1200);
+        let mut s = Strings::default();
+        s.langs.insert("fr".into(), [(long.clone(), "b".to_owned())].into_iter().collect());
+        assert_eq!(s.lookup("fr", &long), Some("b"));
+        assert!(long.len() <= KEY_MAX);
     }
 
     #[test]

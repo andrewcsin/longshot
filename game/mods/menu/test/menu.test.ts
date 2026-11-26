@@ -238,8 +238,14 @@ export default {
 
   "cost: the Graphics tab's full rows, read again and redrawn, and each tab and page switched to, stay under the ceilings":
   async (game: Game, assert: Assert) => {
-    const decls = menuDecls();
+    // (the C++ menu's rows and, as the area mods' settings add, 200 more on a page of their own: read at the start)
+    const extra: Decl[] = Array.from({ length: 200 }, (_, i) => ({ page: "@areas", kind: i % 2 ? "toggle" : "choice",
+      key: `area_${i}`, label: `Area setting ${i}`, opens: "", help: `What area setting ${i} does.`, lo: 0,
+      hi: i % 2 ? 1 : 3, step: 1 }));
+    const decls = [...menuDecls(), ...extra];
     await started(game, decls);
+    // (the start: the declarations read in a frame of their own, then the shown tab's rows)
+    const boot = mostSince(game, 0);
     await showTab(game, 0);
     await game.frames(5);
     // (steady: the shown tab's rows read again each frame (REREAD_S each), one row changed each time, drawn again)
@@ -279,8 +285,9 @@ export default {
       await game.frames(2);
     }
     // (in the test's log, for the job's: the numbers whatever the outcome)
-    log.info(`menu cost: steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
+    log.info(`menu cost: start ${boot.toFixed(2)} ms at most (ceiling ${SWITCH_MS}); steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
       + `ms (ceiling ${SWITCH_MS})`);
+    assert.ok(boot < SWITCH_MS, `the start's script CPU ${boot.toFixed(2)} ms, under ${SWITCH_MS} ms`);
     assert.ok(steady < STEADY_MS, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${STEADY_MS} ms`);
     assert.ok(switchMost < SWITCH_MS, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${SWITCH_MS} ms`);
   },

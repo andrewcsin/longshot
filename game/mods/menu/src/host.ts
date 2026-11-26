@@ -20,9 +20,32 @@ function look(key: string, vars?: SettingsHostText["vars"]): string {
   }
 }
 
+/** The literals (a text with no values) looked up in the language read last: each a call to the game once, not once a
+ *  read (a generation's declarations are hundreds of texts, many the same: Off, On, Default). */
+const said = new Map<string, string>();
+let saidLang: string | null = null;
+
+/** The language read again (once a read of the renderer's, never once a text): another clears the literals kept. */
+function langNow(): void {
+  const l = lang();
+  if (l !== saidLang) {
+    saidLang = l;
+    said.clear();
+  }
+}
+
 /** A renderer's text in the menu's language (key `""`: nothing). */
 export function say(text: SettingsHostText): string {
-  return text.key === "" ? "" : look(text.key, text.vars);
+  if (text.key === "")
+    return "";
+  if (text.vars.length !== 0)
+    return look(text.key, text.vars);
+  let out = said.get(text.key);
+  if (out === undefined) {
+    out = look(text.key);
+    said.set(text.key, out);
+  }
+  return out;
 }
 
 /** A declaration, its texts in the menu's language. */
@@ -41,9 +64,41 @@ export type Binding = Omit<SettingsHostBinding, "pad" | "keys" | "toggle" | "swa
   readonly inputs: readonly { readonly code: number; readonly name: string }[];
 };
 
+/** A declaration's fields that are texts: each looked up when first read, not when the declarations are read (the
+ *  generation's read is the menu's heaviest frame, and most of a generation's rows are on pages not shown). */
+const TEXTS = ["label", "help", "choices", "verb", "confirm", "confirmTitle", "confirmYes"] as const;
+const TEXT_SET: ReadonlySet<string> = new Set(TEXTS);
+const RAW = Symbol("raw");
+const SHOWN = Symbol("shown");
+type Lazy = Record<string, unknown> & { [RAW]: SettingsHostDecl; [SHOWN]: Record<string, unknown> };
+
+/** The prototype of every declaration made here: a text field's getter looks it up once, then keeps it. */
+const LAZY: object = (() => {
+  const proto: PropertyDescriptorMap = {};
+  for (const k of TEXTS) {
+    proto[k] = {
+      enumerable: true,
+      get(this: Lazy): unknown {
+        const kept = this[SHOWN];
+        if (!(k in kept)) {
+          const v = this[RAW][k];
+          kept[k] = Array.isArray(v) ? (v as SettingsHostText[]).map(say) : say(v as SettingsHostText);
+        }
+        return kept[k];
+      },
+    };
+  }
+  return Object.create(Object.prototype, proto) as object;
+})();
+
 function decl(d: SettingsHostDecl): Decl {
-  return { ...d, label: say(d.label), help: say(d.help), choices: d.choices.map(say), verb: say(d.verb),
-    confirm: say(d.confirm), confirmTitle: say(d.confirmTitle), confirmYes: say(d.confirmYes) };
+  const o = Object.create(LAZY) as Lazy;
+  for (const k of Object.keys(d))
+    if (!TEXT_SET.has(k))
+      o[k] = (d as unknown as Record<string, unknown>)[k];
+  o[RAW] = d;
+  o[SHOWN] = {};
+  return o as unknown as Decl;
 }
 
 /** The text rows' keys, from the declarations read last: their text is the player's, shown as it is. */
@@ -60,6 +115,7 @@ function row(key: string, s: SettingsHostRow | null): Row | null {
 
 /** The declarations, translated (the read itself as the module's: ready or not, and its generation). */
 export function decls(): { generation: number; decls: Decl[]; ready: boolean } {
+  langNow();
   const d = raw.decls();
   if (d.ready)
     typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
@@ -95,9 +151,9 @@ function sameRaw(a: SettingsHostRow, b: SettingsHostRow): boolean {
 }
 
 export function rows(keys: readonly string[]): (Row | null)[] {
-  const l = lang();
-  if (l !== lastLang) {
-    lastLang = l;
+  langNow();
+  if (saidLang !== lastLang) {
+    lastLang = saidLang;
     lastRows.clear();
   }
   return raw.rows(keys).map((s, i) => {

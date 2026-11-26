@@ -186,7 +186,7 @@ Started with no arguments in a version folder (a `builds/` or `profile/` beside 
 `longshot-builder play`, with `--profile <dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
 command first, the builder plays:
 
-1. The builder reads `profile.json` from `--profile <dir>` when supplied. On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Windows and existing portable Linux profiles use `profile/` beside the program.
+1. The builder reads `profile.json` from `--profile <dir>` when supplied. On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy and upscalers; the copy's size, time and, on Linux, device and inode; the code
@@ -651,7 +651,7 @@ test's override: the launcher sets none of them.
 | Switch | What it does |
 |---|---|
 | `LONGSHOT_CACHE_MB=<n>` | The [cache's budget](#the-caches-budget), in MB (12288; `0`: only what is held, used in the last hour or the newest of its kind). The least recently used of the whole cache goes first while it is over |
-| `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot/longshot-builder` (else `~/.cache/longshot/longshot-builder`) on fresh Linux installations |
+| `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\cache\longshot-builder` on fresh Windows installations, `$XDG_CACHE_HOME/longshot/longshot-builder` (else `~/.cache/longshot/longshot-builder`) on fresh Linux installations |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
@@ -750,14 +750,16 @@ instead, so the CPUs stay busy while a big one waits for room.
 
 The work folders, the stores, the runtimes and the unpacked sources and tools are in the builder's cache, apart from the
 game folder. An explicit `--cache` or `LONGSHOT_CACHE` selects the builder cache. On Linux a fresh installation uses
-`$XDG_CACHE_HOME/longshot/longshot-builder` (usually `~/.cache/longshot/longshot-builder`). A release with an existing
-populated `cache/` beside its program keeps using it. A populated older per-user `$XDG_CACHE_HOME/longshot-builder`
-also stays in use. On Windows a release uses its version folder’s `cache/` when writable, otherwise
-`%LOCALAPPDATA%\Longshot\Builder`. Developer builds use the per-user cache unless overridden by `dev.py`.
+`$XDG_CACHE_HOME/longshot/longshot-builder` (usually `~/.cache/longshot/longshot-builder`). Fresh Windows installs use
+`%LOCALAPPDATA%\Longshot\cache\longshot-builder`. A standalone release with an existing populated `cache/` beside its
+program keeps using it. Older per-user caches with files are reused. A version under a marked portable launcher's
+`Longshot/data/versions` uses the sibling `Longshot/cache/longshot-builder`. Developer builds use the per-user cache
+unless overridden by `dev.py`.
 
-Linux builds prepare and play with `shader-store/` inside the selected builder cache. An existing global
-`$XDG_CACHE_HOME/longshot/shaders` pack keeps its location. An explicit `LONGSHOT_SHADER_STORE` still takes precedence,
-including `0` to disable the store.
+Preparation and play use `shader-store/` inside the builder cache. An existing per-user shader pack in
+`$XDG_CACHE_HOME/longshot/shaders` or `%LOCALAPPDATA%\Longshot\shaders` remains available to standalone builders
+using system defaults. Selecting a cache explicitly also selects its shader store. `LONGSHOT_SHADER_STORE` overrides
+either choice, including `0` to disable the store.
 
 ```
 <cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock

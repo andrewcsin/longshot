@@ -217,6 +217,9 @@ struct Build<'d, 'c, 'x, 'r> {
     order: Vec<Item>,
     /// The taffy nodes given up for fresh ones this layout (see `lose_children`), removed once it is built.
     dropped: Vec<NodeId>,
+    /// The root fills the width it is laid out in when its style gives it none (a slot's filler, the hosted page):
+    /// taffy shrinks a flex root to its content, so a control with no content of its own would be 0 wide.
+    fill_width: bool,
 }
 
 struct Item {
@@ -332,6 +335,9 @@ impl Build<'_, '_, '_, '_> {
                 s.size.height = Dimension::length(all.min(480.0));
             }
             _ => {}
+        }
+        if parent == usize::MAX && self.fill_width && s.size.width.is_auto() {
+            s.size.width = Dimension::percent(1.0);
         }
         match placed {
             Placed::Own => {}
@@ -468,6 +474,7 @@ pub fn layout_root(
         seen: std::collections::HashSet::new(),
         order: Vec::new(),
         dropped: Vec::new(),
+        fill_width: avail[0].is_some(),
     };
     let Some(top) = b.node(root, usize::MAX, &inh, 0, 1, Placed::Own) else {
         return RootLayout::default();

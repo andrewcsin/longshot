@@ -721,8 +721,8 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    with `HDR_NITS`), the effects run over that, and `hdr_pq.comp` encodes their image; with none of those, the one
    `hdr_encode` pass as before. The template's check allows their passes' extra samplers (`FxShaderInfo.inputs`);
    `gfx.effect`'s keep the picture alone. `fx_output_on()` (a relaxed load) is all present asks with none. Each
-   present tells them whether the frame drew the game's 3D world (the game side's: the widescreen system mod watches
-   the world's programs with `gfx.programs`, `MkwVkHost.wide_sides`, version 73; `wide_sides_tick`'s `world_now`): the `worldDrawn` param, and an effect's `when`
+   present tells them whether the frame drew the game's 3D world (the game side's: the scene system mod watches
+   the world's program with `gfx.programs`, `MkwVkHost.wide_sides`, version 73; `wide_sides_tick`'s `world_now`): the `worldDrawn` param, and an effect's `when`
    (`GAME_OUT_WORLD`, `GAME_OUT_NO_WORLD`) leaves it out of the frames without or with it. An effect's split (`GamePass.split`, version 61,
    `Effect.setSplit`) draws its last pass right of the line only, and left of it the picture it was given, through
    `fx_copy.frag` in the same rendering: a live before/after for `longshot/ui`'s `Compare`, at no extra pass. An effect's nits are RGBA16F, or RGBA32F (`GamePass.hdr`

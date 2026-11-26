@@ -23,12 +23,11 @@ A Rust system mod. Under **`hooks.unsafe`** it handles its own sites, which chan
 panes. The host reaches it through `game.h` at its start (`set_picture`), each present, the HUD screens' update and the
 HUD toggle.
 
-Under **`gfx.seen`** it watches two of the game's programs (`gfx.programs.watch`, `seen`; `src/sides.rs`): the
-world's lighting composite and the item wheel's background. A frame that draws neither is a menu (the pause and
+Under **`gfx.seen`** it watches the item wheel's background (`gfx.programs.watch`, `seen`; `src/sides.rs`); whether
+the frame drew the world is the scene mod's (`system/scene`). A frame that draws neither is a menu (the pause and
 system menus, the map, a loading screen, a movie): with Centred menus the renderer shows the middle 16:9's sides
-blurred or black then, and at no other time. Each present it tells the renderer those sides and whether the world was
-drawn (`game.h`'s `GameWideSides`, the output effects' `worldDrawn`); the renderer knows no program and no menu. With
-no renderer that takes program hooks there are no sides, and the world counts as drawn.
+blurred or black then, and at no other time. Each present it tells the renderer those sides (`game.h`'s
+`GameWideSides`); the renderer knows no program and no menu. Without either watch there are no sides.
 
 ## Sites and hooks
 

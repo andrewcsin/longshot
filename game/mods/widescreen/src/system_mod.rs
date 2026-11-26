@@ -10,7 +10,7 @@ use api::{Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
 
 use crate::settings::{self, BUTTONS, HEALTH, HUD_LAYOUT, MINIMAP, RESET_HUD_PLACEMENT, ULTRAWIDE_MENUS, packed};
-use crate::sides::{self, GRACE, Seen, WHEEL, WORLD};
+use crate::sides::{self, GRACE, WHEEL};
 use crate::sites::HANDLERS;
 use crate::state::{self, HUD_LAYOUT as HUD_LAYOUT_NOW, PLACEMENTS, RUNNING, WIDE_MENUS};
 use crate::{log, screen};
@@ -80,8 +80,7 @@ fn write_log(cx: &mut ModCx<'_>) {
 /// (logged once), and the mod runs on.
 fn watch_programs(cx: &mut ModCx<'_>) {
     let mut gfx = cx.api.gfx();
-    let watched = gfx.watch(WORLD).and_then(|_| gfx.watch(WHEEL));
-    match watched {
+    match gfx.watch(WHEEL) {
         Ok(_) => sides::set_watching(true),
         Err(e) => log::say(format!("wide ui: no ultrawide menu sides: {e}")),
     }
@@ -93,8 +92,8 @@ fn note_seen(cx: &mut ModCx<'_>) {
         return;
     }
     let gfx = cx.api.gfx();
-    if let (Ok(world), Ok(wheel)) = (gfx.seen(WORLD, GRACE), gfx.seen(WHEEL, GRACE)) {
-        sides::note_seen(Seen { world, wheel });
+    if let Ok(wheel) = gfx.seen(WHEEL, GRACE) {
+        sides::note_wheel(wheel);
     }
 }
 

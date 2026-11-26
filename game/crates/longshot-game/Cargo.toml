@@ -33,6 +33,7 @@ sysmod-graphics.workspace = true
 sysmod-hdr.workspace = true
 sysmod-grass.workspace = true
 sysmod-interface.workspace = true
+sysmod-scene.workspace = true
 sysmod-shadows.workspace = true
 sysmod-prompts.workspace = true
 sysmod-sprint-walk.workspace = true

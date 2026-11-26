@@ -3054,6 +3054,7 @@ dependencies = [
  "sysmod-hdr",
  "sysmod-interface",
  "sysmod-prompts",
+ "sysmod-scene",
  "sysmod-shadows",
  "sysmod-sprint-walk",
  "sysmod-voice-language",
@@ -5986,6 +5987,13 @@ dependencies = [
  "api",
  "guest",
  "host-sys",
+]
+
+[[package]]
+name = "sysmod-scene"
+version = "0.1.0"
+dependencies = [
+ "api",
 ]
 
 [[package]]

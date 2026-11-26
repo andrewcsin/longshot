@@ -186,25 +186,31 @@ pub struct GameWideSides {
     pub side: i32,
     /// 1 when the sides may show (the renderer keeps its scale pass ready).
     pub possible: i32,
-    /// 1 when the frame drew the game's 3D world, in the last presents (the output effects' `worldDrawn`).
+    /// 1 when the frame drew the game's 3D world, in the last presents (the output effects' `worldDrawn`): the scene
+    /// mod's, whether or not the widescreen mod runs.
     pub world: i32,
 }
 
-impl From<sysmod_widescreen::Sides> for GameWideSides {
-    fn from(s: sysmod_widescreen::Sides) -> Self {
-        GameWideSides { x0: s.x0, side: s.side, possible: i32::from(s.possible), world: i32::from(s.world) }
+impl GameWideSides {
+    /// The widescreen mod's sides with the scene mod's `world` (drawn when unknown).
+    #[must_use]
+    pub fn of(s: sysmod_widescreen::Sides, world: Option<bool>) -> Self {
+        let world = i32::from(sysmod_scene::world_or_drawn(world));
+        GameWideSides { x0: s.x0, side: s.side, possible: i32::from(s.possible), world }
     }
 }
 
 /// Each present (`host/rx_backend.c`'s `host_wide_sides`, on the presenting thread): the widescreen mod's tick, the
-/// HUD's layout planned for the picture's shape, and the menu sides it gives the renderer in `*out`.
+/// HUD's layout planned for the picture's shape, and the menu sides it gives the renderer in `*out`, with the scene
+/// mod's world (the output effects' `worldDrawn`, the widescreen mod on or off).
 ///
 /// # Safety
 ///
 /// `out` is null or points at a `GameWideSides` this call may write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_wide_ui_tick(out: *mut GameWideSides) {
-    let sides = GameWideSides::from(sysmod_widescreen::present(wide_keep_forced()));
+    let world = sysmod_scene::world_drawn();
+    let sides = GameWideSides::of(sysmod_widescreen::present(wide_keep_forced(), world), world);
     // SAFETY: the caller's contract.
     if let Some(out) = unsafe { out.as_mut() } {
         *out = sides;
@@ -298,6 +304,23 @@ mod tests {
         assert!(p.out_w > 2560);
         assert!(p.margin > 0.0 && p.squeeze < 1.0);
         sysmod_widescreen::set_picture(None);
+    }
+
+    /// An output effect's `when: world` / `noWorld` follows the scene mod while the widescreen mod is off.
+    #[test]
+    fn the_world_reaches_the_renderer_with_the_widescreen_mod_off() {
+        let tick = || {
+            let mut out = GameWideSides { x0: 1.0, side: 9, possible: 9, world: 9 };
+            // SAFETY: test: a local.
+            unsafe { hos_wide_ui_tick(&raw mut out) };
+            out
+        };
+        sysmod_scene::note(Some(false));
+        assert_eq!(tick(), GameWideSides { x0: 0.0, side: 0, possible: 0, world: 0 }, "a menu: no world, no sides");
+        sysmod_scene::note(Some(true));
+        assert_eq!(tick().world, 1);
+        sysmod_scene::note(None);
+        assert_eq!(tick().world, 1, "not watched: drawn");
     }
 
     #[test]

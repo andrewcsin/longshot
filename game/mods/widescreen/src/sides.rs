@@ -1,6 +1,6 @@
-//! Ultrawide's menu sides: when the renderer shows the sides of the middle 16:9 out of focus or black, and whether the
-//! frame drew the game's 3D world (the output effects' `worldDrawn`). The mod watches the game's programs
-//! (`gfx.programs`, [`WORLD`] and [`WHEEL`]) on the main thread ([`note_seen`]) and decides at each present
+//! Ultrawide's menu sides: when the renderer shows the sides of the middle 16:9 out of focus or black. Whether the
+//! frame drew the game's world is the scene mod's (`system/scene`, which the present passes in); this mod watches the
+//! item wheel's program (`gfx.programs`, [`WHEEL`]) on the main thread ([`note_wheel`]) and decides at each present
 //! ([`decide`]); the renderer knows no program and no menu, only the [`Sides`] the present gives it.
 //!
 //! A frame that draws no world is a menu: the pause and system menus, the map, a loading screen or a movie. A menu's
@@ -12,12 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::picture::{KEEP_ALL, KEEP_COMMON, KEEP_LOADING_FADE};
 
-/// The world's lighting composite: drawn in every frame of play, and in no menu's.
-pub const WORLD: &str = "1a7482c0ec9991ea";
 /// The item wheel's background (the last frame of play, blurred, over the whole picture): drawn behind the wheel only,
 /// not the pause menu or the map.
 pub const WHEEL: &str = "02ff9920c2571cc2";
-/// The programs [`note_seen`] asks about: seen in the last 4 presents, 3 presents' grace for a frame the world skips.
+/// The wheel [`note_wheel`] asks about: seen in the last 4 presents, 3 presents' grace for a frame the world skips.
 pub const GRACE: i64 = 4;
 /// The screens the middle 16:9 menus (Ultrawide menus: Blurred or Black) no longer keep whole: the pause and system
 /// menus, and the loading fade, which the HUD's layout then places. The item wheel's background and the event fade keep
@@ -33,20 +31,17 @@ pub struct Sides {
     pub side: i32,
     /// The sides may show (a margin and Blurred or Black): the renderer keeps its scale pass ready for them.
     pub possible: bool,
-    /// The frame drew the game's world, in the last presents.
-    pub world: bool,
 }
 
 impl Sides {
-    /// No sides, the world drawn: what the renderer takes while the mod is off.
-    pub const NONE: Sides = Sides { x0: 0.0, side: 0, possible: false, world: true };
+    /// No sides: what the renderer takes while the mod is off.
+    pub const NONE: Sides = Sides { x0: 0.0, side: 0, possible: false };
 }
 
-/// What the watches saw at the last main-thread frame; `None` when the mod watches nothing (no renderer takes
-/// program hooks).
+/// What the watches saw: the world (the scene mod's) and the wheel (this mod's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
-    /// [`WORLD`] seen in the last [`GRACE`] presents.
+    /// The world drawn (the scene mod's `world_drawn`).
     pub world: bool,
     /// [`WHEEL`] seen in the last [`GRACE`] presents.
     pub wheel: bool,
@@ -60,7 +55,7 @@ pub fn keep_mask(wide_menus: i64) -> u32 {
 }
 
 /// The sides at a present, by the Ultrawide menus row, the picture's `margin` and what the watches saw. Without
-/// watches (`None`) there are no sides and the world counts as drawn.
+/// either watch (`None`) there are no sides.
 #[must_use]
 pub fn decide(wide_menus: i64, margin: f32, seen: Option<Seen>) -> Sides {
     // (3, Extended: the menus at their own size with their side panes at the screen's edges: no sides of their own)
@@ -69,11 +64,10 @@ pub fn decide(wide_menus: i64, margin: f32, seen: Option<Seen>) -> Sides {
     let possible = centred && margin > 0.0;
     let menu = !seen.world && !seen.wheel;
     let (x0, side) = if possible && menu { (margin, i32::try_from(wide_menus).unwrap_or(0)) } else { (0.0, 0) };
-    Sides { x0, side, possible, world: seen.world }
+    Sides { x0, side, possible }
 }
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
-static WORLD_SEEN: AtomicBool = AtomicBool::new(true);
 static WHEEL_SEEN: AtomicBool = AtomicBool::new(false);
 
 /// The watches are on (`true`) or gone.
@@ -86,16 +80,16 @@ pub(crate) fn watching() -> bool {
     WATCHING.load(Ordering::Relaxed)
 }
 
-/// What the watches saw, from the main thread's frame.
-pub(crate) fn note_seen(seen: Seen) {
-    WORLD_SEEN.store(seen.world, Ordering::Relaxed);
-    WHEEL_SEEN.store(seen.wheel, Ordering::Relaxed);
+/// What the wheel's watch saw, from the main thread's frame.
+pub(crate) fn note_wheel(seen: bool) {
+    WHEEL_SEEN.store(seen, Ordering::Relaxed);
 }
 
-/// What the watches saw last, for the present; `None` without watches.
+/// What the watches saw last, for the present, with the scene mod's `world`; `None` without either.
 #[must_use]
-pub(crate) fn seen_now() -> Option<Seen> {
-    watching().then(|| Seen { world: WORLD_SEEN.load(Ordering::Relaxed), wheel: WHEEL_SEEN.load(Ordering::Relaxed) })
+pub fn seen_now(world: Option<bool>) -> Option<Seen> {
+    let world = world?;
+    watching().then(|| Seen { world, wheel: WHEEL_SEEN.load(Ordering::Relaxed) })
 }
 
 #[cfg(test)]
@@ -108,14 +102,14 @@ mod tests {
 
     #[test]
     fn a_menu_shows_the_sides_blurred_or_black() {
-        assert_eq!(decide(1, 0.1, MENU), Sides { x0: 0.1, side: 1, possible: true, world: false });
-        assert_eq!(decide(2, 0.1, MENU), Sides { x0: 0.1, side: 2, possible: true, world: false });
+        assert_eq!(decide(1, 0.1, MENU), Sides { x0: 0.1, side: 1, possible: true });
+        assert_eq!(decide(2, 0.1, MENU), Sides { x0: 0.1, side: 2, possible: true });
     }
 
     #[test]
     fn play_and_the_item_wheel_show_none() {
-        assert_eq!(decide(1, 0.1, PLAY), Sides { x0: 0.0, side: 0, possible: true, world: true });
-        assert_eq!(decide(1, 0.1, WHEEL_UP), Sides { x0: 0.0, side: 0, possible: true, world: false });
+        assert_eq!(decide(1, 0.1, PLAY), Sides { x0: 0.0, side: 0, possible: true });
+        assert_eq!(decide(1, 0.1, WHEEL_UP), Sides { x0: 0.0, side: 0, possible: true });
     }
 
     #[test]
@@ -127,8 +121,9 @@ mod tests {
     }
 
     #[test]
-    fn without_watches_there_are_no_sides_and_the_world_is_drawn() {
+    fn without_watches_there_are_no_sides() {
         assert_eq!(decide(1, 0.1, None), Sides::NONE);
+        assert_eq!(seen_now(None), None, "no world known: no sides");
     }
 
     #[test]
@@ -150,7 +145,7 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).expect("a source").to_lowercase();
             for needle in [
-                WORLD,
+                "1a7482c0ec9991ea",
                 WHEEL,
                 "1a7482c0",
                 "02ff9920",

@@ -59,9 +59,9 @@ pub(crate) fn forced() -> bool {
 
 /// Each present (`host_wide_sides`, on the presenting thread): the screens kept whole by the Ultrawide menus row (or
 /// `forced`: the host's `HOS_WIDE_KEEP`), the HUD's layout planned for the picture's shape, and the menu sides the
-/// renderer shows ([`sides::decide`]; [`Sides::NONE`] while the mod is off).
+/// renderer shows ([`sides::decide`], with `world`: the scene mod's; [`Sides::NONE`] while the mod is off).
 #[must_use]
-pub fn present(forced: Option<u32>) -> Sides {
+pub fn present(forced: Option<u32>, world: Option<bool>) -> Sides {
     if !RUNNING.load(Ordering::Acquire) {
         return Sides::NONE;
     }
@@ -82,7 +82,7 @@ pub fn present(forced: Option<u32>) -> Sides {
     if let Some(line) = out.line {
         crate::log::say(line);
     }
-    let s = sides::decide(wide_menus, picture::margin(), sides::seen_now());
+    let s = sides::decide(wide_menus, picture::margin(), sides::seen_now(world));
     // (each change logged: a report of blurred sides in play says when they came and went)
     if TOLD_SIDE.swap(s.side, Ordering::Relaxed) != s.side {
         crate::log::say(format!("wide ui: ultrawide menu sides {}", if s.side != 0 { "on" } else { "off" }));

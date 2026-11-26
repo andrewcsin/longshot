@@ -69,12 +69,12 @@ int game_wide_picture(double want, uint32_t output_w, uint32_t output_h, GameWid
 
 /* ---- the frame */
 /* game_phase_run (phases.h, host/nn_vi.c at the window acquire): a frame phase's callbacks (the mod runtime's at order 50) */
-/* Ultrawide's menu sides at a present, as the widescreen system mod decides them from the game's programs it watches */
+/* Ultrawide's menu sides at a present, as the widescreen system mod decides them, with the scene mod's world */
 typedef struct GameWideSides {
     float x0;        /* the middle 16:9's left edge, a share of the width (its right edge 1 - x0); 0 with no sides */
     int32_t side;    /* 0 no sides, 1 out of focus, 2 black */
     int32_t possible;/* 1 when the sides may show: the renderer keeps its scale pass ready */
-    int32_t world;   /* 1 when the frame drew the game's 3D world, in the last presents (the output effects' worldDrawn) */
+    int32_t world;   /* 1 when the frame drew the game's 3D world, in the last presents: the scene mod's (the output effects' worldDrawn) */
 } GameWideSides;
 /* (host/rx_backend.c, each present) the HUD's layout for the picture's shape, and the menu sides in *out (none and the
    world drawn while the mod is off) */

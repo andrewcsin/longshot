@@ -150,6 +150,7 @@ fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, call: bool, ca
             label: None,
             answer: Answer::Replaced { call: false },
         },
+        Wrap => unreachable!("a wrap site is refused before its shape"),
     }
 }
 
@@ -209,6 +210,12 @@ fn module(tables: &Tables, build: &str, specs: &[Spec]) -> Result<String, String
         }
         if s.call && c.form != sites::Form::Replace {
             return Err(format!("{}: a call is for a replace site", s.site));
+        }
+        if c.form == sites::Form::Wrap {
+            return Err(format!(
+                "{}: a wrap site calls the host's wrapper, not a callback: nothing to test here",
+                s.site
+            ));
         }
         let sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.call, s.callee);
         let hook = match &c.rule {

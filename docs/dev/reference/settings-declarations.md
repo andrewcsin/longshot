@@ -171,8 +171,11 @@ A tab or page switched to keeps the page before whole for a frame, then is drawn
 draws one
 `SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,
 `Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or `Text`, each input's
-`focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit`; one with
-texts of its own (Native, Auto) is a `Choice` of them. A `CHOICE` with a `verb` is the `Choice` and a `Button` on a
+`focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit` (and
+its declaration's `displayScale`, a game row's: the value shown times it, set and read unscaled); one with
+texts of its own (Native, Auto) is a `Choice` of them. A row whose state has a `locked` reason (a game row its mod
+locked with `settings.setLocked`, or a renderer row) is drawn disabled, the reason after its help; `set` and `press` of
+a locked game row reject with `locked`. A `CHOICE` with a `verb` is the `Choice` and a `Button` on a
 line. A `BINDING` is a line of its label, a `Choice` for each gamepad input, a `Keybind` for each key, a `Toggle` for its
 toggle and a Reset button; an input another control uses asks its question first, Swap (chosen first) or Cancel. A row
 with a `confirm` asks it first in the page's stead. The Mods tab's body is a `Slot` named `mods`.

@@ -135,6 +135,7 @@ fn host_row() -> SettingSpec {
         shown_if: None,
         hints: Vec::new(),
         default_text: None,
+        display_scale: None,
         legacy_id: None,
         native: crate::settings::NativeUse::default(),
     }
@@ -199,6 +200,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         shown_if: d.shown_if.as_ref().map(ToString::to_string),
         hints,
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
+        display_scale: d.format.scale,
         legacy_id: d.legacy_id,
         native: d.native.clone(),
     }
@@ -528,6 +530,8 @@ pub struct MenuRow {
     pub default: SettingValue,
     /// Shown now (its `shown_if` setting is on).
     pub shown: bool,
+    /// Why its mod locked it now (shown, the player's changes refused), empty when it is not.
+    pub locked: String,
     /// What Longshot's own area mods say of it (empty for another mod's): its prompt's verb and question, a choice's
     /// first value and list, how its arrows move.
     pub native: super::NativeUse,
@@ -620,6 +624,8 @@ pub struct Settings {
     run: BTreeMap<(String, String), J>,
     /// A choice row's hints as its mod set them now, in place of its declaration's, by mod and key.
     hints_now: BTreeMap<(String, String), Cow<'static, [&'static str]>>,
+    /// A row its mod locked now, by mod and key: why, as the player reads it.
+    locked_now: BTreeMap<(String, String), String>,
     /// The native mods switched off: their settings stay declared (their values kept, other mods' `shownIf` read
     /// them) but are no rows of the menu.
     hidden: BTreeSet<String>,
@@ -650,6 +656,7 @@ impl Settings {
             menu_dirty: true,
             run: BTreeMap::new(),
             hints_now: BTreeMap::new(),
+            locked_now: BTreeMap::new(),
             hidden: BTreeSet::new(),
         }
     }
@@ -833,6 +840,7 @@ impl Settings {
         if self.native.get(id).is_some_and(|n| n.script) {
             self.native.remove(id);
             self.hints_now.retain(|(m, _), _| m != id);
+            self.locked_now.retain(|(m, _), _| m != id);
             self.menu_dirty = true;
         }
     }
@@ -1130,6 +1138,56 @@ impl Settings {
         Ok(())
     }
 
+    /// A native mod's row locked: shown, but the player cannot change it, `why` saying so under its help (`"Visit an
+    /// area to tune its simulated turf."`); `None` unlocks it. The mod itself still sets it. Not kept: a start shows
+    /// it unlocked. An unknown key, or a reason that is empty, too long or holds a control character, is an
+    /// ArgumentError.
+    pub fn native_set_locked(&mut self, id: &str, key: &str, why: Option<&str>) -> ApiResult<()> {
+        self.set_locked(id, key, why)
+    }
+
+    /// `settings.setLocked`: as [`Self::native_set_locked`], for a script mod's setting with a place.
+    pub fn script_set_locked(&mut self, id: &str, m: &ModManifest, key: &str, why: Option<&str>) -> ApiResult<()> {
+        if m.setting(key).is_none() {
+            return Err(unknown(key));
+        }
+        self.set_locked(id, key, why)
+    }
+
+    fn set_locked(&mut self, id: &str, key: &str, why: Option<&str>) -> ApiResult<()> {
+        self.native_spec(id, key).ok_or_else(|| unknown(key))?;
+        let k = (id.to_owned(), key.to_owned());
+        match why {
+            Some(w)
+                if !crate::manifest::setting::setting_text_ok(w, crate::manifest::setting::HELP_MAX)
+                    || w.is_empty() =>
+            {
+                return Err(ApiError::argument(format!(
+                    "{key}: a lock's reason is text of 1 to {} bytes, with no control character",
+                    crate::manifest::setting::HELP_MAX
+                )));
+            }
+            Some(w) => {
+                if self.locked_now.get(&k).map(String::as_str) != Some(w) {
+                    self.locked_now.insert(k, w.to_owned());
+                    self.menu_dirty = true;
+                }
+            }
+            None => {
+                if self.locked_now.remove(&k).is_some() {
+                    self.menu_dirty = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a row is locked now (`None`: it is not).
+    #[must_use]
+    pub fn locked(&self, id: &str, key: &str) -> Option<&str> {
+        self.locked_now.get(&(id.to_owned(), key.to_owned())).map(String::as_str)
+    }
+
     /// A setting published: an atomic copy kept current from now on (`T` of its value).
     pub fn published<T: Publish + Send + Sync + 'static>(
         &mut self,
@@ -1184,6 +1242,10 @@ impl Settings {
             std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, key, v) in edits {
             let Some((i, n)) = self.native_spec(&id, &key) else { continue };
+            // (a locked row shows but takes no change: an edit made before it locked comes to nothing)
+            if self.locked_now.contains_key(&(id.clone(), key.clone())) {
+                continue;
+            }
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
             match self.put(storage, &id, ver, &s, kept, Some(&to_json(&v)), true) {
                 // (a button has no value to change: each press is told to its mod)
@@ -1323,6 +1385,7 @@ impl Settings {
                     format: d.format.clone(),
                     default: d.default.clone(),
                     shown,
+                    locked: self.locked_now.get(&(id.clone(), d.key.to_string())).cloned().unwrap_or_default(),
                     native: d.native.clone(),
                 });
             }
@@ -1340,7 +1403,10 @@ pub fn value_text(s: &SettingSpec, v: &J) -> String {
         }
         SettingType::Choice { options } => options.get(v.as_f64().unwrap_or(0.0) as usize).cloned().unwrap_or_default(),
         SettingType::Slider { unit, .. } | SettingType::Number { unit, .. } => {
-            format!("{}{}", json::printf_g(v.as_f64().unwrap_or(0.0), 6), unit.as_deref().unwrap_or(""))
+            let n = v.as_f64().unwrap_or(0.0);
+            let number =
+                s.display_scale.and_then(|k| setting::scaled_text(n, k)).unwrap_or_else(|| json::printf_g(n, 6));
+            format!("{number}{}", unit.as_deref().unwrap_or(""))
         }
         SettingType::Text { secret: true, .. } => "•".repeat(v.as_str().map_or(0, |t| t.chars().count())),
         SettingType::Text { .. } | SettingType::Color => v.as_str().unwrap_or("").to_owned(),
@@ -1516,6 +1582,53 @@ mod tests {
         s.fire(&main, &mut st, &[]);
         assert!(s.menu().rows().is_empty(), "its rows go with it");
         assert_eq!(s.refused("other/x", &other, false), None);
+    }
+
+    #[test]
+    fn a_locked_row_shows_why_and_takes_no_change_of_the_players() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::with(&[]));
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let m = Arc::new(
+            parse(
+                br#"{"id":"mooki/turf","name":"T","version":"1.0.0","settings":[
+                  {"id":"turf_mult","type":"slider","min":0,"max":100,"default":10,"displayScale":0.1,"unit":"x",
+                   "label":"Multiplier","store":"options","place":{"tab":"graphics","order":5}}]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        s.attach(&main, &mut st, "mooki/turf", &m);
+        let running = [("mooki/turf".to_owned(), Arc::clone(&m))];
+        s.fire(&main, &mut st, &running);
+        let rows = s.menu().rows();
+        assert_eq!(rows[0].text, "1.0x", "shown scaled, with the scale's decimals");
+        assert_eq!(rows[0].format.value_text(45.0, false), "4.5x", "any value, as the row moves");
+        assert_eq!(rows[0].locked, "", "unlocked until its mod locks it");
+        s.script_set_locked("mooki/turf", &m, "turf_mult", Some("Visit an area.")).unwrap();
+        assert!(s.script_set_locked("mooki/turf", &m, "turf_mult", Some("")).is_err(), "a reason says why");
+        assert!(s.script_set_locked("mooki/turf", &m, "turf_mult", Some("a\u{7}b")).is_err());
+        assert_eq!(s.script_set_locked("mooki/turf", &m, "nope", None).unwrap_err().class, ErrorClass::UnknownName);
+        s.fire(&main, &mut st, &running);
+        assert_eq!(s.menu().rows()[0].locked, "Visit an area.");
+        assert_eq!(s.locked("mooki/turf", "turf_mult"), Some("Visit an area."));
+        // (the player's change of a locked row comes to nothing; the mod's own still sets it)
+        s.menu().set("mooki/turf", "turf_mult", SettingValue::Int(30));
+        assert!(s.fire(&main, &mut st, &running).is_empty(), "nothing told");
+        assert_eq!(opts.line("turf_mult"), None, "nothing kept");
+        s.set(&main, &mut st, "mooki/turf", &m, "turf_mult", &J::from(20)).unwrap();
+        assert_eq!(opts.line("turf_mult").as_deref(), Some("20"));
+        s.script_set_locked("mooki/turf", &m, "turf_mult", None).unwrap();
+        s.menu().set("mooki/turf", "turf_mult", SettingValue::Int(30));
+        s.fire(&main, &mut st, &running);
+        assert_eq!(opts.line("turf_mult").as_deref(), Some("30"), "unlocked: the player's again");
+        assert_eq!(s.menu().rows()[0].locked, "");
+        // (a stop unlocks it)
+        s.script_set_locked("mooki/turf", &m, "turf_mult", Some("x")).unwrap();
+        s.detach("mooki/turf");
+        assert_eq!(s.locked("mooki/turf", "turf_mult"), None);
     }
 
     fn decls() -> Vec<SettingDecl> {

@@ -43,6 +43,7 @@ At most 64 settings. Every setting has:
 | `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
+| `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `"unit": "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 | `abi`, `needs`, `choiceNeeds`, `choicesFrom`, `codec`, `first`, `shownIn`, `verb`, `confirm`, `stopsAtEnds`, `wraps`, `commitOnRelease` | no | (Longshot's own area mods only: [The engine's settings](#the-engines-settings)) a player's mod that gives one is refused |
 
@@ -118,6 +119,19 @@ with what the game does: the CRT filter's says the filter is bypassed while the 
 ```ts
 settings.setHints("crt_filter", gfx.renderer().nativeHdr ? BYPASSED : null);
 ```
+
+### Locking a row
+
+`settings.setLocked(id, why)` locks a setting's row: the Insert menu still shows it, greyed, but the player cannot
+change it, and `why` is shown under its help so they know what unlocks it. `null` unlocks it; the mod's stop does too,
+and the next start shows it unlocked. The mod itself can still set the value. For a row that means nothing until the
+game is in some state: the simulated turf's area rows, which have no area to tune on the title screen.
+
+```ts
+settings.setLocked("turf_fade_start", area ? null : "Visit an area with simulated turf to tune it.");
+```
+
+A native (Rust) system mod does the same with `cx.settings().set_locked(key, why)`.
 
 **Keys** are named as the menu names them: `A` to `Z`, `0` to `9`, `F1` to `F24`, `Num0` to `Num9`, and `Space`,
 `Enter`, `Tab`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Up`, `Right`, `Down`, `Shift`,

@@ -70,6 +70,23 @@ params = [
 throws = ["UnknownNameError"]
 unknown_name = { list = "settings", param = "id" }
 
+[[function]]
+name = "setLocked"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """A setting's row in the Insert menu locked: shown, but the player cannot change it, and `why` is shown under \
+its help so they know what unlocks it ("Visit an area to tune its simulated turf."); null unlocks it (and a stop of \
+the mod does). The mod itself can still set it. Not kept: the next start shows it unlocked. A reason that is empty, \
+longer than a help or holds a control character is ArgumentError."""
+ts = "setLocked<K extends SettingId>(id: K, why: string | null): void"
+params = [
+  { name = "id", type = "string", doc = "The setting's id, as mod.json declares it." },
+  { name = "why", type = "value", doc = "Why it is locked, as the player reads it (a string); null unlocks it." },
+]
+throws = ["UnknownNameError"]
+unknown_name = { list = "settings", param = "id" }
+
 [[event]]
 name = "changed"
 since = "0.1"

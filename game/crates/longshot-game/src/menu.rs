@@ -131,6 +131,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                     format: d.format.clone(),
                     default: d.default.clone(),
                     shown: true,
+                    locked: String::new(),
                     native: d.native.clone(),
                 });
             }
@@ -348,7 +349,7 @@ fn text_of(r: &MenuRow, value: i32) -> String {
             usize::try_from(value).ok().and_then(|i| choices.get(i)).map_or_else(String::new, |c| (*c).to_owned())
         }
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
-            r.format.text(&value.to_string(), value == int_of(&r.default))
+            r.format.value_text(f64::from(value), value == int_of(&r.default))
         }
         _ => r.text.clone(),
     }
@@ -447,6 +448,7 @@ mod tests {
             format: api::settings::Format::PERCENT,
             default: SettingValue::Int(45),
             shown: true,
+            locked: String::new(),
             native: api::settings::NativeUse::default(),
         }
     }
@@ -480,6 +482,11 @@ mod tests {
         };
         assert_eq!(text_of(&fov, 100), "100% (original)", "the default's own text");
         assert_eq!(text_of(&fov, 120), "120%");
+        let scaled = MenuRow {
+            format: api::settings::Format { unit: "x".into(), default_text: None, scale: Some(0.1) },
+            ..row("turf_mult", SettingKind::Slider { lo: 0, hi: 100, step: 1 }, SettingValue::Int(10))
+        };
+        assert_eq!(text_of(&scaled, 45), "4.5x", "times its displayScale, with its decimals");
     }
 
     #[test]

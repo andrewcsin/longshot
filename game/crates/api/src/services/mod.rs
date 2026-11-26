@@ -549,6 +549,12 @@ impl ModSettings<'_> {
         self.services.settings.get_mut().native_set_hints(self.id.as_str(), key, hints)
     }
 
+    /// The setting's row locked (shown, the player's changes refused), `why` shown under its help; `None` unlocks it.
+    /// As `settings.setLocked`.
+    pub fn set_locked(&mut self, key: &str, why: Option<&str>) -> ApiResult<()> {
+        self.services.settings.get_mut().native_set_locked(self.id.as_str(), key, why)
+    }
+
     /// A setting published for its site handlers on game threads.
     pub fn published<T: Publish + Send + Sync + 'static>(&mut self, key: &str) -> ApiResult<Arc<Published<T>>> {
         let s = &mut *self.services;

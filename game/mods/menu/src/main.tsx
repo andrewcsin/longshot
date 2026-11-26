@@ -322,7 +322,8 @@ function TuneBar({ d }: { d: SettingsHostDecl }) {
       <Row align="center">
         <Text>{d.label}</Text>
         <Slider label={d.label} focusKey={d.key} help={helpOf(d, s)} value={s.value} min={d.lo} max={d.hi}
-          step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+          step={Math.max(d.step, 1)} unit={unit ? unit : undefined} displayScale={d.displayScale ?? undefined}
+          options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
           onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
         <Button focusKey="@tune-done" onPress={() => { tuneBar?.unmount(); tuneBar = null; }}>{t("Done")}</Button>
@@ -371,7 +372,8 @@ function SettingLineOf(props: RowProps): UiNode {
         <Row>
           <Field label={d.label} style={st.beside}>
             <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-              step={Math.max(d.step, 1)} unit={unit ? unit : undefined} options={values ? textsOf(d, values) : undefined}
+              step={Math.max(d.step, 1)} unit={unit ? unit : undefined} displayScale={d.displayScale ?? undefined}
+              options={values ? textsOf(d, values) : undefined}
               commitOnRelease={d.flags.commitOnRelease || undefined}
               onReset={() => settle(d.key, host.set(d.key, d.default))}
               onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />

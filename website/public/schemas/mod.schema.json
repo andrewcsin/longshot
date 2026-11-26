@@ -666,6 +666,10 @@
             "description": "Can change how loud the game's own music, sounds and voices are"
           },
           {
+            "const": "audio.pad",
+            "description": "Can choose which of the game's sounds play from your controller's speaker"
+          },
+          {
             "const": "ui.hud",
             "description": "Can draw on your screen over the game"
           },
@@ -684,6 +688,26 @@
           {
             "const": "gfx.shader",
             "description": "Can run its own graphics effects on your GPU"
+          },
+          {
+            "const": "gfx.seen",
+            "description": "Can tell which of the game's graphics programs were drawn lately"
+          },
+          {
+            "const": "gfx.afterdraw",
+            "description": "Can run its own graphics effects on the game's images while it draws"
+          },
+          {
+            "const": "gfx.pipeline",
+            "description": "Can change how the game's graphics are drawn (depth bias)"
+          },
+          {
+            "const": "gfx.curve",
+            "description": "Can change the colours of the game's picture (its tone map)"
+          },
+          {
+            "const": "gfx.constants",
+            "description": "Can change numbers the game's graphics programs read (draw distances)"
           },
           {
             "const": "net:*",
@@ -840,6 +864,10 @@
             "description": "Can change how loud the game's own music, sounds and voices are"
           },
           {
+            "const": "audio.pad",
+            "description": "Can choose which of the game's sounds play from your controller's speaker"
+          },
+          {
             "const": "ui.hud",
             "description": "Can draw on your screen over the game"
           },
@@ -858,6 +886,26 @@
           {
             "const": "gfx.shader",
             "description": "Can run its own graphics effects on your GPU"
+          },
+          {
+            "const": "gfx.seen",
+            "description": "Can tell which of the game's graphics programs were drawn lately"
+          },
+          {
+            "const": "gfx.afterdraw",
+            "description": "Can run its own graphics effects on the game's images while it draws"
+          },
+          {
+            "const": "gfx.pipeline",
+            "description": "Can change how the game's graphics are drawn (depth bias)"
+          },
+          {
+            "const": "gfx.curve",
+            "description": "Can change the colours of the game's picture (its tone map)"
+          },
+          {
+            "const": "gfx.constants",
+            "description": "Can change numbers the game's graphics programs read (draw distances)"
           },
           {
             "const": "net:*",
@@ -1124,6 +1172,25 @@
             },
             "then": {
               "properties": {
+                "displayScale": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "slider",
+                      "number"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
                 "min": false
               }
             }
@@ -1218,6 +1285,43 @@
             "then": {
               "properties": {
                 "secret": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "keybind",
+                      "binding"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "pad": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "binding"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "toggle": false
               }
             }
           },
@@ -1486,6 +1590,29 @@
             }
           },
           {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "binding"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "codec": false,
+                "default": {
+                  "type": "boolean"
+                },
+                "pad": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "store"
+              ]
+            }
+          },
+          {
             "else": {
               "properties": {
                 "id": {
@@ -1612,6 +1739,12 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]*$",
             "type": "string"
           },
+          "displayScale": {
+            "description": "(slider, number) its value shown times this, with as many decimals as it has (at most 4): 0.1 shows a value kept in tenths, 40, as 4.0; kept and set unscaled",
+            "exclusiveMinimum": 0,
+            "maximum": 1000000.0,
+            "type": "number"
+          },
           "first": {
             "description": "(Longshot's own area mods only; choice) the first option's value in the file and the snapshot: the value is first plus the index",
             "maximum": 1000,
@@ -1722,9 +1855,12 @@
               },
               {
                 "type": "null"
+              },
+              {
+                "type": "boolean"
               }
             ],
-            "description": "(keybind) beside a default that is a key's name: a controller chord for its action while the value has no button (\"L+R\")"
+            "description": "(keybind) beside a default that is a key's name: a controller chord for its action while the value has no button (\"L+R\"); (binding) true: the control takes gamepad inputs"
           },
           "place": {
             "additionalProperties": false,
@@ -1827,8 +1963,12 @@
               "run"
             ]
           },
+          "toggle": {
+            "description": "(binding; Longshot's own built-in mods only) the control has a Toggle column: its value",
+            "type": "boolean"
+          },
           "type": {
-            "description": "toggle, choice, slider, number, text, keybind or color (button: Longshot's own built-in mods only)",
+            "description": "toggle, choice, slider, number, text, keybind or color (button and binding: Longshot's own built-in mods only)",
             "enum": [
               "toggle",
               "choice",
@@ -1837,7 +1977,8 @@
               "text",
               "keybind",
               "color",
-              "button"
+              "button",
+              "binding"
             ]
           },
           "unit": {

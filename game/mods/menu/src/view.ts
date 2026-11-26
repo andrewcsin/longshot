@@ -18,7 +18,7 @@ export const LAID_OUT: ReadonlySet<string> = new Set([...TABS, ...PAGES].flatMap
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = ""): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: [], opens, verb: "",
-    confirm: "", confirmTitle: "", confirmYes: "", unit: null, mod: MENU_OWN,
+    confirm: "", confirmTitle: "", confirmYes: "", unit: null, displayScale: null, mod: MENU_OWN,
     flags: { restart: false, presetExempt: false, stopsAtEnds: false, wraps: false, commitOnRelease: false,
       hints: false, game: false, live: false } };
 }

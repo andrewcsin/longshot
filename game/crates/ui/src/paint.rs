@@ -596,8 +596,8 @@ impl P<'_, '_> {
     }
 }
 
-/// A Slider's value as it shows it: its `options`' text of the step it is at, else the number with its `unit`; none
-/// with neither.
+/// A Slider's value as it shows it: its `options`' text of the step it is at, else the number (times its `scale`, with
+/// the scale's decimals) with its `unit`; none with neither.
 #[must_use]
 pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
     if !p.options.is_empty() {
@@ -607,7 +607,11 @@ pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
         return p.options.get(i.min(p.options.len() - 1)).map(|t| t.to_string());
     }
     let unit = p.unit.as_deref()?;
-    let n = if (value - value.round()).abs() < 1e-9 { format!("{value:.0}") } else { format!("{value:.2}") };
+    let n = match p.scale.and_then(|k| crate::ops::decimals(k).map(|d| (k, d))) {
+        Some((k, d)) => format!("{:.d$}", value * k),
+        None if (value - value.round()).abs() < 1e-9 => format!("{value:.0}"),
+        None => format!("{value:.2}"),
+    };
     Some(if unit.is_empty() { n } else { format!("{n} {unit}") })
 }
 

@@ -14,8 +14,9 @@ follow the demand these settings make.
   one run (it replaces the switch `RX_VK_GRASS_DISTANCE`, which is gone).
 - The Simulated turf page (`sim_turf_settings`): `sim_turf_global_multipliers` (toggle), the four multipliers
   `sim_turf_fade_start_multiplier`, `sim_turf_density_multiplier`, `sim_turf_minimum_blades_multiplier`,
-  `sim_turf_far_power_multiplier` (0 to 100, in tenths: 10 is 1.0x), the area's four values `sim_turf_fade_start`
-  (tenths of a metre), `sim_turf_density`, `sim_turf_minimum_blades`, `sim_turf_far_power` (hundredths), and the
+  `sim_turf_far_power_multiplier` (0 to 100, kept in tenths and shown scaled, `"displayScale": 0.1`: 10 reads 1.0x),
+  the area's four values `sim_turf_fade_start` (kept in tenths of a metre, shown in metres), `sim_turf_density`,
+  `sim_turf_minimum_blades`, `sim_turf_far_power` (kept in hundredths, shown as the exponent), and the
   button `sim_turf_reset_area`.
 
 All but the button are kept in `longshot_options.ini` under the keys the renderer's rows had. Each area's own edits are
@@ -33,6 +34,10 @@ found from the named locations `turf.sceneManager` and `turf.resourceVtable` (`g
 that names neither leaves the turf as the game has it. Turning the mod off writes the current area's words back as the
 game had them.
 
+While no area's turf is ready the four value rows and Reset current area are locked (`settings.setLocked`), with
+"Visit an area with simulated turf to tune it." under their help; Reset current area stays locked, "This area has no
+edits of its own to reset.", while the area has none.
+
 The mod's own changes to an area's value rows (showing its profile) are told back to it as changes; it tells them
 from the player's by the value it last showed. So a player setting a value row to exactly the value it already shows
 is not recorded in that area's preset: the area keeps following its installed profile for that word.
@@ -46,4 +51,5 @@ is not recorded in that area's preset: the area keeps following its installed pr
 
 Grass distance at Game's, 2x and 4x in a field (Hyrule Field, Kokiri Forest's tufts): the blades reach that much
 further, and the log says `vk: program hooks: program 383a566958350efe c3 word 75 22 -> 88` at 4x. The turf page's
-rows in an area: they show its profile, a change applies at once, Reset current area restores it.
+rows in an area: they show its profile, scaled (a multiplier `1.0x`, Fade start in metres), a change applies at once,
+Reset current area restores it. On the title screen (no area) the value rows and Reset are greyed with their reason.

@@ -40,6 +40,20 @@ pub const VALUES: [&str; turf::COUNT] =
 /// Reset current area's key.
 pub const RESET: &str = "sim_turf_reset_area";
 
+/// Why the area's rows are locked while no area's turf is ready.
+pub const NO_AREA: &str = "Visit an area with simulated turf to tune it.";
+/// Why Reset current area is locked while the area has no edits of its own.
+pub const NOTHING_TO_RESET: &str = "This area has no edits of its own to reset.";
+
+/// The rows locked for the turf's state (`ready`: an area's turf is ready; `edited`: it has edits of its own), each
+/// key with why, `None` for one the player may change.
+#[must_use]
+pub fn locks(ready: bool, edited: bool) -> [(&'static str, Option<&'static str>); turf::COUNT + 1] {
+    let area = (!ready).then_some(NO_AREA);
+    let reset = if ready { (!edited).then_some(NOTHING_TO_RESET) } else { area };
+    [(VALUES[0], area), (VALUES[1], area), (VALUES[2], area), (VALUES[3], area), (RESET, reset)]
+}
+
 /// The presets' file, beside `longshot_options.ini` (the renderer's page's, kept so players' presets carry over).
 pub const PRESETS_FILE: &str = "sim_turf_settings.ini";
 
@@ -125,6 +139,8 @@ pub struct Grass {
     turf: Turf,
     /// The values the mod last set the area's rows to, so its own sets told back are not taken for the player's.
     shown: [i64; turf::COUNT],
+    /// The turf's state the rows' locks were last set for ([`locks`]), `None` before the first.
+    locked_for: Option<(bool, bool)>,
 }
 
 fn int(cx: &mut ModCx<'_>, key: &str) -> i64 {
@@ -177,6 +193,20 @@ impl Grass {
         }
     }
 
+    /// The area's rows locked or unlocked as the turf's state says, when that changed.
+    fn show_locks(&mut self, cx: &mut ModCx<'_>) {
+        let now = (self.turf.ready(), self.turf.can_reset());
+        if self.locked_for == Some(now) {
+            return;
+        }
+        self.locked_for = Some(now);
+        for (key, why) in locks(now.0, now.0 && now.1) {
+            if let Err(e) = cx.settings().set_locked(key, why) {
+                host_sys::log::warn(&format!("simulated turf: {key}: {e}"));
+            }
+        }
+    }
+
     fn save_due(&mut self, force: bool) {
         if let Some(text) = self.turf.to_save(host_sys::time::now_ns(), force) {
             let ok = save(&text);
@@ -200,6 +230,8 @@ impl Mod for Grass {
         for (s, key) in self.shown.iter_mut().zip(VALUES) {
             *s = int(cx, key);
         }
+        self.locked_for = None;
+        self.show_locks(cx);
         Ok(())
     }
 
@@ -207,6 +239,7 @@ impl Mod for Grass {
         if self.turf.tick(host_sys::time::now_ns(), &mut Live, addrs(), &area()) {
             self.show_values(cx);
         }
+        self.show_locks(cx);
         self.save_due(false);
     }
 

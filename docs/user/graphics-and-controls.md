@@ -224,8 +224,9 @@ helper asks you to.
   density, Minimum blades and Far power directly; turn it on to scale every area's installed values instead. **Reset
   current area** removes only the current area's edits. Setting Fade start and Minimum blades to 0 disables its simulated
   turf for lower-end systems; flowers, shrubs and the short decorative blades controlled by **Grass distance** can remain.
-  The rows show the numbers the page saves: the multipliers in tenths (10 is 1.0x), Fade start in tenths of a metre and
-  Far power in hundredths. Until an area's turf has loaded, a value row goes back to what it showed. The page is the
+  The multipliers read as factors (1.0x uses the profile's value), Fade start in metres and Far power as a plain
+  exponent. Until an area's turf has loaded, the value rows and **Reset current area** are locked, and their help says
+  why; **Reset current area** is also locked while the area has no edits of its own. The page is the
   grass system mod's (`game/mods/grass`), so turning that mod off gives every area the game's own turf again.
   The renderer measures the resulting turf-list demand and grows its record capacity with headroom when an area needs
   more than the game's own lists hold; sustained lower demand releases that extra capacity, down to the game's own size.

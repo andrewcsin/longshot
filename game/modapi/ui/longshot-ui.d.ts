@@ -273,9 +273,11 @@ declare module "longshot/ui" {
   /** A virtualised list: thousands of rows cost the rows that show. Up and Down walk it row by row. */
   export function List<T>(props: ListProps<T>): UiNode;
   /** A number along a track; its value shown at its end as its own text of the step (options: "Native", "Auto", one
-   *  a step from min) or the number and its unit. */
+   *  a step from min) or the number and its unit. displayScale shows the number times it, with as many decimals as it
+   *  has (0.1: 40 shows as 4.0); value, min, max, step and onChange stay unscaled. */
   export function Slider(props: InputProps & { value: number; min: number; max: number; step?: number;
-    unit?: string; options?: readonly string[]; commitOnRelease?: boolean; onChange?: (value: number) => void }): UiNode;
+    unit?: string; displayScale?: number; options?: readonly string[]; commitOnRelease?: boolean;
+    onChange?: (value: number) => void }): UiNode;
   export function Choice(props: InputProps & { options: readonly string[]; value: number;
     onChange?: (index: number) => void }): UiNode;
   /** A key (or with pad, a controller's button) the player binds: its name. */

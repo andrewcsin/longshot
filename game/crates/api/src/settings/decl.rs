@@ -291,24 +291,41 @@ impl NativeUse {
 }
 
 /// How a slider's or a number's value reads on its row: `"50%"`, or the default's own text (`"100% (original)"`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Format {
     /// Its unit, right after the number (`"%"`), or empty.
     pub unit: Cow<'static, str>,
     /// The default value's own text, over the number and its unit, when given.
     pub default_text: Option<Cow<'static, str>>,
+    /// The value shown times this (`"displayScale"`: `0.1` shows `40` as `4.0`), `None` as it is.
+    pub scale: Option<f64>,
 }
 
 impl Format {
     /// The number alone.
-    pub const PLAIN: Self = Self { unit: Cow::Borrowed(""), default_text: None };
+    pub const PLAIN: Self = Self { unit: Cow::Borrowed(""), default_text: None, scale: None };
     /// The number and `%`.
-    pub const PERCENT: Self = Self { unit: Cow::Borrowed("%"), default_text: None };
+    pub const PERCENT: Self = Self { unit: Cow::Borrowed("%"), default_text: None, scale: None };
 
     /// A percentage whose default reads `text` (`"100% (original)"`).
     #[must_use]
     pub const fn percent_with_default(text: &'static str) -> Self {
-        Self { unit: Cow::Borrowed("%"), default_text: Some(Cow::Borrowed(text)) }
+        Self { unit: Cow::Borrowed("%"), default_text: Some(Cow::Borrowed(text)), scale: None }
+    }
+
+    /// The number of a value as its row writes it, before its unit: times its scale with the scale's decimals
+    /// (`"4.0"`), else as `%g` would (`"40"`, `"0.5"`).
+    #[must_use]
+    pub fn number(&self, value: f64) -> String {
+        self.scale
+            .and_then(|k| crate::manifest::setting::scaled_text(value, k))
+            .unwrap_or_else(|| crate::json::printf_g(value, 6))
+    }
+
+    /// The row's text of `value`: [`Self::number`] with its unit, or the default's own text when it is the default.
+    #[must_use]
+    pub fn value_text(&self, value: f64, is_default: bool) -> String {
+        self.text(&self.number(value), is_default)
     }
 
     /// The row's text for a number already written out (`"50"`): with its unit, or the default's own text when it is
@@ -462,6 +479,7 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
         format: Format {
             unit: Cow::Owned(unit.unwrap_or("").to_owned()),
             default_text: s.default_text.clone().map(Cow::Owned),
+            scale: s.display_scale,
         },
         native: s.native.clone(),
     }

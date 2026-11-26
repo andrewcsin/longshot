@@ -184,6 +184,7 @@ mod tests {
                 shown_if: None,
                 hints: Vec::new(),
                 default_text: None,
+                display_scale: None,
                 legacy_id: None,
                 native: api::settings::NativeUse::default(),
             },

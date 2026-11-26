@@ -2325,6 +2325,9 @@ impl Core {
             if let Some(dock) = p.dock {
                 props.insert("dock".into(), dock.name().into());
             }
+            if let Some(k) = p.scale {
+                props.insert("displayScale".into(), k.into());
+            }
             if !props.is_empty() {
                 o.insert("props".into(), props.into());
             }

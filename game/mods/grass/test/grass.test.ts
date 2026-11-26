@@ -54,6 +54,12 @@ export default {
       assert.ok(game.menuRow(key), `${key}: a row`);
     }
     assert.equal(game.setting("sim_turf_density_multiplier"), 10, "1.0x");
+    assert.equal(game.menuRow("sim_turf_density_multiplier")?.text, "1.0x", "shown scaled: kept in tenths");
+    assert.equal(game.menuRow("sim_turf_fade_start_multiplier")?.locked, "", "a multiplier is never locked");
+    // (the fake game has no area's turf: the area's rows and Reset are locked, with why)
+    for (const key of ["sim_turf_fade_start", "sim_turf_density", "sim_turf_minimum_blades", "sim_turf_far_power",
+      "sim_turf_reset_area"])
+      assert.equal(game.menuRow(key)?.locked, "Visit an area with simulated turf to tune it.", `${key}: locked`);
     game.setSetting("sim_turf_global_multipliers", true);
     game.setSetting("sim_turf_density_multiplier", 20);
     await game.frames(1);

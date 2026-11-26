@@ -333,6 +333,9 @@ pub struct NodeProps {
     pub follow_end: bool,
     /// A Slider's unit, after its value.
     pub unit: Option<Arc<str>>,
+    /// A Slider's value shown times this (`displayScale`), with as many decimals as it has (`0.1`: 40 shows as
+    /// `4.0`); `None` as it is.
+    pub scale: Option<f64>,
     /// A Window over the whole screen (no drag, no resize).
     pub fullscreen: bool,
     pub action: Action,
@@ -367,6 +370,19 @@ pub fn number(v: &Value, what: &str, lo: f64, hi: f64) -> R<f64> {
     v.as_f64()
         .filter(|n| n.is_finite() && (lo..=hi).contains(n))
         .ok_or_else(|| format!("{what} is a number from {lo} to {hi}"))
+}
+
+/// The decimals a Slider's `scale` writes its value with: as many as it has (`0.1` one, `10` none), at most 4; `None`
+/// for one with more.
+#[must_use]
+pub fn decimals(scale: f64) -> Option<usize> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    (0..=4).find(|&d| {
+        let k = scale * [1.0, 10.0, 100.0, 1000.0, 10000.0][d];
+        (k - k.round()).abs() < 1e-9 * k.max(1.0)
+    })
 }
 
 fn boolean(v: &Value, what: &str) -> R<bool> {
@@ -752,6 +768,18 @@ impl NodeProps {
                 "unit" => {
                     only(&[K::Slider])?;
                     self.unit = if off { None } else { Some(text(v, k, 32)?) };
+                }
+                "displayScale" => {
+                    only(&[K::Slider])?;
+                    self.scale = if off {
+                        None
+                    } else {
+                        let n = number(v, k, 1e-4, 1e6)?;
+                        if decimals(n).is_none() {
+                            return Err(format!("{k}: a number with at most 4 decimals"));
+                        }
+                        Some(n)
+                    };
                 }
                 "fullscreen" => {
                     only(&[K::Window])?;

@@ -270,6 +270,17 @@ impl SettingsApi for Services {
         };
         self.settings.borrow_mut().script_set_hints(cx.mod_id.as_str(), &m, id, hints.as_deref())
     }
+
+    fn set_locked(&self, cx: &mut CallCx<'_>, id: &str, why: &Json) -> ApiResult<()> {
+        cx.main()?;
+        let m = self.manifest_of(cx)?;
+        let why = match why.to_value()? {
+            J::Null => None,
+            J::String(w) => Some(w),
+            _ => return Err(ApiError::argument(format!("setLocked(\"{id}\"): why is a text, or null"))),
+        };
+        self.settings.borrow_mut().script_set_locked(cx.mod_id.as_str(), &m, id, why.as_deref())
+    }
 }
 
 impl PermissionsApi for Services {

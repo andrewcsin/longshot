@@ -399,6 +399,14 @@ fn a_slider_shows_its_value_and_a_compare_moves_by_the_arrows() {
     p.options = Arc::from([]);
     p.unit = Some(Arc::from("%"));
     assert_eq!(crate::paint::slider_text(&p, 50.0).as_deref(), Some("50 %"));
+    p.unit = Some(Arc::from("x"));
+    p.scale = Some(0.1);
+    assert_eq!(crate::paint::slider_text(&p, 40.0).as_deref(), Some("4.0 x"), "times its displayScale, one decimal");
+    p.scale = Some(0.01);
+    assert_eq!(crate::paint::slider_text(&p, 5.0).as_deref(), Some("0.05 x"));
+    assert_eq!(crate::ops::decimals(0.00001), None, "more decimals than a slider writes");
+    p.scale = None;
+    p.unit = Some(Arc::from("%"));
     let mut u = Ui::new();
     u.commit(
         json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Compare", {"value": 0.5, "onChange": true}],

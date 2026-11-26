@@ -578,7 +578,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(json!({
                 "tab": r.section.tab, "section": r.section.heading, "order": r.section.order,
                 "after": r.section.after, "before": r.section.before, "label": r.label, "text": r.text,
-                "shown": r.shown, "presetExempt": r.preset_exempt, "hints": hints,
+                "shown": r.shown, "presetExempt": r.preset_exempt, "hints": hints, "locked": r.locked,
             }))
         }
         "setActor" => {

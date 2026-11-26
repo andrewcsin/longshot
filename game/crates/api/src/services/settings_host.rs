@@ -182,6 +182,8 @@ pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        // (a game row's own scale, also while the renderer mirrors the row: its texts are the game's)
+        "displayScale": if theirs.is_some_and(|d| !d.has(flag::GAME)) { None } else { r.format.scale },
         "confirmTitle": if confirm.is_empty() { text_json("") } else { said(rk, rs::dialog::TITLE) },
         "confirmYes": if confirm.is_empty() { text_json("") } else { said(rk, rs::dialog::YES) },
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
@@ -317,7 +319,7 @@ pub fn decl_json(d: &Decl) -> J {
         "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": text_json(&d.label),
         "help": text_json(&d.help), "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value,
         "choices": d.choices.iter().map(|c| text_json(c)).collect::<Vec<_>>(),
-        "opens": d.opens, "verb": text_json(&d.verb), "confirm": text_json(&d.confirm), "unit": d.unit,
+        "opens": d.opens, "verb": text_json(&d.verb), "confirm": text_json(&d.confirm), "unit": d.unit, "displayScale": J::Null,
         // (the confirm dialog's words, the old drawing's: "" for the presenter's own)
         "confirmTitle": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::TITLE) },
         "confirmYes": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::YES) },
@@ -341,6 +343,11 @@ pub fn state_json(s: &State) -> J {
 fn closed_why() -> Option<&'static str> {
     (rs::generation() == 0)
         .then_some("The renderer declares no settings (none is running, or it is older than this game's side).")
+}
+
+/// A change of a row its mod locked, refused: why, as its row says.
+fn locked(r: &MenuRow) -> ApiError {
+    ApiError::settings_host("locked", r.locked.clone())
 }
 
 fn closed() -> ApiError {
@@ -441,7 +448,7 @@ fn service_state_json(r: &MenuRow) -> J {
         _ => "",
     };
     json!({ "value": value, "shown": r.shown, "fixed": false, "text": text_json(&r.text), "hint": text_json(hint),
-        "locked": text_json("") })
+        "locked": text_json(&r.locked) })
 }
 
 /// A settings service's row's value for the renderer's number `v` (a choice's `first` plus its index), `None` for one
@@ -469,8 +476,9 @@ fn service_text(r: &MenuRow, v: i64) -> String {
             .ok()
             .and_then(|i| choices.get(i))
             .map_or_else(String::new, |c| (*c).to_owned()),
+        #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
-            r.format.text(&v.to_string(), SettingValue::Int(v) == r.default)
+            r.format.value_text(v as f64, SettingValue::Int(v) == r.default)
         }
         _ => String::new(),
     }
@@ -581,7 +589,15 @@ impl SettingsHostApi for Services {
             .iter()
             .zip(&states)
             .map(|(k, st)| match st {
-                Some(st) => state_json(st),
+                Some(st) => {
+                    let mut j = state_json(st);
+                    // (a game row the renderer mirrors: locked as its mod says, over the mirror's)
+                    let rows = service.get_or_insert_with(|| self.menu_rows());
+                    if let Some(r) = rows.iter().find(|r| r.key == *k && placed(r) && !r.locked.is_empty()) {
+                        j["locked"] = text_json(&r.locked);
+                    }
+                    j
+                }
                 None => {
                     let rows = service.get_or_insert_with(|| self.menu_rows());
                     rows.iter().find(|r| r.key == *k && placed(r)).map_or(J::Null, service_state_json)
@@ -620,6 +636,11 @@ impl SettingsHostApi for Services {
         if v & (bind::ASK | bind::SWAP) != 0 {
             return Err(ApiError::argument(format!("value {value}: a binding's inputs are bound with bind()")));
         }
+        // (a game row its mod locked takes no change, also through the renderer's mirror of it)
+        if let Some(row) = self.service_row(key).filter(|r| !r.locked.is_empty()) {
+            promise.reject(locked(&row));
+            return Ok(());
+        }
         let r = rs::set(renderer_key(key), v);
         if r == 0
             && let Some(row) = self.service_row(key)
@@ -641,8 +662,11 @@ impl SettingsHostApi for Services {
     }
 
     fn press(&self, _cx: &mut CallCx<'_>, key: &str, promise: Promise) -> ApiResult<()> {
+        let lock = self.service_row(key).filter(|r| !r.locked.is_empty());
         if closed_why().is_some() {
             promise.reject(closed());
+        } else if let Some(row) = lock {
+            promise.reject(locked(&row));
         } else if rs::press(renderer_key(key)) {
             promise.resolve(Value::Bool(true));
         } else if let Some(row) = self.service_row(key).filter(|r| r.kind == SettingKind::Button) {
@@ -765,6 +789,43 @@ mod tests {
         let deep = (0..=TEXT_DEPTH + 1)
             .fold(json!({ "key": "x", "vars": [] }), |inner, _| json!({ "key": "%s", "vars": [inner] }));
         assert_eq!(text_json(&format!("x\u{1f}{deep}")), json!({ "key": "x", "vars": [] }), "nested too deep");
+    }
+
+    #[test]
+    fn a_game_rows_scale_and_lock_reach_the_menu() {
+        let r = MenuRow {
+            mod_id: "system/grass".into(),
+            key: "sim_turf_fade_start".into(),
+            label: "Fade start".into(),
+            help: String::new(),
+            kind: SettingKind::Slider { lo: 0, hi: 649, step: 1 },
+            section: crate::settings::Section {
+                tab: "sim_turf_settings".into(),
+                heading: "".into(),
+                order: 20,
+                after: None,
+                before: None,
+            },
+            restart: false,
+            preset_exempt: true,
+            value: SettingValue::Int(64),
+            text: "6.4m".into(),
+            format: crate::settings::Format { unit: "m".into(), default_text: None, scale: Some(0.1) },
+            default: SettingValue::Int(0),
+            shown: true,
+            locked: "Visit an area with simulated turf to tune it.".into(),
+            native: crate::settings::NativeUse::default(),
+        };
+        let d = service_decl_json(&r, None);
+        assert_eq!(d["displayScale"], json!(0.1));
+        assert_eq!(d["unit"], "m");
+        let s = service_state_json(&r);
+        assert_eq!(s["locked"], json!({ "key": "Visit an area with simulated turf to tune it.", "vars": [] }));
+        assert_eq!(s["value"], 64, "the value unscaled");
+        assert_eq!(service_text(&r, 125), "12.5m", "a value's text scaled");
+        let plain = MenuRow { format: crate::settings::Format::PLAIN, locked: String::new(), ..r };
+        assert_eq!(service_decl_json(&plain, None)["displayScale"], J::Null);
+        assert_eq!(service_state_json(&plain)["locked"], json!({ "key": "", "vars": [] }));
     }
 
     #[test]

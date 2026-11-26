@@ -65,6 +65,9 @@ export interface SettingsHostDecl {
   /** A slider's unit when its values' texts are its numbers and it (`"%"`, `"°"`; `""` the number alone); null when
    *  they are texts of their own (Native, Auto). */
   readonly unit: string | null;
+  /** A game row's value shown times this, with as many decimals as it has (`0.1`: 40 shows as `4.0`); null the value
+   *  itself. Set and read it unscaled. */
+  readonly displayScale: number | null;
   readonly flags: {
     readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
     readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
@@ -135,7 +138,7 @@ doc = """Every declaration, in the menu's order: each tab and page first, then e
 (docs/dev/reference/settings-declarations.md, A declaration). Read again when `state().generation` moves on. It never \
 waits on the renderer: they are read off the script's thread, and until they are it answers `ready: false` with no \
 declaration, and `changed` fires once they are."""
-returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, confirmTitle, confirmYes, unit, flags }`, its texts keys and values." }
+returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, confirmTitle, confirmYes, unit, displayScale, flags }`, its texts keys and values." }
 ts = "decls(): { generation: number; decls: SettingsHostDecl[]; ready: boolean }"
 
 [[function]]
@@ -171,8 +174,8 @@ since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
 doc = """A row set to a value as the menu's arrows set it (the Quality preset made Custom, a restart noted, saved). \
-Settles true; rejects with SettingsHostError `unknown_row` (no such row), `fixed` (fixed on this PC), `off_step` (no \
-step reaches the value) or `closed` (no renderer)."""
+Settles true; rejects with SettingsHostError `unknown_row` (no such row), `fixed` (fixed on this PC), `locked` (its \
+mod locked it: `text` says why), `off_step` (no step reaches the value) or `closed` (no renderer)."""
 params = [
   { name = "key", type = "string", doc = "The row's key." },
   { name = "value", type = "int", doc = "Its new value." },
@@ -187,7 +190,7 @@ permission = "settings.host"
 contexts = ["mod"]
 doc = """A button's press (a link opens nothing: the mod shows its page), made at the menu's next tick as its Enter \
 makes it. A row with a `confirm` is asked by the mod first. Rejects with `unknown_row` when the renderer took no press \
-of that key, `closed` with no renderer."""
+of that key, `locked` when its mod locked it, `closed` with no renderer."""
 params = [{ name = "key", type = "string", doc = "The row's key." }]
 returns = { type = "bool", async = true, doc = "True once taken." }
 ts = "press(key: string): Promise<boolean> & { readonly call: number }"

@@ -858,9 +858,10 @@ declare module "longshot/testing" {
     /** A declared setting's value now: what settings.get gives the mod. */
     setting(id: string): Value;
     /** The Insert menu's row of one of the mod's settings with a "place", as the last settings point made it (null: none):
-     *  where it goes, its value's text, whether it is shown now (its shownIf), and a choice's hints now (setHints'). */
+     *  where it goes, its value's text, whether it is shown now (its shownIf), a choice's hints now (setHints'), and
+     *  why it is locked ("" not: setLocked's). */
     menuRow(id: string): { tab: string; section: string; order: number; after: string | null; before: string | null;
-      label: string; text: string; shown: boolean; presetExempt: boolean; hints: string[] } | null;
+      label: string; text: string; shown: boolean; presetExempt: boolean; hints: string[]; locked: string } | null;
     /** A line of the game's longshot_options.ini (what a setting with "store": "options" keeps), null when it has none. */
     optionsLine(key: string): string | null;
     /** A line of longshot_options.ini set, as a player's file holds it: before the start, its setting's first value. */

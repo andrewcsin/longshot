@@ -109,10 +109,11 @@ fn setting() -> J {
                      "description": "A controller button, or a chord joined with +, such as \"ZR\" or \"L+R\""});
     let types = ["toggle", "choice", "slider", "number", "text", "keybind", "color", "button", "binding"];
     // (a field of another type's is refused)
-    let own: [(&str, &[&str]); 11] = [
+    let own: [(&str, &[&str]); 12] = [
         ("options", &["choice"]),
         ("hints", &["choice"]),
         ("defaultText", &["slider", "number"]),
+        ("displayScale", &["slider", "number"]),
         ("min", &["slider", "number"]),
         ("max", &["slider", "number"]),
         ("step", &["slider", "number"]),
@@ -267,6 +268,12 @@ fn setting() -> J {
                                                       defaultText) are the setting's own"}),
         ),
         ("defaultText", bounded(LABEL_MAX, "(slider, number) its row's text at its default (\"100% (original)\")")),
+        (
+            "displayScale",
+            json!({"type": "number", "exclusiveMinimum": 0, "maximum": crate::manifest::setting::DISPLAY_SCALE_MAX,
+                   "description": "(slider, number) its value shown times this, with as many decimals as it has (at \
+                                   most 4): 0.1 shows a value kept in tenths, 40, as 4.0; kept and set unscaled"}),
+        ),
         (
             "legacyId",
             json!({"type": "integer", "minimum": 0, "maximum": 65535, "description":

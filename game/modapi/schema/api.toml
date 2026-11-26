@@ -382,7 +382,7 @@ name = "SettingsHostError"
 doc = """A change of the Insert menu's settings was refused (`longshot/settings-host`): `code` says why, `text` in a \
 sentence to show the player."""
 fields = [
-  { name = "code", type = "string", doc = "`unknown_row`, `fixed`, `off_step`, `taken` (an input another control uses: ask first) or `closed` (no renderer)." },
+  { name = "code", type = "string", doc = "`unknown_row`, `fixed`, `locked` (its mod locked the row), `off_step`, `taken` (an input another control uses: ask first) or `closed` (no renderer)." },
   { name = "text", type = "string", doc = "Why, in a sentence to show." },
 ]
 

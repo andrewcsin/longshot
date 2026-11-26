@@ -133,6 +133,31 @@ impl SettingType {
     }
 }
 
+/// A `"displayScale"`, at most.
+pub const DISPLAY_SCALE_MAX: f64 = 1e6;
+/// The decimals a `"displayScale"` may have, at most (`0.0001`).
+pub const DISPLAY_DECIMALS_MAX: usize = 4;
+
+/// The decimals a value shown times `scale` is written with: as many as `scale` has (`0.1` one, `0.25` two, `10`
+/// none); `None` for a scale with more than [`DISPLAY_DECIMALS_MAX`].
+#[must_use]
+pub fn scale_decimals(scale: f64) -> Option<usize> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    (0..=DISPLAY_DECIMALS_MAX).find(|&d| {
+        let k = scale * [1.0, 10.0, 100.0, 1000.0, 10000.0][d];
+        (k - k.round()).abs() < 1e-9 * k.max(1.0)
+    })
+}
+
+/// A value as a row with `scale` shows it (`40` at `0.1`: `"4.0"`); `None` for a scale [`scale_decimals`] refuses.
+#[must_use]
+pub fn scaled_text(value: f64, scale: f64) -> Option<String> {
+    let d = scale_decimals(scale)?;
+    Some(format!("{:.d$}", value * scale))
+}
+
 /// One declared setting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingSpec {
@@ -166,6 +191,9 @@ pub struct SettingSpec {
     pub hints: Vec<String>,
     /// A slider's or a number's own text at its default (`"defaultText"`: `"100% (original)"`).
     pub default_text: Option<String>,
+    /// A slider's or a number's value as its row shows it, times this (`"displayScale"`: `0.1` shows a value kept in
+    /// tenths, `40`, as `4.0`); `None` the value itself. The value kept and set stays the unscaled one.
+    pub display_scale: Option<f64>,
     /// (system mods only, until input movies name settings by key: the clean break takes it away) its old `HOS_OPT_*`
     /// number, which an input movie recorded before holds.
     pub legacy_id: Option<u16>,
@@ -317,7 +345,7 @@ fn finite(v: &J) -> bool {
 }
 
 /// Text of at most `max` bytes with no control character (the empty text too).
-fn setting_text_ok(s: &str, max: usize) -> bool {
+pub(crate) fn setting_text_ok(s: &str, max: usize) -> bool {
     s.len() <= max && !s.bytes().any(|c| c < 0x20 || c == 0x7f)
 }
 
@@ -601,6 +629,21 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         Some(J::String(t)) if text_ok(t, LABEL_MAX) => Some(t.clone()),
         Some(_) => return bad(format!("\"defaultText\" is text of 1 to {LABEL_MAX} bytes")),
     };
+    let display_scale = match obj.get("displayScale") {
+        None => None,
+        Some(_) if ty != "slider" && ty != "number" => {
+            return bad("\"displayScale\" is for a slider or a number".into());
+        }
+        Some(v) => match v.as_f64() {
+            Some(k) if k > 0.0 && k <= DISPLAY_SCALE_MAX && scale_decimals(k).is_some() => Some(k),
+            _ => {
+                return bad(format!(
+                    "\"displayScale\" is a number above 0, at most {DISPLAY_SCALE_MAX}, with at most \
+                     {DISPLAY_DECIMALS_MAX} decimals"
+                ));
+            }
+        },
+    };
     let legacy_id = match obj.get("legacyId") {
         None => None,
         Some(_) if !system => return bad("\"legacyId\" is for Longshot's own built-in mods".into()),
@@ -669,6 +712,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         shown_if,
         hints,
         default_text,
+        display_scale,
         legacy_id,
         native: NativeUse::default(),
     };
@@ -978,6 +1022,31 @@ pub fn keybind(key: Option<&str>, pad: Option<&str>) -> J {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_scale_is_a_sliders_or_a_numbers_with_its_decimals() {
+        let read = |j: J| super::read(&j, false);
+        let s = read(json!({"id": "m", "type": "slider", "min": 0, "max": 100, "label": "M", "displayScale": 0.1}))
+            .unwrap();
+        assert_eq!(s.display_scale, Some(0.1));
+        assert_eq!(
+            read(json!({"id": "n", "type": "number", "label": "N", "displayScale": 10})).unwrap().display_scale,
+            Some(10.0)
+        );
+        for bad in [json!(0), json!(-1), json!(0.00001), json!(2e6), json!("0.1")] {
+            assert!(
+                read(json!({"id": "m", "type": "slider", "min": 0, "max": 1, "label": "M", "displayScale": bad}))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(read(json!({"id": "t", "type": "toggle", "label": "T", "displayScale": 0.1})).is_err());
+        assert_eq!([0.1, 0.25, 10.0, 1.0, 0.0001].map(scale_decimals), [Some(1), Some(2), Some(0), Some(0), Some(4)]);
+        assert_eq!(scale_decimals(0.00001), None);
+        assert_eq!(scaled_text(40.0, 0.1).as_deref(), Some("4.0"));
+        assert_eq!(scaled_text(5.0, 0.01).as_deref(), Some("0.05"));
+        assert_eq!(scaled_text(3.0, 10.0).as_deref(), Some("30"));
+    }
     use serde_json::json;
 
     fn spec(x: J) -> Result<SettingSpec, String> {

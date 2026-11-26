@@ -1944,7 +1944,7 @@
       measure(text, o) {
         const size = textSize("measure", o && o.size);
         const t = typeof text === "string" ? text : StringC(text);
-        return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "regular" });
+        return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" });
       },
     };
     freezeOne(d);

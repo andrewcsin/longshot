@@ -173,6 +173,27 @@ fn a_virtualised_list_asks_for_the_items_that_show() {
 }
 
 #[test]
+fn a_list_that_grows_changes_and_is_emptied_lays_out_again() {
+    // (link-hud's rupee log: a row, then a new one before it, then all gone. Its rows are out of flow, which taffy keeps
+    //  in a list of the List's own; laid out with no children the List kept the removed rows there and rounding the
+    //  layout read them: "invalid SlotMap key used")
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", null], ["style", 1, {"size": {"height": 200}}],
+        ["create", 2, "List", {"count": 1, "itemSize": 40, "style": 1}], ["insert", 1, 2, 0],
+        ["create", 10, "Box", null], ["insert", 2, 10, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.commit(json!([["set", 2, {"count": 2}], ["create", 11, "Box", null], ["insert", 2, 11, 10]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.layout_of(1, 10).map(|r| r[3]), Some(40.0), "a row is an item high");
+    u.commit(json!([["set", 2, {"count": 0}], ["remove", 10], ["remove", 11]]));
+    u.tick(&Input::default());
+    assert!(u.core.layout_of(1, 10).is_none());
+    u.commit(json!([["set", 2, {"count": 1}], ["create", 12, "Box", null], ["insert", 2, 12, 0]]));
+    u.tick(&Input::default());
+    assert!(u.core.layout_of(1, 12).is_some(), "a row again");
+}
+
+#[test]
 fn layout_events_say_a_nodes_size_once() {
     let mut u = Ui::new();
     u.commit(
@@ -371,7 +392,7 @@ fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them(
     ];
     for i in 0..6 {
         b.push(json!(["create", 10 + i, "Pressable", {"onPress": true, "style": 1}]));
-        b.push(json!(["insert", 2, 10 + i, i]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
     }
     b.push(json!(["mount", 1, "window", {"focus": true}]));
     u.commit(Value::Array(b));

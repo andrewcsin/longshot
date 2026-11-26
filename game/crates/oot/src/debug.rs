@@ -114,8 +114,8 @@ pub fn tools_on() -> bool {
 }
 
 /// An input movie's Debug knobs: a recording holds the values the knobs had (the old renderer's answers to the
-/// `HOS_OPT_*` numbers 32, 33, 35, 36 and 55: heart protection, flight, the free camera, Link's speed in percent and
-/// Damage taken's choice), and its replay gives them to the game over the rows, for the rest of the run, without
+/// `HOS_OPT_*` numbers 32, 33, 35 and 36: heart protection, flight, the free camera and Link's speed in percent; Damage
+/// taken's 55 went with its native mod, and a movie's recording of it is no knob), and its replay gives them to the game over the rows, for the rest of the run, without
 /// touching the player's settings or asking whether the replaying run has the Debug tools on (host/input_movie.c;
 /// `longshot-game`'s `game_movie_setting` decodes the numbers).
 pub mod movie {
@@ -132,11 +132,9 @@ pub mod movie {
         Camera,
         /// Link's speed in percent.
         Speed,
-        /// Damage taken's choice (the row's: 1 Normal).
-        Damage,
     }
 
-    const KNOBS: usize = 5;
+    const KNOBS: usize = 4;
     static HELD: AtomicU32 = AtomicU32::new(0);
     static VALUES: [AtomicI32; KNOBS] = [const { AtomicI32::new(0) }; KNOBS];
 

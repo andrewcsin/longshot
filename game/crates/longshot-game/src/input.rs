@@ -105,13 +105,13 @@ fn movie_knob(legacy_id: c_int) -> Option<Knob> {
         legacy::FLIGHT => Some(Knob::Flight),
         legacy::CAMERA => Some(Knob::Camera),
         legacy::SPEED => Some(Knob::Speed),
-        sysmod_damage::settings::DAMAGE_TAKEN_LEGACY => Some(Knob::Damage),
         _ => None,
     }
 }
 
 /// A Debug knob's value as the old renderer answered its number (`menu_heart_protection`, `menu_player_flight`,
-/// `menu_free_camera`, `menu_link_speed`, `menu_damage_taken`): a replay's while it holds it, else the game's now.
+/// `menu_free_camera`, `menu_link_speed`): a replay's while it holds it, else the game's now. Damage taken's 55 is no
+/// knob since its mod is TypeScript (no `legacyId` of a native mod either): the clean break's movies set it by key.
 fn knob_value(knob: Knob) -> c_int {
     if let Some(v) = movie::get(knob) {
         return v;
@@ -123,8 +123,6 @@ fn knob_value(knob: Knob) -> c_int {
         Knob::Flight => -1,
         Knob::Camera => c_int::from(debug::free_camera()),
         Knob::Speed => debug::speed_percent(),
-        Knob::Damage if tools => crate::menu::get(sysmod_damage::settings::DAMAGE_TAKEN).unwrap_or(1),
-        Knob::Damage => 1, // (Normal while the tools are off)
     }
 }
 
@@ -191,7 +189,7 @@ mod tests {
         debug::set_flight(false);
         debug::set_free_camera(false);
         debug::set_speed_percent(100);
-        // (every recording's first frame has the five)
+        // (every recording's first frame has the five: 55, Damage taken's, is refused now)
         assert_eq!(game_movie_setting(36, 100), 1);
         assert_eq!(debug::speed_percent(), 100, "36 is a percent: 100 is Link's own speed, not the 3x choice");
         assert_eq!(game_movie_setting(32, -1), 1);
@@ -199,7 +197,7 @@ mod tests {
         assert_eq!(game_movie_setting(33, -1), 1);
         assert!(!debug::flight(), "-1: the tools were off, no flight");
         assert_eq!(game_movie_setting(35, 0), 1);
-        assert_eq!(game_movie_setting(55, 1), 1);
+        assert_eq!(game_movie_setting(55, 1), 0, "Damage taken's old number: no setting since its mod is TypeScript");
         // (and later frames' changes, the replaying run's tools still off)
         assert_eq!(game_movie_setting(36, 200), 1);
         assert_eq!(debug::speed_percent(), 200);
@@ -209,9 +207,8 @@ mod tests {
         assert!(debug::free_camera());
         assert_eq!(game_movie_setting(32, 1), 1);
         assert!(debug::hearts_protected());
-        assert_eq!(game_movie_setting(55, 3), 1);
         // (what a recording of this run takes: the same values back, so the replay's own recording matches it)
-        assert_eq!([32, 33, 35, 36, 55].map(value), [Some(1), Some(1), Some(1), Some(200), Some(3)]);
+        assert_eq!([32, 33, 35, 36, 55].map(value), [Some(1), Some(1), Some(1), Some(200), None]);
         assert_eq!(game_movie_setting(33, -1), 1);
         assert_eq!(value(33), Some(-1), "flight off as the old renderer answered it with the tools off");
         movie::clear();

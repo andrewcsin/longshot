@@ -234,9 +234,11 @@ why:
 | `voice-language` | It answers an outcome site (`options.voiceWritten`), an engine callback installed at start on a worker thread that changes the game's outcome; outcome sites take no handler at run time, so no script can answer one | Outcome answers on serial outcome sites (hooks step c), if the site can be made serial; else it stays |
 | `cheats` | Its Atmosphere cheat VM writes the game's memory at once and in the VM's order (`memory_write_now`, a read seeing the run's own writes), reads the bases and the raw controller (`pad_hid`) and other mods' `cheats/*.txt`: none of it a script may do, and the VM runs every cheat's program each frame | Immediate memory writes, the bases and raw HID as public permissions; the VM's cost per frame measured in a script first |
 
-The others still Rust (Damage taken, Skip title screen, heart containers) wait for the hooks work: a damage rule, an
-event with a string capture, a stat provider. Each moves to TypeScript when
-its hook lands, with a parity test, and its crate goes. Field of view is TypeScript over `longshot/camera`'s `setFovScale`, a factor the core's lens at `camera.lens` applies
+The others still Rust (Skip title screen, heart containers) wait for the hooks work: an event with a string capture, a
+stat provider. Each moves to TypeScript when
+its hook lands, with a parity test, and its crate goes. Damage taken is TypeScript over one last rule of `rules.damageTaken` (`last`: after the other mods' rules, at both of
+the game's writes of Link's life; its parity with the native mod on written hits in the commit before its crate went),
+gated on the Cheats mod's Debug tools through `"reads"`. Field of view is TypeScript over `longshot/camera`'s `setFovScale`, a factor the core's lens at `camera.lens` applies
 (`oot::camera::lens`; its parity with the native lens on written hits in the commit before its crate went). Text speed
 and size went first: `rules.toml` on
 `text.letterStep` (a scale and a keep), its parity with the native handler on written hits in the commit before its
@@ -1660,7 +1662,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/oot_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
 | `game/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
 | #2411's `oot::fov` (`game/crates/oot/src/fov.rs`, which replaced `oot_fov.c`), `oot::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `oot::camera::lens` (the export `hos_oot_fov` went with `oot_sites.c`: oot exports nothing) |
-| `game/oot_damage.c` | `mods/damage` |
+| `game/oot_damage.c` | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`oot::engine`) |
 | `game/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
 | `game/oot_autoload.c` | `mods/skip-title` |
 | `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |

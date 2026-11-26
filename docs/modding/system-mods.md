@@ -381,7 +381,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 ## Built-in Rust mods
 
-Some of Longshot's built-in mods are Rust: cheats, Damage taken, heart containers, Settings, shadows,
+Some of Longshot's built-in mods are Rust: cheats, heart containers, Settings, shadows,
 Skip title screen, Sprint and walk, Voice language and Widescreen UI. Each is Rust because it
 needs what the public API does not give a script yet, or native code on the same hit (each one's reason:
 [game/DESIGN.md](../../game/DESIGN.md#the-mod-trait)); the rest are TypeScript. The game is built with them (each folder of `game/mods/` with a `Cargo.toml` is one, a crate the
@@ -403,7 +403,7 @@ core's site through its manifest's `sites`, and the shared game access stays in 
 | Site | Used by | Why it stays the core's |
 |---|---|---|
 | `camera.lens` | the camera API (Field of view, TypeScript, is its `setFovScale`) | The core's engine callback there is the camera API's lens (`oot::camera::lens`): it applies every mod's field-of-view factor, tells a mod's camera the angle and puts an override's in place. No mod has a handler there |
-| `player.lifeHit`, `player.lifeWrite` | Damage taken; heart protection (the Cheats mod's Debug row, input movies, the test runs' switch) | The core's engine callbacks there are heart protection, which works whether Damage taken runs or not. Owned by Damage taken, they would make Cheats depend on it and heart protection go with it. `rules.lifeHit`, the mods' damage rules at the same instruction, is the core's too |
+| `player.lifeHit`, `player.lifeWrite` | heart protection (the Cheats mod's Debug row, input movies, the test runs' switch); the mods' last damage rules (Damage taken, TypeScript, is one) | The core's engine callbacks there are heart protection, and at `player.lifeWrite` Link's last rules (`rules.damageTaken`'s `last`). `rules.lifeHit`, the mods' damage rules at the same instruction, is the core's too. No mod has a handler there |
 
 A built-in mod's settings are any mod's ([settings](settings.md)): `store` (`"options"`: kept in `longshot_options.ini`
 under its id, which never changes; `"run"`: never kept), `place`, `presetExempt`, `shownIf`, `defaultText` and `hints`

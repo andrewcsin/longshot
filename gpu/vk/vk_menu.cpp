@@ -5,7 +5,7 @@
 // (longshot) Its body is the menu system mod's settings page (game/mods/menu, TypeScript, the Mods tab system mod's in its
 // Mods slot), drawn with the mods' UI: this file draws no row. It keeps the frame (the dimmed game, the banner, the help
 // box, the prompts) and gives the hosted tree its keys, the gamepad's (vk_menu_keys.h: the buttons the Switch's A and B are
-// bound to confirm and go back) and the mouse's (menu_host_tick; the window lets the mouse go while it is open: WM_APP + 8,
+// bound to confirm and go back) and the mouse's (UI2's: vk_ui2.cpp ui2_tick; the window lets the mouse go while it is open: WM_APP + 8,
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
 // (longshot-game menu_fallback.rs). The renderer's own rows are its modules' (gpu/vk/menu/*.cpp), declared to the menu
 // mod with their state, sets and presses (docs/dev/reference/settings-declarations.md).
@@ -1791,86 +1791,39 @@ std::vector<std::vector<std::string>> mod_key_lines() {
 /// closes it again. The keys are read again when the mods with a page change and each time the menu closes (where the
 /// player sets one), never a frame: with no key set, a frame costs a string compare
 void mods_debug_keys() {
-    static std::string seen = "?";   // (modui_debug_mods as the keys were read)
     static bool was_open = false;
     static std::vector<std::pair<std::string, int>> keys;   // (a mod's UI id and its key's virtual-key code)
     const bool open = open_now.load(std::memory_order_relaxed);
-    const std::string& now = modui_debug_mods();
     static bool first = true;
-    if (now != seen || (was_open && !open) || first) {
-        // (every mod with a page and a key set: an old-UI debug page's, or else UI2's, which hosts it if the mod mounted one)
-        seen = now, keys.clear(), first = false;
+    if ((was_open && !open) || first) {
+        // (every mod's key set: UI2 hosts that mod's debug page, if it mounted one)
+        keys.clear(), first = false;
         for (const std::vector<std::string>& l : mod_key_lines())
             if (l.size() >= 2)
                 if (const int vk = mod_key_code(l[1].c_str())) keys.push_back({l[0], vk});
     }
     was_open = open;
-    if (open || keys.empty() || !host->take_key_press || modui_owns_text() || ui2_owns_text()) return;
+    if (open || keys.empty() || !host->take_key_press || ui2_owns_text()) return;
     for (const auto& k : keys)
-        if (host->take_key_press(k.second)) {
-            if (!modui_has_debug(k.first.c_str())) ui2_debug_toggle(k.first.c_str());
-            else if (modui_debug_open(k.first.c_str())) modui_close_debug(k.first.c_str());
-            else modui_open_debug(k.first.c_str(), false);
-        }
+        if (host->take_key_press(k.second)) ui2_debug_toggle(k.first.c_str());
 }
 /// (longshot) The Mods tab's Open debug page line (mods-tab's edit "debug": renderer_setting_set("@debug:<mod id>", 1)):
 /// the menu closes, and UI2 hosts that mod's debug page in play
 std::atomic<bool> close_for_debug{false};
-/// A TextField's characters for the controller's typing: printable ASCII
-const char* mod_text_pad_chars(const TextField&) {
-    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_'!?:/@#&()+=*%\"\\;<>[]{}^$~`|";
-}
-/// A TextInput of the hosted page, typed in the menu's field (keyboard and controller alike): its Enter sets it as a
-/// window's does, a change and a submit to the mod (modui_settings_text_set)
-TextField mods_settings_field;
-const char* mods_settings_note = nullptr;   // (why the focused TextInput is not typed here: the help's hint, until a key)
-const char* mods_settings_apply() {
-    return modui_settings_text_set(mods_settings_field.text) ? nullptr : "The page changed under it: not set.";
-}
-/// Enter on the page: true when its focused control is a TextInput, now typed in the field (or why not, said)
-bool mods_settings_type() {
-    std::string text;
-    int most = 0;
-    if (!modui_settings_text(&text, &most)) return false;
-    bool plain = text.size() < sizeof mods_settings_field.text;
-    for (const char ch : text) plain = plain && ch >= 0x20 && ch <= 0x7e;
-    if (!plain) {   // (the menu's field holds printable ASCII, up to 63: longer or other text is not cut short by an edit)
-        mods_settings_note = "Longer than the menu's field holds, or not plain text: type it in the mod's own window.";
-        return true;
-    }
-    mods_settings_note = nullptr;
-    mods_settings_field.max = std::clamp(most > 0 ? most : (int)sizeof mods_settings_field.text - 1, 1, (int)sizeof mods_settings_field.text - 1);
-    mods_settings_field.allow = nullptr, mods_settings_field.pad_chars = mod_text_pad_chars;
-    text_set(mods_settings_field, text.c_str());
-    edit_start(mods_settings_field, mods_settings_apply);
-    return true;
-}
 
 // ---- (longshot) the Insert menu's body drawn by the mods' UI: the menu system mod's tree (game/mods/menu, TypeScript: its tabs
 // and rows from the renderer's declarations, longshot/settings-host) and, in its Mods tab's slot, the Mods tab system mod's
 // (game/mods/mods-tab, longshot/mods-host), hosted while the Menu drawn by mods row is on (gpu/vk/menu/mod_ui_menu.cpp), so
-// the two drawings can be compared in the game before the old one goes. When system/menu has no page (its script did not
-// start), the engine's fallback (engine:menu-fallback, game/crates/longshot-game/src/menu_fallback.rs, no mod). The menu keeps its frame:
-// the banner, opening and closing, the help box, the prompts; the keys go to the tree (vk_modui.h modui_settings_*): Up,
-// Down, Left, Right and Enter as on a mod's own settings page, a TextInput typed in the menu's field, a Keybind's key waited
-// for (the first key pressed, Esc or ten seconds to give up), the tab keys to its Tabs, Back to its "@no" or "@back" control
-// (else the menu closes), Enter on its "@close" control closes the menu. docs/dev/reference/settings-declarations.md ----
+// the two drawings can be compared in the game before the old one goes. When a menu system mod does not run (its script did
+// not start), UI2 hosts the engine's fallback page in system/menu's place (engine:menu-fallback,
+// game/crates/longshot-game/src/menu_fallback.rs, no mod; game_ui::core::Host's fallback). The menu keeps its frame: the
+// banner, opening and closing, the help box, the prompts; the keys go to the page (vk_ui2.cpp ui2_tick): Back to its "@no"
+// or "@back" control (else the menu closes), Enter on its "@close" control closes the menu.
+// docs/dev/reference/settings-declarations.md ----
 constexpr const char* kHostedMod = "system/menu";
-constexpr const char* kFallbackMod = "engine:menu-fallback";   // (the engine's own tree: no mod)
-float host_scroll = 0;   // (the hosted page's scroll, virtual px: the focused control kept in view, the wheel)
-bool host_listening = false;   // (a Keybind of the hosted page waits for its key)
-int64_t host_listen_end = 0;   // (when it gives up, mods_now_ns)
-/// The tree whose settings page is the menu's body: the fallback's while it has one (the engine mounts it only while
-/// system/menu or system/mods-tab does not run), else system/menu's; nullptr none
-const char* hosted_mod() {
-    return modui_has_settings(kFallbackMod) ? kFallbackMod : modui_has_settings(kHostedMod) ? kHostedMod : nullptr;
-}
-bool mods_settings_type();   // (below: Enter on a TextInput, typed in the menu's field)
 void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s, bar_top = ui::prompt_bar_top(c);
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
-    const bool typing = editing == &mods_settings_field;
-    const char* hint = typing ? (edit_why ? edit_why : "Type it: Enter sets it, Esc puts it back.") : mods_settings_note;
     if (narrow) bottom = std::min(bar_top, c.h - c.safe) - (bottom - hh) * 0.4f - 16 * s;
     const float top = hh + 24 * s;
     // ((longshot) UI2: system/menu's settings page laid out by the game side into the body's rect, from the next present;
@@ -1897,101 +1850,8 @@ void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool
                                           {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
         if (ui2_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
         else ui::prompt_bar(c, prompt_list, 5);
-        return;
     }
-    c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
-    float content = 0;
-    modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
-    modui_settings_tabs_away(true);   // (its tabs on the banner, as the menu's own: drawn after the page, unclipped)
-    if (const char* mod = hosted_mod()) modui_draw_settings(c, mod, cx0 + 24 * s, top, cx1 - 24 * s, bottom, &host_scroll, &content, true);
-    c.d->PopClipRect();
-    modui_draw_settings_tab_bar(c, 0, 0, c.w, hh);
-    // (the help after the page: the focused row is the page's drawing's, the overlay's windows drawn first clear it)
-    // (as the menu's own rows: the focused control's name its title, then its help and the hint; a box with nothing to say
-    // is not drawn: a control with no name, help or hint, or none focused)
-    const std::string title = modui_settings_title();
-    const char* help = modui_settings_help();
-    const char* t = title.empty() ? nullptr : title.c_str();
-    const char* h = help && *help ? help : nullptr;
-    if (hint && !*hint) hint = nullptr;
-    if ((t || h || hint) && narrow)
-        help_box(c, hx0, hx1, bottom + 8 * s, t, h, hint, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
-    else if (t || h || hint)
-        help_box(c, hx0, hx1, kHelpCentre, t, h, hint, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
-    const float view = (bottom - top) / (c.s / 1.5f);
-    host_scroll = std::clamp(host_scroll, 0.0f, std::max(0.0f, content - view));
-    // (the prompts, in the menu's language: a text field's while it has the keyboard (typing), the menu's otherwise)
-    const auto e = [](const char* t) { return i18n::engine(t); };
-    ui::Prompt prompt_list[8];
-    int prompts_n = 0;
-    if (typing) {
-        prompt_list[prompts_n++] = {ui::kLeftRight, e("Caret")};
-        if (c.pad) {
-            prompt_list[prompts_n++] = {ui::kUpDown, e("Character")};
-            prompt_list[prompts_n++] = {ui::kAddChar, e("Add")};
-            prompt_list[prompts_n++] = {ui::kRemoveChar, e("Remove")};
-        }
-        prompt_list[prompts_n++] = {ui::kPaste, e("Paste")};
-        prompt_list[prompts_n++] = {ui::kConfirm, e("Done")}, prompt_list[prompts_n++] = {ui::kBack, e("Cancel")};
-    } else {
-        prompt_list[prompts_n++] = {ui::kUpDown, e("Choose")}, prompt_list[prompts_n++] = {ui::kLeftRight, e("Change")};
-        prompt_list[prompts_n++] = {ui::kConfirm, e("Select")}, prompt_list[prompts_n++] = {ui::kTabs, e("Tabs")};
-        prompt_list[prompts_n++] = {ui::kBack, e("Back")};
-    }
-    ui::prompt_bar(c, prompt_list, prompts_n);
 }
-/// The hosted body's keys (menu_tick, the menu open): true when one was used. Back that the tree does not take is left in
-/// press[5], for the menu to close
-bool menu_host_tick(bool* press, bool tab_left, bool tab_right, int wheel, uint32_t pad_press, int mx, int my,
-                    uint32_t clicks) {
-    bool used = false;
-    if (host_listening) {   // (a Keybind waits for its key: the first one pressed, Esc or ten seconds to give up)
-        if (press[5] || mods_now_ns() > host_listen_end || !modui_settings_keybind()) {
-            host_listening = false, mods_settings_note = nullptr, press[5] = false;
-            return true;
-        }
-        if (modui_settings_keybind_pad()) {   // (12: a pad Keybind: the next gamepad button, by its Switch name)
-            if (const char* name = modui_pad_button_name(pad_press)) modui_settings_keybind_set(name), host_listening = false, mods_settings_note = nullptr;
-            return true;
-        }
-        for (int vk = 0x08; vk <= 0xFE && host->take_key_press; vk++) {
-            if (vk == VK_ESCAPE || vk == VK_F1 || vk == VK_INSERT) continue;   // (the menu's own)
-            const char* name = modui_key_name(vk);
-            const bool taken = (vk == VK_UP && press[1]) || (vk == VK_DOWN && press[2]) || (vk == VK_LEFT && press[3]) ||
-                               (vk == VK_RIGHT && press[4]) || (vk == VK_RETURN && press[7]) || (vk == VK_DELETE && press[8]) ||
-                               (vk == VK_BACK && press[9]) || (vk == 'Q' && press[10]) || (vk == 'E' && press[11]) ||
-                               (vk == VK_TAB && press[12]);
-            if (!name || !(taken || host->take_key_press(vk))) continue;
-            modui_settings_keybind_set(name);
-            host_listening = false, mods_settings_note = nullptr;
-            break;
-        }
-        return true;
-    }
-    if (press[8] && modui_settings_reset()) press[8] = false, used = true;   // (12: Delete, an input's default asked for)
-    if ((mx >= 0 || clicks) && modui_settings_pointer(mx, my, clicks & HOS_MOUSE_LEFT)) used = true;   // (12: the mouse)
-    if ((clicks & HOS_MOUSE_RIGHT) && modui_settings_back()) used = true;
-    if (press[1] || press[2] || press[3] || press[4] || press[5]) mods_settings_note = nullptr;
-    if (press[7] && modui_settings_keybind()) {   // (Enter on a Keybind: the next key is its)
-        host_listening = true, host_listen_end = mods_now_ns() + 10000000000LL;
-        mods_settings_note = modui_settings_keybind_pad() ? "Press a button for it (Esc: no change)." : "Press a key for it (Esc: no change).";
-        return true;
-    }
-    if (press[7] && (!strcmp(modui_settings_focus_key(), "@close") || !strncmp(modui_settings_focus_key(), "@close:", 7))) {
-        // (the page's Resume, or a control that opens a strip over the game (a row's Tune): pressed, then the menu closes,
-        // as Back closes it)
-        modui_settings_input(false, false, false, false, true);
-        press[7] = false, press[5] = true;
-        return true;
-    }
-    if (tab_left || tab_right) used |= modui_settings_tab(tab_left ? -1 : 1);
-    if (press[7] && mods_settings_type()) used = true;
-    else if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) used = true;
-    if (press[5] && modui_settings_back()) press[5] = false, used = true;
-    if (wheel) host_scroll = std::max(0.0f, host_scroll - wheel * 60.0f), used = true;
-    return used;
-}
-
 
 void draw_options(ui::Ctx& c) {
     const float s = c.s, hh = banner_h(c);
@@ -2040,7 +1900,7 @@ void draw_options(ui::Ctx& c) {
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    if (hosted_mod() || ui2_hosted()) {
+    if (ui2_hosted()) {
         menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
@@ -4112,13 +3972,11 @@ void menu_tick() {
         if (remaining == -2) answer_native_preview(false);
         else if (remaining == 0) {
             edit_end(false);
-            host_listening = false;
             unavailable_native_preview();
         }
         else if (remaining > 0) {
             if (!output_preview_countdown) {
                 edit_end(false);
-                host_listening = false;
                 page = 5;
                 open_now = true;
                 logf("menu: live output confirmation opened");
@@ -4162,7 +4020,7 @@ void menu_tick() {
         static const char* force = getenv("RX_VK_UI_PROMPTS");
         if (force) pad_last = !strcmp(force, "pad");
     }
-    auto pad = [&](int p) { return !host_listening && (pad_press >> p & 1) != 0; };
+    auto pad = [&](int p) { return (pad_press >> p & 1) != 0; };
     // (longshot) a DualShock 4's or DualSense's touchpad click is F1: it opens and closes the menu as the key does
     if (pad(HOS_PAD_TOUCHPAD)) press[6] = true;
     if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)
@@ -4180,17 +4038,17 @@ void menu_tick() {
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && !host_listening && (raw >> pads[i] & 1));
+            const bool down = held[i] || (open_now.load() && (raw >> pads[i] & 1));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
-            if (t >= next_repeat[i] && open_now.load() && !host_listening) {
+            if (t >= next_repeat[i] && open_now.load()) {
                 if (!press[i]) repeated[i] = true;
                 press[i] = true;
                 next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
             }
         }
     }
-    if (open_now.load() && !host_listening) {
+    if (open_now.load()) {
         press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
     }
@@ -4234,7 +4092,7 @@ void menu_tick() {
             }
             static const char* pads[] = {"PADS", "PADE", "PADW", "PADN"};
             for (int p = 0; p < 4; p++)
-                if (!strcmp(key, pads[p]) && open_now.load() && !host_listening) {
+                if (!strcmp(key, pads[p]) && open_now.load()) {
                     press[5] |= p == pad_back, press[7] |= p == pad_confirm;
                     if (editing && (p == pad_back || p == pad_confirm))
                         scripted.push_back(HOS_TEXT_KEY | (uint32_t)(p == pad_confirm ? VK_RETURN : VK_ESCAPE));
@@ -4323,7 +4181,7 @@ void menu_tick() {
         page = 5, changed = true;
     } else if (press[0] || press[6] || esc_opens) {
         open_now = !open_now.load(), changed = true;
-        page = 0, host_listening = false;
+        page = 0;
         // (the layout row shows the controls as they are: host/nn_hid.c keeps them, the ini's pad_ lines, and a saved
         // layout is not applied over them at start)
         if (open_now.load()) opts.pad_layout = detect_pad_layout();
@@ -4365,9 +4223,8 @@ void menu_tick() {
         }
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load()) {
-        // (the body drawn by the mods' UI: its keys are the tree's, menu_host_tick; the restart question is its "@ask", whose
+        // (the body drawn by the mods' UI: its keys are the page's (UI2); the restart question is its "@ask", whose
         // answer comes as decl_answer, Back being Later)
-        const int wheel = ptr.wheel;   // (the page's scroll alone: it changes no value)
         if (ui2_hosted()) {
             // ((longshot) UI2's page has the input (vk_ui2.cpp took it): Back is the menu's only when the page did not
             // take it, or a "@close" control closes the menu)
@@ -4377,8 +4234,7 @@ void menu_tick() {
             if (close_for_debug.exchange(false)) open_now = false, page = 0;   // (the Mods tab's Open debug page)
             changed = true;
         } else {
-            if (menu_host_tick(press, tab_left, tab_right, wheel, pad_press, mouse ? mx : -1, my, mouse ? ptr.pressed : 0))
-                changed = true;
+            // (no page yet: the menu's keys do nothing but Back)
             for (int k : {1, 2, 3, 4, 7}) press[k] = false;
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;   // (as Esc, when the tree did not take it)
         }

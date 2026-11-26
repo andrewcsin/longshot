@@ -48,6 +48,7 @@ FIXTURE = r'''#include <stdio.h>
 /* ---- host/posix/display_sdl.c: the window's state the key-down case reads, stood in for ---- */
 volatile uint8_t hos_posix_keys[256];
 volatile int hos_posix_window[4] = {1};
+volatile int hos_posix_bridge_held;   /* (a key the control bridge holds: none here) */
 const uint8_t *hos_sdl_keys(int *n) { *n = 0; return NULL; }   /* (no key held: the presses come from the events) */
 uint32_t hos_sdl_mouse_buttons(void) { return 0; }
 static volatile LONG mouse_captured;

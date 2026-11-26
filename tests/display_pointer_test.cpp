@@ -116,6 +116,10 @@ namespace sdl {
 [[maybe_unused]] static HosPointer pointer = HOS_POINTER_INIT;
 [[maybe_unused]] static int mouse_captured, ptr_in = 1, hos_posix_window[4] = {1, 0, 0, 0};
 [[maybe_unused]] static uint32_t ptr_held;
+// (the control bridge's pointer, display_sdl.c's bridge_ptr_*: off, so the window's pointer is read)
+[[maybe_unused]] static volatile int bridge_ptr_on;
+[[maybe_unused]] static volatile int32_t bridge_ptr_x, bridge_ptr_y;
+[[maybe_unused]] static volatile uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static LONG ptr_x, ptr_y, ptr_pressed, ptr_wheel;

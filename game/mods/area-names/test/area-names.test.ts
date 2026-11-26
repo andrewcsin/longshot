@@ -1,15 +1,13 @@
 // Area names' tests, on the fake game (Longshot.exe mod test game/mods/area-names; cargo test -p modtool runs them
-// too): the names (the Rust mod's table and rules, case for case), when the banner shows, fades and goes (banner.ts,
-// stepped alone and through the game's state), what it draws, and its row and its line in longshot_options.ini.
+// too): the names (the Rust mod's table and rules, case for case), when the banner shows, fades and goes (through the
+// game's state; the fade is UI's, read at the fake game's frames' time), what it draws, and its row and its line in
+// longshot_options.ini.
 
-import type { FakeGame, Tests } from "longshot/testing";
-import { Banner, FADE_S, SHOWN_S, opacityOf } from "../src/banner.ts";
-import type { Step } from "../src/banner.ts";
+import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import { areaName } from "../src/places.ts";
 
-const show = (name: string): Step => ({ kind: "show", name });
-const NOTHING: Step = { kind: "nothing" };
-const HIDE: Step = { kind: "hide" };
+/** Seconds the banner is shown whole (its mount's for), then faded out over (its style's exit). */
+const SHOWN_S = 3, FADE_S = 1;
 
 /** The HUD roots shown (UI's). */
 const huds = (game: FakeGame) => game.ui.tree().filter((r) => r.surface === "hud" && !r.closed);
@@ -22,6 +20,12 @@ function bannerText(game: FakeGame): string | null {
 
 async function seconds(game: FakeGame, s: number) {
   await game.frames(Math.round(s * 60));
+}
+
+/** The banner's box (its root), to read its look while it shows and while it leaves. */
+function bannerBox(game: FakeGame): UiTreeNode {
+  const [hud] = huds(game);
+  return { ...hud.node, mod: hud.mod };
 }
 
 export default {
@@ -45,41 +49,6 @@ export default {
     assert.equal(areaName("A".repeat(100) + "_MQ"), "A".repeat(95), "the C's 95 bytes looked at");
   },
 
-  "a new map shows it, the same map again does not": async (_game, assert) => {
-    const b = new Banner(areaName);
-    assert.deepEqual(b.step("play", "KokiriForest_Child", 0, true), show("Kokiri Forest"));
-    assert.ok(b.shown);
-    assert.deepEqual(b.step("play", "KokiriForest_Child", 0.5, true), NOTHING);
-    // (a pause and back: the same map, not shown again)
-    b.step("other", "KokiriForest_Child", 1, true);
-    assert.deepEqual(b.step("play", "KokiriForest_Child", 1.5, true), NOTHING);
-    assert.deepEqual(b.step("play", "LostWood_Child", 10, true), show("Lost Woods"));
-  },
-
-  "a load screen takes it down, the title screen forgets the map": async (_game, assert) => {
-    const b = new Banner(areaName);
-    assert.deepEqual(b.step("loading", "HyruleField", 0, true), NOTHING);
-    b.step("play", "HyruleField", 1, true);
-    assert.deepEqual(b.step("loading", "HyruleField", 1.2, true), HIDE);
-    assert.deepEqual(b.step("play", "HyruleField", 2, true), NOTHING, "the same map after the load");
-    b.step("title", null, 3, true);
-    assert.deepEqual(b.step("play", "HyruleField", 4, true), show("Hyrule Field"));
-  },
-
-  "it fades out and goes; switched off it shows nothing": async (_game, assert) => {
-    const b = new Banner(areaName);
-    b.step("play", "HyruleField", 0, true);
-    assert.deepEqual(b.step("play", "HyruleField", SHOWN_S - 0.1, true), NOTHING);
-    const half = b.step("play", "HyruleField", SHOWN_S + FADE_S / 2, true);
-    assert.ok(half.kind === "alpha" && half.alpha >= 120 && half.alpha <= 135, JSON.stringify(half));
-    assert.deepEqual([opacityOf(255), opacityOf(128), opacityOf(0)], [1, 0.5, 0], "drawn in whole steps of the fade");
-    assert.deepEqual(b.step("play", "HyruleField", SHOWN_S + FADE_S, true), HIDE);
-    const off = new Banner(areaName);
-    assert.deepEqual(off.step("play", "HyruleField", 0, false), NOTHING);
-    off.step("play", "LakeHylia", 1, true);
-    assert.deepEqual(off.step("play", "LakeHylia", 1.5, false), HIDE);
-  },
-
   "off by default: nothing on the HUD": async (game, assert) => {
     game.enterMap("HyruleField");
     await game.frames(3);
@@ -98,13 +67,48 @@ export default {
     const box = game.ui.layout({ ...hud.node, mod: hud.mod });
     assert.ok(Math.abs(box.x + box.width / 2 - 960) < 1 && box.y === 40, JSON.stringify(box));
     assert.ok(box.width >= 320 && box.width <= 1200, "as wide as the name, within its bounds");
-    await seconds(game, SHOWN_S + FADE_S / 2);
-    assert.equal(bannerText(game), "Kokiri Forest", "fading, still shown");
+    const box0 = bannerBox(game);
+    await seconds(game, SHOWN_S - 0.5);
+    assert.equal(game.ui.look(box0).opacity, 1, "whole for 3 s");
+    await seconds(game, 1);
+    // (its time ran out at 3 s: gone from the mod's tree, its exit fading it out over 1 s)
+    assert.equal(bannerText(game), null, "unmounted");
+    const half = game.ui.look(box0);
+    assert.ok(half.leaving && Math.abs(half.opacity - 0.5) < 0.05, JSON.stringify(half));
     await seconds(game, FADE_S);
-    assert.equal(bannerText(game), null, "gone");
+    assert.throws(() => game.ui.look(box0), "gone");
     game.enterMap("LostWood_Child");
     await game.frames(2);
     assert.equal(bannerText(game), "Lost Woods");
+  },
+
+  "the fade runs on the game's time: a long frame ends it": async (game, assert) => {
+    game.setSetting("area_name_banner", true);
+    game.enterMap("HyruleField");
+    await game.frames(2);
+    const box0 = bannerBox(game);
+    await game.frames(1, { dt: SHOWN_S + FADE_S * 0.25 });
+    assert.ok(Math.abs(game.ui.look(box0).opacity - 0.75) < 0.05, "a quarter of the fade");
+    await game.frames(1, { dt: FADE_S });
+    assert.throws(() => game.ui.look(box0));
+  },
+
+  "a load screen takes it down, the same map after it shows nothing, the title screen forgets it": async (game, assert) => {
+    game.setSetting("area_name_banner", true);
+    game.enterMap("HyruleField");
+    await game.frames(2);
+    assert.equal(bannerText(game), "Hyrule Field");
+    game.setState({ mode: "loading" });
+    await game.frames(2);
+    assert.equal(bannerText(game), null);
+    game.enterMap("HyruleField");
+    await game.frames(2);
+    assert.equal(bannerText(game), null, "the same map after the load");
+    game.toTitle();
+    await game.frames(1);
+    game.enterMap("HyruleField");
+    await game.frames(2);
+    assert.equal(bannerText(game), "Hyrule Field");
   },
 
   "a player's area_name_banner=1 line turns it on; the setting off takes one down": async (game, assert) => {

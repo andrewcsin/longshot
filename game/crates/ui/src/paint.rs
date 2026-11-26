@@ -5,9 +5,12 @@
 
 use std::sync::Arc;
 
+use std::collections::HashMap;
+
+use crate::anim::{Look, NodeAnim, prop};
 use crate::atlas::Atlas;
 use crate::doc::ModDoc;
-use crate::draw::{DrawList, Quad, Texture, quad};
+use crate::draw::{DrawList, Quad, Texture, Transform, quad};
 use crate::layout::{Laid, RootLayout, TAB_STRIP, TITLE_BAR, TextCache};
 use crate::ops::{Action, Fit, Kind, NodeProps, want};
 use crate::style::{Color, ColorToken, Direction, Theme};
@@ -84,6 +87,8 @@ pub struct PaintCx<'a> {
     /// The hosted page's top Tabs (its id) and the host's banner (target px): its titles are drawn there, into
     /// [`Painted::bar`], and its hit is the banner.
     pub bar: Option<(u32, [f32; 4])>,
+    /// The nodes animating, by their keys: what each shows now.
+    pub looks: &'a HashMap<Key, NodeAnim>,
 }
 
 fn fade(c: [f32; 4], a: f32) -> [f32; 4] {
@@ -146,10 +151,34 @@ impl P<'_, '_> {
         text::paint(&l, [r[0], y.round()], r[2] - r[0], color, clip, self.cx.atlas, &mut self.out.list);
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// A node and its children, moved and scaled as its `translate` and `scale` say (an animation's now, if it
+    /// animates).
     fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
+        let Some(n) = self.lay.nodes.get(i) else { return };
+        let look = self.cx.looks.get(&(self.doc.serial, n.id)).map(|a| a.out);
+        let vis = &n.computed.visual;
+        let (tr, sc) = look.map_or((vis.translate, vis.scale), |l| (l.translate(), l.scale()));
+        if tr == [0.0, 0.0] && (sc - 1.0).abs() < 1e-6 {
+            self.body(i, shift, alpha, clip, scrollers, look);
+            return;
+        }
+        let (s, o, v) = (self.cx.scale, self.cx.origin, n.rect);
+        let about = [o[0] + (v[0] - shift[0] + v[2] * 0.5) * s, o[1] + (v[1] - shift[1] + v[3] * 0.5) * s];
+        let t = Transform { about, scale: sc, translate: [tr[0] * s, tr[1] * s], alpha: 1.0 };
+        let (marks, hits) = (self.out.list.marks(), self.out.hits.len());
+        self.body(i, shift, alpha, clip, scrollers, look);
+        self.out.list.transform_since(marks, &t);
+        for h in self.out.hits.iter_mut().skip(hits) {
+            h.rect = t.rect(h.rect);
+            h.visible = t.rect(h.visible);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn body(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key], look: Option<Look>) {
         let Some(n) = self.lay.nodes.get(i).cloned() else { return };
         let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, .. } = n;
+        let value = |p: usize, own: [f32; 4]| look.map_or(own, |l| l.0[p]);
         if c.layout.display == taffy::style::Display::None {
             return;
         }
@@ -158,7 +187,7 @@ impl P<'_, '_> {
         let x0 = o[0] + (v[0] - shift[0]) * s;
         let y0 = o[1] + (v[1] - shift[1]) * s;
         let r = rect(x0, y0, x0 + v[2] * s, y0 + v[3] * s);
-        let a = alpha * c.visual.opacity;
+        let a = alpha * look.map_or(c.visual.opacity, |l| l.opacity());
         if a <= 0.0 {
             return;
         }
@@ -188,8 +217,10 @@ impl P<'_, '_> {
         }
         // (its border's widths, taffy's left, right, top, bottom, as the quad's left, top, right, bottom)
         let bw = [border[0] * s, border[2] * s, border[1] * s, border[3] * s];
-        self.shape(r, fade(c.visual.background, a), radii, (bw, fade(c.visual.border_color, a)), clip);
-        let ink = fade(inh.color, a);
+        let (fill, edge) =
+            (value(prop::BACKGROUND, c.visual.background), value(prop::BORDER_COLOR, c.visual.border_color));
+        self.shape(r, fade(fill, a), radii, (bw, fade(edge, a)), clip);
+        let ink = fade(value(prop::COLOR, inh.color), a);
         let accent = fade(c.visual.accent, a);
         let inside = rect(r[0] + bw[0], r[1] + bw[1], r[2] - bw[2], r[3] - bw[3]);
         let focused = self.cx.focus.is_some_and(|(f, _)| f == id);

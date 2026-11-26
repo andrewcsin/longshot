@@ -155,7 +155,7 @@
     "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
     "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
     "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
-    "boxShadow", "opacity", "accent"];
+    "boxShadow", "opacity", "accent", "translate", "scale", "transition", "enter", "exit"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled"];
   // (CSS's names a mod may reach for, and UI's)
   const STYLE_HINTS = { width: "size: { width }", height: "size: { height }", minWidth: "minSize: { width }",
@@ -180,7 +180,7 @@
   };
   const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
   const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
-  const STYLE_NUMBERS = ["flexGrow", "flexShrink", "aspectRatio", "opacity", "letterSpacing", "wordSpacing"];
+  const STYLE_NUMBERS = ["flexGrow", "flexShrink", "aspectRatio", "opacity", "letterSpacing", "wordSpacing", "scale"];
   const STYLE_SIDES = ["inset", "margin", "padding", "border"];
   const STYLE_SIZES = ["size", "minSize", "maxSize", "gap"];
   const TOKEN = /^\$[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)?$/;
@@ -284,6 +284,18 @@
         bad("a count of equal tracks, or an array of tracks (n, \"nfr\", \"auto\")");
     } else if (k === "gridRow" || k === "gridColumn") {
       keysIn(v, ["start", "end", "span"], "{ start, end } lines or { span }");
+    } else if (k === "translate") {
+      keysIn(v, ["x", "y"], "{ x, y }, virtual px");
+      for (const sk of keysOf(v))
+        if (!finite(v[sk]))
+          bad("{ x, y } of numbers");
+    } else if (k === "transition") {   // (each property's timing: the host reads them, docs/modding/ui.md, Animation)
+      if (!finite(v))
+        keysIn(v, ["all", "opacity", "background", "color", "borderColor", "translate", "scale", "size"],
+          "seconds, or { <property>: seconds or { duration, delay, easing } }");
+    } else if (k === "enter" || k === "exit") {
+      keysIn(v, ["opacity", "translate", "scale", "duration", "delay", "easing"],
+        "{ opacity, translate, scale, duration, delay, easing }");
     } else if (!isLength(v)) {
       bad("a length: virtual px, \"n%\", \"auto\" or a size token such as \"$space.2\"");
     }
@@ -1207,7 +1219,7 @@
   const SURFACE_OF = { Window: "window", World: "world" };
   const SURFACES = ["hud", "window", "settings", "debug", "world", "slot"];
   const MOUNT_OPTS = ["surface", "open", "focus", "hideWithGame", "region", "id", "title", "anchor", "margin", "mod",
-    "name"];
+    "name", "for"];
   const REGIONS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 
   function mountOpts(r, f) {
@@ -1278,6 +1290,8 @@
     const want = r.surface === "window" ? r.open : true;
     if (want && !r.shown) {
       ops.push(["mount", r.id, r.surface, mountOpts(r, nodes.get(r.id))]);
+      if (r.opts.for !== undefined)   // (the host's clock: it unmounts it then, playing its exit, and says "expire")
+        ops.push(["lifetime", r.id, r.opts.for]);
       r.shown = true;
     } else if (!want && r.shown) {
       ops.push(["unmount", r.id]);
@@ -1337,6 +1351,18 @@
    * follows, its onOpen and onClose hear it. Returns a handle: update(element), open(), close(), isOpen, unmount() (also its
    * [Symbol.dispose], so `using win = mount(...)` unmounts at the end of the block).
    */
+  /** A mount let go: its tree removed (the host plays its root's exit, if its style has one) */
+  function drop(r) {
+    if (r.dead)
+      return;
+    r.dead = true;
+    roots.delete(r);
+    mountDirty.delete(r);
+    unmount(r.fiber, true);
+    r.id = 0;
+    request();
+  }
+
   function mount(el, opts) {
     if (current)
       throw new ErrorC(LABEL + " mount(): not while a component renders (mount in an effect, a handler or at the top "
@@ -1345,7 +1371,7 @@
       throw new TypeErrorC("mount() takes an element, such as <Hud>...</Hud> or h(MyWindow, null)");
     const o = opts === undefined || opts === null ? {} : opts;
     if (typeof o !== "object")
-      throw new TypeErrorC("mount()'s options are an object: { surface, mod, name, open, focus, hideWithGame }");
+      throw new TypeErrorC("mount()'s options are an object: { surface, mod, name, open, focus, hideWithGame, for }");
     for (const k of keysOf(o))
       if (!MOUNT_OPTS.includes(k))
         throw new TypeErrorC("mount()'s options have no \"" + k + "\" (" + MOUNT_OPTS.join(", ") + ")");
@@ -1358,6 +1384,9 @@
     if (o.region !== undefined && (!REGIONS.includes(o.region) || o.surface !== "hud"))
       throw new TypeErrorC("mount()'s region is a HUD root's place: " + REGIONS.map((x) => "\"" + x + "\"").join(", ")
         + ", with surface \"hud\"");
+    if (o.for !== undefined && !(finite(o.for) && o.for >= 0 && o.for <= 86400))
+      throw new TypeErrorC("mount()'s for is the seconds it shows before it unmounts itself (playing its exit), 0 to "
+        + "86400");
     if (o.surface === "slot" && (typeof o.mod !== "string" || typeof o.name !== "string"))
       throw new TypeErrorC("a slot's mount() names its owner and the slot: { surface: \"slot\", mod: \"owner/mod\", "
         + "name: \"its-slot\" }");
@@ -1371,7 +1400,7 @@
     }
     wire();
     const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame,
-      region: o.region, id: o.id, title: o.title, anchor: o.anchor, margin: o.margin },
+      region: o.region, id: o.id, title: o.title, anchor: o.anchor, margin: o.margin, for: o.for },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false, debugOpen: false };
     r.fiber = newFiber(ROOT_F, null, "", null, null);
     r.fiber.root = r;
@@ -1411,14 +1440,7 @@
         return !r.dead;
       },
       unmount() {
-        if (r.dead)
-          return;
-        r.dead = true;
-        roots.delete(r);
-        mountDirty.delete(r);
-        unmount(r.fiber, true);
-        r.id = 0;
-        request();
+        drop(r);
       },
     };
     if (DISPOSE)
@@ -1441,6 +1463,12 @@
       if (!f || !f.alive)
         continue;   // (gone since: an event for a node removed in a batch the host had not drawn yet)
       const name = ev[1], prop = HANDLER_OF[name];
+      if (name === "expire") {   // (a mount's `for` ran out: the host shows its exit; the mount is let go)
+        for (const r of [...roots])
+          if (r.id === f.id)
+            drop(r);
+        continue;
+      }
       if (name === "open" || name === "close")   // (a debug page's: before its handlers, the handle says so then)
         for (const r of roots)
           if (r.id === f.id && r.surface === "debug")

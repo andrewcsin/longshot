@@ -161,6 +161,37 @@ declare module "longshot/ui" {
     opacity?: number;
     /** A widget's fill, thumb, caret and selection. */
     accent?: Color;
+    /** Its move as painted, with its children, virtual px: it keeps its place in the layout (CSS's translate). */
+    translate?: { x?: number; y?: number };
+    /** Its scale as painted, with its children, about its middle (1: none). */
+    scale?: number;
+    // (animation: docs/modding/ui.md, Animation; stepped by UI, no script a frame)
+    /** How a change of these properties eases from the value shown to the new one (CSS's transition): seconds for
+     *  every one, or each property's (or "all"'s) seconds or timing. size eases between lengths of px. */
+    transition?: number | { [P in AnimatedProperty | "all"]?: number | Timing };
+    /** Played as the node first shows: each value where it starts (or [from, to]), opacity's and scale's multiples of
+     *  the node's own and a move from its place. */
+    enter?: Motion;
+    /** Played as a HUD root or a window goes (unmount(), close(), a mount's for running out): each value where it
+     *  ends (or [from, to]). Its tree is gone at once for the mod; the player sees it leave. */
+    exit?: Motion;
+  }
+  /** The properties a transition eases. */
+  export type AnimatedProperty = "opacity" | "background" | "color" | "borderColor" | "translate" | "scale" | "size";
+  /** CSS's easing functions. */
+  export type Easing = "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end"
+    | `cubic-bezier(${string})` | `steps(${string})`;
+  /** How long, seconds (at most 60), after how long, and how it eases ("ease" when not given, as CSS's). */
+  export interface Timing {
+    duration: number;
+    delay?: number;
+    easing?: Easing;
+  }
+  /** An enter or an exit: its values (one, or [from, to]) and its timing. */
+  export interface Motion extends Timing {
+    opacity?: number | readonly [number, number];
+    translate?: { x?: number; y?: number } | readonly [{ x?: number; y?: number }, { x?: number; y?: number }];
+    scale?: number | readonly [number, number];
   }
   /** A style's definition: its properties, and those that apply while the node (or its nearest Pressable) is in a state,
    *  in this order over the base: hover, focus, press, selected, disabled. */
@@ -320,6 +351,9 @@ declare module "longshot/ui" {
     open?: boolean;
     focus?: boolean;
     hideWithGame?: boolean;
+    /** Seconds it shows (the game's UI clock, from when its root is mounted), after which it unmounts itself, playing
+     *  its root's exit: the handle's isMounted turns false. */
+    for?: number;
   }
   export interface Mounted {
     update(element: UiElement): void;

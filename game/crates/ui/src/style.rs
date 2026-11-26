@@ -18,6 +18,7 @@ use serde_json::Value;
 use taffy::prelude::*;
 use taffy::style::Overflow;
 
+use crate::anim::{self, Motion, Transitions};
 use crate::caps;
 
 /// The states a style block can be for (`MKW_UI_STATE_*` as bits), in the order their blocks apply.
@@ -322,6 +323,12 @@ pub enum Prop {
     BoxShadow(Option<Shadow>),
     Opacity(f32),
     Accent(Color),
+    Translate([f32; 2]),
+    Scale(f32),
+    // (animation's: [`crate::anim`])
+    Transition(Transitions),
+    Enter(Motion),
+    Exit(Motion),
 }
 
 /// A style's definition: its base properties, and those of each state, in the order given.
@@ -706,6 +713,11 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         "boxShadow" => Prop::BoxShadow(shadow(v, k)?),
         "opacity" => Prop::Opacity(num(v, k, 0.0, 1.0)?),
         "accent" => Prop::Accent(color(v, k)?),
+        "translate" => Prop::Translate(anim::point(v, k)?),
+        "scale" => Prop::Scale(num(v, k, 0.0, 16.0)?),
+        "transition" => Prop::Transition(anim::transitions(v, k)?),
+        "enter" => Prop::Enter(anim::motion(v, k, false)?),
+        "exit" => Prop::Exit(anim::motion(v, k, true)?),
         _ => return Err(format!("a style has no property \"{k}\"")),
     })
 }
@@ -864,6 +876,10 @@ pub struct Visual {
     pub opacity: f32,
     /// A widget's fill, thumb, caret and selection.
     pub accent: [f32; 4],
+    /// Its move as painted (and its children's), virtual px: no place in the layout.
+    pub translate: [f32; 2],
+    /// Its scale as painted (and its children's), about its middle (1 none).
+    pub scale: f32,
 }
 
 /// The text's properties a style gives (parley's), each `None` when it gives none: a Text inherits those from its
@@ -895,6 +911,12 @@ pub struct Computed {
     pub direction_set: bool,
     /// The style gives `flexDirection` (else a Window's and a Scroll's children run down, a Box's across).
     pub flex_direction_set: bool,
+    /// Its `transition`s, property by property.
+    pub transition: Option<Transitions>,
+    /// Its `enter`: played as it first shows.
+    pub enter: Option<Motion>,
+    /// Its `exit`: played as it goes (a HUD root's, a window's).
+    pub exit: Option<Motion>,
 }
 
 impl Default for Computed {
@@ -902,9 +924,12 @@ impl Default for Computed {
         Self {
             layout: Style { position: Position::Relative, ..Style::default() },
             text: TextProps::default(),
-            visual: Visual { opacity: 1.0, ..Visual::default() },
+            visual: Visual { opacity: 1.0, scale: 1.0, ..Visual::default() },
             direction_set: false,
             flex_direction_set: false,
+            transition: None,
+            enter: None,
+            exit: None,
         }
     }
 }
@@ -1056,7 +1081,18 @@ impl Computed {
             Prop::BoxShadow(sh) => self.visual.shadow = sh.map(|s| (s, theme.color(s.color))),
             Prop::Opacity(o) => self.visual.opacity = *o,
             Prop::Accent(c) => self.visual.accent = theme.color(*c),
+            Prop::Translate(t) => self.visual.translate = *t,
+            Prop::Scale(k) => self.visual.scale = *k,
+            Prop::Transition(t) => self.transition.get_or_insert_with(Transitions::default).merge(t),
+            Prop::Enter(m) => self.enter = Some(*m),
+            Prop::Exit(m) => self.exit = Some(*m),
         }
+    }
+
+    /// It animates (a transition or an enter).
+    #[must_use]
+    pub fn animates(&self) -> bool {
+        self.transition.is_some() || self.enter.is_some()
     }
 
     /// It cuts what is under it (`overflow` other than visible).

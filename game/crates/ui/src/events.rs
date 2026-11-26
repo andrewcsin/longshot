@@ -29,6 +29,8 @@ pub enum Kind {
     Range,
     /// A debug page opened by the host (the player's).
     Open,
+    /// A root mounted `for` seconds ran out of them: its exit plays, and the reconciler unmounts it.
+    Expire,
 }
 
 impl Kind {
@@ -49,6 +51,7 @@ impl Kind {
             Kind::Layout => "layout",
             Kind::Range => "range",
             Kind::Open => "open",
+            Kind::Expire => "expire",
         }
     }
 }

@@ -529,3 +529,154 @@ fn the_fallback_page_is_hosted_in_the_mods_place_while_it_has_one() {
     u.tick(&menu);
     assert_eq!(u.core.hosted.map(|h| h.0), Some((1, 1)), "taken down: the mod's again");
 }
+
+// ---- animation (crate::anim): stepped by the presents' dt, no batch a frame ----
+
+fn at(dt: f32) -> Input {
+    Input { dt, ..Input::default() }
+}
+
+fn opacity(u: &Ui, id: u32) -> f32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let o = u.core.look_of(1, id).expect("laid out")["opacity"].as_f64().unwrap() as f32;
+    o
+}
+
+#[test]
+fn a_transition_eases_a_style_change_painting_again_without_laying_out() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 100, "height": 40}, "background": "#ffffff",
+            "transition": {"opacity": {"duration": 1, "easing": "linear"}}}],
+        ["style", 2, {"opacity": 0}],
+        ["create", 1, "Box", {"style": [1]}], ["mount", 1, "hud", null]]));
+    u.tick(&at(0.0));
+    assert_eq!(opacity(&u, 1), 1.0, "first shown: no transition");
+    u.commit(json!([["set", 1, {"style": [1, 2]}]]));
+    u.tick(&at(0.0));
+    let (layouts, paints) = (u.core.work.layouts, u.core.work.paints);
+    assert!(u.core.output().flags & out::ANIMATING != 0, "it asks for the next present");
+    assert!(u.tick(&at(0.5)).is_some());
+    assert!((opacity(&u, 1) - 0.5).abs() < 1e-3, "{}", opacity(&u, 1));
+    assert_eq!((u.core.work.layouts, u.core.work.paints), (layouts, paints + 1), "painted again, not laid out");
+    u.tick(&at(0.6));
+    assert_eq!(opacity(&u, 1), 0.0);
+    assert!(u.core.output().flags & out::ANIMATING == 0, "over");
+    assert!(u.tick(&at(0.1)).is_none(), "idle again");
+}
+
+#[test]
+fn a_size_transition_lays_out_each_step() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 100, "height": 40}, "transition": {"size": {"duration": 1, "easing": "linear"}}}],
+        ["style", 2, {"size": {"width": 300}}],
+        ["create", 1, "Box", {"style": [1]}], ["mount", 1, "hud", null]]));
+    u.tick(&at(0.0));
+    u.commit(json!([["set", 1, {"style": [1, 2]}]]));
+    u.tick(&at(0.0));
+    assert_eq!(u.core.layout_of(1, 1).unwrap()[2], 100.0, "laid out where it eases from");
+    u.tick(&at(0.5));
+    let w = u.core.layout_of(1, 1).unwrap()[2];
+    assert!((w - 200.0).abs() < 1.0, "{w}");
+    assert_eq!(u.core.layout_of(1, 1).unwrap()[3], 40.0);
+    u.tick(&at(1.0));
+    assert_eq!(u.core.layout_of(1, 1).unwrap()[2], 300.0);
+}
+
+#[test]
+fn an_enter_plays_as_a_root_first_shows_and_an_exit_as_it_goes() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 100, "height": 40}, "background": "#ffffff",
+            "enter": {"opacity": 0, "translate": {"y": -20}, "duration": 1, "easing": "linear"},
+            "exit": {"opacity": 0, "scale": 0.5, "duration": 2, "easing": "linear"}}],
+        ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]));
+    u.tick(&at(0.0));
+    assert_eq!(opacity(&u, 1), 0.0);
+    u.tick(&at(0.25));
+    let l = u.core.look_of(1, 1).unwrap();
+    assert!((opacity(&u, 1) - 0.25).abs() < 1e-3);
+    assert!((l["translate"][1].as_f64().unwrap() + 15.0).abs() < 1e-3, "{l}");
+    let f = u.tick(&at(0.25)).unwrap();
+    let q = f.list.quads[0];
+    assert!((q.rect[1] - (32.0 - 10.0)).abs() < 0.01, "moved up by what is left of the enter's move: {:?}", q.rect);
+    assert!((q.color[3] - 0.5).abs() < 1e-3);
+    u.tick(&at(1.0));
+    assert_eq!(opacity(&u, 1), 1.0);
+    // (unmounted and removed: gone from the mod's tree at once, its exit drawn from its last list)
+    u.commit(json!([["unmount", 1], ["remove", 1]]));
+    let f = u.tick(&at(0.0)).unwrap();
+    assert_eq!(f.roots.len(), 1, "its exit's group");
+    assert!(u.core.tree().as_array().unwrap().is_empty());
+    let f = u.tick(&at(1.0)).unwrap();
+    let q = f.list.quads[0];
+    assert!((q.color[3] - 0.5).abs() < 1e-3, "half faded: {:?}", q.color);
+    assert!(((q.rect[2] - q.rect[0]) - 75.0).abs() < 0.01, "scaled about its middle: {:?}", q.rect);
+    let l = u.core.look_of(1, 1).expect("a test sees it leave");
+    assert_eq!(l["leaving"], true);
+    assert!((l["opacity"].as_f64().unwrap() - 0.5).abs() < 1e-3);
+    assert!(u.core.output().flags & out::ANIMATING != 0);
+    let f = u.tick(&at(1.0)).unwrap();
+    assert!(f.roots.is_empty() && f.list.quads.is_empty(), "over");
+    assert!(u.core.look_of(1, 1).is_none());
+    assert!(u.tick(&at(1.0)).is_none());
+}
+
+#[test]
+fn a_root_with_no_exit_goes_at_once() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 10, "height": 10}, "background": "#ffffff"}],
+        ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]));
+    u.tick(&at(0.0));
+    u.commit(json!([["remove", 1]]));
+    assert!(u.tick(&at(0.0)).unwrap().roots.is_empty());
+}
+
+#[test]
+fn a_mount_for_seconds_plays_its_exit_and_tells_its_mod() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 100, "height": 40}, "background": "#ffffff",
+            "exit": {"opacity": 0, "duration": 1, "easing": "linear"}}],
+        ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null], ["lifetime", 1, 3]]));
+    u.tick(&at(0.0));
+    for _ in 0..29 {
+        u.tick(&at(0.1));
+    }
+    assert!(u.core.take_events().is_empty(), "2.9 s: still shown");
+    assert_eq!(opacity(&u, 1), 1.0);
+    u.tick(&at(0.1));
+    let ev = u.core.take_events();
+    assert_eq!((ev.len(), ev[0].node, ev[0].kind), (1, 1, Ev::Expire), "its mod hears its time ran out");
+    assert_eq!(u.core.tree()[0]["closed"], true, "not shown, though its mod has it till it unmounts it");
+    u.tick(&at(0.5));
+    assert!((opacity(&u, 1) - 0.5).abs() < 1e-3, "fading");
+    // (the reconciler unmounts it: the exit already playing goes on, not again)
+    u.commit(json!([["unmount", 1], ["remove", 1]]));
+    let f = u.tick(&at(0.0)).unwrap();
+    assert_eq!(f.roots.len(), 1);
+    u.tick(&at(0.5));
+    assert!(u.core.look_of(1, 1).is_none(), "gone at 4 s");
+}
+
+#[test]
+fn a_lifetime_is_a_mounted_roots() {
+    let mut s = Shadow::default();
+    let e = s.commit(&json!([["create", 1, "Box", null], ["lifetime", 1, 3]]), ALL, &|_| Ok(())).unwrap_err();
+    assert!(e.to_string().contains("not mounted"), "{e}");
+}
+
+#[test]
+fn translate_and_scale_move_a_node_and_its_children_as_painted() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 100, "height": 100}, "translate": {"x": 50}, "scale": 2}],
+        ["style", 2, {"size": {"width": 10, "height": 10}, "background": "#ffffff"}],
+        ["create", 1, "Box", {"style": 1}], ["create", 2, "Box", {"style": 2}], ["insert", 1, 2, 0],
+        ["mount", 1, "hud", {"region": "top-left", "margin": 0}]]));
+    let f = u.tick(&at(0.0)).unwrap();
+    // (the child at 0..10 of the box, scaled 2 about the box's middle (50, 50), then 50 across)
+    assert_eq!(f.list.quads[0].rect, [0.0, -50.0, 20.0, -30.0]);
+    assert_eq!(u.core.layout_of(1, 2).unwrap()[..2], [0.0, 0.0], "its place in the layout kept");
+}

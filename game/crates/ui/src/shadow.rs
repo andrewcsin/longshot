@@ -337,6 +337,12 @@ impl Shadow {
                 }
                 out.push(Change::Unmount(id));
             }
+            Op::Lifetime(id, secs) => {
+                if self.get(id)?.mount.is_none() {
+                    return Err(format!("node {id} is not mounted: a lifetime is a mounted root's"));
+                }
+                out.push(Change::Lifetime(id, secs));
+            }
             Op::Draw(id, cmds) => {
                 if self.get(id)?.kind != Kind::Canvas {
                     return Err(format!("node {id} is no Canvas"));

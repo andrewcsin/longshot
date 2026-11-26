@@ -1180,6 +1180,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 |(state, w, h, bytes)| json!({ "state": state, "width": w, "height": h, "bytes": bytes }),
             ))
         }
+        // (UI's present at a frame: its clock moves by the frame's dt, as the game's does)
+        "ui.tick" => {
+            #[allow(clippy::cast_precision_loss)]
+            let dt = g.dt.unwrap_or(super::world::FRAME_NS as f64 / 1e9);
+            g.ui.call("tick", &json!(dt))
+        }
         _ if op.starts_with("ui.") => g.ui.call(op.strip_prefix("ui.").unwrap_or(""), a),
         _ => Err(format!("game.{op}: not in the fake game yet (Longshot.exe mod test)")),
     }

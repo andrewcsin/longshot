@@ -197,6 +197,8 @@ impl ModDoc {
                 self.roots.retain(|r| *r != id);
                 self.dirty.insert(id);
             }
+            // (the UI thread's own: crate::core)
+            Change::Lifetime(..) => {}
             Change::Draw(id, list) => {
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.draw = Some(list);

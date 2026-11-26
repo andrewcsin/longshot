@@ -97,9 +97,11 @@ impl FakeUi {
     /// One call of `game.ui`'s.
     pub fn call(&self, op: &str, a: &J) -> Result<J, String> {
         match op {
-            // (each frame of the test: a present with no input)
+            // (each frame of the test: a present with no input, its dt the frame's: the animations' clock)
             "tick" => {
-                self.tick(&Input { dt: 1.0 / 60.0, ..Input::default() });
+                #[allow(clippy::cast_possible_truncation)]
+                let dt = a.as_f64().map_or(1.0 / 60.0, |d| d as f32);
+                self.tick(&Input { dt, ..Input::default() });
                 Ok(J::Null)
             }
             "tree" => Ok(with(|g| g.core.tree())),

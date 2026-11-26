@@ -130,7 +130,49 @@ game/DESIGN.md, "Styles"; the types say each):
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `textAlign`, `textWrapMode`;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
-  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `opacity`, `accent`.
+  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `opacity`, `accent`, `translate` (`{ x, y }`) and
+  `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
+- **animation** ([below](#animation)): `transition`, `enter`, `exit`.
+
+## Animation
+
+The game animates a style, as CSS does, with no script running a frame of it: a `transition` eases a property from the
+value shown to its new one when the node's style changes (a state such as `hover`, a style named or let go of, the
+theme), `enter` plays as a node first shows, and `exit` as a HUD root or a window goes.
+
+```tsx
+const s = styles({
+  toast: {
+    background: "$surfaceRaised", padding: "$space.4", borderRadius: "$radius",
+    transition: { background: 0.2, scale: { duration: 0.15, easing: "ease-out" } },
+    hover: { background: "$selected", scale: 1.05 },
+    enter: { opacity: 0, translate: { y: -24 }, duration: 0.3, easing: "ease-out" },
+    exit: { opacity: 0, duration: 1 },
+  },
+});
+mount(<Box style={s.toast}><Text>Saved</Text></Box>, { surface: "hud", region: "top", for: 3 });
+```
+
+- **`transition`**: seconds for every property, or each property's (and `all`'s) seconds or `{ duration, delay,
+  easing }` (at most 60 seconds). The properties that animate: `opacity`, `background`, `color`, `borderColor`,
+  `translate`, `scale`, and `size` (between two lengths of px: from or to `auto` or a percentage it changes at once).
+  A change halfway eases on from where it is. A state's block gives its own (`hover: { transition: ... }`), merged
+  over the base's property by property. A node's `color` eases on the node that sets it (a `Text`); its children
+  inherit it as laid out.
+- **`enter`** and **`exit`**: `{ opacity, translate, scale, duration, delay, easing }`. Their values are their own:
+  a multiple of the node's opacity and scale and a move from its place, each one value (an enter's start, an exit's
+  end; the other is none) or `[from, to]`. An enter plays when the node first shows with it (mounted, or inserted into
+  a tree shown). An exit is a mounted root's (a HUD root's or a window's): `unmount()`, `close()` or its time running
+  out takes it from the mod's tree at once, and the player sees it leave; a mod turned off goes at once.
+- **Easing**: CSS's names: `"linear"`, `"ease"` (the default), `"ease-in"`, `"ease-out"`, `"ease-in-out"`,
+  `"step-start"`, `"step-end"`, `"cubic-bezier(x1, y1, x2, y2)"`, `"steps(n)"` or `"steps(n, start)"`.
+- **`mount(element, { for: seconds })`** shows a root for that long, then unmounts it, its exit playing: its handle's
+  `isMounted` turns false. A `unmount()` before then plays it too.
+- **Cost.** A node animating is painted again each frame with the values of the moment, by the game: no style is made
+  or resolved for a step and nothing is sent. A `size` animating is laid out again too. Animate the painted properties
+  where you can; an idle tree costs nothing, as before.
+- **Testing.** In `mod test` the clock is the fake game's frames' (`frames(n, { dt })`): `game.ui.look(node)` gives
+  its `opacity`, `translate` and `scale` at that moment, a root leaving included (`leaving: true`).
 
 ## The kit
 
@@ -182,7 +224,7 @@ order, which is the layout's.
 | `nodes(surface?)`, `find(query)`, `findAll(query)`, `query(query)`, `text(node?)` | every node shown (each with its `mod`, `root`, `surface` and `parent`), those a query matches (a text, a RegExp, or `{ kind, text, focusKey, label, title, name, of, props }`; `within` a node), and the text under a node or of every root |
 | `click(target)`, `change(target, value)`, `activate(target)`, `submit(target, text)`, `reset(target)`, `type(text)`, `key(vk)` | the player clicks a node, gives a control a value at once (a Slider's number, a Tabs' tab, a List's row, a TextInput's text), presses it (wherever it is scrolled), submits a field, asks for its default (Delete), types, presses a key |
 | `focused()` | `{ window, control }`: the window with the input (its root's id, null: the game has it) and the focused control |
-| `look(target)`, `color(text)` | how a node is drawn (`{ color, background, fontSize, fontWeight, opacity }`) and a colour as the theme draws it, to compare with |
+| `look(target)`, `color(text)` | how a node is drawn now (`{ color, background, fontSize, fontWeight, opacity, translate, scale, leaving }`, as its animation has it at this frame) and a colour as the theme draws it, to compare with |
 | `windows()`, `window(title)` | the windows open, back to front, each `{ mod, root, title, open, focused, x, y, width, height }` (target px), and one by its title (open or closed by the player) |
 | `close(window)`, `move(window, dx, dy)`, `resize(window, dx, dy)`, `clickOutside()` | the player presses a window's close box, drags its title bar or its grip, clicks where no window is (the input back to the game) |
 | `worlds()` | each World root and where the game placed it this frame (`visible`, `x`, `y`, `depth`, `alpha`, `point`), through the fake camera |
@@ -243,7 +285,8 @@ mount(element, options?): Mounted
 Each needs its permission in `mod.json`: `ui.hud` for the HUD, `gfx.world` for a World, `ui.window` for a window,
 `ui.settings` for a settings or debug page, and any of the three for a slot; without it `mount()` throws
 `PermissionError`. The handle: `update(element)`, `unmount()` (and `[Symbol.dispose]`), and for a window `open()`,
-`close()` and `isOpen` (a window starts closed: `mount(el, { open: true })` opens it at once). Mount from the top of
+`close()` and `isOpen` (a window starts closed: `mount(el, { open: true })` opens it at once). `{ for: seconds }`
+unmounts it after that long, playing its exit ([Animation](#animation)). Mount from the top of
 the module, a handler or an effect, not while a component renders.
 
 `<SettingRow id>` of the kit places one of the mod's declared settings on a page as its standard row, bound to it.

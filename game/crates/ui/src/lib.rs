@@ -5,9 +5,10 @@
 //!
 //! - The main thread: [`ops`] (the wire format) and [`shadow`] (a mod's tree as far as checking a batch needs).
 //! - The UI thread: [`core::Core`] (synchronous: the tests and `mod test` drive it) inside [`thread::UiThread`].
-//! - The parts: [`style`], [`doc`], [`layout`], [`text`], [`atlas`], [`canvas`], [`icons`], [`paint`], [`widgets`],
+//! - The parts: [`style`], [`anim`], [`doc`], [`layout`], [`text`], [`atlas`], [`canvas`], [`icons`], [`paint`], [`widgets`],
 //!   [`nav`], [`input`], [`events`].
 
+pub mod anim;
 pub mod atlas;
 pub mod canvas;
 pub mod caps;

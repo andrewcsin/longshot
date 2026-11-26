@@ -620,9 +620,11 @@ declare module "longshot/testing" {
     reset(target: UiTarget): void;
     /** The page the Insert menu hosts (its body, the menu's input): a mod's settings or debug page; null: none. */
     host(mod: string | null, surface?: "settings" | "debug"): void;
-    /** How a node is drawn as laid out: its text's colour, its background, its text's size and weight, its opacity. */
+    /** How a node is drawn now: its text's colour, its background, its text's size and weight, its opacity, its move
+     *  and scale, each as its animation has it at this frame (the fake game's UI clock is its frames' dt); leaving:
+     *  a root gone (or a node of it) that plays its exit. */
     look(target: UiTarget): { color: number[]; background: number[]; fontSize: number; fontWeight: number;
-      opacity: number };
+      opacity: number; translate: [number, number]; scale: number; leaving: boolean };
     /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it (linear light, premultiplied): what look's are. */
     color(text: string): number[];
     nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset"): void;

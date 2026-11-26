@@ -391,6 +391,86 @@ impl DrawList {
     }
 }
 
+/// Where a part of a list starts: its first quad, vertex and clip ([`DrawList::marks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Marks {
+    quads: usize,
+    vertices: usize,
+    clips: usize,
+}
+
+/// What a part of a list is moved, scaled and faded by (an animation's: [`crate::anim`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    /// The point it scales about, pixels.
+    pub about: [f32; 2],
+    /// Its scale.
+    pub scale: f32,
+    /// Its move after, pixels.
+    pub translate: [f32; 2],
+    /// Its colours' multiple (premultiplied: all four channels).
+    pub alpha: f32,
+}
+
+impl Transform {
+    /// Nothing done.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        (self.scale - 1.0).abs() < 1e-6 && self.translate == [0.0, 0.0] && (self.alpha - 1.0).abs() < 1e-6
+    }
+
+    fn point(&self, p: [f32; 2]) -> [f32; 2] {
+        let [ax, ay] = self.about;
+        [ax + (p[0] - ax) * self.scale + self.translate[0], ay + (p[1] - ay) * self.scale + self.translate[1]]
+    }
+
+    /// `r` (left, top, right, bottom) moved and scaled.
+    #[must_use]
+    pub fn rect(&self, r: [f32; 4]) -> [f32; 4] {
+        let a = self.point([r[0], r[1]]);
+        let b = self.point([r[2], r[3]]);
+        [a[0], a[1], b[0], b[1]]
+    }
+
+    fn color(&self, c: [f32; 4]) -> [f32; 4] {
+        c.map(|x| x * self.alpha)
+    }
+}
+
+impl DrawList {
+    /// Where what is drawn next starts.
+    #[must_use]
+    pub fn marks(&self) -> Marks {
+        Marks { quads: self.quads.len(), vertices: self.vertices.len(), clips: self.clips.len() }
+    }
+
+    /// What was drawn since `m` moved, scaled and faded by `t` (its clips made since too; those it is inside before
+    /// stay, so a parent's cut still cuts it).
+    pub fn transform_since(&mut self, m: Marks, t: &Transform) {
+        if t.is_none() {
+            return;
+        }
+        let s = t.scale;
+        for q in self.quads.iter_mut().skip(m.quads) {
+            q.rect = t.rect(q.rect);
+            q.radii = q.radii.map(|r| r * s);
+            q.border = q.border.map(|b| b * s);
+            q.blur *= s;
+            q.color = t.color(q.color);
+            q.border_color = t.color(q.border_color);
+        }
+        for v in self.vertices.iter_mut().skip(m.vertices) {
+            v.pos = t.point(v.pos);
+            v.color = t.color(v.color);
+        }
+        for c in self.clips.iter_mut().skip(m.clips.max(1)) {
+            c.rect = t.rect(c.rect);
+            c.round = t.rect(c.round);
+            c.radii = c.radii.map(|r| r * s);
+        }
+    }
+}
+
 /// `a` and `b` (left, top, right, bottom) intersected; empty when they miss.
 #[must_use]
 pub fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {

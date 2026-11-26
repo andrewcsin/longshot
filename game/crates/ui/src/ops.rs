@@ -883,6 +883,8 @@ pub enum Op<'a> {
     Unmount(u32),
     /// `["draw", id, commands]`.
     Draw(u32, &'a Value),
+    /// `["lifetime", id, seconds]`: a mounted root goes after them (`mount(..., { for })`).
+    Lifetime(u32, f32),
 }
 
 impl Op<'_> {
@@ -901,6 +903,7 @@ impl Op<'_> {
             Op::Mount(..) => "mount",
             Op::Unmount(_) => "unmount",
             Op::Draw(..) => "draw",
+            Op::Lifetime(..) => "lifetime",
         }
     }
 }
@@ -1043,6 +1046,12 @@ fn one(a: &[Value]) -> R<Op<'_>> {
             want(2)?;
             Op::Unmount(id(a.get(1), "id")?)
         }
+        "lifetime" => {
+            want(3)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let secs = number(&a[2], "its seconds", 0.0, 86_400.0)? as f32;
+            Op::Lifetime(id(a.get(1), "id")?, secs)
+        }
         "draw" => {
             want(3)?;
             if !a[2].is_array() {
@@ -1109,6 +1118,8 @@ pub enum Change {
     Unmount(u32),
     /// A Canvas's commands.
     Draw(u32, Arc<CanvasList>),
+    /// A root mounted goes after these seconds, playing its exit.
+    Lifetime(u32, f32),
 }
 
 impl Change {
@@ -1128,6 +1139,7 @@ impl Change {
             Self::Mount(id, _) => ("mount", *id),
             Self::Unmount(id) => ("unmount", *id),
             Self::Draw(id, _) => ("draw", *id),
+            Self::Lifetime(id, _) => ("lifetime", *id),
         };
         serde_json::json!([op, id])
     }

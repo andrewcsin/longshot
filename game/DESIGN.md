@@ -1308,6 +1308,7 @@ reconciler sends its trees again. Ids are 1 to 2^31 - 1, the mod's.
 | `["reset"]` | every node and style of the mod's gone |
 | `["mount", id, surface, opts]` | a root on `"hud"` (`{region, hideWithGame, id, title, anchor, margin}`), `"window"` (its root a `Window`; `{focus}`), `"settings"`, `"debug"`, `"world"` (its root a `World`) or `"slot"` (`{mod, name}`, made `{hash}` by the main thread before the batch is checked) |
 | `["unmount", id]` | off its surface |
+| `["lifetime", id, seconds]` | a mounted root goes after them on the UI thread's clock, playing its exit (`mount(..., { for })`); its mod hears `expire` and unmounts it |
 | `["draw", id, commands]` | a Canvas's commands, whole (today's channel's, colours may be tokens) |
 
 **Kinds.** Every node takes `style` (a style id, or an array of them: later ones win) and `onLayout`. The behaviour
@@ -1376,8 +1377,22 @@ are ever wanted).
   `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `textAlign`, `textWrapMode`;
 - the visual (`game_ui::style::Visual`): `background`, `borderColor` (the widths are taffy's `border`), `borderRadius`
   (one length or `{topLeft, topRight, bottomRight, bottomLeft}`), `boxShadow` (`{x, y, blur, spread, color}`),
-  `opacity` (0 to 1: the node and what is under it), `accent` (a widget's fill, thumb, caret and selection); a clip is
-  taffy's `overflow` other than `visible`.
+  `opacity` (0 to 1: the node and what is under it), `accent` (a widget's fill, thumb, caret and selection), `translate`
+  (`{x, y}`) and `scale` (painted with its children, its place in the layout kept); a clip is taffy's `overflow` other
+  than `visible`;
+- animation (`game_ui::anim`): `transition` (seconds, or `{<property> | all: seconds | {duration, delay, easing}}`, the
+  properties `opacity`, `background`, `color`, `borderColor`, `translate`, `scale`, `size`; a state's block's merged
+  over the base's property by property), `enter` and `exit` (`{opacity, translate, scale, duration, delay, easing}`,
+  each value one or `[from, to]`), the easings CSS's (`linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`,
+  `step-start`, `step-end`, `cubic-bezier(...)`, `steps(n[, start])`).
+
+**Animation** is the UI thread's, by the presents' `dt` (`mod test`: its frames'). A node with a transition or an enter
+has a `NodeAnim`: when a layout of its root gives it new values, each that its transition names eases from what it
+showed; while one runs the root is painted again each present with the values of the moment (a size: laid out again),
+no style resolved again and nothing sent to the main thread, and the output says `ANIMATING`. `translate` and `scale`
+move what a node painted (its children, its hits) in the draw list. A HUD root's or a window's `exit` plays from its
+last draw list after it is unmounted or removed (the mod's tree has it gone at once): the list faded, moved and scaled
+as a root group of its own until it ends; a mod stopped takes them all down at once.
 
 A length is virtual px (a number, of the 1920 x 1080 screen), `"n%"`, `"auto"` where it makes sense, or a size
 token. A colour is `"#rrggbb"`, `"#rrggbbaa"` or a colour token. **Theme tokens are sent as tokens** and resolved by
@@ -1389,7 +1404,7 @@ it.
 
 **Events** (`[nodeId, name, payload]` at the mod's next frame, as today): `press`, `change`, `submit`, `focus`,
 `blur`, `reset`, `close`, `move`, `resize`, `pointer`, `layout` (`{width, height}`: the node's laid-out size, when it
-changes), `range` (`{first, last}`). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
+changes), `range` (`{first, last}`), `expire` (a root's lifetime ran out: always posted, the reconciler unmounts it). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
 its mod's serial.
 
 **Caps** (`game_ui::caps`): 2,000 nodes, 4,096 styles and 4 KiB a style's definition a mod; 8,192 ops and 1 MiB a

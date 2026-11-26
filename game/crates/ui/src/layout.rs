@@ -103,6 +103,8 @@ pub struct LayoutCx<'a> {
     pub slot: &'a dyn Fn(u32) -> Option<[f32; 2]>,
     /// The Tabs whose titles its host draws in its banner (the hosted page's top Tabs): no strip of its own here.
     pub bar_tabs: Option<u32>,
+    /// A node's size while a transition of it runs, virtual px (each axis: none, its style's).
+    pub sizing: &'a dyn Fn(u32) -> Option<[Option<f32>; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -257,6 +259,17 @@ impl Build<'_, '_, '_, '_> {
         let mine = inh.child(&computed);
         let rtl = mine.direction == Direction::Rtl;
         let mut s = taffy_style(&computed, rtl, n.kind);
+        // (its size as its transition has it now)
+        if computed.transition.is_some_and(|t| t.sizes())
+            && let Some([w, h]) = (self.cx.sizing)(id)
+        {
+            if let Some(w) = w {
+                s.size.width = Dimension::length(w);
+            }
+            if let Some(h) = h {
+                s.size.height = Dimension::length(h);
+            }
+        }
         let at = self.order.len();
         let p = &n.props;
         let mut measure = None;

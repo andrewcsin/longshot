@@ -6,12 +6,13 @@
 //! state of its nodes, the screen), and its draw list is kept until then; a present with no change and no input
 //! returns `None` (the renderer draws its last frame again, uploading nothing).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::anim::{Group, Look, Motion, NodeAnim, prop};
 use crate::atlas::Atlas;
 use crate::doc::{ImageRef, ModDoc};
-use crate::draw::{DrawList, Frame, ImageInfo, RootGroup, Texture, root};
+use crate::draw::{DrawList, Frame, ImageInfo, RootGroup, Texture, Transform, root};
 use crate::events::{Event, Kind as Ev, Payload};
 use crate::input::{Input, Output, button, flag, nav as navb, out, vk};
 use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
@@ -147,7 +148,28 @@ struct Root {
     /// Where its top-left is, virtual px.
     at: [f32; 2],
     dirty: bool,
+    /// Painted again this tick, not laid out (an animation steps).
+    repaint: bool,
     shown: bool,
+}
+
+/// A root gone that plays its exit: its last list, faded, moved and scaled as the exit says, until it ends.
+#[derive(Debug)]
+struct Ghost {
+    key: Key,
+    /// A HUD root's (else a window's): drawn after the HUD roots, else after the windows.
+    hud: bool,
+    list: DrawList,
+    /// Its box as painted, pixels.
+    rect: [f32; 4],
+    /// Its layout, for `mod test`'s look.
+    layout: RootLayout,
+    start: f64,
+    exit: Motion,
+    /// What the exit does now.
+    now: Group,
+    /// The images its list draws, held until it ends.
+    images: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -219,6 +241,20 @@ pub struct Core {
     revealed: HashMap<Key, u32>,
     /// Layouts and paints done (the metrics).
     pub work: Work,
+    /// The animations' clock: the presents' seconds added up.
+    clock: f64,
+    /// The nodes with a transition or an enter, by key.
+    anims: HashMap<Key, NodeAnim>,
+    /// The roots with some of those.
+    moving: HashSet<Key>,
+    /// The roots animating now, and whether a size of theirs is (laid out again each tick, else painted again).
+    animating: HashMap<Key, bool>,
+    /// The roots gone that play their exits.
+    ghosts: Vec<Ghost>,
+    /// The roots mounted `for` seconds: when each goes, on the clock.
+    lifetimes: HashMap<Key, f64>,
+    /// The roots whose time ran out, their exit playing, until their mod unmounts them.
+    expired: HashSet<Key>,
 }
 
 /// What a tick did, for the metrics and the tests.
@@ -256,6 +292,22 @@ fn focus_name(p: &crate::ops::NodeProps) -> Option<Arc<str>> {
         .clone()
         .or_else(|| p.selected_index.and_then(|i| p.options.get(usize::try_from(i).ok()?).cloned()))
         .or_else(|| p.focus_key.clone())
+}
+
+/// A laid-out node's values that animate, as its style gives them.
+fn look_of(l: &crate::layout::Laid) -> Look {
+    let v = &l.computed.visual;
+    let size = l.computed.layout.size;
+    let mut k = Look::default();
+    k.0[prop::OPACITY][0] = v.opacity;
+    k.0[prop::BACKGROUND] = v.background;
+    k.0[prop::COLOR] = l.inh.color;
+    k.0[prop::BORDER_COLOR] = v.border_color;
+    k.0[prop::TRANSLATE] = [v.translate[0], v.translate[1], 0.0, 0.0];
+    k.0[prop::SCALE][0] = v.scale;
+    k.0[prop::SIZE] =
+        [size.width.into_option().unwrap_or(f32::NAN), size.height.into_option().unwrap_or(f32::NAN), 0.0, 0.0];
+    k
 }
 
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
@@ -308,6 +360,13 @@ impl Core {
             unfollowed: std::collections::HashSet::new(),
             revealed: HashMap::new(),
             work: Work::default(),
+            clock: 0.0,
+            anims: HashMap::new(),
+            moving: HashSet::new(),
+            animating: HashMap::new(),
+            ghosts: Vec::new(),
+            lifetimes: HashMap::new(),
+            expired: HashSet::new(),
         }
     }
 
@@ -359,6 +418,179 @@ impl Core {
         }
     }
 
+    /// Root `k` unmounted or removed: its exit plays, if its style has one and it shows (a HUD root's, a window's),
+    /// unless its time ran out and it plays already.
+    fn leave(&mut self, k: Key) {
+        self.lifetimes.remove(&k);
+        if self.expired.remove(&k) {
+            return;
+        }
+        self.ghost(k, self.clock);
+    }
+
+    /// Root `k`'s exit started at `start` (on the clock), from its last list.
+    fn ghost(&mut self, k: Key, start: f64) {
+        let Some(r) = self.roots.get(&k).filter(|r| r.shown && !r.painted.list.is_empty()) else { return };
+        let hud = match r.surface {
+            Some(Surface::Hud { .. }) => true,
+            Some(Surface::Window { .. }) => false,
+            _ => return,
+        };
+        if self.widgets.closed.get(&k).copied().unwrap_or(false) {
+            return;
+        }
+        let Some(exit) = r.layout.nodes.first().and_then(|n| n.computed.exit) else { return };
+        let s = self.scale;
+        let rect = [r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s];
+        let images: Vec<u32> = r
+            .painted
+            .list
+            .textures
+            .iter()
+            .filter_map(|t| if let Texture::Image(i) = t { Some(*i) } else { None })
+            .collect();
+        let g = Ghost {
+            key: k,
+            hud,
+            list: r.painted.list.clone(),
+            rect,
+            layout: r.layout.clone(),
+            start,
+            exit,
+            now: exit.at(self.clock - start).0,
+            images,
+        };
+        for i in &g.images {
+            if let Some(img) = self.images.get_mut(i) {
+                img.users += 1;
+            }
+        }
+        self.ghosts.push(g);
+        self.serial += 1;
+    }
+
+    /// The images an exit held let go of.
+    fn release_images(&mut self, ids: &[u32]) {
+        for id in ids {
+            if let Some(img) = self.images.get_mut(id) {
+                img.users = img.users.saturating_sub(1);
+                if img.users == 0 {
+                    self.images.remove(id);
+                    self.image_drops.push(*id);
+                }
+            }
+        }
+    }
+
+    /// The clock moved on by `dt`: the roots whose time ran out play their exits (their mods told to unmount them),
+    /// the exits step (those over end), and the roots animating are painted again (or laid out again, a size
+    /// animating). True when the frame changes for it.
+    fn step_clock(&mut self, dt: f32) -> bool {
+        self.clock += f64::from(dt.max(0.0));
+        let now = self.clock;
+        let mut changed = false;
+        if !self.lifetimes.is_empty() {
+            let due: Vec<(Key, f64)> =
+                self.lifetimes.iter().filter(|(_, at)| **at <= now).map(|(k, at)| (*k, *at)).collect();
+            for (k, at) in due {
+                self.lifetimes.remove(&k);
+                // (from when it ran out: a long present is part of its exit)
+                self.ghost(k, at);
+                self.expired.insert(k);
+                // (heard whatever the mod's handlers: the reconciler unmounts it)
+                self.post(k.0, k.1, Ev::Expire, Payload::None);
+                self.serial += 1;
+                changed = true;
+            }
+        }
+        if !self.ghosts.is_empty() {
+            let mut over = Vec::new();
+            for (i, g) in self.ghosts.iter_mut().enumerate() {
+                let (now_g, done) = g.exit.at(now - g.start);
+                g.now = now_g;
+                if done {
+                    over.push(i);
+                }
+            }
+            for i in over.into_iter().rev() {
+                let g = self.ghosts.remove(i);
+                self.release_images(&g.images);
+            }
+            changed = true;
+        }
+        // (stepped before they are laid out: a size animating is laid out at this present's)
+        let keys: Vec<(Key, bool)> = self.animating.iter().map(|(k, s)| (*k, *s)).collect();
+        for (k, sizing) in keys {
+            self.step_root(k);
+            if let Some(r) = self.roots.get_mut(&k) {
+                if sizing {
+                    r.dirty = true;
+                } else {
+                    r.repaint = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Root `k` laid out again: each node of it that animates has its style's values now (a new one's enter starts),
+    /// and those no longer in it are let go of. True when a size began to animate (laid out again, from its start).
+    fn retarget(&mut self, k: Key) -> bool {
+        let Some(r) = self.roots.get(&k) else { return false };
+        if !self.moving.contains(&k) && !r.layout.nodes.iter().any(|l| l.computed.animates()) {
+            return false;
+        }
+        let mut resize = false;
+        let now = self.clock;
+        let mut seen = HashSet::new();
+        for l in &r.layout.nodes {
+            let c = &l.computed;
+            if !c.animates() {
+                continue;
+            }
+            let target = look_of(l);
+            seen.insert(l.id);
+            match self.anims.entry((k.0, l.id)) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(NodeAnim::new(k.1, target, c.enter.as_ref(), now));
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    let a = e.get_mut();
+                    a.root = k.1;
+                    let was = a.sizing().is_some();
+                    a.retarget(target, c.transition.as_ref(), now);
+                    resize |= !was && a.sizing().is_some();
+                }
+            }
+        }
+        self.anims.retain(|key, a| key.0 != k.0 || a.root != k.1 || seen.contains(&key.1));
+        if seen.is_empty() {
+            self.moving.remove(&k);
+            self.animating.remove(&k);
+        } else {
+            self.moving.insert(k);
+        }
+        resize
+    }
+
+    /// Root `k`'s animations at the clock's now: whether it still animates.
+    fn step_root(&mut self, k: Key) {
+        let now = self.clock;
+        let (mut running, mut sizing) = (false, false);
+        for (key, a) in &mut self.anims {
+            if key.0 == k.0 && a.root == k.1 {
+                let (r, s) = a.step(now);
+                running |= r;
+                sizing |= s;
+            }
+        }
+        if running {
+            self.animating.insert(k, sizing);
+        } else {
+            self.animating.remove(&k);
+        }
+    }
+
     /// One message of the main thread's.
     pub fn apply(&mut self, m: Msg) {
         match m {
@@ -381,14 +613,20 @@ impl Core {
                         Change::Mount(id, _) => {
                             self.widgets.closed.remove(&(mod_serial, *id));
                         }
+                        Change::Lifetime(id, secs) => {
+                            self.lifetimes.insert((mod_serial, *id), self.clock + f64::from(*secs));
+                        }
                         Change::Unmount(id) | Change::Remove(id) => {
                             let k = (mod_serial, *id);
+                            self.leave(k);
                             self.z.retain(|x| *x != k);
                             if self.window_focus == Some(k) {
                                 self.window_focus = None;
                             }
                         }
                         Change::Reset => {
+                            self.lifetimes.retain(|k, _| k.0 != mod_serial);
+                            self.expired.retain(|k| k.0 != mod_serial);
                             self.z.retain(|x| x.0 != mod_serial);
                             if self.window_focus.is_some_and(|k| k.0 == mod_serial) {
                                 self.window_focus = None;
@@ -396,11 +634,26 @@ impl Core {
                         }
                         _ => {}
                     }
+                    if let Change::Mount(id, _) = &c {
+                        self.expired.remove(&(mod_serial, *id));
+                        self.lifetimes.remove(&(mod_serial, *id));
+                    }
+                    let Some(doc) = self.mods.get_mut(&mod_serial) else { continue };
                     doc.apply(c);
                 }
             }
             Msg::Gone(s) => {
                 self.mods.remove(&s);
+                // (a mod stopped: everything of its goes at once, its exits too)
+                let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
+                for g in gone {
+                    self.release_images(&g.images);
+                }
+                self.anims.retain(|k, _| k.0 != s);
+                self.moving.retain(|k| k.0 != s);
+                self.animating.retain(|k, _| k.0 != s);
+                self.lifetimes.retain(|k, _| k.0 != s);
+                self.expired.retain(|k| k.0 != s);
                 self.world.retain(|k, _| k.0 != s);
                 self.hud_places.retain(|k, _| k.0 != s);
                 self.slot_at.retain(|k, _| k.0 != s);
@@ -594,14 +847,25 @@ impl Core {
     /// linear light, premultiplied, as [`Core::color`] gives one), its text's size and weight, and its opacity.
     #[must_use]
     pub fn look_of(&self, mod_serial: u32, id: u32) -> Option<serde_json::Value> {
-        let l = self
+        let live = self
             .roots
             .iter()
-            .filter(|(k, r)| k.0 == mod_serial && r.shown)
-            .find_map(|(_, r)| r.layout.index.get(&id).and_then(|i| r.layout.nodes.get(*i)))?;
-        let v = &l.computed.visual;
-        Some(serde_json::json!({ "color": l.inh.color, "background": v.background, "fontSize": l.inh.font_size,
-            "fontWeight": l.inh.font_weight, "opacity": v.opacity }))
+            .filter(|(k, r)| k.0 == mod_serial && r.shown && !self.expired.contains(k))
+            .find_map(|(_, r)| r.layout.index.get(&id).and_then(|i| r.layout.nodes.get(*i)));
+        // (a root gone that plays its exit: as its exit has it now, its opacity and scale multiplied)
+        let (l, group) = match live {
+            Some(l) => (l, Group::NONE),
+            None => self
+                .ghosts
+                .iter()
+                .rev()
+                .filter(|g| g.key.0 == mod_serial)
+                .find_map(|g| g.layout.index.get(&id).and_then(|i| g.layout.nodes.get(*i)).map(|l| (l, g.now)))?,
+        };
+        let look = self.anims.get(&(mod_serial, id)).map_or_else(|| look_of(l), |a| a.out).with(group);
+        Some(serde_json::json!({ "color": look.0[prop::COLOR], "background": look.0[prop::BACKGROUND],
+            "fontSize": l.inh.font_size, "fontWeight": l.inh.font_weight, "opacity": look.opacity(),
+            "translate": look.translate(), "scale": look.scale(), "leaving": live.is_none() }))
     }
 
     /// A colour's text (`"#rrggbb"`, `"#rrggbbaa"`, `"$token"`) as the theme draws it: linear light, premultiplied.
@@ -683,6 +947,7 @@ impl Core {
         {
             self.window_focus = Some(h);
         }
+        let clocked = self.step_clock(input.dt);
         let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
         if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {
             self.input(input);
@@ -712,6 +977,7 @@ impl Core {
             for r in &d.roots {
                 if d.nodes.get(r).and_then(|n| n.mount) == Some(Surface::World)
                     && !self.hud_hidden
+                    && !self.expired.contains(&(*s, *r))
                     && let Some(p) = self.world.get(&(*s, *r))
                 {
                     worlds.push(((*s, *r), p.depth));
@@ -726,13 +992,16 @@ impl Core {
                 if let Some(Surface::Hud { alone, .. }) = surf
                     && (!self.hud_hidden || alone)
                     && !self.hud_places.get(&(*s, *r)).is_some_and(|p| p.1)
+                    && !self.expired.contains(&(*s, *r))
                 {
                     order.push((*s, *r));
                 }
             }
         }
+        let hud_end = order.len();
         for k in &self.z {
             if !self.widgets.closed.get(k).copied().unwrap_or(false)
+                && !self.expired.contains(k)
                 && self.mods.get(&k.0).is_some_and(|d| d.roots.contains(&k.1))
             {
                 order.push(*k);
@@ -805,9 +1074,18 @@ impl Core {
         for r in self.roots.values_mut() {
             r.shown = true;
         }
-        let any_dirty = self.roots.values().any(|r| r.dirty);
-        let shown_changed =
-            hidden || before.4 != after.4 || !self.image_drops.is_empty() || self.images.values().any(|i| !i.uploaded);
+        if hidden && !self.anims.is_empty() {
+            let roots = &self.roots;
+            self.anims.retain(|k, a| roots.contains_key(&(k.0, a.root)));
+            self.moving.retain(|k| roots.contains_key(k));
+            self.animating.retain(|k, _| roots.contains_key(k));
+        }
+        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        let shown_changed = hidden
+            || clocked
+            || before.4 != after.4
+            || !self.image_drops.is_empty()
+            || self.images.values().any(|i| !i.uploaded);
         if !any_dirty && !shown_changed && self.serial_frame_ok() {
             self.work.idle += 1;
             self.finish_output(input);
@@ -822,6 +1100,13 @@ impl Core {
                     if let Texture::Page(p) = t {
                         self.atlas.touch(*p);
                     }
+                }
+            }
+        }
+        for g in &self.ghosts {
+            for t in &g.list.textures {
+                if let Texture::Page(p) = t {
+                    self.atlas.touch(*p);
                 }
             }
         }
@@ -907,7 +1192,10 @@ impl Core {
                     r.dirty = true;
                 }
             }
-            if self.roots.get(k).is_some_and(|r| r.dirty) {
+            if self.roots.get(k).is_some_and(|r| r.dirty || r.repaint) {
+                if self.moving.contains(k) {
+                    self.step_root(*k);
+                }
                 self.repaint(*k);
                 if self.keep_in_view(*k) {
                     self.repaint(*k); // (a Scroll moved to its end, or to its selected child)
@@ -968,7 +1256,12 @@ impl Core {
         self.serial += 1;
         let mut f = Frame { width: w, height: h, serial: self.serial, ..Frame::default() };
         f.list = DrawList::new();
-        for k in &order {
+        let mut ghosts_hud = false;
+        for (at, k) in order.iter().enumerate() {
+            if at == hud_end {
+                self.push_ghosts(&mut f, true);
+                ghosts_hud = true;
+            }
             if fillers.iter().any(|x| x.0 == *k) {
                 continue; // (in its owner's group)
             }
@@ -1025,6 +1318,10 @@ impl Core {
                 });
             }
         }
+        if !ghosts_hud {
+            self.push_ghosts(&mut f, true);
+        }
+        self.push_ghosts(&mut f, false);
         f.pages = pages;
         f.dropped_pages = dropped_pages;
         for (id, img) in &mut self.images {
@@ -1041,6 +1338,35 @@ impl Core {
         self.finish_output(input);
         self.last = input.clone();
         Some(f)
+    }
+
+    /// The exits playing of HUD roots (`hud`) or of windows, each its last list as its exit has it now.
+    fn push_ghosts(&self, f: &mut Frame, hud: bool) {
+        let s = self.scale;
+        for g in self.ghosts.iter().filter(|g| g.hud == hud && !(hud && self.hud_hidden)) {
+            let about = [(g.rect[0] + g.rect[2]) * 0.5, (g.rect[1] + g.rect[3]) * 0.5];
+            let t = Transform {
+                about,
+                scale: g.now.scale,
+                translate: [g.now.translate[0] * s, g.now.translate[1] * s],
+                alpha: g.now.opacity,
+            };
+            let mut list = g.list.clone();
+            list.transform_since(crate::draw::Marks::default(), &t);
+            let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
+            f.push_list(&list);
+            let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
+            f.roots.push(RootGroup {
+                kind: root::SCREEN,
+                key: u64::from(g.key.0) << 32 | u64::from(g.key.1),
+                rect: t.rect(g.rect),
+                scale: 1.0,
+                alpha: 1.0,
+                first,
+                count,
+                ..RootGroup::default()
+            });
+        }
     }
 
     fn serial_frame_ok(&self) -> bool {
@@ -1075,7 +1401,11 @@ impl Core {
                 ime = [h.rect[0] + c[0] * s, h.rect[1] + c[1] * s, h.rect[0] + c[2] * s, h.rect[1] + c[3] * s];
             }
         }
-        if self.widgets.drag.is_some() {
+        if self.widgets.drag.is_some()
+            || !self.animating.is_empty()
+            || !self.ghosts.is_empty()
+            || !self.lifetimes.is_empty()
+        {
             f |= out::ANIMATING;
         }
         // (the focused control's name and help, for a host that shows them: the Insert menu's help box)
@@ -1134,6 +1464,8 @@ impl Core {
         let tab = |id: u32, p: &crate::ops::NodeProps| widgets.tab_of((serial, id), p);
         let sizes = &self.slot_size;
         let slot = |id: u32| sizes.get(&(serial, id)).copied();
+        let anims = &self.anims;
+        let sizing = |id: u32| anims.get(&(serial, id)).and_then(NodeAnim::sizing);
         let mut cx = LayoutCx {
             theme: &self.theme,
             fonts: &mut self.fonts,
@@ -1143,6 +1475,7 @@ impl Core {
             tab: &tab,
             slot: &slot,
             bar_tabs,
+            sizing: &sizing,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -1193,6 +1526,10 @@ impl Core {
         r.layout = lay;
         r.at = at;
         r.surface = surface;
+        if self.retarget(k) {
+            // (laid out at the size it eases from, not at the one it eases to)
+            self.relayout_avail(k, surface, cascade, avail);
+        }
     }
 
     fn repaint(&mut self, k: Key) {
@@ -1230,12 +1567,14 @@ impl Core {
             glyphs: self.last.glyphs,
             title,
             bar,
+            looks: &self.anims,
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
         if let Some(r) = self.roots.get_mut(&k) {
             r.painted = painted;
             r.dirty = false;
+            r.repaint = false;
         }
         // (a window that asked for the focus as it opened takes it now it has controls; painted with none yet, as the
         //  menu's "Loading…" is, it takes the window's focus and keeps its ask for the first control that shows, unless
@@ -2007,7 +2346,8 @@ impl Core {
                     Some(Surface::Slot { .. }) => "slot",
                     None => continue,
                 };
-                let closed = self.widgets.closed.get(&(*s, *r)).copied().unwrap_or(false);
+                let closed =
+                    self.widgets.closed.get(&(*s, *r)).copied().unwrap_or(false) || self.expired.contains(&(*s, *r));
                 out.push(serde_json::json!({ "mod": s, "modId": &*d.id, "root": r, "surface": surface,
                     "closed": closed, "node": node(d, *r, 1) }));
             }

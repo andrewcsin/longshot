@@ -3,7 +3,8 @@
 A system mod.
 
 A banner at the top of the screen with the name of the place, whole for 3 seconds and faded out over 1, when play
-begins on a map other than the last one it saw. A load screen, a movie and the pause screen never show one; the title
+begins on a map other than the last one it saw: mounted `for` 3 seconds, its style's `exit` a 1-second fade, both
+played by UI. A load screen, a movie and the pause screen never show one; the title
 screen forgets the last map, so a loaded save shows its place.
 
 ## Settings and keys
@@ -16,7 +17,7 @@ No keys.
 
 - `longshot/game`'s `state()` each frame, under **`state.read`**: which map is playing, and whether it is a load, a
   movie or the pause screen.
-- `longshot/ui`, a HUD root holding a Canvas, under **`ui.hud`**: the banner.
+- `longshot/ui`, a HUD root of a Box and its Text, under **`ui.hud`**: the banner.
 - `longshot/settings`: its own setting.
 
 ## Sites and hooks
